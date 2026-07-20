@@ -1,0 +1,11 @@
+node_modules/
+dist/
+out/
+desktop-client/out/
+desktop-client/release*/
+desktop-client/dist-win-x64/
+data/
+mysql_data/
+*.log
+.env
+.DS_Store

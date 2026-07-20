@@ -1,0 +1,81 @@
+{
+  "name": "desktop-client",
+  "version": "1.0.0",
+  "description": "Personal desktop productivity toolbox",
+  "author": "AToolBox",
+  "private": true,
+  "main": "out/main/index.js",
+  "scripts": {
+    "dev": "electron-vite dev",
+    "build": "vue-tsc --noEmit && electron-vite build",
+    "typecheck": "vue-tsc --noEmit",
+    "package": "npm run build && electron-builder --win --x64",
+    "package:dir": "npm run build && electron-builder --dir --x64",
+    "package:zip": "npm run build && electron-builder --win zip --x64",
+    "package:mac": "npm run build && electron-builder --mac --x64 --arm64",
+    "package:linux": "npm run build && electron-builder --linux --x64"
+  },
+  "dependencies": {
+    "@vitejs/plugin-vue": "^5.2.4",
+    "app-builder-bin": "^5.0.0-alpha.10",
+    "app-builder-lib": "^25.1.8",
+    "dayjs": "^1.11.13",
+    "electron-store": "^8.2.0",
+    "jszip": "^3.10.1",
+    "lucide-vue-next": "^0.468.0",
+    "pinia": "^2.3.1",
+    "qrcode": "^1.5.4",
+    "vue": "^3.5.13",
+    "webdav": "^5.10.0"
+  },
+  "devDependencies": {
+    "electron": "33.4.11",
+    "electron-builder": "^25.1.8",
+    "electron-vite": "^2.3.0",
+    "typescript": "^5.7.3",
+    "vite": "^5.4.11",
+    "vue-tsc": "^2.1.10"
+  },
+  "build": {
+    "appId": "com.personal.atoolbox",
+    "productName": "AToolBox",
+    "electronVersion": "33.4.11",
+    "npmRebuild": false,
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "out/**/*"
+    ],
+    "win": {
+      "target": [
+        "nsis",
+        "portable"
+      ],
+      "signAndEditExecutable": false
+    },
+    "mac": {
+      "target": [
+        "dmg"
+      ],
+      "artifactName": "AToolBox-${version}-${arch}.${ext}"
+    },
+    "linux": {
+      "target": [
+        "AppImage"
+      ],
+      "artifactName": "AToolBox-${version}-${arch}.${ext}",
+      "category": "Utility"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "artifactName": "AToolBox-Setup-${version}-${arch}.${ext}"
+    },
+    "portable": {
+      "artifactName": "AToolBox-Portable-${version}-${arch}.${ext}"
+    }
+  }
+}

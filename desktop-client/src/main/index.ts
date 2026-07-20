@@ -1,0 +1,1579 @@
+﻿import { app, BrowserWindow, Menu, Tray, clipboard, dialog, globalShortcut, ipcMain, nativeImage, shell } from 'electron'
+import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto'
+import { screen } from 'electron'
+import { nativeTheme } from 'electron'
+import { spawn, spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { basename, dirname, extname, join } from 'node:path'
+import { createWebDavBackupArchive, downloadWebDavBackup, listWebDavBackups, readWebDavBackupArchive, testWebDavConnection, uploadWebDavBackup, type WebDavConnectionSettings } from './webdavBackup'
+
+type UserRecord = { id: number; username: string; passwordHash: string; salt: string; nickname: string; email?: string; avatar?: string; createdAt: string; lastLoginAt?: string }
+type UserProfile = { id: number; username: string; nickname: string; email?: string; avatar?: string }
+type QuickLink = { id: number; title: string; url: string; icon?: string; keywords: string; category: string; sortOrder?: number; openCount: number; favorite: boolean; status?: number; createdAt: string }
+type ClipboardRecord = { id: number; content: string; contentType?: string; favorite: boolean; sourceApp: string; createdAt: string }
+type CommandRecord = { id: number; name: string; key: string; type: 'open_url' | 'open_path' | 'open_app' | 'open_file' | 'script'; value: string; runCount: number; createdAt: string }
+type PluginRecord = { id: number; name: string; code: string; description: string; keywords: string[]; enabled: boolean; pluginType?: 'builtin' | 'local' | 'remote'; entry?: string; icon?: string; version?: string; author?: string; permissions?: string[]; config?: Record<string, string | number | boolean> }
+type LocalApplication = { id: string; name: string; path: string; keywords: string; icon?: string; targetPath?: string; iconPath?: string }
+type ShortcutApplicationDetails = { targetPath: string; iconPath: string }
+type OperationLog = { id: number; type: string; target: string; detail: string; createdAt: string }
+type SearchHistoryRecord = { id: number; keyword: string; resultType: string; title: string; description: string; createdAt: string }
+type LauncherItemType = 'app' | 'plugin' | 'link' | 'command' | 'history'
+type RecentLauncherType = 'app' | 'plugin'
+type RecentLauncherRecord = { id: number; itemKey: string; itemType: RecentLauncherType; title: string; description: string; icon?: string; applicationPath?: string; targetPath?: string; pluginCode?: string; lastUsedAt: string }
+type RecentLauncherPayload = Omit<RecentLauncherRecord, 'id' | 'lastUsedAt'>
+type PinnedLauncherRecord = { id: number; userId: number; itemKey: string; itemType: LauncherItemType; title: string; description: string; icon?: string; keyword?: string; applicationPath?: string; targetPath?: string; createdAt: string }
+type PinnedLauncherPayload = Omit<PinnedLauncherRecord, 'id' | 'userId' | 'createdAt'>
+type Settings = { shortcut: string; theme: 'light' | 'dark' | 'system'; clipboardEnabled: boolean; clipboardAutoCleanup: boolean; clipboardRetentionHours: number; clipboardFilterSensitive: boolean; searchHistoryEnabled: boolean; maxClipboard: number; maxSearchHistory: number; opacity: number; autoLaunch: boolean; autoUpdate: boolean; apiBaseUrl: string; syncEnabled: boolean; serverToken: string; webdavUrl: string; webdavUsername: string; webdavPassword: string; webdavRemotePath: string }
+type AppData = { users: UserRecord[]; currentUserId: number | null; quickLinks: QuickLink[]; clipboard: ClipboardRecord[]; commands: CommandRecord[]; plugins: PluginRecord[]; logs: OperationLog[]; searchHistory: SearchHistoryRecord[]; recentLaunchers: RecentLauncherRecord[]; pinnedLaunchers: PinnedLauncherRecord[]; settings: Settings }
+type ServerResponse<T> = { code: number; message: string; data: T }
+type PluginManifest = { name: string; code: string; description?: string; keywords?: string[]; entry?: string; icon?: string; version?: string; author?: string; permissions?: string[]; config?: Record<string, string | number | boolean> }
+type RendererSmokeStatus = { applicationImageCount: number; applicationLetterIconCount: number; qqImageCount: number; qqLetterIconCount: number; iconTitleWhiteSpace: string; launcherTitleWhiteSpace: string; navigationControlCount: number; profileButtonCount: number; profileButtonIsCircular: boolean; profileOpensSettings: boolean; shortcutRerecordCtrlSpace: boolean; shortcutRecordingResetAfterViewChange: boolean; webDavUrlInputPresent: boolean; webDavRemotePathDefault: boolean; webDavTestButtonPresent: boolean; webDavBackupButtonPresent: boolean; webDavBackupSelectPresent: boolean; webDavRefreshButtonPresent: boolean; webDavRestoreButtonPresent: boolean; legacySyncButtonsAbsent: boolean; bodyFontSize: number; searchInputFontSize: number; searchBoxHeight: number; recentTileCount: number; recentTitles: string[]; recentToggleVisible: boolean; recentToggleText: string; recentInitiallyExpanded: boolean; recentCollapsedHeight: number; recentScrollHeight: number; recentFirstRowHeight: number; recentExpanded: boolean; recentExpandedHeight: number; recentExpandedScrollHeight: number; recentCollapseText: string; recentCollapsedAfterToggle: boolean } & PersonalCenterSmokeStatus
+
+type PersonalCenterSmokeStatus = { personalCenterFillsWorkspace: boolean; personalCenterHasNoModalOverlay: boolean; personalCenterScrollable: boolean; personalCenterHeightTransitionSmooth: boolean; personalCenterOffsetLeft: number; personalCenterOffsetTop: number; personalCenterWidthDelta: number; personalCenterHeightDelta: number; settingsAccountDefaultVisible: boolean; accountPanelSingleColumn: boolean; accountSectionCount: number; accountSectionsDoNotOverlap: boolean; settingsSidebarNavigationWorks: boolean; settingsControlTypesGrouped: boolean; settingsToggleHeightsUniform: boolean; settingsSystemThemeFollowsOs: boolean; settingsWindowHeight: number; adaptiveWindowHeight: number }
+type WindowHeightPayload = { height: number; minimumHeight?: number; animate?: boolean }
+
+let mainWindow: BrowserWindow | null = null
+// 主窗口实例。
+let tray: Tray | null = null
+// 系统托盘实例。
+let lastClipboardText = ''
+// 最近一次采集的剪贴板文本。
+let clipboardTimer: NodeJS.Timeout | null = null
+// 剪贴板轮询定时器。
+let windowHeightAnimationTimer: NodeJS.Timeout | null = null
+// 主窗口高度过渡动画定时器。
+let windowVisibilityLockCount = 0
+// 需要保持主窗口显示的活动锁数量。
+let windowVisibilityGuardUntil = 0
+// 可见性锁释放后继续忽略失焦隐藏的截止时间。
+let shortcutRegistered = false
+// 全局快捷键注册状态。
+let shortcutSuspendedForRecording = false
+// 录制期间是否暂停全局快捷键。
+let shortcutRecordingCaptureRegistered = false
+// 录制期间 Ctrl+Space 捕获快捷键是否注册成功。
+let activeRegisteredShortcut = ''
+// 当前已注册的全局快捷键。
+let trayMenuLabels: string[] = []
+// 系统托盘菜单标签。
+const iconCache = new Map<string, string>()
+// 应用图标内存缓存。
+const mainWindowSkipsTaskbar = true
+// 主窗口是否从系统任务栏隐藏。
+const mainWindowMinimumWidth = 680
+// 主窗口最小宽度。
+const mainWindowMinimumHeight = 220
+// 普通内容场景允许的最小窗口高度。
+const mainWindowMaximumHeight = 720
+// 主窗口自适应高度上限。
+const mainWindowHeightAnimationDuration = 180
+// 主窗口高度过渡动画时长。
+
+const defaultPlugins: PluginRecord[] = [
+  { id: 1, name: '编码助手', code: 'encoding_assistant', description: '编码、解码、哈希与常用格式转换', keywords: ['encode', 'decode', 'base64', 'url', 'unicode', 'hash', '编码', '解码'], enabled: true, pluginType: 'builtin', version: '1.0.0', author: 'system' }
+]
+// 内置插件清单。
+const builtinPluginCodes = new Set(['encoding_assistant'])
+// 当前允许保留的内置插件编码。
+const removedBuiltinPluginCodes = new Set(['json_formatter', 'base64_tool', 'url_codec', 'timestamp_converter', 'qrcode_generator', 'text_tool', 'calculator', 'color_picker'])
+// 已删除的旧版内置插件编码。
+const defaultSettings: Settings = { shortcut: 'CommandOrControl+Space', theme: 'system', clipboardEnabled: true, clipboardAutoCleanup: true, clipboardRetentionHours: 168, clipboardFilterSensitive: true, searchHistoryEnabled: true, maxClipboard: 100, maxSearchHistory: 100, opacity: 96, autoLaunch: false, autoUpdate: false, apiBaseUrl: 'http://localhost:3000', syncEnabled: false, serverToken: '', webdavUrl: '', webdavUsername: '', webdavPassword: '', webdavRemotePath: '/AToolBox/backups' }
+// 默认设置。
+const defaultData: AppData = { users: [], currentUserId: null, quickLinks: [{ id: 1, title: 'GitHub', url: 'https://github.com', keywords: 'github,code', category: 'Dev', sortOrder: 0, openCount: 0, favorite: true, status: 1, createdAt: new Date().toISOString() }, { id: 2, title: 'ChatGPT', url: 'https://chat.openai.com', keywords: 'ai,chatgpt', category: 'AI', sortOrder: 1, openCount: 0, favorite: true, status: 1, createdAt: new Date().toISOString() }], clipboard: [], commands: [{ id: 1, name: 'Open GitHub', key: 'github', type: 'open_url', value: 'https://github.com', runCount: 0, createdAt: new Date().toISOString() }], plugins: defaultPlugins, logs: [], searchHistory: [], recentLaunchers: [], pinnedLaunchers: [], settings: defaultSettings }
+// 默认应用数据。
+
+/**
+ * 迁移旧版默认快捷键并保留用户自定义值。
+ */
+function normalizeShortcut(shortcut?: string): string {
+  return !shortcut || shortcut === 'Alt+Space' ? defaultSettings.shortcut : shortcut
+}
+
+/**
+ * 生成公开用户资料。
+ */
+function toUserProfile(user: UserRecord | undefined): UserProfile | null { return user ? { id: user.id, username: user.username, nickname: user.nickname, email: user.email, avatar: user.avatar } : null }
+/**
+ * 生成密码哈希。
+ */
+function hashPassword(password: string, salt = randomBytes(16).toString('hex')): Pick<UserRecord, 'passwordHash' | 'salt'> { return { passwordHash: scryptSync(password, salt, 64).toString('hex'), salt } }
+/**
+ * 校验密码是否匹配。
+ */
+function verifyPassword(password: string, user: UserRecord): boolean { const candidateHash = scryptSync(password, user.salt, 64); const storedHash = Buffer.from(user.passwordHash, 'hex'); return storedHash.length === candidateHash.length && timingSafeEqual(storedHash, candidateHash) }
+/**
+ * 获取本地数据文件路径。
+ */
+function getDataPath(): string { return process.env.ATOOLBOX_DATA_PATH || join(app.getPath('userData'), 'atoolbox-data.json') }
+/**
+ * 合并编码助手与用户导入插件，并清理旧版内置插件。
+ */
+function mergeDefaultPlugins(plugins: PluginRecord[]): PluginRecord[] {
+  const pluginMap = new Map<string, PluginRecord>()
+  // 按插件编码去重的插件映射。
+  for (const plugin of defaultPlugins) pluginMap.set(plugin.code, plugin)
+  for (const plugin of plugins) {
+    if (plugin.pluginType === 'builtin' && !builtinPluginCodes.has(plugin.code)) continue
+    pluginMap.set(plugin.code, { ...pluginMap.get(plugin.code), ...plugin })
+  }
+  return Array.from(pluginMap.values())
+}
+/**
+ * 清理已删除插件和旧编码助手整体入口的最近使用记录。
+ */
+function normalizeRecentLaunchers(items: RecentLauncherRecord[]): RecentLauncherRecord[] {
+  return items.filter((item) => {
+    if (item.itemType !== 'plugin') return true
+    const pluginCode = item.pluginCode || item.itemKey.replace('plugin:', '')
+    // 最近使用项对应的插件编码。
+    return pluginCode !== 'encoding_assistant' && !removedBuiltinPluginCodes.has(pluginCode)
+  })
+}
+/**
+ * 清理已删除插件和旧编码助手整体入口的固定记录。
+ */
+function normalizePinnedLaunchers(items: PinnedLauncherRecord[]): PinnedLauncherRecord[] {
+  return items.filter((item) => {
+    if (item.itemType !== 'plugin' || !item.itemKey.startsWith('plugin:')) return true
+    const pluginCode = item.itemKey.replace('plugin:', '')
+    // 固定项对应的插件编码。
+    return pluginCode !== 'encoding_assistant' && !removedBuiltinPluginCodes.has(pluginCode)
+  })
+}
+/**
+ * 读取本地应用数据。
+ */
+function readData(): AppData { const dataPath = getDataPath(); if (!existsSync(dataPath)) return structuredClone(defaultData); const parsedData = JSON.parse(readFileSync(dataPath, 'utf-8')) as Partial<AppData>; return { ...structuredClone(defaultData), ...parsedData, users: parsedData.users || [], quickLinks: parsedData.quickLinks || defaultData.quickLinks, clipboard: parsedData.clipboard || [], commands: parsedData.commands || defaultData.commands, plugins: mergeDefaultPlugins(parsedData.plugins || []), logs: parsedData.logs || [], searchHistory: parsedData.searchHistory || [], recentLaunchers: normalizeRecentLaunchers(parsedData.recentLaunchers || []), pinnedLaunchers: normalizePinnedLaunchers(parsedData.pinnedLaunchers || []), settings: { ...defaultSettings, ...(parsedData.settings || {}), shortcut: normalizeShortcut(parsedData.settings?.shortcut) } } }
+/**
+ * 写入本地应用数据。
+ */
+function writeData(data: AppData): void { const dataPath = getDataPath(); mkdirSync(dirname(dataPath), { recursive: true }); writeFileSync(dataPath, JSON.stringify(data, null, 2), 'utf-8') }
+/**
+ * 生成递增 ID。
+ */
+function nextId<T extends { id: number }>(items: T[]): number { return items.reduce((currentMax, item) => Math.max(currentMax, item.id), 0) + 1 }
+/**
+ * 写入操作日志。
+ */
+function appendLog(data: AppData, type: string, target: string, detail: string): void { data.logs = [{ id: nextId(data.logs), type, target, detail, createdAt: new Date().toISOString() }, ...data.logs].slice(0, 500) }
+/**
+ * 请求远程服务。
+ */
+async function requestServer<T>(settings: Settings, path: string, init: RequestInit = {}): Promise<T> { const headers = new Headers(init.headers); headers.set('Content-Type', 'application/json'); if (settings.serverToken) headers.set('Authorization', 'Bearer ' + settings.serverToken); const response = await fetch(settings.apiBaseUrl + path, { ...init, headers }); const payload = await response.json() as ServerResponse<T>; if (!response.ok || payload.code >= 400) throw new Error(payload.message || 'Request failed'); return payload.data }
+/**
+ * 获取当前登录用户。
+ */
+function getCurrentUser(data: AppData): UserRecord { const user = data.users.find((item) => item.id === data.currentUserId); if (!user) throw new Error('Please login first'); return user }
+/**
+ * 读取当前登录用户的固定启动项。
+ */
+function getCurrentUserPinnedLaunchers(data: AppData): PinnedLauncherRecord[] {
+  if (!data.currentUserId) return []
+  return data.pinnedLaunchers.filter((item) => item.userId === data.currentUserId)
+}
+
+/**
+ * 切换当前登录用户的固定启动项。
+ */
+function togglePinnedLauncherRecord(data: AppData, payload: PinnedLauncherPayload): PinnedLauncherRecord[] {
+  const user = getCurrentUser(data)
+  // 当前登录用户。
+  const existingItem = data.pinnedLaunchers.find((item) => item.userId === user.id && item.itemKey === payload.itemKey)
+  // 已存在的固定启动项。
+  if (existingItem) {
+    data.pinnedLaunchers = data.pinnedLaunchers.filter((item) => item.id !== existingItem.id)
+    return getCurrentUserPinnedLaunchers(data)
+  }
+  data.pinnedLaunchers.unshift({ ...payload, id: nextId(data.pinnedLaunchers), userId: user.id, createdAt: new Date().toISOString() })
+  return getCurrentUserPinnedLaunchers(data)
+}
+
+/**
+ * 删除当前登录用户的固定启动项。
+ */
+function deletePinnedLauncherRecord(data: AppData, itemKey: string): PinnedLauncherRecord[] {
+  const user = getCurrentUser(data)
+  // 当前登录用户。
+  data.pinnedLaunchers = data.pinnedLaunchers.filter((item) => item.userId !== user.id || item.itemKey !== itemKey)
+  return getCurrentUserPinnedLaunchers(data)
+}
+
+/**
+ * 记录应用或插件的最近启动信息。
+ */
+function addRecentLauncherRecord(data: AppData, payload: RecentLauncherPayload): RecentLauncherRecord[] {
+  const existingItem = data.recentLaunchers.find((item) => item.itemKey === payload.itemKey)
+  // 已存在的最近启动项。
+  const recentItem: RecentLauncherRecord = { ...payload, id: existingItem?.id || nextId(data.recentLaunchers), lastUsedAt: new Date().toISOString() }
+  // 更新后的最近启动项。
+  data.recentLaunchers = [recentItem, ...data.recentLaunchers.filter((item) => item.itemKey !== payload.itemKey)].slice(0, 100)
+  return data.recentLaunchers
+}
+
+/**
+ * 删除指定最近启动记录。
+ */
+function deleteRecentLauncherRecord(data: AppData, id: number): RecentLauncherRecord[] {
+  data.recentLaunchers = data.recentLaunchers.filter((item) => item.id !== id)
+  return data.recentLaunchers
+}
+/**
+ * 判断剪贴板内容是否疑似敏感信息。
+ */
+function isSensitiveClipboard(text: string): boolean { return /(password|passwd|token|secret|authorization|bearer|api[_-]?key|bank|idcard|\b\d{16,19}\b|\b\d{17}[\dXx]\b)/i.test(text) }
+/**
+ * 清理过期剪贴板数据。
+ */
+function cleanupExpiredClipboard(data: AppData): boolean { if (!data.settings.clipboardAutoCleanup) return false; const expiresBefore = Date.now() - Math.max(1, data.settings.clipboardRetentionHours) * 60 * 60 * 1000; const originalLength = data.clipboard.length; data.clipboard = data.clipboard.filter((item) => item.favorite || new Date(item.createdAt).getTime() >= expiresBefore); return data.clipboard.length !== originalLength }
+/**
+ * 追加搜索历史并按设置限制数量。
+ */
+function addSearchHistoryRecord(data: AppData, payload: Omit<SearchHistoryRecord, 'id' | 'createdAt'>): SearchHistoryRecord[] {
+  if (!data.settings.searchHistoryEnabled) return data.searchHistory
+  const maxSearchHistory = Math.max(1, Number(data.settings.maxSearchHistory || defaultSettings.maxSearchHistory))
+  // 最大搜索历史数量。
+  data.searchHistory = [{ ...payload, id: nextId(data.searchHistory), createdAt: new Date().toISOString() }, ...data.searchHistory].slice(0, maxSearchHistory)
+  return data.searchHistory
+}
+/**
+ * 读取插件清单文件。
+ */
+function readPluginManifest(filePath: string): PluginManifest { const manifest = JSON.parse(readFileSync(filePath, 'utf-8')) as PluginManifest; if (!manifest.name || !manifest.code) throw new Error('Plugin manifest requires name and code'); return manifest }
+/**
+ * 递归扫描快捷方式文件。
+ */
+function scanShortcutFiles(directory: string, files: string[] = []): string[] { if (!existsSync(directory)) return files; try { for (const entry of readdirSync(directory)) { const entryPath = join(directory, entry); const entryStat = statSync(entryPath); if (entryStat.isDirectory()) scanShortcutFiles(entryPath, files); if (entryStat.isFile() && isLaunchableApplicationFile(entry)) files.push(entryPath) } } catch { return files } return files }
+/**
+ * 判断文件是否为可启动的应用入口。
+ */
+function isLaunchableApplicationFile(fileName: string): boolean {
+  const normalizedFileName = fileName.toLowerCase()
+  // 标准化后的文件名。
+  return normalizedFileName.endsWith('.lnk') || normalizedFileName.endsWith('.appref-ms')
+}
+
+/**
+ * 提取本地应用展示名称。
+ */
+function getApplicationDisplayName(filePath: string): string {
+  const fileName = basename(filePath) || 'Unknown'
+  // 文件名。
+  return fileName.replace(/\.(lnk|appref-ms)$/i, '')
+}
+
+/**
+ * 展开 Windows 环境变量。
+ */
+function expandWindowsEnvironmentVariables(value: string): string {
+  return value.replace(/%([^%]+)%/g, (_match, variableName: string) => process.env[variableName] || '')
+}
+
+/**
+ * 规范化快捷方式图标路径。
+ */
+function normalizeShortcutIconPath(value: string): string {
+  const iconPath = value.split(',')[0]?.trim() || ''
+  // 去掉索引后的图标路径。
+  return expandWindowsEnvironmentVariables(iconPath)
+}
+
+/**
+ * 读取快捷方式应用详情。
+ */
+function getShortcutApplicationDetails(filePath: string): ShortcutApplicationDetails {
+  if (!filePath.toLowerCase().endsWith('.lnk')) return { targetPath: '', iconPath: '' }
+  try {
+    const shortcutDetails = shell.readShortcutLink(filePath)
+    // 快捷方式详情。
+    const targetPath = expandWindowsEnvironmentVariables(shortcutDetails.target || '')
+    // 快捷方式目标路径。
+    const iconPath = normalizeShortcutIconPath(shortcutDetails.icon || '')
+    // 快捷方式图标路径。
+    return { targetPath, iconPath }
+  } catch {
+    return { targetPath: '', iconPath: '' }
+  }
+}
+
+/**
+ * 生成应用去重键。
+ */
+function getApplicationDedupeKey(filePath: string, name: string, targetPath: string): string {
+  const normalizedTargetPath = targetPath.trim().toLowerCase()
+  // 标准化目标路径。
+  if (normalizedTargetPath) return normalizedTargetPath
+  const normalizedName = name.trim().toLowerCase()
+  // 标准化应用名称。
+  return normalizedName || filePath.toLowerCase()
+}
+
+/**
+ * 判断快捷方式是否为非启动入口。
+ */
+function isNonLaunchShortcut(filePath: string, name: string, targetPath: string): boolean {
+  const normalizedName = name.trim().toLowerCase()
+  // 标准化快捷方式名称。
+  const normalizedFilePath = filePath.trim().toLowerCase()
+  // 标准化快捷方式路径。
+  const normalizedTargetPath = targetPath.trim().toLowerCase()
+  // 标准化目标路径。
+  const targetFileName = basename(normalizedTargetPath)
+  // 目标文件名。
+  const metadataText = [normalizedName, normalizedFilePath, targetFileName].join(' ')
+  // 可用于判断的元信息文本。
+  const blockedPattern = /\b(uninstall|uninstaller|unins|uninst|remove|cleanup|repair|modify|maintain|maintenance|update|updater|help|manual|readme|license|website|homepage|documentation|卸载|删除|移除|修复|维护|帮助|说明|文档|许可|官网|网站)\b/i
+  // 非启动入口关键词。
+  if (blockedPattern.test(metadataText)) return true
+  if (normalizedName.startsWith('卸载') || normalizedName.endsWith('卸载')) return true
+  if (normalizedName.startsWith('uninstall') || normalizedName.endsWith('uninstall')) return true
+  if (targetFileName.startsWith('unins') || targetFileName.includes('uninstall')) return true
+  return false
+}
+
+/**
+ * 读取应用图标。
+ */
+async function readApplicationIcon(filePath: string, targetPath: string, shortcutIconPath: string, shellIcon?: string): Promise<string | undefined> {
+  if (shellIcon) return shellIcon
+  const candidatePaths = Array.from(new Set([shortcutIconPath, targetPath, filePath].filter(Boolean)))
+  // 候选图标来源路径。
+  for (const candidatePath of candidatePaths) {
+    try {
+      const iconImage = candidatePath.toLowerCase().endsWith('.ico')
+        ? nativeImage.createFromPath(candidatePath)
+        : await app.getFileIcon(candidatePath, { size: 'large' })
+      // Electron 原生图标。
+      if (!iconImage.isEmpty()) return iconImage.toDataURL()
+    } catch {
+      continue
+    }
+  }
+  return undefined
+}
+
+/**
+ * 批量通过 Windows Shell 提取应用真实图标。
+ */
+function readApplicationIconsByWindowsShell(iconSourcePaths: string[]): Map<string, string> {
+  const iconMap = new Map<string, string>()
+  // 提取到的图标映射。
+  const missingPaths = Array.from(new Set(iconSourcePaths.filter((iconSourcePath) => iconSourcePath && existsSync(iconSourcePath) && !iconCache.has(createHash('sha1').update(iconSourcePath.toLowerCase()).digest('hex')))))
+  // 未缓存且存在的图标来源路径。
+  for (const iconSourcePath of iconSourcePaths) {
+    const cacheKey = createHash('sha1').update(iconSourcePath.toLowerCase()).digest('hex')
+    // 图标缓存键。
+    const cachedIcon = iconCache.get(cacheKey)
+    // 已缓存图标。
+    if (cachedIcon) iconMap.set(iconSourcePath, cachedIcon)
+  }
+  if (missingPaths.length === 0) return iconMap
+  const script = [
+    'Add-Type -AssemblyName System.Drawing',
+    '$paths = [Console]::In.ReadToEnd() | ConvertFrom-Json',
+    '$result = @{}',
+    'foreach ($path in $paths) {',
+    'try {',
+    '$icon = [System.Drawing.Icon]::ExtractAssociatedIcon([string]$path)',
+    'if ($null -eq $icon) { continue }',
+    '$bitmap = $icon.ToBitmap()',
+    '$stream = New-Object System.IO.MemoryStream',
+    '$bitmap.Save($stream, [System.Drawing.Imaging.ImageFormat]::Png)',
+    '$bytes = $stream.ToArray()',
+    '$result[[string]$path] = "data:image/png;base64," + [Convert]::ToBase64String($bytes)',
+    '$stream.Dispose()',
+    '$bitmap.Dispose()',
+    '$icon.Dispose()',
+    '} catch {}',
+    '}',
+    '$result | ConvertTo-Json -Compress'
+  ].join('; ')
+  // PowerShell 批量图标提取脚本。
+  const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], { encoding: 'utf-8', input: JSON.stringify(missingPaths), windowsHide: true, timeout: 15000, maxBuffer: 32 * 1024 * 1024 })
+  // PowerShell 执行结果。
+  if (result.status !== 0 || !result.stdout.trim()) return iconMap
+  const parsedIcons = JSON.parse(result.stdout) as Record<string, string>
+  // 解析后的图标数据。
+  for (const [iconSourcePath, iconDataUrl] of Object.entries(parsedIcons)) {
+    const cacheKey = createHash('sha1').update(iconSourcePath.toLowerCase()).digest('hex')
+    // 图标缓存键。
+    iconCache.set(cacheKey, iconDataUrl)
+    iconMap.set(iconSourcePath, iconDataUrl)
+  }
+  return iconMap
+}
+
+/**
+ * 扫描本地应用快捷方式。
+ */
+async function scanLocalApplications(): Promise<LocalApplication[]> {
+  const directories = [
+    join(app.getPath('appData'), 'Microsoft\\Windows\\Start Menu\\Programs'),
+    join(process.env.ProgramData || 'C:\\ProgramData', 'Microsoft\\Windows\\Start Menu\\Programs'),
+    app.getPath('desktop'),
+    join(process.env.PUBLIC || 'C:\\Users\\Public', 'Desktop')
+  ]
+  // 本地应用入口目录。
+  const shortcutPaths = Array.from(new Set(directories.flatMap((directory) => scanShortcutFiles(directory))))
+  // 去重后的快捷方式路径。
+  const applicationMap = new Map<string, Omit<LocalApplication, 'id' | 'icon'>>()
+  // 去重后的应用映射。
+  for (const filePath of shortcutPaths.filter((shortcutPath) => isLaunchableApplicationFile(shortcutPath)).slice(0, 500)) {
+    const name = getApplicationDisplayName(filePath)
+    // 应用展示名称。
+    const shortcutDetails = getShortcutApplicationDetails(filePath)
+    // 快捷方式应用详情。
+    const targetPath = shortcutDetails.targetPath
+    // 应用目标路径。
+    const iconPath = shortcutDetails.iconPath
+    // 应用图标路径。
+    if (isNonLaunchShortcut(filePath, name, targetPath)) continue
+    const dedupeKey = getApplicationDedupeKey(filePath, name, targetPath)
+    // 应用去重键。
+    if (!applicationMap.has(dedupeKey)) {
+      applicationMap.set(dedupeKey, { name, path: filePath, targetPath, iconPath, keywords: [name, filePath, targetPath].filter(Boolean).join(',').toLowerCase() })
+    }
+  }
+  const applications = Array.from(applicationMap.values())
+  // 去重后的应用列表。
+  const iconSourcePaths = applications.map((applicationItem) => applicationItem.iconPath || applicationItem.targetPath || applicationItem.path)
+  // 应用图标来源路径列表。
+  const shellIconMap = readApplicationIconsByWindowsShell(iconSourcePaths)
+  // Windows Shell 批量提取的图标映射。
+  return Promise.all(applications
+    .map(async (applicationItem, index) => {
+      const iconSourcePath = applicationItem.iconPath || applicationItem.targetPath || applicationItem.path
+      // 当前应用图标来源路径。
+      return { ...applicationItem, id: 'app-' + index, icon: await readApplicationIcon(applicationItem.path, applicationItem.targetPath || '', applicationItem.iconPath || '', shellIconMap.get(iconSourcePath)) }
+    }))
+}
+
+/**
+ * 打开本地应用入口。
+ */
+async function openLocalApplication(applicationPath: string): Promise<boolean> {
+  const errorMessage = await shell.openPath(applicationPath)
+  // 打开失败时 Electron 返回的错误文本。
+  if (errorMessage) {
+    throw new Error(errorMessage)
+  }
+  return true
+}
+
+/**
+ * 解析本地应用可操作路径。
+ */
+function resolveLocalApplicationActionPath(applicationPath: string): string {
+  const shortcutDetails = getShortcutApplicationDetails(applicationPath)
+  // 快捷方式应用详情。
+  const actionPath = shortcutDetails.targetPath && existsSync(shortcutDetails.targetPath) ? shortcutDetails.targetPath : applicationPath
+  // 实际用于系统操作的路径。
+  return actionPath
+}
+
+/**
+ * 在文件管理器中显示本地应用位置。
+ */
+function showLocalApplicationInFolder(applicationPath: string): boolean {
+  const actionPath = resolveLocalApplicationActionPath(applicationPath)
+  // 实际用于显示位置的路径。
+  shell.showItemInFolder(actionPath)
+  return true
+}
+
+/**
+ * 以管理员身份打开本地应用。
+ */
+async function openLocalApplicationAsAdmin(applicationPath: string): Promise<boolean> {
+  const actionPath = resolveLocalApplicationActionPath(applicationPath)
+  // 实际用于管理员启动的路径。
+  if (process.platform !== 'win32') return openLocalApplication(actionPath)
+  const escapedPath = actionPath.replace(/'/g, "''")
+  // PowerShell 单引号转义后的路径。
+  const command = "Start-Process -FilePath '" + escapedPath + "' -Verb RunAs"
+  // 提权启动命令。
+  const child = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', command], { detached: true, stdio: 'ignore', windowsHide: true })
+  // 提权启动子进程。
+  child.unref()
+  return true
+}
+
+/**
+ * 执行应用启动动作并在成功后隐藏工具窗口。
+ */
+async function launchApplicationAndHideWindow(action: () => Promise<boolean>): Promise<boolean> {
+  const opened = await action()
+  // 应用是否成功启动。
+  if (opened) mainWindow?.hide()
+  return opened
+}
+
+/**
+ * 隐藏主窗口。
+ */
+function hideMainWindow(): void {
+  stopWindowHeightAnimation()
+  mainWindow?.hide()
+}
+
+/**
+ * 显示并聚焦主窗口。
+ */
+function showMainWindow(): void {
+  if (!mainWindow) return
+  mainWindow.show()
+  mainWindow.focus()
+}
+
+/**
+ * 获取主窗口可见性锁。
+ */
+function acquireMainWindowVisibilityLock(): boolean {
+  windowVisibilityLockCount += 1
+  showMainWindow()
+  return true
+}
+
+/**
+ * 释放主窗口可见性锁并保留短暂失焦保护。
+ */
+function releaseMainWindowVisibilityLock(): boolean {
+  windowVisibilityLockCount = Math.max(0, windowVisibilityLockCount - 1)
+  windowVisibilityGuardUntil = Date.now() + 350
+  showMainWindow()
+  return true
+}
+
+/**
+ * 在原生文件对话框打开期间保持主窗口显示。
+ */
+async function runWithVisibleNativeDialog<T>(action: (ownerWindow: BrowserWindow | null) => Promise<T>): Promise<T> {
+  acquireMainWindowVisibilityLock()
+  try {
+    return await action(mainWindow)
+  } finally {
+    releaseMainWindowVisibilityLock()
+  }
+}
+
+/**
+ * 停止正在执行的主窗口高度动画。
+ */
+function stopWindowHeightAnimation(): void {
+  if (!windowHeightAnimationTimer) return
+  clearInterval(windowHeightAnimationTimer)
+  windowHeightAnimationTimer = null
+}
+
+/**
+ * 将主窗口边界平滑过渡到目标位置和高度。
+ */
+function animateMainWindowBounds(targetBounds: { x: number; y: number; width: number; height: number }, finalMinimumHeight: number): void {
+  if (!mainWindow) return
+  stopWindowHeightAnimation()
+  const startBounds = mainWindow.getBounds()
+  // 动画开始时的窗口边界。
+  const startedAt = Date.now()
+  // 高度动画开始时间。
+  const hasVisibleChange = Math.abs(startBounds.height - targetBounds.height) > 1 || Math.abs(startBounds.y - targetBounds.y) > 1 || Math.abs(startBounds.x - targetBounds.x) > 1
+  // 窗口边界是否存在可见变化。
+  if (!hasVisibleChange) {
+    mainWindow.setMinimumSize(mainWindowMinimumWidth, finalMinimumHeight)
+    mainWindow.setBounds(targetBounds, false)
+    return
+  }
+  windowHeightAnimationTimer = setInterval(() => {
+    if (!mainWindow) {
+      stopWindowHeightAnimation()
+      return
+    }
+    const progress = Math.min(1, (Date.now() - startedAt) / mainWindowHeightAnimationDuration)
+    // 高度动画线性进度。
+    const easedProgress = 1 - Math.pow(1 - progress, 3)
+    // 高度动画缓出进度。
+    const nextBounds = {
+      x: Math.round(startBounds.x + (targetBounds.x - startBounds.x) * easedProgress),
+      y: Math.round(startBounds.y + (targetBounds.y - startBounds.y) * easedProgress),
+      width: targetBounds.width,
+      height: Math.round(startBounds.height + (targetBounds.height - startBounds.height) * easedProgress)
+    }
+    // 当前动画帧的窗口边界。
+    mainWindow.setBounds(nextBounds, false)
+    if (progress < 1) return
+    stopWindowHeightAnimation()
+    mainWindow.setBounds(targetBounds, false)
+    mainWindow.setMinimumSize(mainWindowMinimumWidth, finalMinimumHeight)
+  }, 16)
+}
+
+/**
+ * 按渲染内容调整主窗口高度并保持在当前屏幕工作区居中。
+ */
+function resizeMainWindowHeight(payload: WindowHeightPayload): number {
+  if (!mainWindow) return 0
+  const currentBounds = mainWindow.getBounds()
+  // 主窗口当前边界。
+  const workArea = screen.getDisplayMatching(currentBounds).workArea
+  // 主窗口所在屏幕的可用工作区。
+  const availableMaximumHeight = Math.max(mainWindowMinimumHeight, Math.min(mainWindowMaximumHeight, workArea.height - 32))
+  // 当前屏幕允许的最大窗口高度。
+  const requestedMinimumHeight = Math.max(mainWindowMinimumHeight, Math.round(payload.minimumHeight || mainWindowMinimumHeight))
+  // 当前内容场景请求的最小窗口高度。
+  const effectiveMinimumHeight = Math.min(requestedMinimumHeight, availableMaximumHeight)
+  // 受屏幕工作区限制后的最小窗口高度。
+  const targetHeight = Math.min(availableMaximumHeight, Math.max(effectiveMinimumHeight, Math.round(payload.height)))
+  // 最终应用的窗口高度。
+  const targetX = Math.round(workArea.x + (workArea.width - currentBounds.width) / 2)
+  // 主窗口水平居中坐标。
+  const targetY = Math.round(workArea.y + (workArea.height - targetHeight) / 2)
+  // 主窗口垂直居中坐标。
+  const currentMinimumHeight = mainWindow.getMinimumSize()[1]
+  // 当前主窗口最小高度限制。
+  const targetBounds = { x: targetX, y: targetY, width: currentBounds.width, height: targetHeight }
+  // 主窗口目标边界。
+  if (effectiveMinimumHeight < currentMinimumHeight) mainWindow.setMinimumSize(mainWindowMinimumWidth, effectiveMinimumHeight)
+  if (payload.animate) animateMainWindowBounds(targetBounds, effectiveMinimumHeight)
+  else {
+    stopWindowHeightAnimation()
+    mainWindow.setMinimumSize(mainWindowMinimumWidth, effectiveMinimumHeight)
+    mainWindow.setBounds(targetBounds, false)
+  }
+  return targetHeight
+}
+
+/**
+ * 主窗口失焦后自动隐藏。
+ */
+function handleMainWindowBlur(): void {
+  if (windowVisibilityLockCount > 0 || Date.now() < windowVisibilityGuardUntil) return
+  hideMainWindow()
+}
+
+/**
+ * 将快捷键唤出时的剪贴板文本发送给渲染层识别。
+ */
+function emitShortcutClipboardCandidate(candidateText = clipboard.readText()): void {
+  const clipboardText = candidateText.trim()
+  // 快捷键唤出时读取的剪贴板文本。
+  if (!clipboardText || clipboardText.length > 20000) return
+  mainWindow?.webContents.send('shortcut:clipboard-candidate', clipboardText)
+}
+
+/**
+ * 显示或隐藏主窗口，并可在显示后检查剪贴板候选内容。
+ */
+function toggleWindow(inspectClipboard = false): void {
+  if (!mainWindow) return
+  const shouldHide = mainWindow.isVisible() && mainWindow.isFocused()
+  // 当前快捷键动作是否应隐藏窗口。
+  if (shouldHide) {
+    hideMainWindow()
+    return
+  }
+  showMainWindow()
+  if (inspectClipboard) emitShortcutClipboardCandidate()
+}
+/**
+ * 创建主窗口。
+ */
+function createWindow(): void {
+  mainWindow = new BrowserWindow({ width: 860, height: 580, minWidth: mainWindowMinimumWidth, minHeight: mainWindowMinimumHeight, show: false, skipTaskbar: mainWindowSkipsTaskbar, frame: false, title: 'AToolBox', backgroundColor: '#11181c', webPreferences: { preload: join(__dirname, '../preload/index.js'), contextIsolation: true, nodeIntegration: false } })
+  const data = readData()
+  // 当前窗口设置数据。
+  mainWindow.setOpacity(data.settings.opacity / 100)
+  mainWindow.on('blur', handleMainWindowBlur)
+  if (process.env.ELECTRON_RENDERER_URL) void mainWindow.loadURL(process.env.ELECTRON_RENDERER_URL)
+  else void mainWindow.loadFile(join(__dirname, '../renderer/index.html'))
+}
+/**
+ * 注册全局快捷键。
+ */
+function registerShortcut(): void {
+  const data = readData()
+  // 当前应用设置数据。
+  const shortcut = process.env.ATOOLBOX_SMOKE_SHORTCUT || data.settings.shortcut
+  // 待注册的全局快捷键。
+  globalShortcut.unregisterAll()
+  shortcutRecordingCaptureRegistered = false
+  try {
+    shortcutRegistered = globalShortcut.register(shortcut, handleRegisteredGlobalShortcut)
+    activeRegisteredShortcut = shortcutRegistered ? shortcut : ''
+  } catch {
+    shortcutRegistered = false
+    activeRegisteredShortcut = ''
+  }
+}
+
+/**
+ * 处理已注册的主快捷键，录制期间转发组合键，否则切换窗口。
+ */
+function handleRegisteredGlobalShortcut(): void {
+  if (shortcutSuspendedForRecording) {
+    mainWindow?.webContents.send('shortcut:recording-captured', activeRegisteredShortcut)
+    return
+  }
+  toggleWindow(true)
+}
+
+/**
+ * 将录制期间捕获的 Ctrl+Space 转发给渲染层。
+ */
+function emitCapturedCtrlSpace(): void {
+  mainWindow?.webContents.send('shortcut:recording-captured', 'CommandOrControl+Space')
+}
+
+/**
+ * 暂停全局快捷键以允许渲染层录制当前组合键。
+ */
+function suspendShortcutForRecording(): boolean {
+  shortcutSuspendedForRecording = true
+  if (activeRegisteredShortcut === 'CommandOrControl+Space' && shortcutRegistered) {
+    shortcutRecordingCaptureRegistered = true
+    return true
+  }
+  try {
+    shortcutRecordingCaptureRegistered = globalShortcut.register('CommandOrControl+Space', emitCapturedCtrlSpace)
+  } catch {
+    shortcutRecordingCaptureRegistered = false
+  }
+  return shortcutRecordingCaptureRegistered || shortcutRegistered
+}
+
+/**
+ * 结束录制并恢复当前配置的全局快捷键。
+ */
+function resumeShortcutAfterRecording(): boolean {
+  shortcutSuspendedForRecording = false
+  shortcutRecordingCaptureRegistered = false
+  registerShortcut()
+  return shortcutRegistered
+}
+
+/**
+ * 验证主窗口可通过快捷键动作切换显示状态。
+ */
+function runWindowToggleSmoke(): boolean {
+  if (!mainWindow) return false
+  showMainWindow()
+  toggleWindow()
+  const hidden = !mainWindow.isVisible()
+  // 首次切换后是否隐藏。
+  toggleWindow()
+  return hidden && mainWindow.isVisible()
+}
+
+/**
+ * 验证快捷键唤出时仅自动搜索可识别的剪贴板内容。
+ */
+async function runShortcutClipboardSearchSmoke(): Promise<boolean> {
+  if (!mainWindow) return false
+  emitShortcutClipboardCandidate('ordinary clipboard text')
+  await mainWindow.webContents.executeJavaScript('new Promise((resolve) => setTimeout(resolve, 80))')
+  const unmatchedValue = await mainWindow.webContents.executeJavaScript(`document.querySelector('.search-box input')?.value || ''`) as string
+  // 普通剪贴板文本触发后的搜索框内容。
+  emitShortcutClipboardCandidate('aGVsbG8=')
+  await mainWindow.webContents.executeJavaScript('new Promise((resolve) => setTimeout(resolve, 120))')
+  const matchedState = await mainWindow.webContents.executeJavaScript(`({ value: document.querySelector('.search-box input')?.value || '', hasResult: Array.from(document.querySelectorAll('.icon-result-tile')).some((item) => item.textContent?.includes('Base64 decode')) })`) as { value: string; hasResult: boolean }
+  // 可识别 Base64 内容触发后的搜索状态。
+  await mainWindow.webContents.executeJavaScript(`(() => { const input = document.querySelector('.search-box input'); if (!input) return; const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set; setter.call(input, ''); input.dispatchEvent(new Event('input', { bubbles: true })); })()`)
+  return unmatchedValue === '' && matchedState.value === 'aGVsbG8=' && matchedState.hasResult
+}
+
+/**
+ * 验证插件工作区在内容变化前后保持固定窗口高度。
+ */
+async function runPluginFixedHeightSmoke(): Promise<{ passed: boolean; opened: boolean; initialHeight: number; changedHeight: number }> {
+  if (!mainWindow) return { passed: false, opened: false, initialHeight: 0, changedHeight: 0 }
+  const pluginState = await mainWindow.webContents.executeJavaScript(`
+    (async () => {
+      const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      // 渲染等待方法。
+      const launcher = Array.from(document.querySelectorAll('.launcher-tile')).find((item) => item.textContent?.includes('Smoke Recent 1'));
+      // 不新增最近记录的插件测试启动项。
+      if (!launcher) return { opened: false, initialHeight: 0, changedHeight: 0 };
+      launcher.click();
+      await wait(320);
+      const opened = Boolean(document.querySelector('.encoding-workspace'));
+      // 编码助手插件是否成功打开。
+      const initialHeight = window.innerHeight;
+      // 插件打开后的窗口高度。
+      const pluginInput = document.querySelector('.encoding-input-panel textarea');
+      // 插件内容输入框。
+      if (pluginInput) {
+        const textareaSetter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;
+        // 原生文本域值设置器。
+        textareaSetter.call(pluginInput, Array.from({ length: 80 }, () => 'hello%20world').join('\\n'));
+        pluginInput.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      await wait(180);
+      const changedHeight = window.innerHeight;
+      // 插件内容变化后的窗口高度。
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      await wait(260);
+      return { opened, initialHeight, changedHeight };
+    })()
+  `) as { opened: boolean; initialHeight: number; changedHeight: number }
+  // 插件固定高度烟测状态。
+  return { ...pluginState, passed: pluginState.opened && pluginState.initialHeight === 640 && pluginState.changedHeight === 640 }
+}
+
+/**
+ * 验证应用启动成功后主窗口自动隐藏。
+ */
+async function runApplicationLaunchHideSmoke(): Promise<boolean> {
+  if (!mainWindow) return false
+  showMainWindow()
+  await launchApplicationAndHideWindow(async () => true)
+  const hidden = !mainWindow.isVisible()
+  // 模拟应用启动后主窗口是否隐藏。
+  showMainWindow()
+  return hidden
+}
+
+/**
+ * 验证窗口失焦隐藏后一次快捷键即可重新呼出。
+ */
+async function runWindowRecallAfterBlurSmoke(): Promise<boolean> {
+  if (!mainWindow) return false
+  showMainWindow()
+  handleMainWindowBlur()
+  const hiddenAfterBlur = !mainWindow.isVisible()
+  // 主窗口失焦后是否隐藏。
+  toggleWindow()
+  return hiddenAfterBlur && mainWindow.isVisible()
+}
+
+/**
+ * 验证原生文件对话框打开期间失焦不会隐藏主窗口。
+ */
+async function runNativeDialogVisibilitySmoke(): Promise<boolean> {
+  if (!mainWindow) return false
+  showMainWindow()
+  const remainedVisible = await runWithVisibleNativeDialog(async () => {
+    handleMainWindowBlur()
+    return Boolean(mainWindow?.isVisible())
+  })
+  // 模拟文件对话框触发失焦后主窗口是否仍然显示。
+  return remainedVisible && mainWindow.isVisible()
+}
+
+/**
+ * 验证数据还原期间失焦不会隐藏主窗口。
+ */
+function runRestoreVisibilitySmoke(): boolean {
+  if (!mainWindow) return false
+  showMainWindow()
+  acquireMainWindowVisibilityLock()
+  handleMainWindowBlur()
+  const remainedVisible = mainWindow.isVisible()
+  // 模拟还原期间失焦后的主窗口可见状态。
+  releaseMainWindowVisibilityLock()
+  return remainedVisible && mainWindow.isVisible()
+}
+/**
+ * 验证本地账号、剪贴板和日志数据持久化。
+ */
+async function runLocalDataSmoke(): Promise<boolean> {
+  const passwordPayload = hashPassword('old-pass-1')
+  // 本地烟测密码哈希。
+  const smokeUser: UserRecord = { id: 1, username: 'local_smoke', passwordHash: passwordPayload.passwordHash, salt: passwordPayload.salt, nickname: 'Local Smoke', email: 'local@smoke.test', createdAt: new Date().toISOString() }
+  // 本地烟测用户。
+  const oldDate = new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString()
+  // 过期剪贴板时间。
+  const manifestPath = join(dirname(getDataPath()), 'local-plugin-smoke.json')
+  // 本地插件烟测清单路径。
+  const backupPath = join(dirname(getDataPath()), 'backup-smoke.json')
+  // 本地备份烟测文件路径。
+  const zipBackupPath = join(dirname(getDataPath()), 'backup-smoke.zip')
+  // 本地 ZIP 备份烟测文件路径。
+  const invalidBackupPath = join(dirname(getDataPath()), 'invalid-backup-smoke.json')
+  // 非法备份烟测文件路径。
+  const manifestPayload: PluginManifest = { name: 'Local Smoke Plugin', code: 'local_smoke_plugin', description: 'Local smoke plugin', keywords: ['local', 'smoke'], entry: 'index.html', version: '1.0.0', author: 'smoke', permissions: ['clipboard:read', 'file:open'], config: { autoCopy: true } }
+  // 本地插件烟测清单。
+  const existingRecentLaunchers = readData().recentLaunchers
+  // 运行态界面烟测预置的最近启动记录。
+  const nextData: AppData = {
+    ...structuredClone(defaultData),
+    users: [smokeUser],
+    currentUserId: smokeUser.id,
+    clipboard: [
+      { id: 1, content: 'expired clipboard', favorite: false, sourceApp: 'Smoke', createdAt: oldDate },
+      { id: 2, content: 'favorite clipboard', favorite: true, sourceApp: 'Smoke', createdAt: oldDate },
+      { id: 3, content: 'fresh clipboard', favorite: false, sourceApp: 'Smoke', createdAt: new Date().toISOString() }
+    ],
+    logs: [],
+    recentLaunchers: existingRecentLaunchers,
+    settings: { ...defaultSettings, clipboardAutoCleanup: true, clipboardRetentionHours: 1, clipboardFilterSensitive: true, maxSearchHistory: 2 }
+  }
+  // 本地烟测数据。
+  nextData.users[0].nickname = 'Local Smoke Updated'
+  appendLog(nextData, 'auth', nextData.users[0].username, 'Update profile')
+  if (!verifyPassword('old-pass-1', nextData.users[0])) throw new Error('local password verification failed')
+  if (verifyPassword('bad-old-pass', nextData.users[0])) throw new Error('local old password negative check failed')
+  const nextPasswordPayload = hashPassword('new-pass-1')
+  // 更新后的本地烟测密码哈希。
+  nextData.users[0].passwordHash = nextPasswordPayload.passwordHash
+  nextData.users[0].salt = nextPasswordPayload.salt
+  appendLog(nextData, 'auth', nextData.users[0].username, 'Update password')
+  mkdirSync(dirname(manifestPath), { recursive: true })
+  writeFileSync(manifestPath, JSON.stringify(manifestPayload), 'utf-8')
+  const manifest = readPluginManifest(manifestPath)
+  // 读取后的本地插件清单。
+  const localPlugin: PluginRecord = { id: nextId(nextData.plugins), name: manifest.name, code: manifest.code, description: manifest.description || 'Local plugin', keywords: manifest.keywords || [manifest.code], enabled: true, pluginType: 'local', entry: manifest.entry, icon: manifest.icon, version: manifest.version || '1.0.0', author: manifest.author, permissions: manifest.permissions || [], config: manifest.config || {} }
+  // 本地插件记录。
+  nextData.plugins = [...nextData.plugins.filter((plugin) => plugin.code !== localPlugin.code), localPlugin]
+  appendLog(nextData, 'plugin', localPlugin.code, 'Import local plugin')
+  nextData.plugins = nextData.plugins.map((plugin) => plugin.code === localPlugin.code ? { ...plugin, config: { autoCopy: false, theme: 'compact' } } : plugin)
+  appendLog(nextData, 'plugin', localPlugin.code, 'Save plugin config')
+  addSearchHistoryRecord(nextData, { keyword: 'first', resultType: 'plugin', title: 'First', description: 'First history' })
+  addSearchHistoryRecord(nextData, { keyword: 'second', resultType: 'plugin', title: 'Second', description: 'Second history' })
+  addSearchHistoryRecord(nextData, { keyword: 'third', resultType: 'plugin', title: 'Third', description: 'Third history' })
+  if (isSensitiveClipboard('token=secret-token')) appendLog(nextData, 'clipboard', 'sensitive', 'Filter sensitive clipboard')
+  cleanupExpiredClipboard(nextData)
+  writeData(nextData)
+  const serializedData = readFileSync(getDataPath(), 'utf-8')
+  // 已持久化数据文本。
+  const restoredData = readData()
+  // 恢复后的本地数据。
+  if (serializedData.includes('old-pass-1')) throw new Error('plaintext password leaked into local data')
+  if (serializedData.includes('new-pass-1')) throw new Error('new plaintext password leaked into local data')
+  if (verifyPassword('old-pass-1', restoredData.users[0])) throw new Error('local old password still works after update')
+  if (!verifyPassword('new-pass-1', restoredData.users[0])) throw new Error('local new password does not work after update')
+  if (restoredData.users[0]?.nickname !== 'Local Smoke Updated') throw new Error('local profile update was not persisted')
+  if (restoredData.clipboard.some((item) => item.content === 'expired clipboard')) throw new Error('expired clipboard was not cleaned')
+  if (!restoredData.clipboard.some((item) => item.content === 'favorite clipboard')) throw new Error('favorite clipboard was cleaned unexpectedly')
+  if (restoredData.searchHistory.length !== 2) throw new Error('search history max setting was not respected')
+  if (restoredData.searchHistory.some((item) => item.keyword === 'first')) throw new Error('old search history was not trimmed')
+  const restoredPlugin = restoredData.plugins.find((plugin) => plugin.code === localPlugin.code)
+  // 恢复后的本地插件。
+  if (!restoredPlugin || restoredPlugin.pluginType !== 'local') throw new Error('local plugin manifest was not persisted')
+  if (!restoredPlugin.permissions?.includes('clipboard:read') || !restoredPlugin.permissions.includes('file:open')) throw new Error('local plugin permissions were not persisted')
+  if (restoredPlugin.config?.theme !== 'compact') throw new Error('local plugin config was not persisted')
+  if (!restoredData.logs.some((item) => item.type === 'plugin' && item.target === localPlugin.code)) throw new Error('local plugin trust operation log was not persisted')
+  if (!restoredData.logs.some((item) => item.type === 'clipboard')) throw new Error('local operation log was not persisted')
+  exportDataToPath(backupPath)
+  const backupData = JSON.parse(readFileSync(backupPath, 'utf-8')) as AppData
+  // 导出的备份数据。
+  if (!backupData.quickLinks.some((item) => item.title === 'GitHub')) throw new Error('exported backup is missing quick links')
+  writeData({ ...restoredData, quickLinks: [] })
+  const importedData = await importDataFromPath(backupPath)
+  // 导入后的本地数据。
+  if (!importedData.quickLinks.some((item) => item.title === 'GitHub')) throw new Error('imported backup did not restore quick links')
+  const zipBackupArchive = await createWebDavBackupArchive(backupData, 'local-smoke')
+  // 本地导入烟测使用的 ZIP 备份。
+  writeFileSync(zipBackupPath, zipBackupArchive)
+  writeData({ ...importedData, quickLinks: [] })
+  const importedZipData = await importDataFromPath(zipBackupPath)
+  // 从 ZIP 文件导入后的本地数据。
+  if (!importedZipData.quickLinks.some((item) => item.title === 'GitHub')) throw new Error('imported ZIP backup did not restore quick links')
+  writeFileSync(invalidBackupPath, JSON.stringify({ invalid: true }), 'utf-8')
+  let invalidBackupRejected = false
+  // 非法备份是否被拒绝。
+  try {
+    await importDataFromPath(invalidBackupPath)
+  } catch {
+    invalidBackupRejected = true
+  }
+  if (!invalidBackupRejected) throw new Error('invalid backup was not rejected')
+  return true
+}
+
+/**
+ * 输出桌面运行态烟测状态。
+ */
+async function emitSmokeStatus(): Promise<void> {
+  const localDataSmoke = process.env.ATOOLBOX_SMOKE_LOCAL_DATA === '1' ? await runLocalDataSmoke() : undefined
+  // 本地数据烟测结果。
+  const shortcutClipboardSearchSmoke = await runShortcutClipboardSearchSmoke()
+  // 快捷键唤出剪贴板自动搜索烟测结果。
+  const pluginFixedHeightSmoke = await runPluginFixedHeightSmoke()
+  // 插件固定窗口高度烟测结果。
+  const applications = await scanLocalApplications()
+  // 扫描后的本机应用列表。
+  const applicationIconCount = applications.filter((applicationItem) => Boolean(applicationItem.icon)).length
+  // 成功读取真实图标的应用数量。
+  const qqApplicationCount = applications.filter((applicationItem) => applicationItem.name.trim().toLowerCase() === 'qq').length
+  // QQ 精确名称应用数量。
+  const qqApplicationIconCount = applications.filter((applicationItem) => applicationItem.name.trim().toLowerCase() === 'qq' && Boolean(applicationItem.icon)).length
+  // 带真实图标的 QQ 应用数量。
+  const qqApplicationPngIconCount = applications.filter((applicationItem) => applicationItem.name.trim().toLowerCase() === 'qq' && applicationItem.icon?.startsWith('data:image/png')).length
+  // 带 PNG 真实图标的 QQ 应用数量。
+  const uninstallApplicationCount = applications.filter((applicationItem) => /uninstall|unins|卸载|remove|移除/i.test([applicationItem.name, applicationItem.path, applicationItem.targetPath || ''].join(' '))).length
+  // 卸载类入口数量。
+  const rendererApplication = applications.find((applicationItem) => Boolean(applicationItem.icon)) || applications[0]
+  // 用于验证渲染层真实图标的本机应用。
+  const rendererSmoke = await getRendererSmokeStatus(rendererApplication?.name || '')
+  // 渲染层烟测状态。
+  const windowToggleSmoke = runWindowToggleSmoke()
+  // 主窗口快捷键切换烟测结果。
+  const applicationLaunchHideSmoke = await runApplicationLaunchHideSmoke()
+  // 应用启动后隐藏窗口烟测结果。
+  const windowRecallAfterBlurSmoke = await runWindowRecallAfterBlurSmoke()
+  // 窗口失焦后单次快捷键重新呼出烟测结果。
+  const nativeDialogVisibilitySmoke = await runNativeDialogVisibilitySmoke()
+  // 原生文件对话框打开期间主窗口可见性烟测结果。
+  const restoreVisibilitySmoke = runRestoreVisibilitySmoke()
+  // 数据还原期间主窗口可见性烟测结果。
+  const windowBounds = mainWindow?.getBounds()
+  // 主窗口实际尺寸。
+  const configuredShortcut = readData().settings.shortcut
+  // 当前配置的全局快捷键。
+  const status = { windowVisible: Boolean(mainWindow?.isVisible()), windowBounds, taskbarHidden: mainWindowSkipsTaskbar, configuredShortcut, windowToggleSmoke, shortcutClipboardSearchSmoke, pluginFixedHeightSmoke, applicationLaunchHideSmoke, windowRecallAfterBlurSmoke, nativeDialogVisibilitySmoke, restoreVisibilitySmoke, trayReady: Boolean(tray), trayMenuLabels, shortcutRegistered, clipboardWatcherReady: Boolean(clipboardTimer), applicationCount: applications.length, applicationIconCount, qqApplicationCount, qqApplicationIconCount, qqApplicationPngIconCount, uninstallApplicationCount, rendererSmoke, localDataSmoke }
+  // 桌面烟测状态。
+  const serializedStatus = JSON.stringify(status)
+  // 序列化后的烟测状态。
+  console.log('ATOOLBOX_SMOKE_STATUS ' + serializedStatus)
+  if (process.env.ATOOLBOX_SMOKE_FILE) writeFileSync(process.env.ATOOLBOX_SMOKE_FILE, serializedStatus, 'utf-8')
+}
+
+/**
+ * 获取渲染层搜索、头像入口和最近列表烟测状态。
+ */
+async function getRendererSmokeStatus(applicationSearchTerm: string): Promise<RendererSmokeStatus | null> {
+  if (!mainWindow) return null
+  await mainWindow.webContents.executeJavaScript('new Promise((resolve) => setTimeout(resolve, 300))')
+  const accountScreenshotPath = process.env.ATOOLBOX_SMOKE_ACCOUNT_SCREENSHOT
+  // 登录态账号页烟测截图输出路径。
+  if (accountScreenshotPath) {
+    await mainWindow.webContents.executeJavaScript(`(async () => { document.querySelector('.search-profile-button')?.click(); await new Promise((resolve) => setTimeout(resolve, 300)); })()`)
+    const accountScreenshot = await mainWindow.capturePage()
+    // 登录态账号页截图。
+    writeFileSync(accountScreenshotPath, accountScreenshot.toPNG())
+  }
+  return mainWindow.webContents.executeJavaScript(`
+    (async () => {
+      const applicationQuery = ${JSON.stringify(applicationSearchTerm)};
+      // 用于验证真实应用图标的搜索词。
+      /**
+       * 设置输入框值并触发 Vue 输入事件。
+       */
+      const setInputValue = (input, value) => {
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+        // 原生输入框值设置器。
+        setter.call(input, value);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      };
+      // 输入框值更新方法。
+      /**
+       * 等待渲染层完成响应式更新。
+       */
+      const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      // 渲染等待方法。
+      /**
+       * 等待符合条件的渲染元素出现。
+       */
+      const waitForElements = async (selector, predicate, remainingAttempts = 20) => {
+        const matchingElements = Array.from(document.querySelectorAll(selector)).filter(predicate);
+        // 当前符合条件的渲染元素。
+        if (matchingElements.length > 0 || remainingAttempts <= 1) return matchingElements;
+        await wait(250);
+        return waitForElements(selector, predicate, remainingAttempts - 1);
+      };
+      // 渲染元素等待方法。
+      const navigationControlCount = document.querySelectorAll('.top-nav, .window-actions, .nav-button').length;
+      // 已移除顶部工具栏的残留控件数量。
+      const profileButtons = Array.from(document.querySelectorAll('.search-box > .search-profile-button'));
+      // 搜索框内的账号与设置头像按钮。
+      const profileButtonCount = profileButtons.length;
+      // 账号与设置头像按钮数量。
+      const profileButton = profileButtons[0];
+      // 当前账号与设置头像按钮。
+      const profileButtonStyle = profileButton ? getComputedStyle(profileButton) : null;
+      // 头像按钮计算样式。
+      const profileButtonBounds = profileButton ? profileButton.getBoundingClientRect() : null;
+      // 头像按钮尺寸。
+      const profileButtonIsCircular = Boolean(profileButtonStyle && profileButtonBounds && profileButtonStyle.borderRadius === '50%' && Math.abs(profileButtonBounds.width - profileButtonBounds.height) < 1);
+      // 头像按钮是否呈圆形。
+      const launcherWindowHeight = window.innerHeight;
+      // 打开个人中心前的启动器窗口高度。
+      profileButton?.click();
+      const personalCenterHeightSamples = [launcherWindowHeight];
+      // 个人中心打开过程中的连续窗口高度样本。
+      await wait(40);
+      personalCenterHeightSamples.push(window.innerHeight);
+      await wait(40);
+      personalCenterHeightSamples.push(window.innerHeight);
+      await wait(40);
+      personalCenterHeightSamples.push(window.innerHeight);
+      await wait(40);
+      personalCenterHeightSamples.push(window.innerHeight);
+      await wait(40);
+      personalCenterHeightSamples.push(window.innerHeight);
+      await wait(80);
+      const personalCenterPage = document.querySelector('.personal-center-page');
+      // 应用内个人中心页面。
+      const personalCenterBounds = personalCenterPage?.getBoundingClientRect();
+      // 个人中心页面边界。
+      const workspaceBounds = document.querySelector('.workspace')?.getBoundingClientRect();
+      // 应用工作区边界。
+      const personalCenterBody = document.querySelector('.settings-center-content');
+      // 个人中心内容滚动区域。
+      const profileOpensSettings = Boolean(personalCenterPage);
+      // 头像按钮是否打开应用内个人中心页面。
+      const personalCenterFillsWorkspace = Boolean(personalCenterBounds && workspaceBounds && Math.abs(personalCenterBounds.left - workspaceBounds.left) <= 1 && Math.abs(personalCenterBounds.top - workspaceBounds.top) <= 1 && Math.abs(personalCenterBounds.width - workspaceBounds.width) <= 1 && Math.abs(personalCenterBounds.height - workspaceBounds.height) <= 1);
+      // 个人中心页面是否铺满整个应用工作区。
+      const personalCenterOffsetLeft = personalCenterBounds && workspaceBounds ? personalCenterBounds.left - workspaceBounds.left : 0;
+      // 个人中心页面左侧偏移。
+      const personalCenterOffsetTop = personalCenterBounds && workspaceBounds ? personalCenterBounds.top - workspaceBounds.top : 0;
+      // 个人中心页面顶部偏移。
+      const personalCenterWidthDelta = personalCenterBounds && workspaceBounds ? personalCenterBounds.width - workspaceBounds.width : 0;
+      // 个人中心页面与视口宽度差。
+      const personalCenterHeightDelta = personalCenterBounds && workspaceBounds ? personalCenterBounds.height - workspaceBounds.height : 0;
+      // 个人中心页面与视口高度差。
+      const personalCenterHasNoModalOverlay = !document.querySelector('.settings-modal-overlay');
+      // 个人中心是否不再使用模态遮罩层。
+      const personalCenterScrollable = Boolean(personalCenterBody && getComputedStyle(personalCenterBody).overflowY === 'auto');
+      // 个人中心内容是否可独立滚动。
+      const personalCenterHeightTransitionSmooth = window.innerHeight > launcherWindowHeight && new Set(personalCenterHeightSamples).size >= 2;
+      // 打开个人中心时窗口高度是否从启动器高度过渡到设置高度。
+      const settingsAccountDefaultVisible = Boolean(document.querySelector('.settings-account-view') && document.querySelector('.settings-sidebar-settings'));
+      // 点击头像后是否默认展示账号页和左下角设置入口。
+      const accountPanel = document.querySelector('.settings-account-view .account-panel');
+      // 登录态账号页面板。
+      const accountPanelColumns = accountPanel ? getComputedStyle(accountPanel).gridTemplateColumns.trim().split(/\s+/).filter(Boolean) : [];
+      // 登录态账号页面板的网格列。
+      const accountPanelSingleColumn = accountPanelColumns.length === 1;
+      // 登录态账号页是否使用稳定单列容器。
+      const accountSections = Array.from(document.querySelectorAll('.settings-account-view .account-section'));
+      // 登录态账号页资料与安全分区。
+      const accountSectionCount = accountSections.length;
+      // 登录态账号页分区数量。
+      const accountLayoutBlocks = Array.from(document.querySelectorAll('.settings-account-view .account-hero, .settings-account-view .account-section, .settings-account-view .account-footer'));
+      // 登录态账号页纵向布局区块。
+      const accountBlockBounds = accountLayoutBlocks.map((node) => node.getBoundingClientRect());
+      // 登录态账号页各区块边界。
+      const accountSectionsDoNotOverlap = accountBlockBounds.length === 4 && accountBlockBounds.every((bounds, index) => index === 0 || accountBlockBounds[index - 1].bottom <= bounds.top + 1);
+      // 登录态账号页各区块是否保持纵向独立且无重叠。
+      document.querySelector('.settings-sidebar-settings')?.click();
+      await wait(120);
+      const settingsSidebarNavigationWorks = Boolean(document.querySelector('.settings-preferences-view') && document.querySelector('.shortcut-recorder'));
+      // 左下角设置入口是否切换到相关设置页面。
+      const webDavUrlInput = document.querySelector('[data-testid="webdav-url"]');
+      // WebDAV 地址输入框。
+      const webDavRemotePathInput = document.querySelector('[data-testid="webdav-remote-path"]');
+      // WebDAV 远程目录输入框。
+      const webDavUrlInputPresent = Boolean(webDavUrlInput);
+      // WebDAV 地址输入框是否存在。
+      const webDavRemotePathDefault = webDavRemotePathInput?.value === '/AToolBox/backups';
+      // WebDAV 远程目录是否使用默认备份路径。
+      const webDavTestButtonPresent = Boolean(document.querySelector('[data-testid="webdav-test"]'));
+      // WebDAV 连接测试按钮是否存在。
+      const webDavBackupButtonPresent = Boolean(document.querySelector('[data-testid="webdav-backup"]'));
+      // WebDAV 立即备份按钮是否存在。
+      const webDavBackupSelectPresent = Boolean(document.querySelector('[data-testid="webdav-backup-select"]'));
+      // WebDAV ZIP 备份选择框是否存在。
+      const webDavRefreshButtonPresent = Boolean(document.querySelector('[data-testid="webdav-refresh"]'));
+      // WebDAV 备份列表刷新按钮是否存在。
+      const webDavRestoreButtonPresent = Boolean(document.querySelector('[data-testid="webdav-restore"]'));
+      // WebDAV ZIP 备份还原按钮是否存在。
+      const settingsButtonTexts = Array.from(document.querySelectorAll('.settings-preferences-view button')).map((node) => node.textContent?.trim() || '');
+      // 设置页面按钮文本。
+      const legacySyncButtonsAbsent = !settingsButtonTexts.includes('登录同步') && !settingsButtonTexts.includes('拉取远程');
+      // 旧 REST 同步操作是否已从设置页面移除。
+      const settingsToggleHeights = Array.from(document.querySelectorAll('.settings-preferences-view .toggle-setting')).map((node) => node.getBoundingClientRect().height);
+      // 设置页面所有开关项高度。
+      const settingsToggleHeightsUniform = settingsToggleHeights.length > 0 && Math.max(...settingsToggleHeights) - Math.min(...settingsToggleHeights) <= 1;
+      // 设置页面所有开关项高度是否一致。
+      const settingsInputGroup = document.querySelector('.settings-input-group');
+      // 设置页面输入控件分组。
+      const settingsToggleGroup = document.querySelector('.settings-toggle-group');
+      // 设置页面复选框分组。
+      const settingsToggleItems = settingsToggleGroup ? Array.from(settingsToggleGroup.querySelectorAll('.toggle-setting')) : [];
+      // 功能开关分组中的开关项。
+      const settingsControlTypesGrouped = Boolean(settingsInputGroup && settingsToggleGroup && !settingsInputGroup.querySelector('input[type="checkbox"]') && !settingsToggleGroup.querySelector('input:not([type="checkbox"])') && settingsToggleItems.length > 0 && settingsToggleItems.every((node) => Boolean(node.querySelector('input[type="checkbox"]'))));
+      // 输入控件和复选框是否分别归入独立分组。
+      const settingsThemeSelect = Array.from(document.querySelectorAll('.settings-modal select')).find((node) => Array.from(node.options).some((option) => option.value === 'system'));
+      // 设置模态主题选择框。
+      const originalSettingsTheme = settingsThemeSelect?.value || 'light';
+      // 烟测前的设置主题。
+      if (settingsThemeSelect) {
+        settingsThemeSelect.value = 'system';
+        settingsThemeSelect.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      await wait(100);
+      const expectedSystemTheme = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+      // 当前操作系统对应的实际主题。
+      const settingsSystemThemeFollowsOs = Boolean(document.querySelector('.personal-center-page')?.classList.contains(expectedSystemTheme));
+      // 个人中心是否跟随操作系统深浅色。
+      if (settingsThemeSelect) {
+        settingsThemeSelect.value = originalSettingsTheme;
+        settingsThemeSelect.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      await wait(100);
+      const settingsWindowHeight = window.innerHeight;
+      // 设置模态打开后的窗口高度。
+      const input = document.querySelector('.search-box input');
+      // 全局搜索输入框。
+      const initialShortcutInput = document.querySelector('.shortcut-recorder input');
+      // 首次快捷键录制输入框。
+      initialShortcutInput?.click();
+      await wait(120);
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', code: 'KeyK', ctrlKey: true, altKey: true, bubbles: true }));
+      await wait(400);
+      const alternativeShortcutInput = document.querySelector('.shortcut-recorder input');
+      // 录制其他组合键后的输入框。
+      const alternativeShortcutRecorded = alternativeShortcutInput?.value === 'Ctrl+Alt+K';
+      // 是否成功录制其他组合键。
+      alternativeShortcutInput?.click();
+      await wait(120);
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', code: 'Space', ctrlKey: true, bubbles: true }));
+      await wait(400);
+      const ctrlSpaceShortcutInput = document.querySelector('.shortcut-recorder input');
+      // 重新录制 Ctrl+Space 后的输入框。
+      const shortcutRerecordCtrlSpace = Boolean(alternativeShortcutRecorded && ctrlSpaceShortcutInput?.value === 'Ctrl+Space');
+      // 是否可从其他组合键重新录制为 Ctrl+Space。
+      ctrlSpaceShortcutInput?.click();
+      await wait(120);
+      const shortcutRecordingStarted = document.querySelector('.shortcut-recorder input')?.value === '请按下组合键...';
+      // 第三次录制是否已开始。
+      document.querySelector('.settings-modal-close')?.click();
+      await wait(220);
+      profileButton?.click();
+      await wait(220);
+      document.querySelector('.settings-sidebar-settings')?.click();
+      await wait(120);
+      const resetShortcutInput = document.querySelector('.shortcut-recorder input');
+      // 关闭后重新打开设置模态窗口的快捷键输入框。
+      const shortcutRecordingResetAfterViewChange = Boolean(shortcutRecordingStarted && resetShortcutInput?.value !== '请按下组合键...');
+      // 关闭设置模态窗口后录制状态是否已重置。
+      document.querySelector('.settings-modal-close')?.click();
+      await wait(220);
+      const adaptiveWindowHeight = window.innerHeight;
+      // 关闭设置模态窗口后的自适应窗口高度。
+      input?.blur();
+      await wait(20);
+      const searchBox = document.querySelector('.search-box');
+      // 全局搜索框容器。
+      const bodyFontSize = Number.parseFloat(getComputedStyle(document.body).fontSize);
+      // 页面基础字号。
+      const searchInputFontSize = input ? Number.parseFloat(getComputedStyle(input).fontSize) : 0;
+      // 搜索输入框字号。
+      const searchBoxHeight = searchBox?.getBoundingClientRect().height || 0;
+      // 搜索框实际高度。
+      input?.focus();
+      if (input && applicationQuery) setInputValue(input, applicationQuery);
+      const applicationTiles = applicationQuery ? await waitForElements('.icon-result-tile', (node) => node.querySelector('strong')?.textContent?.trim().toLowerCase() === applicationQuery.trim().toLowerCase()) : [];
+      // 与目标本机应用同名的搜索结果。
+      const applicationImageCount = applicationTiles.filter((node) => Boolean(node.querySelector('.tile-image'))).length;
+      // 显示真实图标的目标本机应用数量。
+      const applicationLetterIconCount = applicationTiles.filter((node) => Boolean(node.querySelector('.tile-icon'))).length;
+      // 显示文字图标的目标本机应用数量。
+      const applicationTitle = applicationTiles[0]?.querySelector('strong');
+      // 目标本机应用标题。
+      const iconTitleWhiteSpace = applicationTitle ? getComputedStyle(applicationTitle).whiteSpace : '';
+      // 本机应用标题换行方式。
+      if (input) setInputValue(input, 'QQ');
+      await wait(500);
+      const qqTiles = Array.from(document.querySelectorAll('.icon-result-tile')).filter((node) => node.querySelector('strong')?.textContent?.trim().toLowerCase() === 'qq');
+      // QQ 精确名称搜索结果。
+      const qqImageCount = qqTiles.filter((node) => Boolean(node.querySelector('.tile-image'))).length;
+      // 显示真实图标的 QQ 数量。
+      const qqLetterIconCount = qqTiles.filter((node) => Boolean(node.querySelector('.tile-icon'))).length;
+      // 显示文字图标的 QQ 数量。
+      if (input) setInputValue(input, '');
+      await wait(200);
+      const recentGrid = document.querySelector('.recent-grid');
+      // 最近使用网格。
+      const recentTiles = Array.from(document.querySelectorAll('.recent-grid .launcher-tile'));
+      // 最近使用启动项。
+      const recentTileCount = recentTiles.length;
+      // 最近使用启动项数量。
+      const recentTitles = recentTiles.map((node) => node.querySelector('strong')?.textContent?.trim() || '');
+      // 最近使用启动项标题。
+      const recentToggle = Array.from(document.querySelectorAll('.launcher-toolbar button')).find((node) => /^(展开|收起)/.test(node.textContent?.trim() || ''));
+      // 最近使用展开按钮。
+      const recentToggleVisible = Boolean(recentToggle);
+      // 最近使用展开按钮是否显示。
+      const recentToggleText = recentToggle?.textContent?.trim() || '';
+      // 最近使用展开按钮初始文本。
+      const recentInitiallyExpanded = Boolean(recentGrid?.classList.contains('expanded'));
+      // 最近使用列表初始展开状态。
+      const recentCollapsedHeight = recentGrid?.clientHeight || 0;
+      // 最近使用列表折叠高度。
+      const recentScrollHeight = recentGrid?.scrollHeight || 0;
+      // 最近使用列表完整内容高度。
+      const recentFirstRowHeight = recentTiles[0]?.getBoundingClientRect().height || 0;
+      // 最近使用列表单行高度。
+      recentToggle?.click();
+      await wait(100);
+      const recentExpanded = Boolean(recentGrid?.classList.contains('expanded'));
+      // 最近使用列表点击后的展开状态。
+      const recentExpandedHeight = recentGrid?.clientHeight || 0;
+      // 最近使用列表展开高度。
+      const recentExpandedScrollHeight = recentGrid?.scrollHeight || 0;
+      // 最近使用列表展开后的完整内容高度。
+      const recentCollapseText = recentToggle?.textContent?.trim() || '';
+      // 最近使用列表展开后的按钮文本。
+      recentToggle?.click();
+      await wait(100);
+      const recentCollapsedAfterToggle = Boolean(recentGrid && !recentGrid.classList.contains('expanded'));
+      // 最近使用列表是否可再次收起。
+      const launcherTitle = recentTiles[0]?.querySelector('strong');
+      // 最近使用启动项标题。
+      const launcherTitleWhiteSpace = launcherTitle ? getComputedStyle(launcherTitle).whiteSpace : '';
+      // 最近使用标题换行方式。
+      return { applicationImageCount, applicationLetterIconCount, qqImageCount, qqLetterIconCount, iconTitleWhiteSpace, launcherTitleWhiteSpace, navigationControlCount, profileButtonCount, profileButtonIsCircular, profileOpensSettings, personalCenterFillsWorkspace, personalCenterHasNoModalOverlay, personalCenterScrollable, personalCenterHeightTransitionSmooth, personalCenterOffsetLeft, personalCenterOffsetTop, personalCenterWidthDelta, personalCenterHeightDelta, settingsAccountDefaultVisible, accountPanelSingleColumn, accountSectionCount, accountSectionsDoNotOverlap, settingsSidebarNavigationWorks, settingsControlTypesGrouped, settingsToggleHeightsUniform, settingsSystemThemeFollowsOs, settingsWindowHeight, adaptiveWindowHeight, shortcutRerecordCtrlSpace, shortcutRecordingResetAfterViewChange, webDavUrlInputPresent, webDavRemotePathDefault, webDavTestButtonPresent, webDavBackupButtonPresent, webDavBackupSelectPresent, webDavRefreshButtonPresent, webDavRestoreButtonPresent, legacySyncButtonsAbsent, bodyFontSize, searchInputFontSize, searchBoxHeight, recentTileCount, recentTitles, recentToggleVisible, recentToggleText, recentInitiallyExpanded, recentCollapsedHeight, recentScrollHeight, recentFirstRowHeight, recentExpanded, recentExpandedHeight, recentExpandedScrollHeight, recentCollapseText, recentCollapsedAfterToggle };
+    })()
+  `) as Promise<RendererSmokeStatus>
+}
+/**
+ * 应用开机启动配置。
+ */
+function applyAutoLaunch(enabled: boolean): void { app.setLoginItemSettings({ openAtLogin: enabled, path: process.execPath }) }
+/**
+ * 创建系统托盘。
+ */
+function createTray(): void { const trayIcon = nativeImage.createEmpty(); const menuTemplate = [{ label: 'Show / Hide', click: () => toggleWindow() }, { label: 'Quit', click: () => app.quit() }]; trayMenuLabels = menuTemplate.map((item) => item.label); tray = new Tray(trayIcon); tray.setToolTip('AToolBox'); tray.setContextMenu(Menu.buildFromTemplate(menuTemplate)) }
+/**
+ * 检查应用更新状态。
+ */
+async function checkApplicationUpdate(settings: Settings) { const currentVersion = app.getVersion(); if (!settings.autoUpdate) return { currentVersion, updateAvailable: false, message: 'Auto update disabled', checkedAt: new Date().toISOString() }; try { await requestServer(settings, '/api/health/db'); return { currentVersion, updateAvailable: false, message: 'Connected to server, no update available', checkedAt: new Date().toISOString() } } catch (error) { return { currentVersion, updateAvailable: false, message: error instanceof Error ? 'Update check failed: ' + error.message : 'Update check failed', checkedAt: new Date().toISOString() } } }
+/**
+ * 启动剪贴板监听。
+ */
+function startClipboardWatcher(): void { if (clipboardTimer) clearInterval(clipboardTimer); clipboardTimer = setInterval(() => { const data = readData(); const cleaned = cleanupExpiredClipboard(data); if (!data.settings.clipboardEnabled) { if (cleaned) { writeData(data); mainWindow?.webContents.send('clipboard:changed', data.clipboard) } return } const currentText = clipboard.readText().trim(); if (!currentText || currentText === lastClipboardText) return; lastClipboardText = currentText; if (data.settings.clipboardFilterSensitive && isSensitiveClipboard(currentText)) return; data.clipboard = [{ id: nextId(data.clipboard), content: currentText, contentType: 'text', favorite: false, sourceApp: 'System', createdAt: new Date().toISOString() }, ...data.clipboard].slice(0, data.settings.maxClipboard); writeData(data); mainWindow?.webContents.send('clipboard:changed', data.clipboard) }, 1000) }
+/**
+ * 执行命令记录。
+ */
+async function executeCommand(command: CommandRecord): Promise<void> { if (command.type === 'script') throw new Error('Script command is disabled by default'); if (command.type === 'open_url') await shell.openExternal(command.value); else await shell.openPath(command.value) }
+/**
+ * 校验导入备份数据。
+ */
+function assertBackupData(value: unknown): asserts value is AppData { const candidate = value as Partial<AppData>; if (!candidate || !Array.isArray(candidate.quickLinks) || !Array.isArray(candidate.plugins) || !candidate.settings) throw new Error('Invalid backup file') }
+/**
+ * 导出本地数据到指定文件。
+ */
+function exportDataToPath(filePath: string): boolean {
+  const data = readData()
+  // 待导出的本地数据。
+  appendLog(data, 'data', filePath, 'Export data')
+  writeData(data)
+  writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf-8')
+  return true
+}
+
+/**
+ * 合并备份数据、默认值与当前连接凭据。
+ */
+function createImportedData(backupData: AppData, currentSettings: Settings): AppData {
+  const importedData = { ...structuredClone(defaultData), ...backupData, settings: { ...defaultSettings, ...backupData.settings } }
+  // 合并默认值后的导入数据。
+  if (!importedData.settings.webdavPassword) importedData.settings.webdavPassword = currentSettings.webdavPassword
+  if (!importedData.settings.serverToken) importedData.settings.serverToken = currentSettings.serverToken
+  return importedData
+}
+
+/**
+ * 从指定 JSON 或 ZIP 文件导入本地数据。
+ */
+async function importDataFromPath(filePath: string): Promise<AppData> {
+  const currentData = readData()
+  // 导入前的本地应用数据。
+  const fileExtension = extname(filePath).toLowerCase()
+  // 导入文件扩展名。
+  const backupData = fileExtension === '.zip'
+    ? await readWebDavBackupArchive(readFileSync(filePath))
+    : JSON.parse(readFileSync(filePath, 'utf-8')) as unknown
+  // 从 JSON 或 ZIP 中读取的备份数据。
+  assertBackupData(backupData)
+  const importedData = createImportedData(backupData, currentData.settings)
+  // 可写入本地的数据。
+  appendLog(importedData, 'data_restore', filePath, `Restore ${fileExtension === '.zip' ? 'ZIP' : 'JSON'} backup`)
+  writeData(importedData)
+  return readData()
+}
+
+/**
+ * 使用当前连接配置还原 WebDAV ZIP 备份。
+ */
+async function restoreWebDavBackup(settings: WebDavConnectionSettings, remoteFilePath: string): Promise<AppData> {
+  const currentData = readData()
+  // 还原前的本地应用数据。
+  const backupData = await downloadWebDavBackup(settings, remoteFilePath)
+  // 从 WebDAV ZIP 中解析的备份数据。
+  assertBackupData(backupData)
+  const importedData = createImportedData(backupData, currentData.settings)
+  // 可写入本地的数据。
+  importedData.settings.webdavUrl = settings.url
+  importedData.settings.webdavUsername = settings.username
+  importedData.settings.webdavPassword = settings.password
+  importedData.settings.webdavRemotePath = settings.remotePath
+  appendLog(importedData, 'webdav_restore', remoteFilePath, 'Restore WebDAV ZIP backup')
+  writeData(importedData)
+  return readData()
+}
+
+/**
+ * 从应用设置生成 WebDAV 连接参数。
+ */
+function getWebDavConnectionSettings(settings: Settings): WebDavConnectionSettings {
+  return { url: settings.webdavUrl, username: settings.webdavUsername, password: settings.webdavPassword, remotePath: settings.webdavRemotePath }
+}
+
+/**
+ * 生成移除认证密钥后的 WebDAV 备份数据。
+ */
+function createWebDavBackupData(data: AppData): AppData {
+  const backupData = structuredClone(data)
+  // 待压缩上传的应用数据副本。
+  backupData.settings.webdavPassword = ''
+  backupData.settings.serverToken = ''
+  return backupData
+}
+/**
+ * 注册 IPC 接口。
+ */
+function registerIpc(): void {
+  ipcMain.handle('app:data', () => { const data = readData(); return { ...data, users: [], currentUser: toUserProfile(data.users.find((user) => user.id === data.currentUserId)), pinnedLaunchers: getCurrentUserPinnedLaunchers(data) } })
+  ipcMain.handle('auth:register', (_event, payload: { username: string; password: string; nickname?: string; email?: string; avatar?: string }) => { const data = readData(); if (data.users.some((user) => user.username === payload.username)) throw new Error('Username already exists'); if (payload.email && data.users.some((user) => user.email === payload.email)) throw new Error('Email already exists'); const passwordPayload = hashPassword(payload.password); const user: UserRecord = { id: nextId(data.users), username: payload.username, passwordHash: passwordPayload.passwordHash, salt: passwordPayload.salt, nickname: payload.nickname || payload.username, email: payload.email, avatar: payload.avatar, createdAt: new Date().toISOString(), lastLoginAt: new Date().toISOString() }; data.users.push(user); data.currentUserId = user.id; appendLog(data, 'auth', user.username, 'Register and login'); writeData(data); return toUserProfile(user) })
+  ipcMain.handle('auth:login', (_event, payload: { username: string; password: string }) => { const data = readData(); const user = data.users.find((item) => item.username === payload.username); if (!user || !verifyPassword(payload.password, user)) throw new Error('Invalid username or password'); user.lastLoginAt = new Date().toISOString(); data.currentUserId = user.id; appendLog(data, 'auth', user.username, 'Login'); writeData(data); return toUserProfile(user) })
+  ipcMain.handle('auth:logout', () => { const data = readData(); const user = data.users.find((item) => item.id === data.currentUserId); appendLog(data, 'auth', user?.username || 'unknown', 'Logout'); data.currentUserId = null; writeData(data); return true })
+  ipcMain.handle('auth:update-profile', (_event, payload: { nickname?: string; email?: string; avatar?: string }) => { const data = readData(); const user = getCurrentUser(data); if (payload.email && data.users.some((item) => item.id !== user.id && item.email === payload.email)) throw new Error('Email already exists'); user.nickname = payload.nickname?.trim() || user.nickname; user.email = payload.email; user.avatar = payload.avatar; appendLog(data, 'auth', user.username, 'Update profile'); writeData(data); return toUserProfile(user) })
+  ipcMain.handle('auth:update-password', (_event, payload: { oldPassword: string; newPassword: string }) => { const data = readData(); const user = getCurrentUser(data); if (!verifyPassword(payload.oldPassword || '', user)) throw new Error('Old password is incorrect'); if (!payload.newPassword || payload.newPassword.length < 6) throw new Error('New password must be at least 6 characters'); const passwordPayload = hashPassword(payload.newPassword); user.passwordHash = passwordPayload.passwordHash; user.salt = passwordPayload.salt; appendLog(data, 'auth', user.username, 'Update password'); writeData(data); return true })
+  ipcMain.handle('quick-link:save', (_event, payload: Partial<QuickLink>) => { const data = readData(); if (payload.id) data.quickLinks = data.quickLinks.map((item) => item.id === payload.id ? { ...item, ...payload } as QuickLink : item); else data.quickLinks.unshift({ id: nextId(data.quickLinks), title: payload.title || 'Untitled link', url: payload.url || 'https://example.com', icon: payload.icon, keywords: payload.keywords || '', category: payload.category || 'Default', sortOrder: payload.sortOrder || 0, openCount: 0, favorite: Boolean(payload.favorite), status: 1, createdAt: new Date().toISOString() }); appendLog(data, 'quick_link', payload.title || 'Quick link', payload.id ? 'Update quick link' : 'Create quick link'); writeData(data); return data.quickLinks })
+  ipcMain.handle('quick-link:delete', (_event, id: number) => { const data = readData(); data.quickLinks = data.quickLinks.filter((item) => item.id !== id); appendLog(data, 'quick_link', String(id), 'Delete quick link'); writeData(data); return data.quickLinks })
+  ipcMain.handle('quick-link:open', async (_event, id: number) => { const data = readData(); const link = data.quickLinks.find((item) => item.id === id); if (link) { link.openCount += 1; appendLog(data, 'quick_link', link.title, 'Open ' + link.url); writeData(data); await shell.openExternal(link.url) } return data.quickLinks })
+  ipcMain.handle('command:save', (_event, payload: Partial<CommandRecord>) => { const data = readData(); if (payload.id) data.commands = data.commands.map((item) => item.id === payload.id ? { ...item, ...payload } as CommandRecord : item); else data.commands.unshift({ id: nextId(data.commands), name: payload.name || 'Untitled command', key: payload.key || '', type: payload.type || 'open_url', value: payload.value || '', runCount: 0, createdAt: new Date().toISOString() }); appendLog(data, 'command', payload.name || 'Command', payload.id ? 'Update command' : 'Create command'); writeData(data); return data.commands })
+  ipcMain.handle('command:delete', (_event, id: number) => { const data = readData(); data.commands = data.commands.filter((item) => item.id !== id); appendLog(data, 'command', String(id), 'Delete command'); writeData(data); return data.commands })
+  ipcMain.handle('command:run', async (_event, id: number) => { const data = readData(); const command = data.commands.find((item) => item.id === id); if (!command) return data.commands; await executeCommand(command); command.runCount += 1; appendLog(data, 'command', command.name, 'Run command'); writeData(data); return data.commands })
+  ipcMain.handle('clipboard:copy', (_event, text: string) => { clipboard.writeText(text); return true })
+  ipcMain.handle('clipboard:favorite', (_event, id: number) => { const data = readData(); data.clipboard = data.clipboard.map((item) => item.id === id ? { ...item, favorite: !item.favorite } : item); writeData(data); return data.clipboard })
+  ipcMain.handle('clipboard:delete', (_event, id: number) => { const data = readData(); data.clipboard = data.clipboard.filter((item) => item.id !== id); writeData(data); return data.clipboard })
+  ipcMain.handle('clipboard:clear', () => { const data = readData(); data.clipboard = []; appendLog(data, 'clipboard', 'all', 'Clear clipboard'); writeData(data); return data.clipboard })
+  ipcMain.handle('plugin:toggle', (_event, code: string) => { const data = readData(); data.plugins = data.plugins.map((item) => item.code === code ? { ...item, enabled: !item.enabled } : item); appendLog(data, 'plugin', code, 'Toggle plugin'); writeData(data); return data.plugins })
+  ipcMain.handle('plugin:delete', (_event, code: string) => { const data = readData(); const plugin = data.plugins.find((item) => item.code === code); if (!plugin || plugin.pluginType === 'builtin') return data.plugins; data.plugins = data.plugins.filter((item) => item.code !== code); appendLog(data, 'plugin', code, 'Delete local plugin'); writeData(data); return data.plugins })
+  ipcMain.handle('plugin:save-config', (_event, payload: { code: string; config: Record<string, string | number | boolean> }) => { const data = readData(); data.plugins = data.plugins.map((item) => item.code === payload.code ? { ...item, config: payload.config } : item); appendLog(data, 'plugin', payload.code, 'Save plugin config'); writeData(data); return data.plugins })
+  ipcMain.handle('encoding:hash', (_event, payload: { algorithm: string; text: string }) => {
+    const algorithm = payload.algorithm.toLowerCase()
+    // 当前哈希算法。
+    const supportedAlgorithms = new Set(['md5', 'sha1', 'sha224', 'sha256', 'sha384', 'sha512'])
+    // 支持的哈希算法集合。
+    if (!supportedAlgorithms.has(algorithm)) throw new Error('不支持的哈希算法')
+    return createHash(algorithm).update(payload.text, 'utf8').digest('hex')
+  })
+  ipcMain.handle('plugin:import', async () => { const result = await dialog.showOpenDialog({ title: 'Select plugin manifest', filters: [{ name: 'Plugin Manifest', extensions: ['json'] }], properties: ['openFile'] }); if (result.canceled || !result.filePaths[0]) return readData().plugins; const manifest = readPluginManifest(result.filePaths[0]); const data = readData(); const plugin: PluginRecord = { id: nextId(data.plugins), name: manifest.name, code: manifest.code, description: manifest.description || 'Local plugin', keywords: manifest.keywords || [manifest.code], enabled: true, pluginType: 'local', entry: manifest.entry, icon: manifest.icon, version: manifest.version || '1.0.0', author: manifest.author, permissions: manifest.permissions || [], config: manifest.config || {} }; data.plugins = data.plugins.filter((item) => item.code !== plugin.code); data.plugins.push(plugin); appendLog(data, 'plugin', plugin.code, 'Import local plugin'); writeData(data); return data.plugins })
+  ipcMain.handle('settings:save', async (_event, settings: Settings) => {
+    const data = readData()
+    // 当前应用数据。
+    const previousSettings = data.settings
+    // 保存前的设置，用于快捷键注册失败时恢复。
+    data.settings = settings
+    appendLog(data, 'settings', 'preferences', 'Save settings')
+    writeData(data)
+    mainWindow?.setOpacity(settings.opacity / 100)
+    applyAutoLaunch(settings.autoLaunch)
+    shortcutSuspendedForRecording = false
+    registerShortcut()
+    if (!shortcutRegistered) {
+      data.settings = previousSettings
+      writeData(data)
+      mainWindow?.setOpacity(previousSettings.opacity / 100)
+      applyAutoLaunch(previousSettings.autoLaunch)
+      registerShortcut()
+      throw new Error('快捷键已被系统或其他应用占用')
+    }
+    if (settings.syncEnabled && settings.serverToken) await requestServer(settings, '/api/user/settings', { method: 'PUT', body: JSON.stringify({ settings }) })
+    return data.settings
+  })
+  ipcMain.handle('settings:check-update', async () => checkApplicationUpdate(readData().settings))
+  ipcMain.handle('data:export', async () => runWithVisibleNativeDialog(async (ownerWindow) => {
+    const result = ownerWindow
+      ? await dialog.showSaveDialog(ownerWindow, { title: 'Export AToolBox data', defaultPath: 'atoolbox-backup-' + new Date().toISOString().slice(0, 10) + '.json', filters: [{ name: 'JSON', extensions: ['json'] }] })
+      : await dialog.showSaveDialog({ title: 'Export AToolBox data', defaultPath: 'atoolbox-backup-' + new Date().toISOString().slice(0, 10) + '.json', filters: [{ name: 'JSON', extensions: ['json'] }] })
+    // 数据导出文件选择结果。
+    if (result.canceled || !result.filePath) return false
+    return exportDataToPath(result.filePath)
+  }))
+  ipcMain.handle('data:import', async () => runWithVisibleNativeDialog(async (ownerWindow) => {
+    const result = ownerWindow
+      ? await dialog.showOpenDialog(ownerWindow, { title: 'Import AToolBox data', filters: [{ name: 'AToolBox Backup', extensions: ['json', 'zip'] }], properties: ['openFile'] })
+      : await dialog.showOpenDialog({ title: 'Import AToolBox data', filters: [{ name: 'AToolBox Backup', extensions: ['json', 'zip'] }], properties: ['openFile'] })
+    // 数据导入文件选择结果。
+    if (result.canceled || !result.filePaths[0]) return readData()
+    return importDataFromPath(result.filePaths[0])
+  }))
+  ipcMain.handle('webdav:test', async (_event, settings: WebDavConnectionSettings) => testWebDavConnection(settings))
+  ipcMain.handle('webdav:backup', async (_event, settings: WebDavConnectionSettings) => {
+    const data = readData()
+    // 当前应用数据。
+    data.settings.webdavUrl = settings.url
+    data.settings.webdavUsername = settings.username
+    data.settings.webdavPassword = settings.password
+    data.settings.webdavRemotePath = settings.remotePath
+    writeData(data)
+    const result = await uploadWebDavBackup(getWebDavConnectionSettings(data.settings), createWebDavBackupData(data), app.getVersion())
+    // WebDAV 备份上传结果。
+    appendLog(data, 'webdav_backup', result.remotePath, `Upload ZIP backup (${result.size} bytes)`)
+    writeData(data)
+    return result
+  })
+  ipcMain.handle('webdav:list-backups', async (_event, settings: WebDavConnectionSettings) => listWebDavBackups(settings))
+  ipcMain.handle('webdav:restore', async (_event, payload: { settings: WebDavConnectionSettings; remoteFilePath: string }) => restoreWebDavBackup(payload.settings, payload.remoteFilePath))
+  ipcMain.handle('sync:test', async () => requestServer<{ connected: boolean; storageMode: string; database: string }>(readData().settings, '/api/health/db'))
+  ipcMain.handle('sync:login', async (_event, payload: { username: string; password: string }) => { const data = readData(); const result = await requestServer<{ token: string }>(data.settings, '/api/auth/login', { method: 'POST', body: JSON.stringify(payload) }); data.settings.serverToken = result.token; data.settings.syncEnabled = true; writeData(data); return data.settings })
+  ipcMain.handle('sync:pull', async () => { const data = readData(); const quickLinks = await requestServer<QuickLink[]>(data.settings, '/api/quick-links'); const plugins = await requestServer<PluginRecord[]>(data.settings, '/api/plugins'); const nextData = { ...data, quickLinks, plugins: mergeDefaultPlugins(plugins) }; writeData(nextData); return { ...nextData, users: [], currentUser: toUserProfile(nextData.users.find((user) => user.id === nextData.currentUserId)) } })
+  ipcMain.handle('application:list', () => scanLocalApplications())
+  ipcMain.handle('application:open', async (_event, applicationPath: string) => launchApplicationAndHideWindow(() => openLocalApplication(applicationPath)))
+  ipcMain.handle('application:show-item-in-folder', (_event, applicationPath: string) => showLocalApplicationInFolder(applicationPath))
+  ipcMain.handle('application:open-as-admin', async (_event, applicationPath: string) => launchApplicationAndHideWindow(() => openLocalApplicationAsAdmin(applicationPath)))
+  ipcMain.handle('recent-launcher:list', () => readData().recentLaunchers)
+  ipcMain.handle('recent-launcher:add', (_event, payload: RecentLauncherPayload) => {
+    const data = readData()
+    // 本地应用数据。
+    const recentLaunchers = addRecentLauncherRecord(data, payload)
+    // 更新后的最近启动记录。
+    writeData(data)
+    return recentLaunchers
+  })
+  ipcMain.handle('recent-launcher:delete', (_event, id: number) => {
+    const data = readData()
+    // 本地应用数据。
+    const recentLaunchers = deleteRecentLauncherRecord(data, id)
+    // 删除后的最近启动记录。
+    appendLog(data, 'recent_launcher', String(id), 'Delete recent launcher')
+    writeData(data)
+    return recentLaunchers
+  })
+  ipcMain.handle('launcher-pin:list', () => getCurrentUserPinnedLaunchers(readData()))
+  ipcMain.handle('launcher-pin:toggle', (_event, payload: PinnedLauncherPayload) => { const data = readData(); const pinnedLaunchers = togglePinnedLauncherRecord(data, payload); appendLog(data, 'launcher_pin', payload.title, pinnedLaunchers.some((item) => item.itemKey === payload.itemKey) ? 'Pin launcher' : 'Unpin launcher'); writeData(data); return pinnedLaunchers })
+  ipcMain.handle('launcher-pin:delete', (_event, itemKey: string) => { const data = readData(); const pinnedLaunchers = deletePinnedLauncherRecord(data, itemKey); appendLog(data, 'launcher_pin', itemKey, 'Delete pinned launcher'); writeData(data); return pinnedLaunchers })
+  ipcMain.handle('log:list', () => readData().logs)
+  ipcMain.handle('log:clear', () => { const data = readData(); data.logs = []; writeData(data); return data.logs })
+  ipcMain.handle('search-history:list', () => readData().searchHistory)
+  ipcMain.handle('search-history:add', (_event, payload: Omit<SearchHistoryRecord, 'id' | 'createdAt'>) => {
+    const data = readData()
+    // 本地应用数据。
+    const searchHistory = addSearchHistoryRecord(data, payload)
+    // 更新后的搜索历史。
+    writeData(data)
+    return searchHistory
+  })
+  ipcMain.handle('search-history:delete', (_event, id: number) => { const data = readData(); data.searchHistory = data.searchHistory.filter((item) => item.id !== id); appendLog(data, 'search_history', String(id), 'Delete search history'); writeData(data); return data.searchHistory })
+  ipcMain.handle('search-history:clear', () => { const data = readData(); data.searchHistory = []; writeData(data); return data.searchHistory })
+  ipcMain.handle('shortcut:suspend-recording', () => suspendShortcutForRecording())
+  ipcMain.handle('shortcut:resume-recording', () => resumeShortcutAfterRecording())
+  ipcMain.handle('theme:system', () => nativeTheme.shouldUseDarkColors ? 'dark' : 'light')
+  ipcMain.handle('window:resize-height', (_event, payload: WindowHeightPayload) => resizeMainWindowHeight(payload))
+  ipcMain.handle('window:hold-visible', () => acquireMainWindowVisibilityLock())
+  ipcMain.handle('window:release-visible', () => releaseMainWindowVisibilityLock())
+  ipcMain.handle('window:minimize', () => hideMainWindow())
+  ipcMain.handle('window:close', () => app.quit())
+}
+
+app.whenReady().then(() => {
+  createWindow()
+  createTray()
+  registerIpc()
+  registerShortcut()
+  startClipboardWatcher()
+  applyAutoLaunch(readData().settings.autoLaunch)
+  nativeTheme.on('updated', () => mainWindow?.webContents.send('theme:system-changed', nativeTheme.shouldUseDarkColors ? 'dark' : 'light'))
+  const shouldShowForSmoke = process.env.ATOOLBOX_SMOKE === '1'
+  // 烟测环境是否需要主动显示主窗口。
+  if (shouldShowForSmoke) {
+    showMainWindow()
+    setTimeout(emitSmokeStatus, 1500)
+  }
+})
+app.on('window-all-closed', () => { hideMainWindow() })
+app.on('will-quit', () => { globalShortcut.unregisterAll(); stopWindowHeightAnimation(); if (clipboardTimer) clearInterval(clipboardTimer) })
+

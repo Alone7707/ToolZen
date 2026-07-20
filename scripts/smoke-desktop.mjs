@@ -1,0 +1,183 @@
+﻿import { spawn, spawnSync } from 'node:child_process'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+
+const defaultExePath = resolve(process.cwd(), 'desktop-client', 'release', 'win-unpacked', 'AToolBox.exe')
+// Default packaged desktop executable path.
+const exePath = process.env.SMOKE_DESKTOP_EXE || defaultExePath
+// Packaged desktop executable path.
+const timeoutMs = Number(process.env.SMOKE_DESKTOP_TIMEOUT || 60000)
+// Desktop smoke timeout.
+const smokeDataDir = mkdtempSync(join(tmpdir(), 'atoolbox-smoke-'))
+// Temporary desktop smoke data directory.
+const smokeDataPath = join(smokeDataDir, 'atoolbox-data.json')
+// Temporary desktop smoke data file path.
+const smokeRecentCount = 12
+// Number of recent launch records used to force a multi-row layout.
+const smokeRecentLaunchers = Array.from({ length: smokeRecentCount }, (_item, index) => ({ id: index + 1, itemKey: 'plugin:smoke_recent_' + (index + 1), itemType: 'plugin', title: 'Smoke Recent ' + (index + 1), description: 'Desktop smoke recent launcher', pluginCode: 'smoke_recent_' + (index + 1), lastUsedAt: new Date(Date.now() - index * 1000).toISOString() }))
+// Explicit launch records that must remain separate from scanned local applications.
+const smokeInitialUser = { id: 1, username: 'desktop_smoke', passwordHash: '00', salt: '00', nickname: 'Desktop Smoke', email: 'desktop@smoke.test', createdAt: new Date().toISOString() }
+// Initial signed-in user used to verify the logged-in account interface.
+const smokeInitialSettings = { theme: 'dark' }
+// Initial dark theme used to verify the account interface palette.
+
+/**
+ * Assert smoke condition and stop execution with readable failure message.
+ */
+function assert(condition, message) {
+  if (!condition) throw new Error(message)
+}
+
+/**
+ * Launch packaged desktop app and verify the main desktop runtime services.
+ */
+async function run() {
+  assert(existsSync(exePath), 'packaged executable does not exist: ' + exePath)
+  writeFileSync(smokeDataPath, JSON.stringify({ users: [smokeInitialUser], currentUserId: smokeInitialUser.id, recentLaunchers: smokeRecentLaunchers, settings: smokeInitialSettings }, null, 2), 'utf8')
+  const child = spawn(exePath, [], {
+    cwd: process.cwd(),
+    env: { ...process.env, ATOOLBOX_SMOKE: '1', ATOOLBOX_SMOKE_LOCAL_DATA: '1', ATOOLBOX_SMOKE_SHORTCUT: process.env.SMOKE_DESKTOP_SHORTCUT || 'CommandOrControl+Alt+Shift+F12', ATOOLBOX_DATA_PATH: smokeDataPath },
+    stdio: ['ignore', 'pipe', 'pipe']
+  })
+  // Desktop child process.
+  let output = ''
+  // Captured process output.
+  const timer = setTimeout(() => {
+    cleanup(child)
+    throw new Error('desktop smoke timed out')
+  }, timeoutMs)
+  // Smoke timeout handle.
+
+  try {
+    await new Promise((resolvePromise, rejectPromise) => {
+      child.stdout.on('data', (chunk) => {
+        output += chunk.toString()
+        const match = output.match(/ATOOLBOX_SMOKE_STATUS (\{[^\n]+\})/)
+        // Smoke status output match.
+        if (!match) return
+        const status = JSON.parse(match[1])
+        // Parsed desktop status.
+        try {
+          assert(status.windowVisible, 'window is not visible: ' + JSON.stringify(status))
+          assert(status.windowBounds?.width === 860 && status.windowBounds?.height >= 220 && status.windowBounds?.height <= 720, 'desktop window height is outside the adaptive range')
+          assert(status.taskbarHidden === true, 'desktop window is still shown in the taskbar')
+          assert(status.configuredShortcut === 'CommandOrControl+Space', 'default shortcut was not migrated to Ctrl+Space')
+          assert(status.windowToggleSmoke === true, 'shortcut action did not toggle the window visibility')
+          assert(status.shortcutClipboardSearchSmoke === true, 'shortcut recall did not auto-search only recognized clipboard content')
+          assert(status.pluginFixedHeightSmoke?.passed === true, 'plugin workspace did not keep its fixed window height: ' + JSON.stringify(status.pluginFixedHeightSmoke))
+          assert(status.applicationLaunchHideSmoke === true, 'desktop window did not hide after an application launch')
+          assert(status.windowRecallAfterBlurSmoke === true, 'window required more than one shortcut press after blur hiding')
+          assert(status.nativeDialogVisibilitySmoke === true, 'native file dialog blur still hides the main window')
+          assert(status.restoreVisibilitySmoke === true, 'data restore blur still hides the main window')
+          assert(status.trayReady, 'tray is not ready')
+          assert(Array.isArray(status.trayMenuLabels), 'tray menu labels were not reported')
+          assert(status.trayMenuLabels.includes('Show / Hide'), 'tray menu is missing show/hide item')
+          assert(status.trayMenuLabels.includes('Quit'), 'tray menu is missing quit item')
+          assert(status.shortcutRegistered, 'global shortcut is not registered')
+          assert(status.clipboardWatcherReady, 'clipboard watcher is not ready')
+          assert(Number.isFinite(status.applicationCount), 'local application scan did not run')
+          assert(Number.isFinite(status.applicationIconCount), 'local application icon scan did not run')
+          assert(status.applicationCount === 0 || status.applicationIconCount > 0, 'local application icons were not extracted')
+          assert(Number.isFinite(status.qqApplicationCount), 'QQ application duplicate check did not run')
+          assert(status.qqApplicationCount <= 1, 'QQ appears more than once in local application results')
+          assert(Number.isFinite(status.qqApplicationIconCount), 'QQ application icon check did not run')
+          assert(status.qqApplicationCount === 0 || status.qqApplicationIconCount === status.qqApplicationCount, 'QQ application icon was not extracted')
+          assert(Number.isFinite(status.qqApplicationPngIconCount), 'QQ application png icon check did not run')
+          assert(status.qqApplicationCount === 0 || status.qqApplicationPngIconCount === status.qqApplicationCount, 'QQ application icon is not a png system icon')
+          assert(Number.isFinite(status.uninstallApplicationCount), 'uninstall application filter check did not run')
+          assert(status.uninstallApplicationCount === 0, 'uninstall entries are still included in local application results')
+          assert(status.rendererSmoke && typeof status.rendererSmoke === 'object', 'renderer smoke did not run')
+          assert(status.rendererSmoke.navigationControlCount === 0, 'removed top toolbar controls are still rendered')
+          assert(status.rendererSmoke.profileButtonCount === 1, 'search box does not contain exactly one account/settings avatar')
+          assert(status.rendererSmoke.profileButtonIsCircular, 'account/settings avatar is not circular')
+          assert(status.rendererSmoke.profileOpensSettings, 'account/settings avatar did not open the personal center')
+          assert(status.rendererSmoke.personalCenterFillsWorkspace, 'personal center does not fill the application workspace: ' + JSON.stringify(status.rendererSmoke))
+          assert(status.rendererSmoke.personalCenterHasNoModalOverlay, 'personal center still uses a modal overlay')
+          assert(status.rendererSmoke.personalCenterScrollable, 'personal center content does not have an independent scroll area')
+          assert(status.rendererSmoke.personalCenterHeightTransitionSmooth, 'personal center height changed without a smooth transition')
+          assert(status.rendererSmoke.settingsAccountDefaultVisible, 'avatar did not open the account page by default')
+          assert(status.rendererSmoke.accountPanelSingleColumn, 'logged-in account panel still uses the broken multi-column container')
+          assert(status.rendererSmoke.accountSectionCount === 2, 'logged-in account page does not separate profile and security sections')
+          assert(status.rendererSmoke.accountSectionsDoNotOverlap, 'logged-in account page sections overlap each other')
+          assert(status.rendererSmoke.settingsSidebarNavigationWorks, 'bottom-left settings navigation did not open the settings page')
+          assert(status.rendererSmoke.settingsControlTypesGrouped, 'settings inputs and checkboxes are not separated into their own groups')
+          assert(status.rendererSmoke.settingsToggleHeightsUniform, 'settings toggle rows do not use a uniform height')
+          assert(status.rendererSmoke.settingsSystemThemeFollowsOs, 'settings modal does not follow the operating system theme')
+          assert(status.rendererSmoke.settingsWindowHeight >= 580, 'settings modal did not request its minimum window height')
+          assert(status.rendererSmoke.adaptiveWindowHeight >= 220 && status.rendererSmoke.adaptiveWindowHeight < status.rendererSmoke.settingsWindowHeight, 'main window height did not adapt after closing settings')
+          assert(status.rendererSmoke.shortcutRerecordCtrlSpace, 'shortcut could not be recorded back to Ctrl+Space')
+          assert(status.rendererSmoke.shortcutRecordingResetAfterViewChange, 'shortcut recording state was not reset after leaving settings')
+          assert(status.rendererSmoke.webDavUrlInputPresent, 'WebDAV URL input is missing from settings')
+          assert(status.rendererSmoke.webDavRemotePathDefault, 'WebDAV remote path does not use the default backup directory')
+          assert(status.rendererSmoke.webDavTestButtonPresent, 'WebDAV connection test button is missing')
+          assert(status.rendererSmoke.webDavBackupButtonPresent, 'WebDAV backup button is missing')
+          assert(status.rendererSmoke.webDavBackupSelectPresent, 'WebDAV ZIP backup selector is missing')
+          assert(status.rendererSmoke.webDavRefreshButtonPresent, 'WebDAV backup refresh button is missing')
+          assert(status.rendererSmoke.webDavRestoreButtonPresent, 'WebDAV ZIP restore button is missing')
+          assert(status.rendererSmoke.legacySyncButtonsAbsent, 'legacy REST sync buttons are still rendered')
+          assert(status.rendererSmoke.bodyFontSize <= 14, 'base interface font is still too large')
+          assert(status.rendererSmoke.searchInputFontSize <= 26, 'search input font is still too large')
+          assert(status.rendererSmoke.searchBoxHeight <= 56, 'search box is still too tall')
+          assert(status.applicationCount === 0 || status.rendererSmoke.applicationImageCount > 0, 'renderer did not show real application images')
+          assert(status.qqApplicationCount === 0 || status.rendererSmoke.qqImageCount === status.qqApplicationCount, 'renderer did not show QQ with a real image icon')
+          assert(status.qqApplicationCount === 0 || status.rendererSmoke.qqLetterIconCount === 0, 'renderer still shows QQ as a letter icon')
+          assert(status.rendererSmoke.iconTitleWhiteSpace === 'nowrap', 'application title is not single-line ellipsis-ready')
+          assert(status.rendererSmoke.launcherTitleWhiteSpace === 'nowrap', 'recent launcher title is not single-line ellipsis-ready')
+          assert(status.rendererSmoke.recentTileCount === smokeRecentCount, 'recent list was populated from sources other than explicit launch records')
+          assert(status.rendererSmoke.recentTitles.every((title) => title.startsWith('Smoke Recent ')), 'scanned local applications leaked into the recent list')
+          assert(status.rendererSmoke.recentToggleVisible, 'recent overflow toggle was not shown for multiple rows')
+          assert(status.rendererSmoke.recentToggleText === '展开（' + smokeRecentCount + '）', 'recent overflow toggle does not show the total count')
+          assert(!status.rendererSmoke.recentInitiallyExpanded, 'recent list is expanded by default')
+          assert(status.rendererSmoke.recentFirstRowHeight > 0, 'recent first row height was not measured')
+          assert(status.rendererSmoke.recentFirstRowHeight <= 96, 'launcher tiles are still too tall')
+          assert(status.rendererSmoke.recentCollapsedHeight <= status.rendererSmoke.recentFirstRowHeight + 1, 'recent list does not default to one row')
+          assert(status.rendererSmoke.recentScrollHeight > status.rendererSmoke.recentCollapsedHeight, 'recent overflow content was not clipped')
+          assert(status.rendererSmoke.recentExpanded, 'recent list did not expand after clicking the toggle')
+          assert(status.rendererSmoke.recentExpandedHeight > status.rendererSmoke.recentCollapsedHeight, 'expanded recent list height did not increase')
+          assert(Math.abs(status.rendererSmoke.recentExpandedHeight - status.rendererSmoke.recentExpandedScrollHeight) <= 1, 'expanded recent list does not show all items')
+          assert(status.rendererSmoke.recentCollapseText === '收起', 'recent toggle did not change to collapse state')
+          assert(status.rendererSmoke.recentCollapsedAfterToggle, 'recent list did not collapse after the second toggle')
+          assert(status.localDataSmoke === true, 'local data smoke did not pass')
+          resolvePromise()
+        } catch (error) {
+          rejectPromise(error)
+        }
+      })
+      child.stderr.on('data', (chunk) => { output += chunk.toString() })
+      child.on('error', rejectPromise)
+      child.on('exit', (code) => {
+        if (!output.includes('ATOOLBOX_SMOKE_STATUS')) rejectPromise(new Error('desktop exited before smoke status, code=' + code + ', output=' + output))
+      })
+    })
+    console.log('smoke-desktop: ok')
+  } finally {
+    clearTimeout(timer)
+    cleanup(child)
+    cleanupSmokeData()
+  }
+}
+
+/**
+ * Stop the spawned desktop smoke app and its child processes.
+ */
+function cleanup(child) {
+  if (process.platform === 'win32' && child.pid) {
+    spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' })
+  } else if (child.pid) {
+    child.kill('SIGKILL')
+  }
+  child.unref()
+}
+
+/**
+ * Remove temporary desktop smoke data files.
+ */
+function cleanupSmokeData() {
+  rmSync(smokeDataDir, { recursive: true, force: true })
+}
+
+run().catch((error) => {
+  console.error(error)
+  process.exit(1)
+})

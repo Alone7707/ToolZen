@@ -1,0 +1,20 @@
+{
+  "name": "atoolbox",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "npm run dev -w desktop-client",
+    "dev:server": "npm run dev -w server",
+    "build": "npm run build -w desktop-client && npm run build -w server",
+    "typecheck": "npm run typecheck -w desktop-client && npm run typecheck -w server",
+    "smoke:server": "npm run build -w server && node scripts/smoke-server.mjs",
+    "smoke:desktop": "node scripts/smoke-desktop.mjs",
+    "smoke:webdav": "tsx scripts/smoke-webdav-backup.ts",
+    "smoke:docker-config": "node scripts/smoke-docker-config.mjs",
+    "smoke:guest": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/smoke-guest-mode.ps1"
+  },
+  "workspaces": [
+    "desktop-client",
+    "server"
+  ]
+}

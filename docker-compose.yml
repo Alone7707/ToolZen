@@ -1,0 +1,37 @@
+version: "3"
+
+services:
+  mysql:
+    image: mysql:5.7
+    container_name: personal_tools_mysql
+    restart: always
+    environment:
+      MYSQL_ROOT_PASSWORD: 123456
+      MYSQL_DATABASE: personal_tools
+      MYSQL_USER: personal_tools
+      MYSQL_PASSWORD: personal_tools_pwd
+    ports:
+      - "3306:3306"
+    volumes:
+      - ./mysql_data:/var/lib/mysql
+      - ./scripts/init.sql:/docker-entrypoint-initdb.d/init.sql
+    command: --character-set-server=utf8mb4 --collation-server=utf8mb4_general_ci
+
+  server:
+    build: ./server
+    container_name: personal_tools_server
+    restart: always
+    ports:
+      - "3000:3000"
+    environment:
+      PORT: 3000
+      DB_HOST: mysql
+      DB_PORT: 3306
+      DB_USERNAME: personal_tools
+      DB_PASSWORD: personal_tools_pwd
+      DB_DATABASE: personal_tools
+      DB_CONNECT_RETRIES: 30
+      DB_CONNECT_RETRY_DELAY_MS: 2000
+      JWT_SECRET: personal_tools_secret
+    depends_on:
+      - mysql
