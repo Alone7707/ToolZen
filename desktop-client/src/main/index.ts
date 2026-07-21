@@ -38,6 +38,8 @@ let tray: Tray | null = null
 // 系统托盘实例。
 let lastClipboardText = ''
 // 最近一次采集的剪贴板文本。
+let lastShortcutClipboardCandidate = ''
+// 最近一次因快捷键唤出而推送给渲染层的剪贴板候选（相同内容只推一次）。
 let clipboardTimer: NodeJS.Timeout | null = null
 // 剪贴板轮询定时器。
 let windowHeightAnimationTimer: NodeJS.Timeout | null = null
@@ -66,8 +68,12 @@ const mainWindowMinimumHeight = 220
 // 普通内容场景允许的最小窗口高度。
 const mainWindowMaximumHeight = 720
 // 主窗口自适应高度上限。
-const mainWindowHeightAnimationDuration = 180
-// 主窗口高度过渡动画时长。
+const mainWindowHeightAnimationDuration = 120
+// 主窗口高度过渡动画时长（略短以降低卡顿感）。
+const mainWindowHeightAnimationFrameMs = 32
+// 高度动画帧间隔（约 30fps，减少 setBounds 调用）。
+const mainWindowHeightAnimationMinDelta = 4
+// 小于该像素差时跳过动画，直接落地。
 
 const defaultPlugins: PluginRecord[] = [
   { id: 1, name: '编码助手', code: 'encoding_assistant', description: '编码、解码、哈希与常用格式转换', keywords: ['encode', 'decode', 'base64', 'url', 'unicode', 'hash', '编码', '解码'], enabled: true, pluginType: 'builtin', version: '1.0.0', author: 'system' }
@@ -501,6 +507,10 @@ function isNonLaunchShortcut(filePath: string, name: string, targetPath: string)
 /**
  * 读取应用图标。
  */
+/**
+ * 读取应用图标。
+ * 非等比图标由渲染层 object-fit: contain 适配，避免强制拉伸变形。
+ */
 async function readApplicationIcon(filePath: string, targetPath: string, shortcutIconPath: string, shellIcon?: string): Promise<string | undefined> {
   if (shellIcon) return shellIcon
   const candidatePaths = Array.from(new Set([shortcutIconPath, targetPath, filePath].filter(Boolean)))
@@ -525,16 +535,19 @@ async function readApplicationIcon(filePath: string, targetPath: string, shortcu
 function readApplicationIconsByWindowsShell(iconSourcePaths: string[]): Map<string, string> {
   const iconMap = new Map<string, string>()
   // 提取到的图标映射。
-  const missingPaths = Array.from(new Set(iconSourcePaths.filter((iconSourcePath) => iconSourcePath && existsSync(iconSourcePath) && !iconCache.has(createHash('sha1').update(iconSourcePath.toLowerCase()).digest('hex')))))
+  // 缓存键版本：正方形画布导出后旧缓存失效，避免继续使用非规范图标。
+  const iconCacheVersion = 'sq1:'
+  const missingPaths = Array.from(new Set(iconSourcePaths.filter((iconSourcePath) => iconSourcePath && existsSync(iconSourcePath) && !iconCache.has(iconCacheVersion + createHash('sha1').update(iconSourcePath.toLowerCase()).digest('hex')))))
   // 未缓存且存在的图标来源路径。
   for (const iconSourcePath of iconSourcePaths) {
-    const cacheKey = createHash('sha1').update(iconSourcePath.toLowerCase()).digest('hex')
+    const cacheKey = iconCacheVersion + createHash('sha1').update(iconSourcePath.toLowerCase()).digest('hex')
     // 图标缓存键。
     const cachedIcon = iconCache.get(cacheKey)
     // 已缓存图标。
     if (cachedIcon) iconMap.set(iconSourcePath, cachedIcon)
   }
   if (missingPaths.length === 0) return iconMap
+  // 统一输出为正方形 PNG，避免非等比位图在 UI 中被拉伸变形。
   const script = [
     'Add-Type -AssemblyName System.Drawing',
     '$paths = [Console]::In.ReadToEnd() | ConvertFrom-Json',
@@ -543,13 +556,25 @@ function readApplicationIconsByWindowsShell(iconSourcePaths: string[]): Map<stri
     'try {',
     '$icon = [System.Drawing.Icon]::ExtractAssociatedIcon([string]$path)',
     'if ($null -eq $icon) { continue }',
-    '$bitmap = $icon.ToBitmap()',
+    '$source = $icon.ToBitmap()',
+    '$size = [Math]::Max($source.Width, $source.Height)',
+    'if ($size -lt 1) { $source.Dispose(); $icon.Dispose(); continue }',
+    '$canvas = New-Object System.Drawing.Bitmap $size, $size',
+    '$graphics = [System.Drawing.Graphics]::FromImage($canvas)',
+    '$graphics.Clear([System.Drawing.Color]::Transparent)',
+    '$graphics.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic',
+    '$graphics.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality',
+    '$offsetX = [int](($size - $source.Width) / 2)',
+    '$offsetY = [int](($size - $source.Height) / 2)',
+    '$graphics.DrawImage($source, $offsetX, $offsetY, $source.Width, $source.Height)',
     '$stream = New-Object System.IO.MemoryStream',
-    '$bitmap.Save($stream, [System.Drawing.Imaging.ImageFormat]::Png)',
+    '$canvas.Save($stream, [System.Drawing.Imaging.ImageFormat]::Png)',
     '$bytes = $stream.ToArray()',
     '$result[[string]$path] = "data:image/png;base64," + [Convert]::ToBase64String($bytes)',
     '$stream.Dispose()',
-    '$bitmap.Dispose()',
+    '$graphics.Dispose()',
+    '$canvas.Dispose()',
+    '$source.Dispose()',
     '$icon.Dispose()',
     '} catch {}',
     '}',
@@ -562,7 +587,7 @@ function readApplicationIconsByWindowsShell(iconSourcePaths: string[]): Map<stri
   const parsedIcons = JSON.parse(result.stdout) as Record<string, string>
   // 解析后的图标数据。
   for (const [iconSourcePath, iconDataUrl] of Object.entries(parsedIcons)) {
-    const cacheKey = createHash('sha1').update(iconSourcePath.toLowerCase()).digest('hex')
+    const cacheKey = iconCacheVersion + createHash('sha1').update(iconSourcePath.toLowerCase()).digest('hex')
     // 图标缓存键。
     iconCache.set(cacheKey, iconDataUrl)
     iconMap.set(iconSourcePath, iconDataUrl)
@@ -770,22 +795,29 @@ function stopWindowHeightAnimation(): void {
 }
 
 /**
- * 将主窗口边界平滑过渡到目标位置和高度。
+ * 将主窗口高度平滑过渡到目标值。
+ * 仅动画 height（必要时微调 y），避免每帧改 x 造成卡顿。
  */
 function animateMainWindowBounds(targetBounds: { x: number; y: number; width: number; height: number }, finalMinimumHeight: number): void {
   if (!mainWindow) return
   stopWindowHeightAnimation()
   const startBounds = mainWindow.getBounds()
   // 动画开始时的窗口边界。
-  const startedAt = Date.now()
-  // 高度动画开始时间。
-  const hasVisibleChange = Math.abs(startBounds.height - targetBounds.height) > 1 || Math.abs(startBounds.y - targetBounds.y) > 1 || Math.abs(startBounds.x - targetBounds.x) > 1
-  // 窗口边界是否存在可见变化。
-  if (!hasVisibleChange) {
+  const heightDelta = Math.abs(startBounds.height - targetBounds.height)
+  // 高度变化量。
+  const yDelta = Math.abs(startBounds.y - targetBounds.y)
+  // 纵向位置变化量。
+  if (heightDelta < mainWindowHeightAnimationMinDelta && yDelta < mainWindowHeightAnimationMinDelta) {
     mainWindow.setMinimumSize(mainWindowMinimumWidth, finalMinimumHeight)
-    mainWindow.setBounds(targetBounds, false)
+    if (startBounds.height !== targetBounds.height || startBounds.y !== targetBounds.y) {
+      mainWindow.setBounds({ x: startBounds.x, y: targetBounds.y, width: startBounds.width, height: targetBounds.height }, false)
+    }
     return
   }
+  const startedAt = Date.now()
+  // 高度动画开始时间。
+  const animateY = yDelta >= mainWindowHeightAnimationMinDelta
+  // 是否需要同时动画 y（仅在必须夹入工作区时）。
   windowHeightAnimationTimer = setInterval(() => {
     if (!mainWindow) {
       stopWindowHeightAnimation()
@@ -793,25 +825,25 @@ function animateMainWindowBounds(targetBounds: { x: number; y: number; width: nu
     }
     const progress = Math.min(1, (Date.now() - startedAt) / mainWindowHeightAnimationDuration)
     // 高度动画线性进度。
-    const easedProgress = 1 - Math.pow(1 - progress, 3)
-    // 高度动画缓出进度。
-    const nextBounds = {
-      x: Math.round(startBounds.x + (targetBounds.x - startBounds.x) * easedProgress),
-      y: Math.round(startBounds.y + (targetBounds.y - startBounds.y) * easedProgress),
-      width: targetBounds.width,
-      height: Math.round(startBounds.height + (targetBounds.height - startBounds.height) * easedProgress)
-    }
-    // 当前动画帧的窗口边界。
-    mainWindow.setBounds(nextBounds, false)
+    const easedProgress = 1 - (1 - progress) * (1 - progress)
+    // 二次缓出，比三次幂更轻量。
+    const nextHeight = Math.round(startBounds.height + (targetBounds.height - startBounds.height) * easedProgress)
+    // 当前帧高度。
+    const nextY = animateY
+      ? Math.round(startBounds.y + (targetBounds.y - startBounds.y) * easedProgress)
+      : startBounds.y
+    // 当前帧 y；水平位置保持不动。
+    mainWindow.setBounds({ x: startBounds.x, y: nextY, width: startBounds.width, height: nextHeight }, false)
     if (progress < 1) return
     stopWindowHeightAnimation()
-    mainWindow.setBounds(targetBounds, false)
+    mainWindow.setBounds({ x: startBounds.x, y: targetBounds.y, width: startBounds.width, height: targetBounds.height }, false)
     mainWindow.setMinimumSize(mainWindowMinimumWidth, finalMinimumHeight)
-  }, 16)
+  }, mainWindowHeightAnimationFrameMs)
 }
 
 /**
- * 按渲染内容调整主窗口高度并保持在当前屏幕工作区居中。
+ * 按渲染内容调整主窗口高度。
+ * 高度变化时尽量保持顶部不动，只伸长/收缩底部，降低动画掉帧。
  */
 function resizeMainWindowHeight(payload: WindowHeightPayload): number {
   if (!mainWindow) return 0
@@ -827,14 +859,19 @@ function resizeMainWindowHeight(payload: WindowHeightPayload): number {
   // 受屏幕工作区限制后的最小窗口高度。
   const targetHeight = Math.min(availableMaximumHeight, Math.max(effectiveMinimumHeight, Math.round(payload.height)))
   // 最终应用的窗口高度。
-  const targetX = Math.round(workArea.x + (workArea.width - currentBounds.width) / 2)
-  // 主窗口水平居中坐标。
-  const targetY = Math.round(workArea.y + (workArea.height - targetHeight) / 2)
-  // 主窗口垂直居中坐标。
+  let targetY = currentBounds.y
+  // 默认保持顶部固定，仅改变高度。
+  if (targetY + targetHeight > workArea.y + workArea.height) {
+    targetY = workArea.y + workArea.height - targetHeight
+  }
+  if (targetY < workArea.y) targetY = workArea.y
+  const targetBounds = { x: currentBounds.x, y: targetY, width: currentBounds.width, height: targetHeight }
+  // 主窗口目标边界（不每帧水平重居中）。
+  if (Math.abs(currentBounds.height - targetHeight) < 1 && Math.abs(currentBounds.y - targetY) < 1) {
+    return targetHeight
+  }
   const currentMinimumHeight = mainWindow.getMinimumSize()[1]
   // 当前主窗口最小高度限制。
-  const targetBounds = { x: targetX, y: targetY, width: currentBounds.width, height: targetHeight }
-  // 主窗口目标边界。
   if (effectiveMinimumHeight < currentMinimumHeight) mainWindow.setMinimumSize(mainWindowMinimumWidth, effectiveMinimumHeight)
   if (payload.animate) animateMainWindowBounds(targetBounds, effectiveMinimumHeight)
   else {
@@ -855,11 +892,14 @@ function handleMainWindowBlur(): void {
 
 /**
  * 将快捷键唤出时的剪贴板文本发送给渲染层识别。
+ * 相同内容只发送一次，避免反复呼出窗口时重复自动填入。
  */
 function emitShortcutClipboardCandidate(candidateText = clipboard.readText()): void {
   const clipboardText = candidateText.trim()
   // 快捷键唤出时读取的剪贴板文本。
   if (!clipboardText || clipboardText.length > 20000) return
+  if (clipboardText === lastShortcutClipboardCandidate) return
+  lastShortcutClipboardCandidate = clipboardText
   mainWindow?.webContents.send('shortcut:clipboard-candidate', clipboardText)
 }
 
@@ -878,6 +918,27 @@ function toggleWindow(inspectClipboard = false): void {
   if (inspectClipboard) emitShortcutClipboardCandidate()
 }
 /**
+ * 判断是否为页面刷新类快捷键（Ctrl/Cmd+R、Ctrl/Cmd+Shift+R、F5 等）。
+ */
+function isPageReloadShortcut(input: Electron.Input): boolean {
+  if (input.type !== 'keyDown') return false
+  const key = input.key.toLowerCase()
+  // 当前按键。
+  if (key === 'f5') return true
+  if ((input.control || input.meta) && key === 'r') return true
+  return false
+}
+
+/**
+ * 禁用窗口刷新快捷键与默认菜单中的 Reload。
+ */
+function disableWindowReloadShortcuts(window: BrowserWindow): void {
+  window.webContents.on('before-input-event', (event, input) => {
+    if (isPageReloadShortcut(input)) event.preventDefault()
+  })
+}
+
+/**
  * 创建主窗口。
  */
 function createWindow(): void {
@@ -886,6 +947,7 @@ function createWindow(): void {
   // 当前窗口设置数据。
   mainWindow.setOpacity(data.settings.opacity / 100)
   mainWindow.on('blur', handleMainWindowBlur)
+  disableWindowReloadShortcuts(mainWindow)
   if (process.env.ELECTRON_RENDERER_URL) void mainWindow.loadURL(process.env.ELECTRON_RENDERER_URL)
   else void mainWindow.loadFile(join(__dirname, '../renderer/index.html'))
 }
@@ -1655,9 +1717,45 @@ function applyAutoLaunch(enabled: boolean): { requested: boolean; openAtLogin: b
   }
 }
 /**
- * 创建系统托盘。
+ * 重新加载应用资源（托盘菜单）。
+ * 仅刷新渲染页与缓存，不退出进程、不 relaunch。
  */
-function createTray(): void { const trayIcon = nativeImage.createEmpty(); const menuTemplate = [{ label: 'Show / Hide', click: () => toggleWindow() }, { label: 'Quit', click: () => app.quit() }]; trayMenuLabels = menuTemplate.map((item) => item.label); tray = new Tray(trayIcon); tray.setToolTip('AToolBox'); tray.setContextMenu(Menu.buildFromTemplate(menuTemplate)) }
+function reloadApplicationResources(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return
+  // 忽略 HTTP 缓存，确保拿到最新前端资源。
+  mainWindow.webContents.reloadIgnoringCache()
+}
+
+/**
+ * 创建系统托盘（中文右键菜单）。
+ */
+function createTray(): void {
+  const trayIcon = nativeImage.createEmpty()
+  // 托盘图标（空图时系统仍可显示占位，后续可换正式图标）。
+  const menuTemplate = [
+    {
+      label: '显示 / 隐藏',
+      click: () => toggleWindow()
+    },
+    {
+      label: '重新启动',
+      click: () => reloadApplicationResources()
+    },
+    { type: 'separator' as const },
+    {
+      label: '退出',
+      click: () => app.quit()
+    }
+  ]
+  // 托盘右键菜单项。
+  trayMenuLabels = menuTemplate
+    .map((item) => ('label' in item ? item.label : ''))
+    .filter((label): label is string => Boolean(label))
+  // 供 smoke 状态上报的菜单文案。
+  tray = new Tray(trayIcon)
+  tray.setToolTip('AToolBox')
+  tray.setContextMenu(Menu.buildFromTemplate(menuTemplate))
+}
 /**
  * 检查应用更新状态。
  */
@@ -1879,6 +1977,17 @@ function registerIpc(): void {
     return createHash(algorithm).update(payload.text, 'utf8').digest('hex')
   })
   ipcMain.handle('plugin:import', async () => { const result = await dialog.showOpenDialog({ title: 'Select plugin manifest', filters: [{ name: 'Plugin Manifest', extensions: ['json'] }], properties: ['openFile'] }); if (result.canceled || !result.filePaths[0]) return readData().plugins; const manifest = readPluginManifest(result.filePaths[0]); const data = readData(); const plugin: PluginRecord = { id: nextId(data.plugins), name: manifest.name, code: manifest.code, description: manifest.description || 'Local plugin', keywords: manifest.keywords || [manifest.code], enabled: true, pluginType: 'local', entry: manifest.entry, icon: manifest.icon, version: manifest.version || '1.0.0', author: manifest.author, permissions: manifest.permissions || [], config: manifest.config || {} }; data.plugins = data.plugins.filter((item) => item.code !== plugin.code); data.plugins.push(plugin); appendLog(data, 'plugin', plugin.code, 'Import local plugin'); writeData(data); return data.plugins })
+  /**
+   * 仅预览窗口透明度，不写入设置文件。
+   * 用于设置页拖动滑块时实时预览；松开后由渲染层恢复为已保存值。
+   */
+  ipcMain.handle('window:set-opacity', (_event, opacity: number) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return false
+    const normalized = Math.min(100, Math.max(30, Math.round(Number(opacity) || defaultSettings.opacity)))
+    // 规范化后的透明度百分比。
+    mainWindow.setOpacity(normalized / 100)
+    return true
+  })
   ipcMain.handle('settings:save', async (_event, settings: Settings) => {
     const data = readData()
     // 当前应用数据。
@@ -2012,6 +2121,8 @@ function registerIpc(): void {
 
 app.whenReady().then(() => {
   if (process.platform === 'win32') app.setAppUserModelId('com.personal.atoolbox')
+  // 移除默认应用菜单，避免 View > Reload / Ctrl+R 触发刷新。
+  Menu.setApplicationMenu(null)
   createWindow()
   createTray()
   registerIpc()
