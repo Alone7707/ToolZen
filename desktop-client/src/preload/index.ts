@@ -31,6 +31,8 @@ const api = {
   savePluginConfig: (payload: unknown) => ipcRenderer.invoke('plugin:save-config', payload),
   hashText: (payload: { algorithm: string; text: string }) => ipcRenderer.invoke('encoding:hash', payload),
   saveSettings: (settings: unknown) => ipcRenderer.invoke('settings:save', settings),
+  /** 仅预览窗口透明度，不落盘。 */
+  previewWindowOpacity: (opacity: number) => ipcRenderer.invoke('window:set-opacity', opacity),
   getAutoLaunchStatus: () => ipcRenderer.invoke('settings:auto-launch-status'),
   getSystemTheme: () => ipcRenderer.invoke('theme:system'),
   onSystemThemeChanged: (callback: (theme: 'light' | 'dark') => void) => {

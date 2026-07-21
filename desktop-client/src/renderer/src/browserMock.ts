@@ -338,6 +338,10 @@ function createBrowserApi(): AToolBoxApi {
       writeBrowserData(data)
       return data.settings
     },
+    /** 浏览器预览：无法改系统窗口透明度，仅占位。 */
+    previewWindowOpacity: async (_opacity: number) => {
+      return true
+    },
     getAutoLaunchStatus: async () => {
       const data = readBrowserData()
       // Current preview data.

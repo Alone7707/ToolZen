@@ -223,6 +223,8 @@ type AToolBoxApi = {
   savePluginConfig: (payload: { code: string; config: Record<string, string | number | boolean> }) => Promise<PluginRecord[]>
   hashText: (payload: { algorithm: string; text: string }) => Promise<string>
   saveSettings: (settings: Settings) => Promise<Settings>
+  /** 仅预览窗口透明度（不写入设置）。 */
+  previewWindowOpacity: (opacity: number) => Promise<boolean>
   getAutoLaunchStatus: () => Promise<{ configured: boolean; openAtLogin: boolean; executableWillLaunchAtLogin: boolean; wasOpenedAtLogin: boolean; isPackaged: boolean }>
   getSystemTheme: () => Promise<'light' | 'dark'>
   onSystemThemeChanged: (callback: (theme: 'light' | 'dark') => void) => () => void
