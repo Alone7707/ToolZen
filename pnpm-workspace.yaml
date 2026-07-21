@@ -1,0 +1,7 @@
+packages:
+  - desktop-client
+  - server
+allowBuilds:
+  electron: true
+  esbuild: true
+  vue-demi: true

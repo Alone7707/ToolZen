@@ -3,18 +3,22 @@
   "version": "1.0.0",
   "private": true,
   "scripts": {
-    "dev": "npm run dev -w desktop-client",
-    "dev:server": "npm run dev -w server",
-    "build": "npm run build -w desktop-client && npm run build -w server",
-    "typecheck": "npm run typecheck -w desktop-client && npm run typecheck -w server",
-    "smoke:server": "npm run build -w server && node scripts/smoke-server.mjs",
+    "dev": "pnpm --filter desktop-client dev",
+    "dev:server": "pnpm --filter server dev",
+    "build": "pnpm --filter desktop-client build && pnpm --filter server build",
+    "typecheck": "pnpm --filter desktop-client typecheck && pnpm --filter server typecheck",
+    "smoke:server": "pnpm --filter server build && node scripts/smoke-server.mjs",
     "smoke:desktop": "node scripts/smoke-desktop.mjs",
     "smoke:webdav": "tsx scripts/smoke-webdav-backup.ts",
     "smoke:docker-config": "node scripts/smoke-docker-config.mjs",
-    "smoke:guest": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/smoke-guest-mode.ps1"
+    "smoke:guest": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/smoke-guest-mode.ps1",
+    "package": "pnpm --filter desktop-client package",
+    "package:dir": "pnpm --filter desktop-client package:dir",
+    "package:zip": "pnpm --filter desktop-client package:zip"
   },
   "workspaces": [
     "desktop-client",
     "server"
   ]
 }
+
