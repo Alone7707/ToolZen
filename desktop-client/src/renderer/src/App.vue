@@ -1,6 +1,6 @@
 <script setup lang='ts'>
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
-import { CodeXml, MoreVertical, Search, Settings as SettingsIcon, UserRound, X } from 'lucide-vue-next'
+import { CodeXml, MoreVertical, Search, Settings as SettingsIcon, Store, UserRound, X } from 'lucide-vue-next'
 import StatusToast from './components/common/StatusToast.vue'
 import AvatarCircleButton from './components/common/AvatarCircleButton.vue'
 import AvatarCropDialog from './components/common/AvatarCropDialog.vue'
@@ -10,6 +10,7 @@ import SearchResultsGrid from './components/launcher/SearchResultsGrid.vue'
 import AccountAuthPanel from './components/account/AccountAuthPanel.vue'
 import AccountProfilePanel from './components/account/AccountProfilePanel.vue'
 import PreferencesPanel from './components/settings/PreferencesPanel.vue'
+import PluginStorePage from './components/plugins/PluginStorePage.vue'
 import { createAuthForm, createProfileForm, useAvatarUpload } from './composables/useAvatarUpload'
 import { useStatusToast } from './composables/useStatusToast'
 import type {
@@ -53,6 +54,8 @@ const personalCenterOpen = ref(false)
 // 个人中心全屏页面是否打开。
 const personalCenterView = ref<PersonalCenterView>('account')
 // 个人中心当前页面。
+const pluginStoreOpen = ref(false)
+// 插件商店独立全屏页面是否打开。
 const authMode = ref<'login' | 'register'>('login')
 // 当前认证模式。
 const authError = ref('')
@@ -617,7 +620,7 @@ type LauncherNavItem = {
  * 当前是否处于可键盘导航的主搜索页。
  */
 function canNavigateLaunchers(): boolean {
-  return !personalCenterOpen.value && isSearchView()
+  return !personalCenterOpen.value && !pluginStoreOpen.value && isSearchView()
 }
 
 /**
@@ -813,6 +816,10 @@ function handleGlobalKeydown(event: KeyboardEvent): void {
     hideContextMenu()
     return
   }
+  if (pluginStoreOpen.value) {
+    closePluginStore()
+    return
+  }
   if (personalCenterOpen.value) {
     if (personalCenterView.value === 'settings') selectPersonalCenterView('account')
     else closePersonalCenter()
@@ -893,7 +900,7 @@ function buildSearchResults(word: string): SearchResult[] {
   if (encodingMatch) {
     const operationDefinition = getEncodingDefinition(encodingMatch.operation)
     // 自动识别功能对应的展示定义。
-    results.push({ id: 'encoding-detect-' + encodingMatch.operation, itemKey: 'encoding:' + encodingMatch.operation, itemType: 'plugin', type: '快捷解码', title: operationDefinition.label, description: encodingMatch.description, action: () => openEncodingAssistant(encodingMatch.operation, word) })
+    results.push({ id: 'encoding-detect-' + encodingMatch.operation, itemKey: 'encoding:' + encodingMatch.operation, itemType: 'plugin', type: '快捷解码', title: operationDefinition.label, description: encodingMatch.description, action: () => openEncodingAssistant(encodingMatch.operation, word, true) })
   }
   results.push(...encodingOperationMatches, ...pluginMatches, ...linkMatches, ...commandMatches, ...historyMatches, ...appMatches)
   return dedupeSearchResults(results).slice(0, 50)
@@ -950,15 +957,22 @@ function detectEncodingOperation(value: string): { operation: EncodingOperation;
   return null
 }
 
+let lastHandledClipboardCandidate = ''
+// 最近一次已自动填入搜索框的剪贴板候选，避免相同内容反复呼出时重复粘贴。
+
 /**
- * 将可识别的快捷键唤出剪贴板内容填入主搜索框。
+ * 快捷键唤出时：若剪贴板内容匹配编码工具，仅填入搜索框供选择；
+ * 用户进入编码工具后再自动执行转换，不直接跳进插件页。
+ * 同一段剪贴板内容只处理一次。
  */
 function handleShortcutClipboardCandidate(text: string): void {
   const candidateText = text.trim()
   // 快捷键唤出时读取的剪贴板候选文本。
+  if (!candidateText || candidateText === lastHandledClipboardCandidate) return
   const encodingMatch = detectEncodingOperation(candidateText)
   // 剪贴板内容对应的编码助手功能。
   if (!encodingMatch) return
+  lastHandledClipboardCandidate = candidateText
   hideContextMenu()
   switchView('search')
   keyword.value = candidateText
@@ -1005,6 +1019,7 @@ function resetWindowSessionState(): void {
   windowHiddenAt = 0
   if (isRecordingShortcut.value) void stopShortcutRecording()
   hideContextMenu()
+  if (pluginStoreOpen.value) pluginStoreOpen.value = false
   if (personalCenterOpen.value) {
     personalCenterOpen.value = false
     personalCenterView.value = 'account'
@@ -1053,9 +1068,9 @@ function handleWindowHidden(): void {
 function focusSearchInput(): void {
   void nextTick(() => {
     window.setTimeout(() => {
-      if (personalCenterOpen.value) return
-      if (activeView.value === 'plugins') return
-      const searchInput = document.querySelector<HTMLInputElement>('.search-box input')
+  if (personalCenterOpen.value || pluginStoreOpen.value) return
+  if (activeView.value === 'plugins') return
+  const searchInput = document.querySelector<HTMLInputElement>('.search-box input')
       // 主搜索输入框。
       if (!searchInput) return
       searchInput.focus()
@@ -1118,7 +1133,7 @@ async function syncAdaptiveWindowHeight(): Promise<void> {
   const shouldAnimate = adaptiveHeightInitialized
   // 本次高度同步是否使用过渡动画。
   adaptiveHeightInitialized = true
-  if (personalCenterOpen.value) {
+  if (personalCenterOpen.value || pluginStoreOpen.value) {
     await window.atoolbox.resizeWindowHeight({ height: settingsWindowMinimumHeight, minimumHeight: settingsWindowMinimumHeight, animate: shouldAnimate })
     return
   }
@@ -1137,19 +1152,21 @@ async function syncAdaptiveWindowHeight(): Promise<void> {
 
 /**
  * 防抖调度主窗口高度更新。
+ * 拉长防抖并合并 MutationObserver 高频触发，避免高度抖动掉帧。
  */
 function scheduleAdaptiveWindowHeight(): void {
   if (adaptiveHeightTimer !== null) window.clearTimeout(adaptiveHeightTimer)
   adaptiveHeightTimer = window.setTimeout(() => {
     adaptiveHeightTimer = null
     void nextTick().then(syncAdaptiveWindowHeight)
-  }, 40)
+  }, 80)
 }
 
 /**
  * 打开应用内个人中心页面。
  */
 function openPersonalCenter(): void {
+  pluginStoreOpen.value = false
   personalCenterView.value = 'account'
   personalCenterOpen.value = true
   hideContextMenu()
@@ -1157,11 +1174,62 @@ function openPersonalCenter(): void {
 }
 
 /**
- * 切换个人中心内的账号或设置页面。
+ * 切换个人中心内的账号或设置页面（不打开插件商店）。
  */
 function selectPersonalCenterView(view: PersonalCenterView): void {
+  if (pluginStoreOpen.value) pluginStoreOpen.value = false
   if (personalCenterView.value === 'settings' && view !== 'settings' && isRecordingShortcut.value) void stopShortcutRecording()
   personalCenterView.value = view
+  if (!personalCenterOpen.value) {
+    personalCenterOpen.value = true
+    scheduleAdaptiveWindowHeight()
+  }
+}
+
+/**
+ * 打开独立插件商店页面（不替换个人中心右侧内容区）。
+ */
+function openPluginStore(): void {
+  hideContextMenu()
+  if (isRecordingShortcut.value) void stopShortcutRecording()
+  personalCenterOpen.value = false
+  pluginStoreOpen.value = true
+  scheduleAdaptiveWindowHeight()
+}
+
+/**
+ * 关闭插件商店并恢复内容自适应高度。
+ */
+function closePluginStore(): void {
+  pluginStoreOpen.value = false
+  scheduleAdaptiveWindowHeight()
+}
+
+/**
+ * 从商店打开已安装 / 内置插件。
+ */
+async function openInstalledPluginFromStore(code: string): Promise<void> {
+  pluginStoreOpen.value = false
+  await openPlugin(code)
+  scheduleAdaptiveWindowHeight()
+}
+
+/**
+ * 从商店下载官方远程 Vue 插件。
+ * 商店不允许导入本地包；仅官方通道。
+ */
+async function downloadOfficialPluginFromStore(code: string): Promise<void> {
+  if (!currentUser.value) {
+    setStatus('请先登录账号再下载官方插件')
+    openPersonalCenter()
+    return
+  }
+  if (code === 'encoding_assistant') {
+    await openInstalledPluginFromStore(code)
+    return
+  }
+  // 远程 Vue 插件下载通道（后续接官方 CDN / 后端清单）。
+  setStatus('官方远程 Vue 插件「' + code + '」下载通道即将开放')
 }
 
 /**
@@ -1182,6 +1250,7 @@ function switchView(view: ViewTarget): void {
     openPersonalCenter()
     return
   }
+  if (pluginStoreOpen.value) closePluginStore()
   if (personalCenterOpen.value) closePersonalCenter()
   handleShortcutRecordingViewChange(view)
   activeView.value = view
@@ -1204,6 +1273,8 @@ async function loadData(): Promise<void> {
   recentLaunchers.value = data.recentLaunchers
   pinnedLaunchers.value = data.pinnedLaunchers
   Object.assign(settings, data.settings)
+  committedWindowOpacity.value = normalizeWindowOpacity(settings.opacity)
+  // 同步已提交透明度基准，供预览松开后回退。
   profileForm.nickname = data.currentUser?.nickname || ''
   profileForm.email = data.currentUser?.email || ''
   profileForm.avatar = data.currentUser?.avatar || ''
@@ -1456,9 +1527,9 @@ async function openPlugin(code: string): Promise<void> {
 }
 
 /**
- * 打开编码助手并带入待处理文本。
+ * 打开编码助手并带入待处理文本；autoRun 为 true 时自动执行转换。
  */
-async function openEncodingAssistant(operation: EncodingOperation, input: string): Promise<void> {
+async function openEncodingAssistant(operation: EncodingOperation, input: string, autoRun = false): Promise<void> {
   selectedPluginCode.value = 'encoding_assistant'
   // 编码助手插件编码。
   encodingOperation.value = operation
@@ -1471,7 +1542,13 @@ async function openEncodingAssistant(operation: EncodingOperation, input: string
   // 打开插件页后清理主搜索关键词。
   activeView.value = 'plugins'
   // 切换到插件视图。
+  scheduleAdaptiveWindowHeight()
   await recordRecentEncodingOperation(operation)
+  if (autoRun && input.trim()) {
+    // 剪贴板/搜索识别打开时自动执行，无需再点「执行转换」。
+    await nextTick()
+    await runPlugin()
+  }
 }
 
 /**
@@ -1505,15 +1582,27 @@ async function togglePlugin(code: string) {
 
 /**
  * 导入本地插件。
+ * 从插件商店触发时保持商店打开，便于继续浏览/打开刚导入的插件。
  */
 async function importPlugin() {
   if (!currentUser.value) {
     setStatus('请先登录账号再导入或安装插件')
+    // 未登录时引导账号页；若从商店进入会关闭商店。
     openPersonalCenter()
     return
   }
-  plugins.value = await window.atoolbox.importPlugin()
-  setStatus('插件已导入')
+  const previousCount = plugins.value.length
+  // 导入前插件数量，用于判断是否实际新增。
+  const nextPlugins = await window.atoolbox.importPlugin()
+  // 主进程返回的最新插件列表（取消对话框时通常仍为原列表）。
+  plugins.value = nextPlugins
+  if (nextPlugins.length > previousCount) {
+    setStatus('插件已导入')
+    return
+  }
+  if (pluginStoreOpen.value) {
+    setStatus('未选择插件或已取消导入')
+  }
 }
 
 /**
@@ -1813,9 +1902,39 @@ async function savePassword(): Promise<void> {
 /**
  * 保存设置。
  */
+/** 已落盘并应用到窗口的透明度（预览松开后恢复到此值）。 */
+const committedWindowOpacity = ref(96)
+
+/**
+ * 规范化窗口透明度百分比。
+ */
+function normalizeWindowOpacity(value: number): number {
+  return Math.min(100, Math.max(30, Math.round(Number(value) || 96)))
+}
+
+/**
+ * 拖动滑块时预览窗口透明度（不写设置）。
+ */
+async function previewWindowOpacity(value: number): Promise<void> {
+  const nextValue = normalizeWindowOpacity(value)
+  // 预览用透明度。
+  settings.opacity = nextValue
+  await window.atoolbox.previewWindowOpacity(nextValue)
+}
+
+/**
+ * 松开滑块：窗口恢复为已保存透明度；表单草稿 settings.opacity 保持用户所选值。
+ */
+async function endWindowOpacityPreview(): Promise<void> {
+  await window.atoolbox.previewWindowOpacity(committedWindowOpacity.value)
+}
+
 async function saveSettings(): Promise<void> {
   try {
+    settings.opacity = normalizeWindowOpacity(settings.opacity)
     Object.assign(settings, await window.atoolbox.saveSettings({ ...settings }))
+    committedWindowOpacity.value = normalizeWindowOpacity(settings.opacity)
+    // 保存成功后更新已提交透明度基准。
     if (!settings.autoLaunch) {
       setStatus('设置已保存')
       return
@@ -1864,6 +1983,8 @@ async function importData(): Promise<void> {
   recentLaunchers.value = data.recentLaunchers
   pinnedLaunchers.value = data.pinnedLaunchers
   Object.assign(settings, data.settings)
+  committedWindowOpacity.value = normalizeWindowOpacity(settings.opacity)
+  // 导入后同步透明度基准。
   setStatus('数据已导入')
 }
 
@@ -2013,8 +2134,9 @@ onMounted(async () => {
   const workspaceElement = document.querySelector('.workspace')
   // 用于监听内容变化的工作区根元素。
   if (workspaceElement) {
+    // 仅监听结构变化，忽略 characterData，避免输入文字时频繁改高度。
     workspaceMutationObserver = new MutationObserver(scheduleAdaptiveWindowHeight)
-    workspaceMutationObserver.observe(workspaceElement, { childList: true, subtree: true, characterData: true })
+    workspaceMutationObserver.observe(workspaceElement, { childList: true, subtree: true, characterData: false })
   }
   updateRecentOverflow()
   scheduleAdaptiveWindowHeight()
@@ -2054,12 +2176,21 @@ onUnmounted(() => {
   <main class='app-shell' :class='themeClass'>
     <StatusToast :message='statusMessage' />
     <section class='workspace'
-      :class='{ "personal-center-active": personalCenterOpen, "plugin-active": isPluginsView() }'>
-      <header v-if='!isPluginsView()' class='titlebar'>
+      :class='{ "personal-center-active": personalCenterOpen, "plugin-store-active": pluginStoreOpen, "plugin-active": isPluginsView() }'>
+      <header v-if='!isPluginsView() && !pluginStoreOpen' class='titlebar'>
         <div class='search-box'>
           <Search :size='28' class='search-mark' />
           <input v-model='keyword' placeholder='搜索功能 / 粘贴文件、图片' @focus='openSearchView' />
           <span v-if='statusMessage' class='search-status'>{{ statusMessage }}</span>
+          <button
+            type='button'
+            class='titlebar-store-button'
+            title='插件商店'
+            aria-label='插件商店'
+            @click='openPluginStore'
+          >
+            <Store :size='20' :stroke-width='2.25' />
+          </button>
           <AvatarCircleButton
             size='sm'
             :avatar-url='currentUser?.avatar'
@@ -2101,7 +2232,7 @@ onUnmounted(() => {
           <button v-for='(item, index) in filteredApplications' :key='item.id' class='icon-result-tile'
             @click='openApplication(item.path)'
             @contextmenu.prevent.stop='showLauncherContextMenu($event, buildApplicationContextItem(item))'>
-            <img v-if='item.icon' class='tile-image' :src='item.icon' alt='' />
+            <img v-if='item.icon' class='tile-image' :src='item.icon' alt='' draggable='false' decoding='async' />
             <span v-else class='tile-icon' :class='getLauncherTone(index)'>{{ getLauncherIcon(item.name) }}</span>
             <strong>{{ item.name }}</strong>
           </button>
@@ -2260,13 +2391,10 @@ onUnmounted(() => {
 
         <div class='settings-center-layout'>
           <aside class='settings-sidebar'>
-            <span class='settings-sidebar-heading'>个人中心</span>
             <button type='button' class='settings-sidebar-button' :class='{ active: personalCenterView === "account" }'
               @click='selectPersonalCenterView("account")'>
               <UserRound :size='19' /><span>我的账号</span>
             </button>
-            <div class='settings-sidebar-spacer'></div>
-            <span class='settings-sidebar-heading'>偏好设置</span>
             <button type='button' class='settings-sidebar-button settings-sidebar-settings'
               :class='{ active: personalCenterView === "settings" }' @click='selectPersonalCenterView("settings")'>
               <SettingsIcon :size='19' /><span>设置</span>
@@ -2315,6 +2443,8 @@ onUnmounted(() => {
               @update:selected-web-dav-backup-path='selectedWebDavBackupPath = $event'
               @start-shortcut-recording='startShortcutRecording'
               @save-settings='saveSettings'
+              @preview-opacity='previewWindowOpacity'
+              @end-opacity-preview='endWindowOpacityPreview'
               @test-webdav='testWebDav'
               @backup-webdav='backupToWebDav'
               @refresh-webdav='loadWebDavBackups'
@@ -2322,11 +2452,19 @@ onUnmounted(() => {
               @export-data='exportData'
               @import-data='importData'
               @check-update='checkUpdate'
-              @back-account='selectPersonalCenterView("account")'
             />
           </main>
         </div>
       </section>
+
+      <PluginStorePage
+        :open='pluginStoreOpen'
+        :theme-class='themeClass'
+        :installed-plugins='plugins'
+        @close='closePluginStore'
+        @download='downloadOfficialPluginFromStore'
+        @open-installed='openInstalledPluginFromStore'
+      />
 
       <ContextMenuPanel
         :visible='contextMenu.visible'
