@@ -1,0 +1,130 @@
+<script setup lang="ts">
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { Upload } from 'lucide-vue-next'
+
+const props = withDefaults(defineProps<{
+  avatarUrl?: string | null
+  title?: string
+  disabled?: boolean
+  size?: 'sm' | 'md' | 'lg'
+  uploading?: boolean
+  showHoverMask?: boolean
+}>(), {
+  avatarUrl: '',
+  title: '点击上传头像',
+  disabled: false,
+  size: 'md',
+  uploading: false,
+  showHoverMask: true
+})
+
+const emit = defineEmits<{
+  click: []
+}>()
+
+const displayUrl = ref('')
+// 当前实际渲染的头像地址（优先本地缓存）。
+const imageFailed = ref(false)
+// 图片加载是否失败。
+let removeCacheReadyListener: (() => void) | null = null
+// 头像缓存就绪监听清理方法。
+
+/**
+ * 去掉 URL 缓存破坏参数，得到稳定比较键。
+ */
+function normalizeSourceUrl(url: string): string {
+  const trimmed = url.trim()
+  // 原始地址。
+  if (!trimmed || trimmed.startsWith('data:') || trimmed.startsWith('blob:') || trimmed.startsWith('file:')) return trimmed
+  try {
+    const parsed = new URL(trimmed)
+    // 绝对地址。
+    parsed.searchParams.delete('t')
+    return parsed.toString()
+  } catch {
+    return trimmed
+  }
+}
+
+/**
+ * 解析并展示头像：本地 data URL 直接显示，远程地址尽量走 resolveAvatar 缓存。
+ */
+async function resolveDisplayUrl(url?: string | null): Promise<void> {
+  imageFailed.value = false
+  const source = (url || '').trim()
+  // 输入地址。
+  if (!source) {
+    displayUrl.value = ''
+    return
+  }
+  if (source.startsWith('data:') || source.startsWith('blob:') || source.startsWith('file:')) {
+    displayUrl.value = source
+    return
+  }
+  displayUrl.value = source
+  try {
+    const resolved = await window.atoolbox.resolveAvatar(source)
+    // 本地缓存或原地址。
+    if (resolved) displayUrl.value = resolved
+  } catch {
+    // 解析失败时继续使用远程地址。
+  }
+}
+
+watch(() => props.avatarUrl, (value) => {
+  void resolveDisplayUrl(value)
+}, { immediate: true })
+
+onMounted(() => {
+  removeCacheReadyListener = window.atoolbox.onAvatarCacheReady((payload) => {
+    const current = normalizeSourceUrl(props.avatarUrl || '')
+    // 当前组件绑定的远程源。
+    if (current && current === normalizeSourceUrl(payload.sourceUrl)) {
+      displayUrl.value = payload.dataUrl
+      imageFailed.value = false
+    }
+  })
+})
+
+onUnmounted(() => {
+  removeCacheReadyListener?.()
+  removeCacheReadyListener = null
+})
+
+const showImage = computed(() => Boolean(displayUrl.value) && !imageFailed.value)
+// 是否展示图片。
+</script>
+
+<template>
+  <button
+    type="button"
+    class="avatar-circle-button"
+    :class="{
+      'account-hero-avatar': size === 'lg',
+      'search-profile-button': size === 'sm',
+      'is-placeholder': !showImage
+    }"
+    :title="title"
+    :disabled="disabled || uploading"
+    @click="emit('click')"
+  >
+    <img
+      v-if="showImage"
+      :src="displayUrl"
+      alt=""
+      referrerpolicy="no-referrer"
+      @error="imageFailed = true"
+    />
+    <span v-else class="avatar-person-placeholder" aria-hidden="true">
+      <svg viewBox="0 0 64 64" width="100%" height="100%" focusable="false">
+        <circle cx="32" cy="32" r="32" class="avatar-person-bg" />
+        <circle cx="32" cy="24" r="11" class="avatar-person-head" />
+        <path d="M12 54c3.5-11 12-17 20-17s16.5 6 20 17" class="avatar-person-body" />
+      </svg>
+    </span>
+    <span v-if="showHoverMask && size !== 'sm'" class="avatar-hover-mask">
+      <Upload :size="size === 'lg' ? 20 : 18" />
+      <em>{{ uploading ? '上传中' : '上传' }}</em>
+    </span>
+  </button>
+</template>

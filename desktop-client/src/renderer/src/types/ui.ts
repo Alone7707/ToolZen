@@ -1,0 +1,110 @@
+/** 主工作区视图键。 */
+export type ViewKey = 'search' | 'apps' | 'links' | 'plugins' | 'clipboard' | 'commands' | 'logs'
+
+/** 可切换的视图目标，含设置入口。 */
+export type ViewTarget = ViewKey | 'settings'
+
+/** 个人中心子页面。 */
+export type PersonalCenterView = 'account' | 'settings'
+
+/** 启动项异步动作。 */
+export type LauncherAction = () => Promise<void> | void
+
+/** 右键菜单/搜索结果通用启动项。 */
+export type LauncherContextItem = {
+  itemKey: string
+  itemType: LauncherItemType
+  title: string
+  description: string
+  iconUrl?: string
+  keyword?: string
+  applicationPath?: string
+  targetPath?: string
+  historyId?: number
+  action: LauncherAction
+}
+
+/** 全局搜索结果项。 */
+export type SearchResult = LauncherContextItem & {
+  id: string
+  type: string
+  icon?: string
+}
+
+/** 搜索排序中间结构。 */
+export type SearchRankSource<T> = {
+  item: T
+  rank: number
+  usage: number
+  time: number
+}
+
+/** 最近使用/固定启动图标卡片。 */
+export type LauncherTile = LauncherContextItem & {
+  id: string
+  detail: string
+  icon: string
+  tone: string
+}
+
+/** 右键菜单状态。 */
+export type ContextMenuState = {
+  visible: boolean
+  x: number
+  y: number
+  item: LauncherContextItem | null
+}
+
+/** 编码助手操作类型。 */
+export type EncodingOperation =
+  | 'date'
+  | 'uuid'
+  | 'guid'
+  | 'md5'
+  | 'sha1'
+  | 'sha224'
+  | 'sha256'
+  | 'sha384'
+  | 'sha512'
+  | 'base64_encode'
+  | 'base64_decode'
+  | 'url_encode'
+  | 'url_decode'
+  | 'unicode_encode'
+  | 'unicode_decode'
+  | 'number_convert'
+  | 'html_encode'
+  | 'html_decode'
+
+/** 编码助手操作定义。 */
+export type EncodingOperationDefinition = {
+  code: EncodingOperation
+  label: string
+  keywords: string[]
+  inputPlaceholder: string
+  outputPlaceholder: string
+}
+
+/** 登录注册表单。 */
+export type AuthFormState = {
+  username: string
+  password: string
+  nickname: string
+  email: string
+  avatar: string
+}
+
+/** 个人资料表单。 */
+export type ProfileFormState = {
+  nickname: string
+  email: string
+  avatar: string
+  oldPassword: string
+  newPassword: string
+}
+
+/** 快捷网页编辑表单。 */
+export type LinkFormState = Partial<QuickLink>
+
+/** 自定义命令编辑表单。 */
+export type CommandFormState = Partial<CommandRecord>
