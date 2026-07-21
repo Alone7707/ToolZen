@@ -116,13 +116,17 @@ const showImage = computed(() => Boolean(displayUrl.value) && !imageFailed.value
       @error="imageFailed = true"
     />
     <span v-else class="avatar-person-placeholder" aria-hidden="true">
+      <!-- 头像占位：头/肩比例按圆形裁切优化，避免过扁或过大 -->
       <svg viewBox="0 0 64 64" width="100%" height="100%" focusable="false">
         <circle cx="32" cy="32" r="32" class="avatar-person-bg" />
-        <circle cx="32" cy="24" r="11" class="avatar-person-head" />
-        <path d="M12 54c3.5-11 12-17 20-17s16.5 6 20 17" class="avatar-person-body" />
+        <circle cx="32" cy="26" r="10" class="avatar-person-head" />
+        <ellipse cx="32" cy="54" rx="16" ry="12" class="avatar-person-body" />
       </svg>
     </span>
-    <span v-if="showHoverMask && size !== 'sm'" class="avatar-hover-mask">
+    <!-- 小头像：轻量悬停遮罩，仅提示可点击 -->
+    <span v-if="size === 'sm'" class="avatar-hover-mask avatar-hover-mask-compact" aria-hidden="true"></span>
+    <!-- 中大头像：悬停显示上传提示 -->
+    <span v-else-if="showHoverMask" class="avatar-hover-mask">
       <Upload :size="size === 'lg' ? 20 : 18" />
       <em>{{ uploading ? '上传中' : '上传' }}</em>
     </span>

@@ -33,7 +33,7 @@ const letterIcon = computed(() => getLauncherIcon(title.value))
     @click="emit('click')"
     @contextmenu.prevent.stop="emit('contextmenu', $event)"
   >
-    <img v-if="iconUrl" class="tile-image" :src="iconUrl" alt="" />
+    <img v-if="iconUrl" class="tile-image" :src="iconUrl" alt="" draggable="false" decoding="async" />
     <span v-else-if="isEncodingLauncherItem(itemKey)" class="tile-icon encoding-tool-icon">
       <CodeXml :size="27" />
     </span>
