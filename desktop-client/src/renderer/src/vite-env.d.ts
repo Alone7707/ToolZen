@@ -128,6 +128,7 @@ type Settings = {
   maxClipboard: number
   maxSearchHistory: number
   opacity: number
+  sessionResetSeconds: number
   autoLaunch: boolean
   autoUpdate: boolean
   apiBaseUrl: string
@@ -203,6 +204,9 @@ type AToolBoxApi = {
   logoutUser: () => Promise<boolean>
   updateUserProfile: (payload: { nickname: string; email?: string; avatar?: string }) => Promise<UserProfile>
   updateUserPassword: (payload: { oldPassword: string; newPassword: string }) => Promise<boolean>
+  uploadAvatar: (payload: { dataBase64: string; mimeType?: string; fileName?: string }) => Promise<{ url: string; src: string }>
+  resolveAvatar: (remoteUrl: string) => Promise<string>
+  onAvatarCacheReady: (callback: (payload: { sourceUrl: string; dataUrl: string }) => void) => () => void
   saveQuickLink: (payload: Partial<QuickLink>) => Promise<QuickLink[]>
   deleteQuickLink: (id: number) => Promise<QuickLink[]>
   openQuickLink: (id: number) => Promise<QuickLink[]>
@@ -219,8 +223,12 @@ type AToolBoxApi = {
   savePluginConfig: (payload: { code: string; config: Record<string, string | number | boolean> }) => Promise<PluginRecord[]>
   hashText: (payload: { algorithm: string; text: string }) => Promise<string>
   saveSettings: (settings: Settings) => Promise<Settings>
+  getAutoLaunchStatus: () => Promise<{ configured: boolean; openAtLogin: boolean; executableWillLaunchAtLogin: boolean; wasOpenedAtLogin: boolean; isPackaged: boolean }>
   getSystemTheme: () => Promise<'light' | 'dark'>
   onSystemThemeChanged: (callback: (theme: 'light' | 'dark') => void) => () => void
+  onWindowHidden: (callback: () => void) => () => void
+  onWindowShown: (callback: () => void) => () => void
+  onWindowFocusSearch: (callback: () => void) => () => void
   checkUpdate: () => Promise<UpdateCheckResult>
   exportData: () => Promise<boolean>
   importData: () => Promise<AppData>

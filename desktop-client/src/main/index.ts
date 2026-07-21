@@ -3,7 +3,7 @@ import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypt
 import { screen } from 'electron'
 import { nativeTheme } from 'electron'
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname, extname, join } from 'node:path'
 import { createWebDavBackupArchive, downloadWebDavBackup, listWebDavBackups, readWebDavBackupArchive, testWebDavConnection, uploadWebDavBackup, type WebDavConnectionSettings } from './webdavBackup'
 
@@ -23,7 +23,7 @@ type RecentLauncherRecord = { id: number; itemKey: string; itemType: RecentLaunc
 type RecentLauncherPayload = Omit<RecentLauncherRecord, 'id' | 'lastUsedAt'>
 type PinnedLauncherRecord = { id: number; userId: number; itemKey: string; itemType: LauncherItemType; title: string; description: string; icon?: string; keyword?: string; applicationPath?: string; targetPath?: string; createdAt: string }
 type PinnedLauncherPayload = Omit<PinnedLauncherRecord, 'id' | 'userId' | 'createdAt'>
-type Settings = { shortcut: string; theme: 'light' | 'dark' | 'system'; clipboardEnabled: boolean; clipboardAutoCleanup: boolean; clipboardRetentionHours: number; clipboardFilterSensitive: boolean; searchHistoryEnabled: boolean; maxClipboard: number; maxSearchHistory: number; opacity: number; autoLaunch: boolean; autoUpdate: boolean; apiBaseUrl: string; syncEnabled: boolean; serverToken: string; webdavUrl: string; webdavUsername: string; webdavPassword: string; webdavRemotePath: string }
+type Settings = { shortcut: string; theme: 'light' | 'dark' | 'system'; clipboardEnabled: boolean; clipboardAutoCleanup: boolean; clipboardRetentionHours: number; clipboardFilterSensitive: boolean; searchHistoryEnabled: boolean; maxClipboard: number; maxSearchHistory: number; opacity: number; sessionResetSeconds: number; autoLaunch: boolean; autoUpdate: boolean; apiBaseUrl: string; syncEnabled: boolean; serverToken: string; webdavUrl: string; webdavUsername: string; webdavPassword: string; webdavRemotePath: string }
 type AppData = { users: UserRecord[]; currentUserId: number | null; quickLinks: QuickLink[]; clipboard: ClipboardRecord[]; commands: CommandRecord[]; plugins: PluginRecord[]; logs: OperationLog[]; searchHistory: SearchHistoryRecord[]; recentLaunchers: RecentLauncherRecord[]; pinnedLaunchers: PinnedLauncherRecord[]; settings: Settings }
 type ServerResponse<T> = { code: number; message: string; data: T }
 type PluginManifest = { name: string; code: string; description?: string; keywords?: string[]; entry?: string; icon?: string; version?: string; author?: string; permissions?: string[]; config?: Record<string, string | number | boolean> }
@@ -77,7 +77,7 @@ const builtinPluginCodes = new Set(['encoding_assistant'])
 // 当前允许保留的内置插件编码。
 const removedBuiltinPluginCodes = new Set(['json_formatter', 'base64_tool', 'url_codec', 'timestamp_converter', 'qrcode_generator', 'text_tool', 'calculator', 'color_picker'])
 // 已删除的旧版内置插件编码。
-const defaultSettings: Settings = { shortcut: 'CommandOrControl+Space', theme: 'system', clipboardEnabled: true, clipboardAutoCleanup: true, clipboardRetentionHours: 168, clipboardFilterSensitive: true, searchHistoryEnabled: true, maxClipboard: 100, maxSearchHistory: 100, opacity: 96, autoLaunch: false, autoUpdate: false, apiBaseUrl: 'http://localhost:3000', syncEnabled: false, serverToken: '', webdavUrl: '', webdavUsername: '', webdavPassword: '', webdavRemotePath: '/AToolBox/backups' }
+const defaultSettings: Settings = { shortcut: 'CommandOrControl+Space', theme: 'system', clipboardEnabled: true, clipboardAutoCleanup: true, clipboardRetentionHours: 168, clipboardFilterSensitive: true, searchHistoryEnabled: true, maxClipboard: 100, maxSearchHistory: 100, opacity: 96, sessionResetSeconds: 30, autoLaunch: false, autoUpdate: false, apiBaseUrl: 'http://localhost:3000', syncEnabled: false, serverToken: '', webdavUrl: '', webdavUsername: '', webdavPassword: '', webdavRemotePath: '/AToolBox/backups' }
 // 默认设置。
 const defaultData: AppData = { users: [], currentUserId: null, quickLinks: [{ id: 1, title: 'GitHub', url: 'https://github.com', keywords: 'github,code', category: 'Dev', sortOrder: 0, openCount: 0, favorite: true, status: 1, createdAt: new Date().toISOString() }, { id: 2, title: 'ChatGPT', url: 'https://chat.openai.com', keywords: 'ai,chatgpt', category: 'AI', sortOrder: 1, openCount: 0, favorite: true, status: 1, createdAt: new Date().toISOString() }], clipboard: [], commands: [{ id: 1, name: 'Open GitHub', key: 'github', type: 'open_url', value: 'https://github.com', runCount: 0, createdAt: new Date().toISOString() }], plugins: defaultPlugins, logs: [], searchHistory: [], recentLaunchers: [], pinnedLaunchers: [], settings: defaultSettings }
 // 默认应用数据。
@@ -90,9 +90,177 @@ function normalizeShortcut(shortcut?: string): string {
 }
 
 /**
- * 生成公开用户资料。
+ * 规范化窗口隐藏后重置秒数，默认 30，范围 0-3600。
+ * 0 表示隐藏后立即重置。
  */
-function toUserProfile(user: UserRecord | undefined): UserProfile | null { return user ? { id: user.id, username: user.username, nickname: user.nickname, email: user.email, avatar: user.avatar } : null }
+function normalizeSessionResetSeconds(value?: number): number {
+  if (value === undefined || value === null || Number.isNaN(Number(value))) return defaultSettings.sessionResetSeconds
+  return Math.min(3600, Math.max(0, Math.round(Number(value))))
+}
+
+/**
+ * 规范化设置对象，补齐缺失字段并校正合法范围。
+ */
+function normalizeSettings(settings?: Partial<Settings> & Record<string, unknown>): Settings {
+  const merged = {
+    ...defaultSettings,
+    ...(settings || {}),
+    shortcut: normalizeShortcut(settings?.shortcut),
+    sessionResetSeconds: normalizeSessionResetSeconds(settings?.sessionResetSeconds as number | undefined)
+  }
+  // 合并后的设置。
+  // 清理历史误写入客户端的图床密钥字段，避免残留在本地配置。
+  delete (merged as Record<string, unknown>).imageBedUrl
+  delete (merged as Record<string, unknown>).imageBedToken
+  return {
+    shortcut: merged.shortcut,
+    theme: merged.theme,
+    clipboardEnabled: merged.clipboardEnabled,
+    clipboardAutoCleanup: merged.clipboardAutoCleanup,
+    clipboardRetentionHours: merged.clipboardRetentionHours,
+    clipboardFilterSensitive: merged.clipboardFilterSensitive,
+    searchHistoryEnabled: merged.searchHistoryEnabled,
+    maxClipboard: merged.maxClipboard,
+    maxSearchHistory: merged.maxSearchHistory,
+    opacity: merged.opacity,
+    sessionResetSeconds: merged.sessionResetSeconds,
+    autoLaunch: merged.autoLaunch,
+    autoUpdate: merged.autoUpdate,
+    apiBaseUrl: merged.apiBaseUrl,
+    syncEnabled: merged.syncEnabled,
+    serverToken: merged.serverToken,
+    webdavUrl: merged.webdavUrl,
+    webdavUsername: merged.webdavUsername,
+    webdavPassword: merged.webdavPassword,
+    webdavRemotePath: merged.webdavRemotePath
+  }
+}
+
+/**
+ * 获取头像磁盘缓存文件路径。
+ */
+function getAvatarCachePath(): string {
+  return join(app.getPath('userData'), 'avatar-cache.json')
+}
+
+/**
+ * 去掉头像 URL 上的缓存破坏参数，得到稳定键。
+ */
+function normalizeAvatarSourceUrl(url: string): string {
+  const trimmed = url.trim()
+  // 原始地址。
+  if (!trimmed || trimmed.startsWith('data:') || trimmed.startsWith('file:') || trimmed.startsWith('blob:')) return trimmed
+  try {
+    const parsed = new URL(trimmed)
+    // 绝对地址。
+    parsed.searchParams.delete('t')
+    return parsed.toString()
+  } catch {
+    return trimmed
+  }
+}
+
+/**
+ * 读取头像本地缓存表。
+ */
+function readAvatarCache(): Record<string, string> {
+  const cachePath = getAvatarCachePath()
+  // 缓存文件路径。
+  if (!existsSync(cachePath)) return {}
+  try {
+    return JSON.parse(readFileSync(cachePath, 'utf-8')) as Record<string, string>
+  } catch {
+    return {}
+  }
+}
+
+/**
+ * 写入头像本地缓存表。
+ */
+function writeAvatarCache(cache: Record<string, string>): void {
+  const cachePath = getAvatarCachePath()
+  // 缓存文件路径。
+  mkdirSync(dirname(cachePath), { recursive: true })
+  writeFileSync(cachePath, JSON.stringify(cache), 'utf-8')
+}
+
+/**
+ * 将远程头像下载为 data URL 并写入本地缓存。
+ */
+async function cacheRemoteAvatar(remoteUrl: string): Promise<string | null> {
+  const sourceUrl = normalizeAvatarSourceUrl(remoteUrl)
+  // 稳定远程地址。
+  if (!sourceUrl || sourceUrl.startsWith('data:') || sourceUrl.startsWith('file:') || sourceUrl.startsWith('blob:')) return sourceUrl || null
+  const cacheKey = createHash('sha1').update(sourceUrl).digest('hex')
+  // 缓存键。
+  const cache = readAvatarCache()
+  // 当前缓存表。
+  if (cache[cacheKey]) return cache[cacheKey]
+  try {
+    const response = await fetch(sourceUrl)
+    // 远程头像响应。
+    if (!response.ok) return null
+    const mimeType = (response.headers.get('content-type') || 'image/jpeg').split(';')[0].trim() || 'image/jpeg'
+    // 图片 MIME。
+    if (!mimeType.startsWith('image/')) return null
+    const buffer = Buffer.from(await response.arrayBuffer())
+    // 图片二进制。
+    if (!buffer.length || buffer.length > 8 * 1024 * 1024) return null
+    const dataUrl = `data:${mimeType};base64,${buffer.toString('base64')}`
+    // 本地 data URL。
+    cache[cacheKey] = dataUrl
+    // 仅保留最近 30 个，避免无限膨胀。
+    const entries = Object.entries(cache)
+    // 缓存条目。
+    if (entries.length > 30) {
+      const trimmed = Object.fromEntries(entries.slice(entries.length - 30))
+      // 裁剪后的缓存。
+      writeAvatarCache(trimmed)
+    } else {
+      writeAvatarCache(cache)
+    }
+    return dataUrl
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 同步解析可展示头像：优先本地 data URL 缓存，未命中时返回远程地址并后台缓存。
+ */
+function resolveAvatarForDisplay(avatar?: string | null, prefetch = true): string | undefined {
+  if (!avatar) return undefined
+  const sourceUrl = normalizeAvatarSourceUrl(avatar)
+  // 稳定来源地址。
+  if (!sourceUrl) return undefined
+  if (sourceUrl.startsWith('data:') || sourceUrl.startsWith('file:') || sourceUrl.startsWith('blob:')) return sourceUrl
+  const cacheKey = createHash('sha1').update(sourceUrl).digest('hex')
+  // 缓存键。
+  const cached = readAvatarCache()[cacheKey]
+  // 本地缓存头像。
+  if (cached) return cached
+  if (prefetch) {
+    void cacheRemoteAvatar(sourceUrl).then((dataUrl) => {
+      if (!dataUrl || !mainWindow) return
+      mainWindow.webContents.send('avatar:cache-ready', { sourceUrl, dataUrl })
+    })
+  }
+  return sourceUrl
+}
+
+/**
+ * 生成公开用户资料；头像优先返回本地缓存，避免每次进个人中心重新拉图。
+ */
+function toUserProfile(user: UserRecord | undefined): UserProfile | null {
+  if (!user) return null
+  return {
+    id: user.id,
+    username: user.username,
+    nickname: user.nickname,
+    email: user.email,
+    avatar: resolveAvatarForDisplay(user.avatar)
+  }
+}
 /**
  * 生成密码哈希。
  */
@@ -143,7 +311,7 @@ function normalizePinnedLaunchers(items: PinnedLauncherRecord[]): PinnedLauncher
 /**
  * 读取本地应用数据。
  */
-function readData(): AppData { const dataPath = getDataPath(); if (!existsSync(dataPath)) return structuredClone(defaultData); const parsedData = JSON.parse(readFileSync(dataPath, 'utf-8')) as Partial<AppData>; return { ...structuredClone(defaultData), ...parsedData, users: parsedData.users || [], quickLinks: parsedData.quickLinks || defaultData.quickLinks, clipboard: parsedData.clipboard || [], commands: parsedData.commands || defaultData.commands, plugins: mergeDefaultPlugins(parsedData.plugins || []), logs: parsedData.logs || [], searchHistory: parsedData.searchHistory || [], recentLaunchers: normalizeRecentLaunchers(parsedData.recentLaunchers || []), pinnedLaunchers: normalizePinnedLaunchers(parsedData.pinnedLaunchers || []), settings: { ...defaultSettings, ...(parsedData.settings || {}), shortcut: normalizeShortcut(parsedData.settings?.shortcut) } } }
+function readData(): AppData { const dataPath = getDataPath(); if (!existsSync(dataPath)) return structuredClone(defaultData); const parsedData = JSON.parse(readFileSync(dataPath, 'utf-8')) as Partial<AppData>; return { ...structuredClone(defaultData), ...parsedData, users: parsedData.users || [], quickLinks: parsedData.quickLinks || defaultData.quickLinks, clipboard: parsedData.clipboard || [], commands: parsedData.commands || defaultData.commands, plugins: mergeDefaultPlugins(parsedData.plugins || []), logs: parsedData.logs || [], searchHistory: parsedData.searchHistory || [], recentLaunchers: normalizeRecentLaunchers(parsedData.recentLaunchers || []), pinnedLaunchers: normalizePinnedLaunchers(parsedData.pinnedLaunchers || []), settings: normalizeSettings(parsedData.settings) } }
 /**
  * 写入本地应用数据。
  */
@@ -486,12 +654,18 @@ function showLocalApplicationInFolder(applicationPath: string): boolean {
 async function openLocalApplicationAsAdmin(applicationPath: string): Promise<boolean> {
   const actionPath = resolveLocalApplicationActionPath(applicationPath)
   // 实际用于管理员启动的路径。
+  if (!actionPath || !existsSync(actionPath)) throw new Error('应用路径不存在')
   if (process.platform !== 'win32') return openLocalApplication(actionPath)
-  const escapedPath = actionPath.replace(/'/g, "''")
-  // PowerShell 单引号转义后的路径。
-  const command = "Start-Process -FilePath '" + escapedPath + "' -Verb RunAs"
-  // 提权启动命令。
-  const child = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', command], { detached: true, stdio: 'ignore', windowsHide: true })
+  // 使用参数数组传路径，避免命令拼接注入。
+  const child = spawn('powershell.exe', [
+    '-NoProfile',
+    '-ExecutionPolicy',
+    'Bypass',
+    '-Command',
+    'Start-Process -FilePath $args[0] -Verb RunAs',
+    '--%',
+    actionPath
+  ], { detached: true, stdio: 'ignore', windowsHide: true })
   // 提权启动子进程。
   child.unref()
   return true
@@ -508,20 +682,51 @@ async function launchApplicationAndHideWindow(action: () => Promise<boolean>): P
 }
 
 /**
- * 隐藏主窗口。
+ * 隐藏主窗口，并通知渲染层进入隐藏态。
  */
 function hideMainWindow(): void {
   stopWindowHeightAnimation()
-  mainWindow?.hide()
+  if (!mainWindow || !mainWindow.isVisible()) {
+    mainWindow?.hide()
+    return
+  }
+  mainWindow.hide()
+  mainWindow.webContents.send('window:hidden')
 }
 
 /**
- * 显示并聚焦主窗口。
+ * 将主窗口移动到鼠标所在屏幕的工作区中心（多屏适配）。
  */
-function showMainWindow(): void {
+function positionMainWindowOnCursorDisplay(): void {
   if (!mainWindow) return
+  const cursorPoint = screen.getCursorScreenPoint()
+  // 当前鼠标屏幕坐标。
+  const workArea = screen.getDisplayNearestPoint(cursorPoint).workArea
+  // 鼠标所在显示器的可用工作区。
+  const currentBounds = mainWindow.getBounds()
+  // 主窗口当前边界。
+  const targetX = Math.round(workArea.x + (workArea.width - currentBounds.width) / 2)
+  // 目标水平居中坐标。
+  const targetY = Math.round(workArea.y + (workArea.height - currentBounds.height) / 2)
+  // 目标垂直居中坐标。
+  if (currentBounds.x === targetX && currentBounds.y === targetY) return
+  stopWindowHeightAnimation()
+  mainWindow.setBounds({ x: targetX, y: targetY, width: currentBounds.width, height: currentBounds.height }, false)
+}
+
+/**
+ * 显示并聚焦主窗口；快捷键/托盘唤出时可跟随鼠标所在屏幕。
+ */
+function showMainWindow(options: { followCursorDisplay?: boolean } = {}): void {
+  if (!mainWindow) return
+  if (options.followCursorDisplay) positionMainWindowOnCursorDisplay()
+  const wasVisible = mainWindow.isVisible()
+  // 显示前窗口是否已经可见。
   mainWindow.show()
   mainWindow.focus()
+  if (!wasVisible) mainWindow.webContents.send('window:shown')
+  // 快捷键/托盘唤出时始终请求搜索框聚焦（含窗口已显示但未聚焦的情况）。
+  if (options.followCursorDisplay) mainWindow.webContents.send('window:focus-search')
 }
 
 /**
@@ -669,7 +874,7 @@ function toggleWindow(inspectClipboard = false): void {
     hideMainWindow()
     return
   }
-  showMainWindow()
+  showMainWindow({ followCursorDisplay: true })
   if (inspectClipboard) emitShortcutClipboardCandidate()
 }
 /**
@@ -1316,9 +1521,139 @@ async function getRendererSmokeStatus(applicationSearchTerm: string): Promise<Re
   `) as Promise<RendererSmokeStatus>
 }
 /**
- * 应用开机启动配置。
+ * 获取当前平台开机启动可执行路径。
  */
-function applyAutoLaunch(enabled: boolean): void { app.setLoginItemSettings({ openAtLogin: enabled, path: process.execPath }) }
+function getAutoLaunchExecutablePath(): string {
+  return process.execPath
+}
+
+/**
+ * 获取当前平台开机启动参数。
+ * 打包版直接启动应用；开发态需要把应用入口传给 Electron。
+ */
+function getAutoLaunchArgs(): string[] {
+  if (app.isPackaged) return []
+  const appEntry = process.env.ATOOLBOX_AUTOLAUNCH_ENTRY || app.getAppPath()
+  // 开发态传给 Electron 的应用入口路径。
+  return [appEntry]
+}
+
+/**
+ * 读取系统当前开机启动状态。
+ */
+function getAutoLaunchStatus(): { openAtLogin: boolean; executableWillLaunchAtLogin: boolean; wasOpenedAtLogin: boolean } {
+  const loginItemOptions = process.platform === 'win32'
+    ? { path: getAutoLaunchExecutablePath(), args: getAutoLaunchArgs() }
+    : undefined
+  // 与写入时保持一致的登录项查询参数。
+  const status = app.getLoginItemSettings(loginItemOptions)
+  // 系统登录项状态。
+  return {
+    openAtLogin: Boolean(status.openAtLogin),
+    executableWillLaunchAtLogin: Boolean((status as { executableWillLaunchAtLogin?: boolean }).executableWillLaunchAtLogin ?? status.openAtLogin),
+    wasOpenedAtLogin: Boolean(status.wasOpenedAtLogin)
+  }
+}
+
+/**
+ * 在 Linux 上通过 XDG Autostart 写入或移除开机启动项。
+ */
+function applyLinuxAutoLaunch(enabled: boolean): void {
+  const configHome = process.env.XDG_CONFIG_HOME || join(app.getPath('home'), '.config')
+  // Linux 用户配置目录。
+  const autostartDirectory = join(configHome, 'autostart')
+  // XDG 开机启动目录。
+  const desktopEntryPath = join(autostartDirectory, 'atoolbox.desktop')
+  // AToolBox 开机启动桌面项路径。
+  if (!enabled) {
+    if (existsSync(desktopEntryPath)) {
+      try {
+        unlinkSync(desktopEntryPath)
+      } catch {
+        // 删除失败时不应阻断设置保存。
+      }
+    }
+    return
+  }
+  mkdirSync(autostartDirectory, { recursive: true })
+  const execCommand = app.isPackaged
+    ? `"${getAutoLaunchExecutablePath()}"`
+    : `"${getAutoLaunchExecutablePath()}" "${app.getAppPath()}"`
+  // 开机启动命令。
+  const desktopEntry = [
+    '[Desktop Entry]',
+    'Type=Application',
+    'Version=1.0',
+    'Name=AToolBox',
+    'Comment=AToolBox auto launch',
+    `Exec=${execCommand}`,
+    'Terminal=false',
+    'X-GNOME-Autostart-enabled=true'
+  ].join('\n') + '\n'
+  // XDG 桌面启动项内容。
+  writeFileSync(desktopEntryPath, desktopEntry, 'utf-8')
+}
+
+/**
+ * 应用开机启动配置，并校验系统是否接受该设置。
+ */
+function applyAutoLaunch(enabled: boolean): { requested: boolean; openAtLogin: boolean; applied: boolean; message: string } {
+  if (process.platform === 'linux') {
+    applyLinuxAutoLaunch(enabled)
+    return {
+      requested: enabled,
+      openAtLogin: enabled,
+      applied: true,
+      message: enabled ? '已写入 Linux 开机启动项' : '已移除 Linux 开机启动项'
+    }
+  }
+
+  if (process.platform !== 'win32' && process.platform !== 'darwin') {
+    return {
+      requested: enabled,
+      openAtLogin: false,
+      applied: false,
+      message: '当前系统不支持自动配置开机启动'
+    }
+  }
+
+  const loginItemSettings: {
+    openAtLogin: boolean
+    openAsHidden: boolean
+    path?: string
+    args?: string[]
+    enabled?: boolean
+    name?: string
+  } = {
+    openAtLogin: enabled,
+    openAsHidden: false
+  }
+  // 待写入系统的登录项配置。
+
+  if (process.platform === 'win32') {
+    loginItemSettings.path = getAutoLaunchExecutablePath()
+    loginItemSettings.args = getAutoLaunchArgs()
+    loginItemSettings.enabled = enabled
+    loginItemSettings.name = 'AToolBox'
+  }
+
+  app.setLoginItemSettings(loginItemSettings)
+  const status = getAutoLaunchStatus()
+  // 写入后回读的登录项状态。
+  const applied = enabled ? (status.openAtLogin || status.executableWillLaunchAtLogin) : !status.openAtLogin
+  // 是否与请求状态一致。
+  if (!applied) {
+    throw new Error(enabled
+      ? '开机自启写入失败，请检查系统启动项权限后重试'
+      : '关闭开机自启失败，请到系统启动项中手动取消 AToolBox')
+  }
+  return {
+    requested: enabled,
+    openAtLogin: status.openAtLogin,
+    applied: true,
+    message: enabled ? '开机自启已启用' : '开机自启已关闭'
+  }
+}
 /**
  * 创建系统托盘。
  */
@@ -1355,7 +1690,7 @@ function exportDataToPath(filePath: string): boolean {
  * 合并备份数据、默认值与当前连接凭据。
  */
 function createImportedData(backupData: AppData, currentSettings: Settings): AppData {
-  const importedData = { ...structuredClone(defaultData), ...backupData, settings: { ...defaultSettings, ...backupData.settings } }
+  const importedData = { ...structuredClone(defaultData), ...backupData, settings: normalizeSettings(backupData.settings) }
   // 合并默认值后的导入数据。
   if (!importedData.settings.webdavPassword) importedData.settings.webdavPassword = currentSettings.webdavPassword
   if (!importedData.settings.serverToken) importedData.settings.serverToken = currentSettings.serverToken
@@ -1379,6 +1714,11 @@ async function importDataFromPath(filePath: string): Promise<AppData> {
   // 可写入本地的数据。
   appendLog(importedData, 'data_restore', filePath, `Restore ${fileExtension === '.zip' ? 'ZIP' : 'JSON'} backup`)
   writeData(importedData)
+  try {
+    applyAutoLaunch(importedData.settings.autoLaunch)
+  } catch (error) {
+    console.warn('[AToolBox] Failed to apply auto launch after import:', error)
+  }
   return readData()
 }
 
@@ -1399,6 +1739,11 @@ async function restoreWebDavBackup(settings: WebDavConnectionSettings, remoteFil
   importedData.settings.webdavRemotePath = settings.remotePath
   appendLog(importedData, 'webdav_restore', remoteFilePath, 'Restore WebDAV ZIP backup')
   writeData(importedData)
+  try {
+    applyAutoLaunch(importedData.settings.autoLaunch)
+  } catch (error) {
+    console.warn('[AToolBox] Failed to apply auto launch after WebDAV restore:', error)
+  }
   return readData()
 }
 
@@ -1420,14 +1765,97 @@ function createWebDavBackupData(data: AppData): AppData {
   return backupData
 }
 /**
+ * 通过业务后端代理上传头像。
+ * 图床 Token 只保存在服务端环境变量，桌面端永不接触密钥。
+ */
+async function uploadAvatarToImageBed(payload: { dataBase64: string; mimeType?: string; fileName?: string }): Promise<{ url: string; src: string }> {
+  const settings = readData().settings
+  // 当前本地设置。
+  const mimeType = (payload.mimeType || 'image/jpeg').split(';')[0].trim() || 'image/jpeg'
+  // 上传 MIME 类型。
+  if (!/^image\/(jpeg|jpg|png|webp|gif)$/i.test(mimeType)) throw new Error('仅支持 JPG / PNG / WebP / GIF 头像')
+  const base64Body = payload.dataBase64.includes(',') ? payload.dataBase64.split(',').pop() || '' : payload.dataBase64
+  // 去掉 data URL 前缀后的 base64 内容。
+  if (!base64Body) throw new Error('头像数据为空')
+  const apiBaseUrl = (settings.apiBaseUrl || defaultSettings.apiBaseUrl).replace(/\/+$/, '')
+  // 业务后端地址。
+  try {
+    const headers = new Headers({ 'Content-Type': 'application/json' })
+    // 请求头；本地登录可无 serverToken，后端图床密钥不依赖前端 JWT。
+    if (settings.serverToken) headers.set('Authorization', 'Bearer ' + settings.serverToken)
+    const response = await fetch(apiBaseUrl + '/api/avatar/upload', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        dataBase64: base64Body,
+        mimeType,
+        fileName: payload.fileName || `atoolbox-avatar-${Date.now()}.jpg`
+      })
+    })
+    // 后端代理上传响应。
+    const payloadJson = await response.json() as ServerResponse<{ url: string; src: string }>
+    // 后端统一响应体。
+    if (!response.ok || payloadJson.code >= 400) {
+      throw new Error(payloadJson.message || `头像上传失败（HTTP ${response.status}）`)
+    }
+    if (!payloadJson.data?.url) throw new Error('后端未返回头像地址')
+    return payloadJson.data
+  } catch (error) {
+    const message = error instanceof Error ? error.message : '头像上传失败'
+    // 后端代理错误信息。
+    if (/ECONNREFUSED|fetch failed|Failed to fetch|network|ENOTFOUND/i.test(message)) {
+      throw new Error('无法连接业务后端，请先执行 pnpm dev:server，并在 server/.env 配置 IMAGE_BED_TOKEN')
+    }
+    if (/Unauthorized|未授权|401/i.test(message)) {
+      throw new Error('后端拒绝头像上传，请确认已重启最新 server，且未强制要求登录同步')
+    }
+    if (/IMAGE_BED_TOKEN/i.test(message)) {
+      throw new Error('服务端未配置 IMAGE_BED_TOKEN，请写入 server/.env 后重启后端')
+    }
+    throw new Error(message)
+  }
+}
+
+/**
  * 注册 IPC 接口。
  */
 function registerIpc(): void {
   ipcMain.handle('app:data', () => { const data = readData(); return { ...data, users: [], currentUser: toUserProfile(data.users.find((user) => user.id === data.currentUserId)), pinnedLaunchers: getCurrentUserPinnedLaunchers(data) } })
+  ipcMain.handle('avatar:upload', async (_event, payload: { dataBase64: string; mimeType?: string; fileName?: string }) => {
+    const result = await uploadAvatarToImageBed(payload)
+    // 图床上传结果。
+    const data = readData()
+    // 当前应用数据。
+    appendLog(data, 'avatar', result.src, 'Upload avatar to image bed')
+    writeData(data)
+    return result
+  })
   ipcMain.handle('auth:register', (_event, payload: { username: string; password: string; nickname?: string; email?: string; avatar?: string }) => { const data = readData(); if (data.users.some((user) => user.username === payload.username)) throw new Error('Username already exists'); if (payload.email && data.users.some((user) => user.email === payload.email)) throw new Error('Email already exists'); const passwordPayload = hashPassword(payload.password); const user: UserRecord = { id: nextId(data.users), username: payload.username, passwordHash: passwordPayload.passwordHash, salt: passwordPayload.salt, nickname: payload.nickname || payload.username, email: payload.email, avatar: payload.avatar, createdAt: new Date().toISOString(), lastLoginAt: new Date().toISOString() }; data.users.push(user); data.currentUserId = user.id; appendLog(data, 'auth', user.username, 'Register and login'); writeData(data); return toUserProfile(user) })
   ipcMain.handle('auth:login', (_event, payload: { username: string; password: string }) => { const data = readData(); const user = data.users.find((item) => item.username === payload.username); if (!user || !verifyPassword(payload.password, user)) throw new Error('Invalid username or password'); user.lastLoginAt = new Date().toISOString(); data.currentUserId = user.id; appendLog(data, 'auth', user.username, 'Login'); writeData(data); return toUserProfile(user) })
   ipcMain.handle('auth:logout', () => { const data = readData(); const user = data.users.find((item) => item.id === data.currentUserId); appendLog(data, 'auth', user?.username || 'unknown', 'Logout'); data.currentUserId = null; writeData(data); return true })
-  ipcMain.handle('auth:update-profile', (_event, payload: { nickname?: string; email?: string; avatar?: string }) => { const data = readData(); const user = getCurrentUser(data); if (payload.email && data.users.some((item) => item.id !== user.id && item.email === payload.email)) throw new Error('Email already exists'); user.nickname = payload.nickname?.trim() || user.nickname; user.email = payload.email; user.avatar = payload.avatar; appendLog(data, 'auth', user.username, 'Update profile'); writeData(data); return toUserProfile(user) })
+  ipcMain.handle('auth:update-profile', async (_event, payload: { nickname?: string; email?: string; avatar?: string }) => {
+    const data = readData()
+    // 当前应用数据。
+    const user = getCurrentUser(data)
+    // 当前登录用户。
+    if (payload.email && data.users.some((item) => item.id !== user.id && item.email === payload.email)) throw new Error('Email already exists')
+    user.nickname = payload.nickname?.trim() || user.nickname
+    if (payload.email !== undefined) user.email = payload.email
+    if (payload.avatar !== undefined) {
+      const stableAvatar = normalizeAvatarSourceUrl(payload.avatar || '')
+      // 写入资料时去掉缓存破坏参数，保证缓存键稳定。
+      user.avatar = stableAvatar || payload.avatar
+      if (user.avatar && /^https?:\/\//i.test(user.avatar)) await cacheRemoteAvatar(user.avatar)
+    }
+    appendLog(data, 'auth', user.username, 'Update profile')
+    writeData(data)
+    return toUserProfile(user)
+  })
+  ipcMain.handle('avatar:resolve', async (_event, remoteUrl: string) => {
+    if (!remoteUrl) return ''
+    if (remoteUrl.startsWith('data:') || remoteUrl.startsWith('file:') || remoteUrl.startsWith('blob:')) return remoteUrl
+    return (await cacheRemoteAvatar(remoteUrl)) || remoteUrl
+  })
   ipcMain.handle('auth:update-password', (_event, payload: { oldPassword: string; newPassword: string }) => { const data = readData(); const user = getCurrentUser(data); if (!verifyPassword(payload.oldPassword || '', user)) throw new Error('Old password is incorrect'); if (!payload.newPassword || payload.newPassword.length < 6) throw new Error('New password must be at least 6 characters'); const passwordPayload = hashPassword(payload.newPassword); user.passwordHash = passwordPayload.passwordHash; user.salt = passwordPayload.salt; appendLog(data, 'auth', user.username, 'Update password'); writeData(data); return true })
   ipcMain.handle('quick-link:save', (_event, payload: Partial<QuickLink>) => { const data = readData(); if (payload.id) data.quickLinks = data.quickLinks.map((item) => item.id === payload.id ? { ...item, ...payload } as QuickLink : item); else data.quickLinks.unshift({ id: nextId(data.quickLinks), title: payload.title || 'Untitled link', url: payload.url || 'https://example.com', icon: payload.icon, keywords: payload.keywords || '', category: payload.category || 'Default', sortOrder: payload.sortOrder || 0, openCount: 0, favorite: Boolean(payload.favorite), status: 1, createdAt: new Date().toISOString() }); appendLog(data, 'quick_link', payload.title || 'Quick link', payload.id ? 'Update quick link' : 'Create quick link'); writeData(data); return data.quickLinks })
   ipcMain.handle('quick-link:delete', (_event, id: number) => { const data = readData(); data.quickLinks = data.quickLinks.filter((item) => item.id !== id); appendLog(data, 'quick_link', String(id), 'Delete quick link'); writeData(data); return data.quickLinks })
@@ -1455,24 +1883,47 @@ function registerIpc(): void {
     const data = readData()
     // 当前应用数据。
     const previousSettings = data.settings
-    // 保存前的设置，用于快捷键注册失败时恢复。
-    data.settings = settings
+    // 保存前的设置，用于失败时恢复。
+    data.settings = normalizeSettings(settings)
     appendLog(data, 'settings', 'preferences', 'Save settings')
     writeData(data)
-    mainWindow?.setOpacity(settings.opacity / 100)
-    applyAutoLaunch(settings.autoLaunch)
+    mainWindow?.setOpacity(data.settings.opacity / 100)
     shortcutSuspendedForRecording = false
     registerShortcut()
     if (!shortcutRegistered) {
       data.settings = previousSettings
       writeData(data)
       mainWindow?.setOpacity(previousSettings.opacity / 100)
-      applyAutoLaunch(previousSettings.autoLaunch)
       registerShortcut()
       throw new Error('快捷键已被系统或其他应用占用')
     }
-    if (settings.syncEnabled && settings.serverToken) await requestServer(settings, '/api/user/settings', { method: 'PUT', body: JSON.stringify({ settings }) })
+    try {
+      applyAutoLaunch(data.settings.autoLaunch)
+    } catch (error) {
+      data.settings = { ...data.settings, autoLaunch: previousSettings.autoLaunch }
+      writeData(data)
+      try {
+        applyAutoLaunch(previousSettings.autoLaunch)
+      } catch {
+        // 回滚系统登录项失败时保留本地设置回退。
+      }
+      throw error instanceof Error ? error : new Error('开机自启配置失败')
+    }
+    if (data.settings.syncEnabled && data.settings.serverToken) await requestServer(data.settings, '/api/user/settings', { method: 'PUT', body: JSON.stringify({ settings: data.settings }) })
     return data.settings
+  })
+  ipcMain.handle('settings:auto-launch-status', () => {
+    const data = readData()
+    // 当前应用数据。
+    const status = getAutoLaunchStatus()
+    // 系统开机启动状态。
+    return {
+      configured: Boolean(data.settings.autoLaunch),
+      openAtLogin: status.openAtLogin,
+      executableWillLaunchAtLogin: status.executableWillLaunchAtLogin,
+      wasOpenedAtLogin: status.wasOpenedAtLogin,
+      isPackaged: app.isPackaged
+    }
   })
   ipcMain.handle('settings:check-update', async () => checkApplicationUpdate(readData().settings))
   ipcMain.handle('data:export', async () => runWithVisibleNativeDialog(async (ownerWindow) => {
@@ -1560,12 +2011,17 @@ function registerIpc(): void {
 }
 
 app.whenReady().then(() => {
+  if (process.platform === 'win32') app.setAppUserModelId('com.personal.atoolbox')
   createWindow()
   createTray()
   registerIpc()
   registerShortcut()
   startClipboardWatcher()
-  applyAutoLaunch(readData().settings.autoLaunch)
+  try {
+    applyAutoLaunch(readData().settings.autoLaunch)
+  } catch (error) {
+    console.warn('[AToolBox] Failed to apply auto launch on startup:', error)
+  }
   nativeTheme.on('updated', () => mainWindow?.webContents.send('theme:system-changed', nativeTheme.shouldUseDarkColors ? 'dark' : 'light'))
   const shouldShowForSmoke = process.env.ATOOLBOX_SMOKE === '1'
   // 烟测环境是否需要主动显示主窗口。

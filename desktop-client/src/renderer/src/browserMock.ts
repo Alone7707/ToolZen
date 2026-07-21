@@ -36,6 +36,7 @@ const initialData: AppData = {
     maxClipboard: 100,
     maxSearchHistory: 100,
     opacity: 96,
+    sessionResetSeconds: 30,
     autoLaunch: false,
     autoUpdate: false,
     apiBaseUrl: 'http://localhost:3000',
@@ -179,6 +180,17 @@ function createBrowserApi(): AToolBoxApi {
       writeBrowserData(data)
       return true
     },
+    uploadAvatar: async (payload) => {
+      const mimeType = (payload.mimeType || 'image/jpeg').split(';')[0]
+      // Preview avatar mime type.
+      const dataUrl = payload.dataBase64.startsWith('data:')
+        ? payload.dataBase64
+        : `data:${mimeType};base64,${payload.dataBase64}`
+      // Preview uses data URL as avatar source.
+      return { url: dataUrl, src: dataUrl }
+    },
+    resolveAvatar: async (remoteUrl) => remoteUrl,
+    onAvatarCacheReady: () => () => undefined,
     updateUserProfile: async (payload) => {
       const data = readBrowserData()
       // Current preview data.
@@ -315,12 +327,33 @@ function createBrowserApi(): AToolBoxApi {
     saveSettings: async (settings) => {
       const data = readBrowserData()
       // Current preview data.
-      data.settings = settings
+      const sessionResetSeconds = Number(settings.sessionResetSeconds)
+      // Preview session reset seconds.
+      data.settings = {
+        ...settings,
+        sessionResetSeconds: Number.isNaN(sessionResetSeconds)
+          ? 30
+          : Math.min(3600, Math.max(0, Math.round(sessionResetSeconds)))
+      }
       writeBrowserData(data)
       return data.settings
     },
+    getAutoLaunchStatus: async () => {
+      const data = readBrowserData()
+      // Current preview data.
+      return {
+        configured: Boolean(data.settings.autoLaunch),
+        openAtLogin: Boolean(data.settings.autoLaunch),
+        executableWillLaunchAtLogin: Boolean(data.settings.autoLaunch),
+        wasOpenedAtLogin: false,
+        isPackaged: false
+      }
+    },
     getSystemTheme: async () => window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light',
     onSystemThemeChanged: () => () => undefined,
+    onWindowHidden: () => () => undefined,
+    onWindowShown: () => () => undefined,
+    onWindowFocusSearch: () => () => undefined,
     checkUpdate: async () => ({ currentVersion: '1.0.0', updateAvailable: false, message: 'No preview update available', checkedAt: new Date().toISOString() }),
     exportData: async () => true,
     importData: async () => readBrowserData(),

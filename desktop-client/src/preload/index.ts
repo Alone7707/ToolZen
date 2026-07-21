@@ -7,6 +7,14 @@ const api = {
   logoutUser: () => ipcRenderer.invoke('auth:logout'),
   updateUserProfile: (payload: unknown) => ipcRenderer.invoke('auth:update-profile', payload),
   updateUserPassword: (payload: unknown) => ipcRenderer.invoke('auth:update-password', payload),
+  uploadAvatar: (payload: unknown) => ipcRenderer.invoke('avatar:upload', payload),
+  resolveAvatar: (remoteUrl: string) => ipcRenderer.invoke('avatar:resolve', remoteUrl),
+  onAvatarCacheReady: (callback: (payload: { sourceUrl: string; dataUrl: string }) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: { sourceUrl: string; dataUrl: string }) => callback(payload)
+    // 头像本地缓存就绪事件监听器。
+    ipcRenderer.on('avatar:cache-ready', listener)
+    return () => ipcRenderer.removeListener('avatar:cache-ready', listener)
+  },
   saveQuickLink: (payload: unknown) => ipcRenderer.invoke('quick-link:save', payload),
   deleteQuickLink: (id: number) => ipcRenderer.invoke('quick-link:delete', id),
   openQuickLink: (id: number) => ipcRenderer.invoke('quick-link:open', id),
@@ -23,6 +31,7 @@ const api = {
   savePluginConfig: (payload: unknown) => ipcRenderer.invoke('plugin:save-config', payload),
   hashText: (payload: { algorithm: string; text: string }) => ipcRenderer.invoke('encoding:hash', payload),
   saveSettings: (settings: unknown) => ipcRenderer.invoke('settings:save', settings),
+  getAutoLaunchStatus: () => ipcRenderer.invoke('settings:auto-launch-status'),
   getSystemTheme: () => ipcRenderer.invoke('theme:system'),
   onSystemThemeChanged: (callback: (theme: 'light' | 'dark') => void) => {
     const listener = (_event: Electron.IpcRendererEvent, theme: 'light' | 'dark') => callback(theme)
@@ -69,6 +78,24 @@ const api = {
     // 快捷键唤出时剪贴板候选内容监听器。
     ipcRenderer.on('shortcut:clipboard-candidate', listener)
     return () => ipcRenderer.removeListener('shortcut:clipboard-candidate', listener)
+  },
+  onWindowHidden: (callback: () => void) => {
+    const listener = () => callback()
+    // 主窗口隐藏事件监听器。
+    ipcRenderer.on('window:hidden', listener)
+    return () => ipcRenderer.removeListener('window:hidden', listener)
+  },
+  onWindowShown: (callback: () => void) => {
+    const listener = () => callback()
+    // 主窗口显示事件监听器。
+    ipcRenderer.on('window:shown', listener)
+    return () => ipcRenderer.removeListener('window:shown', listener)
+  },
+  onWindowFocusSearch: (callback: () => void) => {
+    const listener = () => callback()
+    // 快捷键唤出后请求聚焦搜索框事件监听器。
+    ipcRenderer.on('window:focus-search', listener)
+    return () => ipcRenderer.removeListener('window:focus-search', listener)
   },
   resizeWindowHeight: (payload: { height: number; minimumHeight?: number; animate?: boolean }) => ipcRenderer.invoke('window:resize-height', payload),
   holdWindowVisible: () => ipcRenderer.invoke('window:hold-visible'),
