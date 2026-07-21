@@ -23,8 +23,36 @@ const emit = defineEmits<{
   'export-data': []
   'import-data': []
   'check-update': []
-  'back-account': []
+  /** 拖动中预览窗口透明度（不落盘）。 */
+  'preview-opacity': [value: number]
+  /** 松开滑块后结束预览，恢复为已保存透明度。 */
+  'end-opacity-preview': []
 }>()
+
+/**
+ * 规范化透明度百分比。
+ */
+function normalizeOpacity(value: number): number {
+  return Math.min(100, Math.max(30, Math.round(Number(value) || 96)))
+}
+
+/**
+ * 拖动时更新草稿值并预览窗口透明度。
+ */
+function handleOpacityInput(event: Event): void {
+  const target = event.target as HTMLInputElement
+  // 滑块元素。
+  const nextValue = normalizeOpacity(Number(target.value))
+  // 规范化后的透明度。
+  emit('preview-opacity', nextValue)
+}
+
+/**
+ * 松开滑块：结束预览，窗口回到上次保存值；表单草稿仍保留当前滑块值。
+ */
+function handleOpacityPreviewEnd(): void {
+  emit('end-opacity-preview')
+}
 </script>
 
 <template>
@@ -58,11 +86,27 @@ const emit = defineEmits<{
                 <option value="system">跟随系统</option>
               </select>
             </label>
-            <label>透明度<input v-model.number="settings.opacity" type="number" min="30" max="100" /></label>
-            <label>最大搜索历史<input v-model.number="settings.maxSearchHistory" type="number" min="1" max="1000" /></label>
             <label title="窗口隐藏超过该秒数后，下次唤出时恢复初始搜索状态；0 表示隐藏后立即重置">
               隐藏重置(秒)
               <input v-model.number="settings.sessionResetSeconds" type="number" min="0" max="3600" step="1" />
+            </label>
+            <label class="settings-grid-wide settings-opacity-field" title="拖动可预览，松开后恢复；点击保存后正式生效">
+              <span class="settings-opacity-label">
+                <span>透明度</span>
+                <em>{{ normalizeOpacity(settings.opacity) }}%</em>
+              </span>
+              <input
+                v-model.number="settings.opacity"
+                class="settings-opacity-range"
+                type="range"
+                min="30"
+                max="100"
+                step="1"
+                @input="handleOpacityInput"
+                @change="handleOpacityPreviewEnd"
+                @pointerup="handleOpacityPreviewEnd"
+                @keyup="handleOpacityPreviewEnd"
+              />
             </label>
           </div>
         </div>
@@ -130,7 +174,6 @@ const emit = defineEmits<{
       </section>
     </div>
     <footer class="settings-content-footer">
-      <button type="button" class="secondary-action" @click="emit('back-account')">返回账号</button>
       <button type="button" @click="emit('save-settings')">保存设置</button>
     </footer>
   </section>

@@ -30,7 +30,12 @@ const emit = defineEmits<{
         <strong>{{ currentUser.nickname || currentUser.username }}</strong>
         <span>{{ currentUser.email || currentUser.username }}</span>
       </div>
-      <span class="account-plan">已登录</span>
+      <div class="account-hero-actions">
+        <span class="account-plan">已登录</span>
+        <button type="button" class="secondary-action account-logout-button" @click="emit('logout')">
+          <LogOut :size="16" /><span>退出登录</span>
+        </button>
+      </div>
     </div>
 
     <section class="account-section account-profile-section">
@@ -59,12 +64,5 @@ const emit = defineEmits<{
         <button type="button" @click="emit('save-password')">修改密码</button>
       </div>
     </section>
-
-    <footer class="account-footer">
-      <strong>退出登录</strong>
-      <button type="button" class="secondary-action" @click="emit('logout')">
-        <LogOut :size="16" />退出当前账号
-      </button>
-    </footer>
   </div>
 </template>
