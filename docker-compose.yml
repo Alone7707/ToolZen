@@ -32,6 +32,9 @@ services:
       DB_DATABASE: personal_tools
       DB_CONNECT_RETRIES: 30
       DB_CONNECT_RETRY_DELAY_MS: 2000
-      JWT_SECRET: personal_tools_secret
+      JWT_SECRET: ${JWT_SECRET:-change_me_in_production}
+      IMAGE_BED_URL: ${IMAGE_BED_URL:-https://img.770733914.xyz}
+      IMAGE_BED_TOKEN: ${IMAGE_BED_TOKEN:-}
+      NODE_ENV: ${NODE_ENV:-production}
     depends_on:
       - mysql

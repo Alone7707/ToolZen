@@ -1,4 +1,4 @@
-﻿import express from 'express'
+import express from 'express'
 import type { NextFunction, Request, Response } from 'express'
 import cors from 'cors'
 import bcrypt from 'bcryptjs'
@@ -147,8 +147,22 @@ const app = express()
 // Express 搴旂敤瀹炰緥銆?
 const port = Number(process.env.PORT || 3000)
 // HTTP 鏈嶅姟绔彛銆?
-const jwtSecret = process.env.JWT_SECRET || 'personal_tools_secret'
-// JWT 绛惧悕瀵嗛挜銆?
+const isProduction = process.env.NODE_ENV === 'production'
+// 是否生产环境。
+const jwtSecretFromEnv = String(process.env.JWT_SECRET || '').trim()
+// 环境变量中的 JWT 密钥。
+if (isProduction && (!jwtSecretFromEnv || jwtSecretFromEnv === 'personal_tools_secret' || jwtSecretFromEnv === 'change_me')) {
+  throw new Error('生产环境必须设置强随机 JWT_SECRET，禁止使用默认值')
+}
+const jwtSecret = jwtSecretFromEnv || 'personal_tools_secret'
+// JWT 签名密钥。
+if (!jwtSecretFromEnv || jwtSecretFromEnv === 'personal_tools_secret' || jwtSecretFromEnv === 'change_me') {
+  console.warn('[security] JWT_SECRET 使用默认/弱值，仅可用于本地开发，生产环境务必替换')
+}
+const imageBedUrl = String(process.env.IMAGE_BED_URL || 'https://img.770733914.xyz').trim().replace(/\/+$/, '')
+// K-Vault 图床根地址（仅服务端使用）。
+const imageBedToken = String(process.env.IMAGE_BED_TOKEN || '').trim()
+// K-Vault API Token（仅服务端使用，禁止下发到客户端）。
 const dataPath = join(process.cwd(), 'data', 'server-data.json')
 // 鏈湴寮€鍙戞暟鎹枃浠惰矾寰勩€?
 const dbHost = process.env.DB_HOST || '10.0.0.1'
@@ -366,7 +380,7 @@ function withUserPluginConfigs(database: Database, plugins: Plugin[], userId: nu
 }
 
 app.use(cors())
-app.use(express.json({ limit: '2mb' }))
+app.use(express.json({ limit: '12mb' }))
 
 /** 鐢熸垚缁熶竴鍝嶅簲銆?*/
 function ok<T>(data: T, message = 'success') {
@@ -404,12 +418,12 @@ function getAuthenticatedUser(authorization: string | undefined): User | null {
 /** 鏍￠獙鎺ュ彛璇锋眰鏄惁鎼哄甫鏈夋晥 JWT銆?*/
 function requireAuthenticatedRequest(request: Request, response: Response, next: NextFunction): void {
   const user = getAuthenticatedUser(request.headers.authorization)
-  // 褰撳墠璁よ瘉鐢ㄦ埛銆?
+  // 当前认证用户。
   if (!user) {
     response.status(401).json({ code: 401, message: 'Unauthorized', data: null })
     return
   }
-
+  ;(request as Request & { authUser?: User }).authUser = user
   next()
 }
 
@@ -1223,13 +1237,38 @@ function toPublicSearchResult(item: SearchResultItem) {
 function getRequestUserId(request: Request): number {
   const user = getAuthenticatedUser(request.headers.authorization)
   // 褰撳墠璁よ瘉鐢ㄦ埛銆?
-  return user?.id || 1
+  if (!user?.id) { throw new Error('Unauthorized') }
+  return user.id
 }
 
+
+/**
+ * 校验注册/登录基础字段。
+ */
+function assertAuthCredentials(body: { username?: unknown; password?: unknown }): { username: string; password: string } | string {
+  const username = String(body.username || '').trim()
+  // 用户名。
+  const password = String(body.password || '')
+  // 密码明文。
+  if (!username || username.length < 2 || username.length > 50) return '用户名长度需在 2-50 之间'
+  if (!/^[a-zA-Z0-9_\u4e00-\u9fa5.-]+$/.test(username)) return '用户名包含非法字符'
+  if (!password || password.length < 6 || password.length > 128) return '密码长度需在 6-128 之间'
+  return { username, password }
+}
 app.post('/api/auth/register', async (request, response) => {
+  const credentials = assertAuthCredentials(request.body || {})
+  // 注册凭据校验结果。
+  if (typeof credentials === 'string') {
+    response.status(400).json({ code: 400, message: credentials, data: null })
+    return
+  }
   const database = readDatabase()
   // 褰撳墠鏁版嵁搴撱€?
-  const existsUser = database.users.some((item) => item.username === request.body.username)
+  const existsUser = database.users.some((item) => item.username === credentials.username)
+  if (existsUser) {
+    response.status(409).json({ code: 409, message: 'Username already exists', data: null })
+    return
+  }
   // 鐢ㄦ埛鍚嶆槸鍚﹀凡瀛樺湪銆?
   
   const existsEmail = request.body.email ? database.users.some((item) => item.email === request.body.email) : false
@@ -1240,13 +1279,13 @@ app.post('/api/auth/register', async (request, response) => {
     return
   }
 
-  const password = await bcrypt.hash(request.body.password, 10)
+  const password = await bcrypt.hash(credentials.password, 10)
   // 鍔犲瘑鍚庣殑瀵嗙爜銆?
   const user: User = {
     id: nextId(database.users),
-    username: request.body.username,
+    username: credentials.username,
     password,
-    nickname: request.body.nickname || request.body.username,
+    nickname: request.body.nickname || credentials.username,
     avatar: request.body.avatar,
     email: request.body.email,
     status: 1
@@ -1259,11 +1298,17 @@ app.post('/api/auth/register', async (request, response) => {
 })
 
 app.post('/api/auth/login', async (request, response) => {
+  const credentials = assertAuthCredentials(request.body || {})
+  // 登录凭据校验结果。
+  if (typeof credentials === 'string') {
+    response.status(400).json({ code: 400, message: credentials, data: null })
+    return
+  }
   const database = readDatabase()
   // 褰撳墠鏁版嵁搴撱€?
-  const user = database.users.find((item) => item.username === request.body.username)
+  const user = database.users.find((item) => item.username === credentials.username)
   // 鍖归厤鍒扮殑鐢ㄦ埛銆?
-  if (!user || !(await bcrypt.compare(request.body.password, user.password))) {
+  if (!user || !(await bcrypt.compare(credentials.password, user.password))) {
     response.status(401).json({ code: 401, message: '鐢ㄦ埛鍚嶆垨瀵嗙爜閿欒', data: null })
     return
   }
@@ -1382,12 +1427,133 @@ app.put('/api/user/settings', async (request, response) => {
 
 app.post('/api/auth/logout', async (request, response) => {
   const user = getAuthenticatedUser(request.headers.authorization)
-  // 褰撳墠璁よ瘉鐢ㄦ埛銆?
+  // 当前认证用户。
   const database = readDatabase()
-  // 褰撳墠鏁版嵁搴撱€?
+  // 当前数据库。
   appendLog(database, 'auth', user?.username || 'anonymous', 'Logout', user?.id || 1)
   await writeDatabase(database)
   response.json(ok(true, 'Logout success'))
+})
+
+/**
+ * 从图床响应中解析图片路径。
+ */
+function extractImageBedSrc(responseJson: unknown): string {
+  if (Array.isArray(responseJson)) {
+    const first = responseJson[0] as { src?: string; url?: string } | undefined
+    // 数组响应首项。
+    return String(first?.src || first?.url || '')
+  }
+  if (typeof responseJson === 'object' && responseJson) {
+    const body = responseJson as {
+      src?: string
+      url?: string
+      data?: { src?: string; url?: string; links?: { download?: string; share?: string } }
+      links?: { download?: string; share?: string }
+      file?: { url?: string }
+    }
+    // 对象响应体。
+    return String(
+      body.src
+      || body.url
+      || body.links?.download
+      || body.links?.share
+      || body.data?.src
+      || body.data?.url
+      || body.data?.links?.download
+      || body.data?.links?.share
+      || body.file?.url
+      || ''
+    )
+  }
+  return ''
+}
+
+/**
+ * 服务端代理上传头像到 K-Vault，Token 仅存在于服务端环境变量。
+ */
+app.post('/api/avatar/upload', async (request, response) => {
+  try {
+    // 桌面端本地登录不一定有后端 JWT；图床密钥仍只在服务端，此接口允许无 JWT 调用。
+    const authUser = getAuthenticatedUser(request.headers.authorization)
+    // 可选认证用户，用于写操作日志。
+    if (!imageBedToken) {
+      response.status(500).json({ code: 500, message: '服务端未配置 IMAGE_BED_TOKEN，无法上传头像', data: null })
+      return
+    }
+    const payload = request.body as { dataBase64?: string; mimeType?: string; fileName?: string }
+    // 客户端上传载荷。
+    const mimeType = String(payload.mimeType || 'image/jpeg').split(';')[0].trim() || 'image/jpeg'
+    // 上传 MIME 类型。
+    if (!/^image\/(jpeg|jpg|png|webp|gif)$/i.test(mimeType)) {
+      response.status(400).json({ code: 400, message: '仅支持 JPG / PNG / WebP / GIF 头像', data: null })
+      return
+    }
+    const base64Body = String(payload.dataBase64 || '').includes(',')
+      ? String(payload.dataBase64 || '').split(',').pop() || ''
+      : String(payload.dataBase64 || '')
+    // 去掉 data URL 前缀后的 base64 内容。
+    const fileBuffer = Buffer.from(base64Body, 'base64')
+    // 头像二进制内容。
+    if (!fileBuffer.length) {
+      response.status(400).json({ code: 400, message: '头像数据为空', data: null })
+      return
+    }
+    if (fileBuffer.length > 8 * 1024 * 1024) {
+      response.status(400).json({ code: 400, message: '头像文件不能超过 8MB', data: null })
+      return
+    }
+    const extension = mimeType.includes('png') ? 'png' : mimeType.includes('webp') ? 'webp' : mimeType.includes('gif') ? 'gif' : 'jpg'
+    // 文件扩展名。
+    const fileName = String(payload.fileName || `atoolbox-avatar-${Date.now()}.${extension}`).replace(/[^\w.\-]+/g, '_')
+    // 上传文件名。
+    const formData = new FormData()
+    // K-Vault 上传表单。
+    formData.append('file', new Blob([new Uint8Array(fileBuffer)], { type: mimeType }), fileName)
+    const uploadResponse = await fetch(`${imageBedUrl}/api/v1/upload`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${imageBedToken}` },
+      body: formData
+    })
+    // 图床上传响应。
+    const responseText = await uploadResponse.text()
+    // 图床原始响应文本。
+    let responseJson: unknown
+    // 解析后的 JSON 响应。
+    try {
+      responseJson = JSON.parse(responseText)
+    } catch {
+      response.status(502).json({ code: 502, message: uploadResponse.ok ? '图床返回了无法解析的响应' : `图床上传失败（HTTP ${uploadResponse.status}）`, data: null })
+      return
+    }
+    if (!uploadResponse.ok) {
+      const rawError = typeof responseJson === 'object' && responseJson && 'error' in responseJson
+        ? String((responseJson as { error?: unknown }).error || '图床上传失败')
+        : `图床上传失败（HTTP ${uploadResponse.status}）`
+      // 图床错误信息。
+      response.status(502).json({
+        code: 502,
+        message: uploadResponse.status === 401 || uploadResponse.status === 403 ? '图床 Token 无效或权限不足，请检查服务端 IMAGE_BED_TOKEN' : rawError,
+        data: null
+      })
+      return
+    }
+    const src = extractImageBedSrc(responseJson)
+    // 图床返回的相对或绝对路径。
+    if (!src) {
+      response.status(502).json({ code: 502, message: '图床未返回图片地址', data: null })
+      return
+    }
+    const url = /^https?:\/\//i.test(src) ? src : `${imageBedUrl}${src.startsWith('/') ? src : `/${src}`}`
+    // 可直接访问的头像完整 URL。
+    const database = readDatabase()
+    // 当前数据库。
+    appendLog(database, 'avatar', src, 'Upload avatar via image bed', authUser?.id || 1)
+    await writeDatabase(database)
+    response.json(ok({ url, src }, '头像上传成功'))
+  } catch (error) {
+    response.status(500).json({ code: 500, message: error instanceof Error ? error.message : '头像上传失败', data: null })
+  }
 })
 
 app.use(['/api/user/plugins', '/api/quick-links', '/api/plugins', '/api/clipboard', '/api/commands', '/api/search', '/api/search-history', '/api/logs'], requireAuthenticatedRequest)
@@ -1909,6 +2075,15 @@ app.get('/api/health/db', async (_request, response) => {
   } catch (error) {
     response.status(500).json({ code: 500, message: error instanceof Error ? error.message : 'database error', data: { storageMode, connected: false } })
   }
+})
+
+// Unauthorized error handler for getRequestUserId failures.
+app.use((error: unknown, _request: Request, response: Response, next: NextFunction) => {
+  if (error instanceof Error && error.message === 'Unauthorized') {
+    response.status(401).json({ code: 401, message: 'Unauthorized', data: null })
+    return
+  }
+  next(error)
 })
 
 initializeStorage().then(() => {
