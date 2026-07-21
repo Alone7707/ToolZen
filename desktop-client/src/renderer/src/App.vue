@@ -1,29 +1,54 @@
-﻿<script setup lang='ts'>
+<script setup lang='ts'>
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
-import { CodeXml, FolderOpen, Keyboard, LogOut, MoreVertical, Pin, PinOff, Search, Settings as SettingsIcon, Shield, Trash2, UserRound, X } from 'lucide-vue-next'
+import { CodeXml, MoreVertical, Search, Settings as SettingsIcon, UserRound, X } from 'lucide-vue-next'
+import StatusToast from './components/common/StatusToast.vue'
+import AvatarCircleButton from './components/common/AvatarCircleButton.vue'
+import AvatarCropDialog from './components/common/AvatarCropDialog.vue'
+import ContextMenuPanel from './components/common/ContextMenuPanel.vue'
+import LauncherHomeBoard from './components/launcher/LauncherHomeBoard.vue'
+import SearchResultsGrid from './components/launcher/SearchResultsGrid.vue'
+import AccountAuthPanel from './components/account/AccountAuthPanel.vue'
+import AccountProfilePanel from './components/account/AccountProfilePanel.vue'
+import PreferencesPanel from './components/settings/PreferencesPanel.vue'
+import { createAuthForm, createProfileForm, useAvatarUpload } from './composables/useAvatarUpload'
+import { useStatusToast } from './composables/useStatusToast'
+import type {
+  ContextMenuState,
+  EncodingOperation,
+  EncodingOperationDefinition,
+  LauncherContextItem,
+  LauncherTile,
+  PersonalCenterView,
+  SearchRankSource,
+  SearchResult,
+  ViewKey,
+  ViewTarget
+} from './types/ui'
+import {
+  buildApplicationContextBase,
+  dedupeSearchResults,
+  filterByKeyword,
+  getApplicationItemKey,
+  getEncodingOperationDefinition,
+  getLauncherIcon,
+  getLauncherTone,
+  getNumericIdFromItemKey,
+  isEncodingLauncherItem,
+  isEncodingOperation,
+  matchKeyword,
+  normalizeResultTitle
+} from './utils/launcher'
 
-type ViewKey = 'search' | 'apps' | 'links' | 'plugins' | 'clipboard' | 'commands' | 'logs'
-type ViewTarget = ViewKey | 'settings'
-type PersonalCenterView = 'account' | 'settings'
-type LauncherAction = () => Promise<void> | void
-type LauncherContextItem = { itemKey: string; itemType: LauncherItemType; title: string; description: string; iconUrl?: string; keyword?: string; applicationPath?: string; targetPath?: string; historyId?: number; action: LauncherAction }
-type SearchResult = LauncherContextItem & { id: string; type: string; icon?: string }
-type SearchRankSource<T> = { item: T; rank: number; usage: number; time: number }
-type LauncherTile = LauncherContextItem & { id: string; detail: string; icon: string; tone: string }
-type ContextMenuState = { visible: boolean; x: number; y: number; item: LauncherContextItem | null }
-type EncodingOperation = 'date' | 'uuid' | 'guid' | 'md5' | 'sha1' | 'sha224' | 'sha256' | 'sha384' | 'sha512' | 'base64_encode' | 'base64_decode' | 'url_encode' | 'url_decode' | 'unicode_encode' | 'unicode_decode' | 'number_convert' | 'html_encode' | 'html_decode'
-// 编码助手支持的操作类型。
-type EncodingOperationDefinition = { code: EncodingOperation; label: string; keywords: string[]; inputPlaceholder: string; outputPlaceholder: string }
-// 编码助手独立功能定义。
-
+const { statusMessage, setStatus } = useStatusToast()
+// 全局状态提示。
 const keyword = ref('')
 // 全局搜索关键词。
-const statusMessage = ref('')
-// 顶部状态提示。
 const currentUser = ref<UserProfile | null>(null)
 // 当前登录用户。
 const activeView = ref<ViewKey>('search')
 // 当前工作区视图。
+const selectedLauncherIndex = ref(-1)
+// 键盘预选中的启动项索引（主页或搜索结果）。
 const personalCenterOpen = ref(false)
 // 个人中心全屏页面是否打开。
 const personalCenterView = ref<PersonalCenterView>('account')
@@ -32,10 +57,32 @@ const authMode = ref<'login' | 'register'>('login')
 // 当前认证模式。
 const authError = ref('')
 // 认证错误信息。
-const authForm = reactive({ username: '', password: '', nickname: '', email: '', avatar: '' })
+const authForm = createAuthForm()
 // 登录注册表单。
-const profileForm = reactive({ nickname: '', email: '', avatar: '', oldPassword: '', newPassword: '' })
+const profileForm = createProfileForm()
 // 用户资料表单。
+const {
+  avatarFileInput,
+  isAvatarUploading,
+  avatarCropOpen,
+  avatarCropImageUrl,
+  avatarCropZoom,
+  avatarCropImageStyle,
+  openAvatarPicker,
+  closeAvatarCrop,
+  handleAvatarFileChange,
+  startAvatarCropDrag,
+  moveAvatarCropDrag,
+  endAvatarCropDrag,
+  handleAvatarCropZoomChange,
+  confirmAvatarCropUpload
+} = useAvatarUpload({
+  authForm,
+  profileForm,
+  currentUser,
+  setStatus
+})
+// 头像上传与裁剪。
 const quickLinks = ref<QuickLink[]>([])
 // 快捷网页列表。
 const clipboardItems = ref<ClipboardRecord[]>([])
@@ -82,7 +129,7 @@ const selectedWebDavBackupPath = ref('')
 // 当前选择的 WebDAV 备份文件路径。
 const isRecordingShortcut = ref(false)
 // 快捷键录制状态。
-const settings = reactive<Settings>({ shortcut: 'CommandOrControl+Space', theme: 'system', clipboardEnabled: true, clipboardAutoCleanup: true, clipboardRetentionHours: 168, clipboardFilterSensitive: true, searchHistoryEnabled: true, maxClipboard: 100, maxSearchHistory: 100, opacity: 96, autoLaunch: false, autoUpdate: false, apiBaseUrl: 'http://localhost:3000', syncEnabled: false, serverToken: '', webdavUrl: '', webdavUsername: '', webdavPassword: '', webdavRemotePath: '/AToolBox/backups' })
+const settings = reactive<Settings>({ shortcut: 'CommandOrControl+Space', theme: 'system', clipboardEnabled: true, clipboardAutoCleanup: true, clipboardRetentionHours: 168, clipboardFilterSensitive: true, searchHistoryEnabled: true, maxClipboard: 100, maxSearchHistory: 100, opacity: 96, sessionResetSeconds: 30, autoLaunch: false, autoUpdate: false, apiBaseUrl: 'http://localhost:3000', syncEnabled: false, serverToken: '', webdavUrl: '', webdavUsername: '', webdavPassword: '', webdavRemotePath: '/AToolBox/backups' })
 // 应用设置。
 const linkForm = reactive<Partial<QuickLink>>({ title: '', url: '', keywords: '', category: 'Default', favorite: false })
 // 快捷网页编辑表单。
@@ -100,18 +147,30 @@ let removeShortcutClipboardCandidateListener: (() => void) | null = null
 // 快捷键唤出剪贴板候选事件清理方法。
 let removeSystemThemeChangedListener: (() => void) | null = null
 // 主进程系统主题变化事件清理方法。
+let removeWindowHiddenListener: (() => void) | null = null
+// 主窗口隐藏事件清理方法。
+let removeWindowShownListener: (() => void) | null = null
+// 主窗口显示事件清理方法。
+let removeWindowFocusSearchListener: (() => void) | null = null
+// 主窗口请求聚焦搜索框事件清理方法。
 let adaptiveHeightTimer: number | null = null
 // 主窗口高度更新防抖定时器。
 let adaptiveHeightInitialized = false
 // 主窗口是否已完成首次无动画高度同步。
 let workspaceMutationObserver: MutationObserver | null = null
 // 工作区内容变化监听器。
+let windowHiddenAt = 0
+// 主窗口最近一次隐藏的时间戳。
+let windowSessionResetTimer: number | null = null
+// 隐藏后延迟重置界面状态的定时器。
 const adaptiveWindowMinimumHeight = 220
 // 普通工作区最小窗口高度。
 const settingsWindowMinimumHeight = 580
 // 设置模态窗口打开时的最小窗口高度。
 const pluginWindowHeight = 640
 // 插件工作区固定窗口高度。
+const defaultSessionResetSeconds = 30
+// 窗口隐藏后重置为初始状态的默认秒数。
 const encodingOperations: EncodingOperationDefinition[] = [
   { code: 'date', label: 'Date time(日期时间转换)', keywords: ['date', 'time', 'timestamp', '时间戳', '日期', '编码助手'], inputPlaceholder: '输入日期、秒时间戳或毫秒时间戳', outputPlaceholder: '转换结果' },
   { code: 'uuid', label: 'UUID generate(UUID生成)', keywords: ['uuid', 'random', '唯一值', '生成', '编码助手'], inputPlaceholder: '无需输入，直接生成 UUID', outputPlaceholder: 'UUID 结果' },
@@ -167,45 +226,6 @@ const hasSearchKeyword = computed(() => keyword.value.trim().length > 0)
 // 是否正在搜索。
 
 /**
- * 标准化搜索结果标题。
- */
-function normalizeResultTitle(title: string): string {
-  return title.trim().toLowerCase()
-}
-
-/**
- * 获取搜索结果去重优先级。
- */
-function getSearchResultPriority(result: SearchResult): number {
-  if (result.type === '应用' && result.icon) return 0
-  if (result.type === '应用') return 1
-  if (result.type === '快捷解码') return 2
-  if (result.type === '编码助手') return 3
-  if (result.type === '插件') return 4
-  if (result.type === '网页') return 5
-  if (result.type === '命令') return 6
-  return 7
-}
-
-/**
- * 合并同名搜索结果。
- */
-function dedupeSearchResults(results: SearchResult[]): SearchResult[] {
-  const resultMap = new Map<string, SearchResult>()
-  // 按标题去重后的搜索结果。
-  for (const result of results) {
-    const resultKey = normalizeResultTitle(result.title)
-    // 搜索结果去重键。
-    const currentResult = resultMap.get(resultKey)
-    // 已存在的搜索结果。
-    if (!currentResult || getSearchResultPriority(result) < getSearchResultPriority(currentResult)) {
-      resultMap.set(resultKey, result)
-    }
-  }
-  return Array.from(resultMap.values()).sort((left, right) => getSearchResultPriority(left) - getSearchResultPriority(right))
-}
-
-/**
  * 获取当前系统主题。
  */
 function getSystemTheme(): 'light' | 'dark' {
@@ -220,67 +240,27 @@ function syncSystemTheme(): void {
 }
 
 /**
- * 生成启动器图标文案。
- */
-function getLauncherIcon(title: string): string {
-  const trimmedTitle = title.trim()
-  // 去除空白后的标题。
-  return trimmedTitle.slice(0, 1).toUpperCase() || 'A'
-}
-
-/**
- * 根据序号生成启动器色彩。
- */
-function getLauncherTone(index: number): string {
-  const tones = ['mint', 'coral', 'sky', 'violet', 'amber', 'slate', 'lime', 'rose']
-  // 可选图标色彩。
-  return tones[index % tones.length]
-}
-
-/**
- * 判断启动项是否为编码助手独立功能。
- */
-function isEncodingLauncherItem(itemKey: string): boolean {
-  return itemKey.startsWith('encoding:')
-}
-
-/**
- * 根据功能编码读取编码助手定义。
- */
-function getEncodingOperationDefinition(operation: EncodingOperation): EncodingOperationDefinition {
-  return encodingOperations.find((item) => item.code === operation) || encodingOperations[0]
-}
-
-/**
- * 判断字符串是否为有效编码助手功能编码。
- */
-function isEncodingOperation(value: string): value is EncodingOperation {
-  return encodingOperations.some((operation) => operation.code === value)
-}
-
-/**
- * 获取本机应用固定键。
- */
-function getApplicationItemKey(item: LocalApplication): string {
-  const stablePath = item.targetPath || item.path
-  // 用于固定和去重的稳定路径。
-  return 'app:' + stablePath.trim().toLowerCase()
-}
-
-/**
- * 从启动项键读取数字 ID。
- */
-function getNumericIdFromItemKey(itemKey: string, prefix: string): number {
-  const rawId = itemKey.replace(prefix + ':', '')
-  // 启动项键中的原始数字 ID。
-  return Number(rawId)
-}
-
-/**
  * 构建应用启动上下文。
  */
 function buildApplicationContextItem(item: LocalApplication): LauncherContextItem {
-  return { itemKey: getApplicationItemKey(item), itemType: 'app', title: item.name, description: item.path, iconUrl: item.icon, applicationPath: item.path, targetPath: item.targetPath, action: () => openApplication(item.path) }
+  return {
+    ...buildApplicationContextBase(item),
+    action: () => openApplication(item.path)
+  }
+}
+
+/**
+ * 编码助手功能定义查询包装。
+ */
+function getEncodingDefinition(operation: EncodingOperation): EncodingOperationDefinition {
+  return getEncodingOperationDefinition(operation, encodingOperations)
+}
+
+/**
+ * 判断编码操作编码是否有效。
+ */
+function isValidEncodingOperation(value: string): value is EncodingOperation {
+  return isEncodingOperation(value, encodingOperations)
 }
 
 
@@ -296,7 +276,7 @@ async function runPinnedLauncher(item: PinnedLauncher): Promise<void> {
     if (isEncodingLauncherItem(item.itemKey)) {
       const operation = item.itemKey.replace('encoding:', '')
       // 固定项对应的编码助手功能编码。
-      if (isEncodingOperation(operation)) await openEncodingAssistant(operation, '')
+      if (isValidEncodingOperation(operation)) await openEncodingAssistant(operation, '')
       return
     }
     await openPlugin(item.itemKey.replace('plugin:', ''))
@@ -325,7 +305,7 @@ async function runRecentLauncher(item: RecentLauncher): Promise<void> {
     if (item.pluginCode.startsWith('encoding_assistant:')) {
       const operation = item.pluginCode.replace('encoding_assistant:', '')
       // 最近使用项对应的编码助手功能编码。
-      if (isEncodingOperation(operation)) await openEncodingAssistant(operation, '')
+      if (isValidEncodingOperation(operation)) await openEncodingAssistant(operation, '')
       return
     }
     await openPlugin(item.pluginCode)
@@ -627,13 +607,204 @@ async function openContextApplicationAsAdmin(): Promise<void> {
   hideContextMenu()
 }
 
+type LauncherNavItem = {
+  id: string
+  activate: () => Promise<void> | void
+}
+// 键盘可导航的启动项。
+
 /**
- * 处理全局键盘关闭行为。
+ * 当前是否处于可键盘导航的主搜索页。
+ */
+function canNavigateLaunchers(): boolean {
+  return !personalCenterOpen.value && isSearchView()
+}
+
+/**
+ * 获取当前页面可导航启动项（主页最近/固定，或搜索结果）。
+ */
+function getNavigableLauncherItems(): LauncherNavItem[] {
+  if (!canNavigateLaunchers()) return []
+  if (hasSearchKeyword.value) {
+    return searchResults.value.map((result) => ({
+      id: result.id,
+      activate: () => runSearchResult(result)
+    }))
+  }
+  return [
+    ...recentLauncherTiles.value.map((tile) => ({
+      id: tile.id,
+      activate: () => runLauncherTile(tile)
+    })),
+    ...pinnedLauncherTiles.value.map((tile) => ({
+      id: tile.id,
+      activate: () => runLauncherTile(tile)
+    }))
+  ]
+}
+
+/**
+ * 获取当前导航列表对应的 DOM 卡片节点。
+ */
+function getNavigableLauncherTileElements(): HTMLElement[] {
+  if (hasSearchKeyword.value) {
+    return Array.from(document.querySelectorAll<HTMLElement>('.search-results-panel .icon-result-tile'))
+  }
+  return Array.from(document.querySelectorAll<HTMLElement>('.launcher-board .launcher-tile'))
+}
+
+/**
+ * 计算指定网格内的列数。
+ */
+function getGridColumnCount(tiles: HTMLElement[]): number {
+  if (tiles.length < 2) return 1
+  const firstTop = tiles[0].getBoundingClientRect().top
+  // 第一行卡片顶部坐标。
+  let columns = 0
+  for (const tile of tiles) {
+    if (Math.abs(tile.getBoundingClientRect().top - firstTop) > 2) break
+    columns += 1
+  }
+  return Math.max(1, columns)
+}
+
+/**
+ * 获取当前预选项所在网格的列数；无法识别时回退到整表列数。
+ */
+function getActiveLauncherColumnCount(index: number): number {
+  const tiles = getNavigableLauncherTileElements()
+  // 当前全部可导航卡片。
+  if (tiles.length === 0) return 1
+  const currentTile = tiles[Math.max(0, Math.min(index, tiles.length - 1))]
+  // 当前预选卡片。
+  const grid = currentTile?.closest('.tile-grid, .icon-result-grid, .search-results-panel')
+  // 当前卡片所属网格。
+  if (grid) {
+    const gridTiles = Array.from(grid.querySelectorAll<HTMLElement>('.launcher-tile, .icon-result-tile'))
+    // 当前网格内的卡片。
+    if (gridTiles.length > 0) return getGridColumnCount(gridTiles)
+  }
+  return getGridColumnCount(tiles)
+}
+
+/**
+ * 在网格中按方向键环绕移动选中索引。
+ */
+function moveIndexInGrid(index: number, key: 'ArrowUp' | 'ArrowDown' | 'ArrowLeft' | 'ArrowRight', count: number, columns: number): number {
+  if (count <= 0) return -1
+  const safeIndex = index >= 0 && index < count ? index : 0
+  // 合法的当前索引。
+  const row = Math.floor(safeIndex / columns)
+  // 当前行。
+  const col = safeIndex % columns
+  // 当前列。
+  const totalRows = Math.ceil(count / columns)
+  // 总行数。
+
+  if (key === 'ArrowLeft' || key === 'ArrowRight') {
+    const rowStart = row * columns
+    // 当前行起始索引。
+    const rowCount = Math.min(columns, count - rowStart)
+    // 当前行实际元素数（最后一行可能不足）。
+    const offset = safeIndex - rowStart
+    // 当前行内偏移。
+    const delta = key === 'ArrowLeft' ? -1 : 1
+    // 行内移动方向。
+    return rowStart + ((offset + delta + rowCount) % rowCount)
+  }
+
+  const columnItems: number[] = []
+  // 同一列上的全部索引。
+  for (let nextRow = 0; nextRow < totalRows; nextRow += 1) {
+    const candidate = nextRow * columns + col
+    // 当前列候选索引。
+    if (candidate < count) columnItems.push(candidate)
+  }
+  if (columnItems.length === 0) return safeIndex
+  const position = columnItems.indexOf(safeIndex)
+  // 当前项在列中的位置。
+  const safePosition = position >= 0 ? position : 0
+  const delta = key === 'ArrowUp' ? -1 : 1
+  // 列内移动方向。
+  return columnItems[(safePosition + delta + columnItems.length) % columnItems.length]
+}
+
+/**
+ * 将预选中的启动项滚入可视区域。
+ */
+function ensureSelectedLauncherVisible(): void {
+  void nextTick(() => {
+    document.querySelector<HTMLElement>('.launcher-tile.selected, .icon-result-tile.selected')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  })
+}
+
+/**
+ * 使用方向键移动启动项预选中（支持边界环绕）。
+ */
+function moveLauncherSelectionByArrow(key: 'ArrowUp' | 'ArrowDown' | 'ArrowLeft' | 'ArrowRight'): void {
+  const items = getNavigableLauncherItems()
+  // 当前可导航启动项。
+  if (items.length === 0) {
+    selectedLauncherIndex.value = -1
+    return
+  }
+  const columns = getActiveLauncherColumnCount(selectedLauncherIndex.value)
+  // 当前网格列数。
+  selectedLauncherIndex.value = moveIndexInGrid(selectedLauncherIndex.value, key, items.length, columns)
+  ensureSelectedLauncherVisible()
+}
+
+/**
+ * 打开当前预选中的启动项；无预选时打开第一项。
+ */
+async function activateSelectedLauncher(): Promise<void> {
+  const items = getNavigableLauncherItems()
+  // 当前可导航启动项。
+  if (items.length === 0) return
+  const targetIndex = selectedLauncherIndex.value >= 0 && selectedLauncherIndex.value < items.length
+    ? selectedLauncherIndex.value
+    : 0
+  // 最终执行的启动项索引。
+  selectedLauncherIndex.value = targetIndex
+  await items[targetIndex].activate()
+}
+
+/**
+ * 同步启动项预选中索引，保证始终落在合法范围。
+ */
+function syncSelectedLauncherIndex(): void {
+  const count = getNavigableLauncherItems().length
+  // 当前可导航数量。
+  if (count === 0) {
+    selectedLauncherIndex.value = -1
+    return
+  }
+  if (selectedLauncherIndex.value < 0 || selectedLauncherIndex.value >= count) {
+    selectedLauncherIndex.value = 0
+  }
+}
+
+/**
+ * 处理全局键盘导航与关闭行为。
  */
 function handleGlobalKeydown(event: KeyboardEvent): void {
   if (isRecordingShortcut.value) {
     void recordShortcutFromEvent(event)
     return
+  }
+  if (canNavigateLaunchers() && getNavigableLauncherItems().length > 0) {
+    if (event.key === 'ArrowUp' || event.key === 'ArrowDown' || event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+      event.preventDefault()
+      event.stopPropagation()
+      moveLauncherSelectionByArrow(event.key)
+      return
+    }
+    if (event.key === 'Enter' && !event.isComposing) {
+      event.preventDefault()
+      event.stopPropagation()
+      void activateSelectedLauncher()
+      return
+    }
   }
   if (event.key !== 'Escape') return
   event.preventDefault()
@@ -653,6 +824,7 @@ function handleGlobalKeydown(event: KeyboardEvent): void {
   }
   if (keyword.value.trim()) {
     keyword.value = ''
+    selectedLauncherIndex.value = 0
     return
   }
   if (isRecentExpanded.value) {
@@ -660,26 +832,6 @@ function handleGlobalKeydown(event: KeyboardEvent): void {
     return
   }
   void window.atoolbox.minimizeWindow()
-}
-
-/**
- * 判断文本是否命中关键词。
- */
-function matchKeyword(values: Array<string | number | boolean | undefined | null>, word: string): boolean {
-  const normalizedWord = word.trim().toLowerCase()
-  // 标准化关键词。
-  if (!normalizedWord) return true
-  return values.some((value) => String(value ?? '').toLowerCase().includes(normalizedWord))
-}
-
-/**
- * 按关键词过滤列表。
- */
-function filterByKeyword<T>(items: T[], words: string[], pick: (item: T) => Array<string | number | boolean | undefined | null>): T[] {
-  const activeWords = words.map((word) => word.trim()).filter(Boolean)
-  // 有效关键词列表。
-  if (activeWords.length === 0) return items
-  return items.filter((item) => activeWords.every((word) => matchKeyword(pick(item), word)))
 }
 
 /**
@@ -739,7 +891,7 @@ function buildSearchResults(word: string): SearchResult[] {
   const encodingMatch = detectEncodingOperation(word)
   // 当前输入识别出的编码操作。
   if (encodingMatch) {
-    const operationDefinition = getEncodingOperationDefinition(encodingMatch.operation)
+    const operationDefinition = getEncodingDefinition(encodingMatch.operation)
     // 自动识别功能对应的展示定义。
     results.push({ id: 'encoding-detect-' + encodingMatch.operation, itemKey: 'encoding:' + encodingMatch.operation, itemType: 'plugin', type: '快捷解码', title: operationDefinition.label, description: encodingMatch.description, action: () => openEncodingAssistant(encodingMatch.operation, word) })
   }
@@ -818,13 +970,125 @@ function handleShortcutClipboardCandidate(text: string): void {
 }
 
 /**
- * 设置短暂状态提示。
+ * 读取窗口隐藏后重置秒数，默认 30，范围 0-3600。
+ * 0 表示隐藏后立即重置。
  */
-function setStatus(message: string, durationMs = 3000): void {
-  statusMessage.value = message
-  window.setTimeout(() => {
-    if (statusMessage.value === message) statusMessage.value = ''
-  }, durationMs)
+function getSessionResetSeconds(): number {
+  const rawValue = Number(settings.sessionResetSeconds)
+  // 设置页填写的重置秒数。
+  if (Number.isNaN(rawValue)) return defaultSessionResetSeconds
+  return Math.min(3600, Math.max(0, Math.round(rawValue)))
+}
+
+/**
+ * 读取窗口隐藏后重置等待毫秒数。
+ */
+function getSessionResetDelayMs(): number {
+  return getSessionResetSeconds() * 1000
+}
+
+/**
+ * 取消隐藏后的会话重置定时器。
+ */
+function clearWindowSessionResetTimer(): void {
+  if (windowSessionResetTimer === null) return
+  window.clearTimeout(windowSessionResetTimer)
+  windowSessionResetTimer = null
+}
+
+/**
+ * 将界面恢复到初始搜索态。
+ * 保留账号登录、设置和业务数据，只清理本次会话的交互状态。
+ */
+function resetWindowSessionState(): void {
+  clearWindowSessionResetTimer()
+  windowHiddenAt = 0
+  if (isRecordingShortcut.value) void stopShortcutRecording()
+  hideContextMenu()
+  if (personalCenterOpen.value) {
+    personalCenterOpen.value = false
+    personalCenterView.value = 'account'
+  }
+  activeView.value = 'search'
+  keyword.value = ''
+  selectedLauncherIndex.value = -1
+  statusMessage.value = ''
+  authError.value = ''
+  updateMessage.value = ''
+  webDavMessage.value = ''
+  isWebDavBusy.value = false
+  selectedWebDavBackupPath.value = ''
+  selectedPluginCode.value = 'encoding_assistant'
+  encodingOperation.value = 'base64_decode'
+  pluginInput.value = ''
+  pluginOutput.value = ''
+  pluginConfigText.value = '{}'
+  isRecentExpanded.value = false
+  resetLinkForm()
+  resetCommandForm()
+  scheduleAdaptiveWindowHeight()
+}
+
+/**
+ * 主窗口隐藏后启动会话重置计时。
+ */
+function handleWindowHidden(): void {
+  windowHiddenAt = Date.now()
+  clearWindowSessionResetTimer()
+  const resetDelayMs = getSessionResetDelayMs()
+  // 当前设置对应的重置等待毫秒数。
+  if (resetDelayMs <= 0) {
+    resetWindowSessionState()
+    return
+  }
+  windowSessionResetTimer = window.setTimeout(() => {
+    windowSessionResetTimer = null
+    resetWindowSessionState()
+  }, resetDelayMs)
+}
+
+/**
+ * 聚焦主搜索输入框，便于快捷键唤出后立即输入。
+ */
+function focusSearchInput(): void {
+  void nextTick(() => {
+    window.setTimeout(() => {
+      if (personalCenterOpen.value) return
+      if (activeView.value === 'plugins') return
+      const searchInput = document.querySelector<HTMLInputElement>('.search-box input')
+      // 主搜索输入框。
+      if (!searchInput) return
+      searchInput.focus()
+      const valueLength = searchInput.value.length
+      // 光标移动到文本末尾，避免全选覆盖已有内容。
+      searchInput.setSelectionRange(valueLength, valueLength)
+    }, 0)
+  })
+}
+
+/**
+ * 主窗口重新显示时：若已超时则重置，否则取消待执行重置。
+ */
+function handleWindowShown(): void {
+  const hiddenDuration = windowHiddenAt > 0 ? Date.now() - windowHiddenAt : 0
+  // 本次隐藏持续时长。
+  const resetDelayMs = getSessionResetDelayMs()
+  // 当前设置对应的重置等待毫秒数。
+  clearWindowSessionResetTimer()
+  if (hiddenDuration >= resetDelayMs) {
+    resetWindowSessionState()
+    focusSearchInput()
+    return
+  }
+  windowHiddenAt = 0
+  focusSearchInput()
+}
+
+/**
+ * 快捷键/托盘唤出时聚焦搜索框。
+ */
+function handleWindowFocusSearch(): void {
+  focusSearchInput()
 }
 
 /**
@@ -1217,7 +1481,7 @@ async function recordRecentEncodingOperation(operation: EncodingOperation): Prom
   const plugin = plugins.value.find((item) => item.code === 'encoding_assistant')
   // 编码助手插件。
   if (!plugin) return
-  const operationDefinition = getEncodingOperationDefinition(operation)
+  const operationDefinition = getEncodingDefinition(operation)
   // 当前运行的编码助手独立功能。
   recentLaunchers.value = await window.atoolbox.addRecentLauncher({ itemKey: 'encoding:' + operation, itemType: 'plugin', title: operationDefinition.label, description: '编码助手', pluginCode: 'encoding_assistant:' + operation })
 }
@@ -1518,7 +1782,6 @@ async function openApplication(applicationPath: string): Promise<void> {
     await window.atoolbox.openApplication(applicationPath)
     resetSearchAfterApplicationLaunch()
     await recordApplicationLaunch(applicationPath)
-    setStatus('已打开应用')
   } catch (error) {
     setStatus(error instanceof Error ? error.message : '应用打开失败')
   }
@@ -1530,6 +1793,7 @@ async function openApplication(applicationPath: string): Promise<void> {
 async function saveProfile() {
   try {
     currentUser.value = await window.atoolbox.updateUserProfile({ nickname: profileForm.nickname, email: profileForm.email, avatar: profileForm.avatar })
+    profileForm.avatar = currentUser.value?.avatar || profileForm.avatar
     setStatus('账号资料已保存')
   } catch (error) {
     setStatus(error instanceof Error ? error.message : '账号资料保存失败')
@@ -1550,8 +1814,22 @@ async function savePassword(): Promise<void> {
  * 保存设置。
  */
 async function saveSettings(): Promise<void> {
-  Object.assign(settings, await window.atoolbox.saveSettings({ ...settings }))
-  setStatus('设置已保存')
+  try {
+    Object.assign(settings, await window.atoolbox.saveSettings({ ...settings }))
+    if (!settings.autoLaunch) {
+      setStatus('设置已保存')
+      return
+    }
+    const autoLaunchStatus = await window.atoolbox.getAutoLaunchStatus()
+    // 保存后回读的系统开机自启状态。
+    if (autoLaunchStatus.openAtLogin || autoLaunchStatus.executableWillLaunchAtLogin) {
+      setStatus(autoLaunchStatus.isPackaged ? '设置已保存，开机自启已启用' : '设置已保存，开发模式开机自启已写入（打包版更稳定）')
+      return
+    }
+    setStatus('设置已保存，但系统未确认开机自启，请检查启动项权限')
+  } catch (error) {
+    setStatus(error instanceof Error ? error.message : '设置保存失败')
+  }
 }
 
 /**
@@ -1704,6 +1982,14 @@ watch([() => recentLauncherTiles.value.length, activeView, hasSearchKeyword], as
   updateRecentOverflow()
   scheduleAdaptiveWindowHeight()
 })
+watch([keyword, () => searchResults.value.length, () => recentLauncherTiles.value.length, () => pinnedLauncherTiles.value.length, activeView, personalCenterOpen], () => {
+  if (!canNavigateLaunchers()) {
+    selectedLauncherIndex.value = -1
+    return
+  }
+  if (selectedLauncherIndex.value < 0) selectedLauncherIndex.value = getNavigableLauncherItems().length > 0 ? 0 : -1
+  else syncSelectedLauncherIndex()
+})
 watch(activeView, handleShortcutRecordingViewChange)
 
 onMounted(async () => {
@@ -1718,6 +2004,9 @@ onMounted(async () => {
   window.addEventListener('resize', updateRecentOverflow)
   removeShortcutRecordingCapturedListener = window.atoolbox.onShortcutRecordingCaptured(handleShortcutRecordingCaptured)
   removeShortcutClipboardCandidateListener = window.atoolbox.onShortcutClipboardCandidate(handleShortcutClipboardCandidate)
+  removeWindowHiddenListener = window.atoolbox.onWindowHidden(handleWindowHidden)
+  removeWindowShownListener = window.atoolbox.onWindowShown(handleWindowShown)
+  removeWindowFocusSearchListener = window.atoolbox.onWindowFocusSearch(handleWindowFocusSearch)
   await loadData()
   await loadAuxiliaryData()
   await nextTick()
@@ -1736,10 +2025,18 @@ onMounted(async () => {
 
 onUnmounted(() => {
   if (isRecordingShortcut.value) void stopShortcutRecording()
+  closeAvatarCrop()
+  clearWindowSessionResetTimer()
   removeShortcutRecordingCapturedListener?.()
   removeShortcutRecordingCapturedListener = null
   removeShortcutClipboardCandidateListener?.()
   removeShortcutClipboardCandidateListener = null
+  removeWindowHiddenListener?.()
+  removeWindowHiddenListener = null
+  removeWindowShownListener?.()
+  removeWindowShownListener = null
+  removeWindowFocusSearchListener?.()
+  removeWindowFocusSearchListener = null
   removeSystemThemeChangedListener?.()
   removeSystemThemeChangedListener = null
   workspaceMutationObserver?.disconnect()
@@ -1755,64 +2052,47 @@ onUnmounted(() => {
 
 <template>
   <main class='app-shell' :class='themeClass'>
-    <div v-if='statusMessage' class='global-status-toast' role='status' aria-live='polite'
-      data-testid='global-status-toast'>{{ statusMessage }}</div>
-    <section class='workspace' :class='{ "personal-center-active": personalCenterOpen, "plugin-active": isPluginsView() }'>
+    <StatusToast :message='statusMessage' />
+    <section class='workspace'
+      :class='{ "personal-center-active": personalCenterOpen, "plugin-active": isPluginsView() }'>
       <header v-if='!isPluginsView()' class='titlebar'>
         <div class='search-box'>
           <Search :size='28' class='search-mark' />
           <input v-model='keyword' placeholder='搜索功能 / 粘贴文件、图片' @focus='openSearchView' />
           <span v-if='statusMessage' class='search-status'>{{ statusMessage }}</span>
-          <button class='search-profile-button'
+          <AvatarCircleButton
+            size='sm'
+            :avatar-url='currentUser?.avatar'
             :title='currentUser ? (currentUser.nickname || currentUser.username) : "账号与设置"'
-            @click='switchView("settings")'><img v-if='currentUser?.avatar' :src='currentUser.avatar' alt='' />
-            <UserRound v-else :size='20' />
-          </button>
+            :show-hover-mask='false'
+            @click='switchView("settings")'
+          />
         </div>
       </header>
 
       <section v-if='isSearchView()' class='panel'>
-        <div v-if='!hasSearchKeyword' class='launcher-board'>
-          <div class='launcher-toolbar'>
-            <strong>最近使用</strong>
-            <button v-if='hasRecentOverflow' @click='toggleRecentExpanded'>{{ isRecentExpanded ? '收起' : '展开（' +
-              recentLaunchers.length + '）' }}</button>
-          </div>
-          <section class='launcher-section recent-section'>
-            <div ref='recentGridElement' class='tile-grid recent-grid' :class='{ expanded: isRecentExpanded }'>
-              <button v-for='tile in recentLauncherTiles' :key='tile.id' class='launcher-tile'
-                @click='runLauncherTile(tile)' @contextmenu.prevent.stop='showLauncherContextMenu($event, tile)'>
-                <img v-if='tile.iconUrl' class='tile-image' :src='tile.iconUrl' alt='' />
-                <span v-else-if='isEncodingLauncherItem(tile.itemKey)' class='tile-icon encoding-tool-icon'><CodeXml :size='27' /></span>
-                <span v-else class='tile-icon' :class='tile.tone'>{{ tile.icon }}</span>
-                <strong>{{ tile.title }}</strong>
-              </button>
-            </div>
-            <div v-if='recentLauncherTiles.length === 0' class='empty-state recent-empty'>暂无最近使用</div>
-          </section>
-          <section v-if='showPinnedSection' class='launcher-section'>
-            <div class='section-title'><strong>已固定</strong><button @click='switchView("plugins")'>全部 &gt;</button></div>
-            <div class='tile-grid compact'>
-              <button v-for='tile in pinnedLauncherTiles' :key='tile.id' class='launcher-tile'
-                @click='runLauncherTile(tile)' @contextmenu.prevent.stop='showLauncherContextMenu($event, tile)'>
-                <img v-if='tile.iconUrl' class='tile-image' :src='tile.iconUrl' alt='' />
-                <span v-else-if='isEncodingLauncherItem(tile.itemKey)' class='tile-icon encoding-tool-icon'><CodeXml :size='27' /></span>
-                <span v-else class='tile-icon' :class='tile.tone'>{{ tile.icon }}</span>
-                <strong>{{ tile.title }}</strong>
-              </button>
-            </div>
-          </section>
-        </div>
-        <div v-else class='search-results-panel icon-result-grid'>
-          <button v-for='(result, index) in searchResults' :key='result.id' class='icon-result-tile'
-            @click='runSearchResult(result)' @contextmenu.prevent.stop='showLauncherContextMenu($event, result)'>
-            <img v-if='result.icon' class='tile-image' :src='result.icon' alt='' />
-            <span v-else-if='isEncodingLauncherItem(result.itemKey)' class='tile-icon encoding-tool-icon'><CodeXml :size='27' /></span>
-            <span v-else class='tile-icon' :class='getLauncherTone(index)'>{{ getLauncherIcon(result.title) }}</span>
-            <strong>{{ result.title }}</strong>
-          </button>
-          <div v-if='searchResults.length === 0' class='empty-state'>没有匹配结果</div>
-        </div>
+        <LauncherHomeBoard
+          v-if='!hasSearchKeyword'
+          :recent-tiles='recentLauncherTiles'
+          :pinned-tiles='pinnedLauncherTiles'
+          :show-pinned='showPinnedSection'
+          :has-recent-overflow='hasRecentOverflow'
+          :is-recent-expanded='isRecentExpanded'
+          :recent-count='recentLaunchers.length'
+          :selected-index='selectedLauncherIndex'
+          @toggle-recent='toggleRecentExpanded'
+          @open-plugins='switchView("plugins")'
+          @run-tile='runLauncherTile'
+          @context-menu='(event, tile) => showLauncherContextMenu(event, tile)'
+          @set-recent-grid='(el) => { recentGridElement = el }'
+        />
+        <SearchResultsGrid
+          v-else
+          :results='searchResults'
+          :selected-index='selectedLauncherIndex'
+          @run='runSearchResult'
+          @contextmenu='(event, result) => showLauncherContextMenu(event, result)'
+        />
       </section>
 
       <section v-else-if='isAppsView()' class='grid-page'>
@@ -1848,17 +2128,26 @@ onUnmounted(() => {
         </div>
       </section>
 
-      <section v-else-if='isPluginsView()' class='plugin-page' :class='{ "encoding-page": selectedPlugin?.code === "encoding_assistant" }'>
+      <section v-else-if='isPluginsView()' class='plugin-page'
+        :class='{ "encoding-page": selectedPlugin?.code === "encoding_assistant" }'>
         <div v-if='selectedPlugin?.code === "encoding_assistant"' class='encoding-workspace'>
           <header class='encoding-workspace-head'>
             <div class='encoding-tabs'>
-              <span class='encoding-parent-tab'><CodeXml :size='18' />编码助手</span>
-              <span class='encoding-current-tab'>{{ selectedEncodingOperation.label }}<button type='button' title='关闭当前功能'
-                  @click='closeEncodingAssistant'><X :size='18' /></button></span>
+              <span class='encoding-parent-tab'>
+                <CodeXml :size='18' />编码助手
+              </span>
+              <span class='encoding-current-tab'>{{ selectedEncodingOperation.label }}<button type='button'
+                  title='关闭当前功能' @click='closeEncodingAssistant'>
+                  <X :size='18' />
+                </button></span>
             </div>
             <div class='encoding-head-actions'>
-              <button type='button' title='更多'><MoreVertical :size='22' /></button>
-              <span class='encoding-brand-icon'><CodeXml :size='28' /></span>
+              <button type='button' title='更多'>
+                <MoreVertical :size='22' />
+              </button>
+              <span class='encoding-brand-icon'>
+                <CodeXml :size='28' />
+              </span>
             </div>
           </header>
           <section class='encoding-input-panel'>
@@ -1867,8 +2156,8 @@ onUnmounted(() => {
             <div class='encoding-panel-actions'><button type='button' @click='runPlugin'>执行转换</button></div>
           </section>
           <section class='encoding-result-panel'>
-            <div class='encoding-result-head'><span>{{ selectedEncodingOperation.outputPlaceholder }}</span><button type='button'
-                :disabled='!pluginOutput' @click='copyPluginOutput'>复制结果</button></div>
+            <div class='encoding-result-head'><span>{{ selectedEncodingOperation.outputPlaceholder }}</span><button
+                type='button' :disabled='!pluginOutput' @click='copyPluginOutput'>复制结果</button></div>
             <pre :class='{ empty: !pluginOutput }'>{{ pluginOutput || '结果将在这里显示' }}</pre>
           </section>
         </div>
@@ -1900,7 +2189,8 @@ onUnmounted(() => {
             <div class='runner-toggles'><button @click='togglePlugin(selectedPlugin.code)'>切换启用</button><button
                 v-if='canDeleteSelectedPlugin()' @click='deletePlugin(selectedPlugin.code)'>删除</button></div>
             <textarea v-model='pluginInput' placeholder='输入要处理的内容'></textarea>
-            <div class='row-actions'><button @click='runPlugin'>运行插件</button><button @click='copyPluginOutput'>复制输出</button></div>
+            <div class='row-actions'><button @click='runPlugin'>运行插件</button><button
+                @click='copyPluginOutput'>复制输出</button></div>
             <textarea v-model='pluginConfigText' class='config-editor' placeholder='{}'></textarea>
             <button @click='savePluginConfig'>保存配置</button>
             <pre>{{ pluginOutput }}</pre>
@@ -1989,181 +2279,84 @@ onUnmounted(() => {
                 <h2>我的账号</h2>
                 <p>{{ currentUser ? '管理本地账号资料和安全信息' : '登录后可安装插件并同步账号数据' }}</p>
               </header>
-              <div v-if='!currentUser' class='settings-auth'>
-                <div class='auth-switch'>
-                  <button type='button' :class='{ active: isLoginMode() }' @click='setLoginMode'>登录</button>
-                  <button type='button' :class='{ active: isRegisterMode() }' @click='setRegisterMode'>注册</button>
-                </div>
-                <div class='settings-grid auth-fields'>
-                  <label>用户名<input v-model='authForm.username' placeholder='用户名' /></label>
-                  <label>密码<input v-model='authForm.password' placeholder='密码' type='password' /></label>
-                  <label v-if='isRegisterMode()'>昵称<input v-model='authForm.nickname' placeholder='昵称' /></label>
-                  <label v-if='isRegisterMode()'>邮箱<input v-model='authForm.email' placeholder='邮箱' /></label>
-                  <label v-if='isRegisterMode()' class='settings-grid-wide'>头像地址<input v-model='authForm.avatar'
-                      placeholder='头像地址' /></label>
-                </div>
-                <div class='settings-inline-actions'><button type='button' @click='submitAuth'>{{ authMode === 'login' ?
-                    '登录账号' : '注册账号' }}</button></div>
-                <p>{{ authError || '游客模式可使用搜索、网页、内置插件、剪贴板、命令和本地设置。登录后可导入插件并同步账号数据。' }}</p>
-              </div>
-              <div v-else class='account-panel'>
-                <div class='account-hero'>
-                  <div class='account-hero-avatar'><img v-if='currentUser.avatar' :src='currentUser.avatar' alt='' />
-                    <UserRound v-else :size='30' />
-                  </div>
-                  <div><strong>{{ currentUser.nickname || currentUser.username }}</strong><span>{{ currentUser.email ||
-                      currentUser.username }}</span></div>
-                  <span class='account-plan'>已登录</span>
-                </div>
-                <section class='account-section account-profile-section'>
-                  <header class='account-section-header'>
-                    <h3>个人资料</h3>
-                  </header>
-                  <div class='settings-grid account-fields account-profile-fields'>
-                    <label>当前账号<input :value='currentUser.username' disabled /></label>
-                    <label>昵称<input v-model='profileForm.nickname' /></label>
-                    <label>邮箱<input v-model='profileForm.email' /></label>
-                    <label>头像地址<input v-model='profileForm.avatar' /></label>
-                  </div>
-                  <div class='settings-inline-actions account-section-actions'><button type='button'
-                      @click='saveProfile'>保存资料</button></div>
-                </section>
-                <section class='account-section account-security-section'>
-                  <header class='account-section-header'>
-                    <h3>账号安全</h3>
-                  </header>
-                  <div class='settings-grid account-fields account-security-fields'>
-                    <label>旧密码<input v-model='profileForm.oldPassword' type='password'
-                        autocomplete='current-password' /></label>
-                    <label>新密码<input v-model='profileForm.newPassword' type='password'
-                        autocomplete='new-password' /></label>
-                  </div>
-                  <div class='settings-inline-actions account-section-actions'><button type='button'
-                      @click='savePassword'>修改密码</button></div>
-                </section>
-                <footer class='account-footer'><strong>退出登录</strong><button type='button' class='secondary-action'
-                    @click='logout'>
-                    <LogOut :size='16' />退出当前账号
-                  </button></footer>
-              </div>
+              <AccountAuthPanel
+                v-if='!currentUser'
+                :auth-mode='authMode'
+                :auth-form='authForm'
+                :auth-error='authError'
+                :is-avatar-uploading='isAvatarUploading'
+                @set-login='setLoginMode'
+                @set-register='setRegisterMode'
+                @submit='submitAuth'
+                @pick-avatar='openAvatarPicker("register")'
+              />
+              <AccountProfilePanel
+                v-else
+                :current-user='currentUser'
+                :profile-form='profileForm'
+                :is-avatar-uploading='isAvatarUploading'
+                @pick-avatar='openAvatarPicker("profile")'
+                @save-profile='saveProfile'
+                @save-password='savePassword'
+                @logout='logout'
+              />
             </section>
 
-            <section v-else class='settings-view settings-preferences-view'>
-              <header class='settings-view-header'>
-                <h2>设置</h2>
-                <p>调整启动、主题、记录和同步选项</p>
-              </header>
-              <div class='settings-content-scroll'>
-                <section class='settings-section'>
-                  <h2>偏好设置</h2>
-                  <div class='settings-control-group settings-input-group'>
-                    <h3>基础参数</h3>
-                    <div class='settings-grid'>
-                      <label class='shortcut-setting settings-grid-wide'>快捷键
-                        <div class='shortcut-recorder' :class='{ recording: isRecordingShortcut }'>
-                          <input :value='isRecordingShortcut ? "请按下组合键..." : formatShortcutLabel(settings.shortcut)'
-                            readonly @click='startShortcutRecording' @focus='startShortcutRecording' />
-                          <button type='button' @click='startShortcutRecording'>
-                            <Keyboard :size='16' /><span>{{ isRecordingShortcut ? '录制中' : '录制' }}</span>
-                          </button>
-                        </div>
-                      </label>
-                      <label>主题<select v-model='settings.theme'>
-                          <option value='dark'>深色</option>
-                          <option value='light'>浅色</option>
-                          <option value='system'>跟随系统</option>
-                        </select></label>
-                      <label>透明度<input v-model.number='settings.opacity' type='number' min='30' max='100' /></label>
-                      <label>保留小时<input v-model.number='settings.clipboardRetentionHours' type='number'
-                          min='1' /></label>
-                      <label>最大剪贴板数<input v-model.number='settings.maxClipboard' type='number' min='10' /></label>
-                      <label>最大搜索历史<input v-model.number='settings.maxSearchHistory' type='number' min='1'
-                          max='1000' /></label>
-                    </div>
-                  </div>
-                  <div class='settings-control-group settings-toggle-group'>
-                    <h3>功能开关</h3>
-                    <div class='settings-grid'>
-                      <label class='toggle-setting'><span>剪贴板历史</span><input v-model='settings.clipboardEnabled'
-                          type='checkbox' /></label>
-                      <label class='toggle-setting'><span>过滤敏感内容</span><input
-                          v-model='settings.clipboardFilterSensitive' type='checkbox' /></label>
-                      <label class='toggle-setting'><span>自动清理</span><input v-model='settings.clipboardAutoCleanup'
-                          type='checkbox' /></label>
-                      <label class='toggle-setting'><span>搜索历史</span><input v-model='settings.searchHistoryEnabled'
-                          type='checkbox' /></label>
-                      <label class='toggle-setting'><span>开机自启</span><input v-model='settings.autoLaunch'
-                          type='checkbox' /></label>
-                      <label class='toggle-setting'><span>自动更新</span><input v-model='settings.autoUpdate'
-                          type='checkbox' /></label>
-                    </div>
-                  </div>
-                </section>
-
-                <section class='settings-section'>
-                  <h2>WebDAV 备份</h2>
-                  <div class='settings-grid'>
-                    <label class='settings-grid-wide'>WebDAV 地址<input v-model='settings.webdavUrl'
-                        data-testid='webdav-url'
-                        placeholder='https://dav.example.com/remote.php/dav/files/user' /></label>
-                    <label>用户名<input v-model='settings.webdavUsername' autocomplete='username' /></label>
-                    <label>密码<input v-model='settings.webdavPassword' type='password'
-                        autocomplete='current-password' /></label>
-                    <label class='settings-grid-wide'>远程目录<input v-model='settings.webdavRemotePath'
-                        data-testid='webdav-remote-path' placeholder='/AToolBox/backups' /></label>
-                  </div>
-                  <div class='settings-inline-actions'><button type='button' data-testid='webdav-test'
-                      :disabled='isWebDavBusy' @click='testWebDav'>测试连接</button><button type='button'
-                      data-testid='webdav-backup' :disabled='isWebDavBusy' @click='backupToWebDav'>{{ isWebDavBusy ?
-                      '处理中...' : '立即备份' }}</button></div>
-                  <div class='settings-grid'>
-                    <label class='settings-grid-wide'>ZIP 备份<select v-model='selectedWebDavBackupPath'
-                        data-testid='webdav-backup-select' :disabled='isWebDavBusy || webDavBackups.length === 0'>
-                        <option value=''>{{ webDavBackups.length === 0 ? '暂无远程备份' : '请选择备份' }}</option>
-                        <option v-for='backup in webDavBackups' :key='backup.remotePath' :value='backup.remotePath'>{{
-                          backup.fileName }}</option>
-                      </select></label>
-                  </div>
-                  <div class='settings-inline-actions secondary-actions'><button type='button'
-                      data-testid='webdav-refresh' :disabled='isWebDavBusy'
-                      @click='loadWebDavBackups'>刷新备份</button><button type='button' data-testid='webdav-restore'
-                      :disabled='isWebDavBusy || !selectedWebDavBackupPath' @click='restoreSelectedWebDavBackup'>还原所选
-                      ZIP</button></div>
-                  <p v-if='webDavMessage'>{{ webDavMessage }}</p>
-                </section>
-
-                <section class='settings-section'>
-                  <h2>本地数据</h2>
-                  <div class='settings-inline-actions secondary-actions'><button type='button'
-                      @click='exportData'>导出本地数据</button><button type='button'
-                      @click='importData'>导入本地数据</button><button type='button' @click='checkUpdate'>检查更新</button></div>
-                  <p v-if='updateMessage'>{{ updateMessage }}</p>
-                </section>
-              </div>
-              <footer class='settings-content-footer'><button type='button' class='secondary-action'
-                  @click='selectPersonalCenterView("account")'>返回账号</button><button type='button'
-                  @click='saveSettings'>保存设置</button></footer>
-            </section>
+            <PreferencesPanel
+              v-else
+              :settings='settings'
+              :is-recording-shortcut='isRecordingShortcut'
+              :shortcut-label='formatShortcutLabel(settings.shortcut)'
+              :update-message='updateMessage'
+              :web-dav-message='webDavMessage'
+              :is-web-dav-busy='isWebDavBusy'
+              :web-dav-backups='webDavBackups'
+              :selected-web-dav-backup-path='selectedWebDavBackupPath'
+              @update:selected-web-dav-backup-path='selectedWebDavBackupPath = $event'
+              @start-shortcut-recording='startShortcutRecording'
+              @save-settings='saveSettings'
+              @test-webdav='testWebDav'
+              @backup-webdav='backupToWebDav'
+              @refresh-webdav='loadWebDavBackups'
+              @restore-webdav='restoreSelectedWebDavBackup'
+              @export-data='exportData'
+              @import-data='importData'
+              @check-update='checkUpdate'
+              @back-account='selectPersonalCenterView("account")'
+            />
           </main>
         </div>
       </section>
 
-      <div v-if='contextMenu.visible && contextMenu.item' class='context-menu' :style='contextMenuStyle' @click.stop
-        @contextmenu.prevent.stop>
-        <button :disabled='!canDeleteContextRecent()' @click='deleteContextRecent'>
-          <Trash2 :size='18' /><span>从“使用记录”中删除</span>
-        </button>
-        <button @click='toggleContextPinned'>
-          <component :is='isLauncherPinned(contextMenu.item) ? PinOff : Pin' :size='18' /><span>{{
-            isLauncherPinned(contextMenu.item) ? '取消固定' : '固定到“搜索框”' }}</span>
-        </button>
-        <button :disabled='!isContextApplication()' @click='showContextApplicationInFolder'>
-          <FolderOpen :size='18' /><span>打开文件位置</span>
-        </button>
-        <button :disabled='!isContextApplication()' @click='openContextApplicationAsAdmin'>
-          <Shield :size='18' /><span>以管理员身份打开</span>
-        </button>
-      </div>
+      <ContextMenuPanel
+        :visible='contextMenu.visible'
+        :style-object='contextMenuStyle'
+        :item='contextMenu.item'
+        :can-delete-recent='canDeleteContextRecent()'
+        :is-pinned='isLauncherPinned(contextMenu.item)'
+        :is-application='isContextApplication()'
+        @delete-recent='deleteContextRecent'
+        @toggle-pin='toggleContextPinned'
+        @show-in-folder='showContextApplicationInFolder'
+        @open-as-admin='openContextApplicationAsAdmin'
+      />
+
+      <input ref='avatarFileInput' class='avatar-file-input' type='file' accept='image/*' @change='handleAvatarFileChange' />
+
+      <AvatarCropDialog
+        :open='avatarCropOpen'
+        :image-url='avatarCropImageUrl'
+        :image-style='avatarCropImageStyle'
+        :zoom='avatarCropZoom'
+        :uploading='isAvatarUploading'
+        @update:zoom='avatarCropZoom = $event'
+        @close='closeAvatarCrop'
+        @confirm='confirmAvatarCropUpload'
+        @drag-start='startAvatarCropDrag'
+        @drag-move='moveAvatarCropDrag'
+        @drag-end='endAvatarCropDrag'
+        @zoom-change='handleAvatarCropZoomChange'
+      />
     </section>
   </main>
 </template>

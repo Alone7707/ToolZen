@@ -94,10 +94,10 @@ button {
 }
 
 .app-shell.light .global-status-toast {
-  color: #12372d;
-  background: #e7f8f2;
-  border-color: #45a98b;
-  box-shadow: 0 10px 28px rgba(27, 64, 54, 0.18);
+  color: #1c2b66;
+  background: #eef2ff;
+  border-color: #6f8cff;
+  box-shadow: 0 10px 28px rgba(47, 72, 160, 0.16);
 }
 
 .app-shell {
@@ -110,13 +110,13 @@ button {
 }
 
 .app-shell.light {
-  --scrollbar-track: #edf2f0;
-  --scrollbar-thumb: #b3c3be;
-  --scrollbar-thumb-hover: #7f9e95;
-  --scrollbar-thumb-active: #238e72;
+  --scrollbar-track: #e8ecf4;
+  --scrollbar-thumb: #b7c0d4;
+  --scrollbar-thumb-hover: #8e9bb8;
+  --scrollbar-thumb-active: #6f8cff;
   color: #172127;
   color-scheme: light;
-  background: #f4f7f6;
+  background: #f4f6fb;
 }
 
 .app-shell.dark {
@@ -164,7 +164,7 @@ button {
   width: 24px;
   height: 24px;
   content: "";
-  background: #37c69a;
+  background: #6f8cff;
   border-radius: 6px;
   box-shadow: inset 0 -7px 0 rgba(13, 17, 20, 0.22);
 }
@@ -224,7 +224,7 @@ button {
 }
 
 .nav-button.active::before {
-  background: #37c69a;
+  background: #6f8cff;
 }
 
 .workspace {
@@ -259,7 +259,7 @@ button {
   width: 30px;
   height: 30px;
   color: #0d1114;
-  background: #37c69a;
+  background: #6f8cff;
   border-radius: 7px;
 }
 
@@ -307,8 +307,8 @@ textarea {
   gap: 6px;
   min-height: 34px;
   padding: 0 12px;
-  color: #eff8f5;
-  background: #21775f;
+  color: #f4f6ff;
+  background: #586fd2;
   border-radius: 8px;
 }
 
@@ -407,7 +407,7 @@ textarea {
 
 .result-item:hover {
   background: #1b262c;
-  border-color: #37c69a;
+  border-color: #6f8cff;
 }
 
 .result-type {
@@ -416,7 +416,7 @@ textarea {
   min-height: 26px;
   padding: 4px 8px;
   color: #0d1114;
-  background: #37c69a;
+  background: #6f8cff;
   border-radius: 6px;
 }
 
@@ -499,7 +499,7 @@ textarea {
 
 .plugin-button.active,
 .plugin-button:hover {
-  border-color: #37c69a;
+  border-color: #6f8cff;
 }
 
 .import-plugin {
@@ -618,7 +618,7 @@ pre {
 
 .auth-switch button.active {
   color: #0d1114;
-  background: #37c69a;
+  background: #6f8cff;
 }
 
 .auth-card p {
@@ -646,7 +646,7 @@ pre {
 .permission-list strong {
   width: 100%;
   font-size: 13px;
-  color: #37c69a;
+  color: #6f8cff;
 }
 
 .trust-note {
@@ -744,7 +744,7 @@ pre {
 .brand::before {
   width: 22px;
   height: 22px;
-  background: linear-gradient(135deg, #1fb6ff, #28d18d);
+  background: linear-gradient(135deg, #6f8cff, #4f6ef5);
   border-radius: 7px;
   box-shadow: none;
 }
@@ -776,7 +776,7 @@ pre {
 }
 
 .nav-button.active::before {
-  background: #1fb6ff;
+  background: #6f8cff;
 }
 
 .workspace,
@@ -958,13 +958,13 @@ pre {
   filter: drop-shadow(0 10px 18px rgba(31, 38, 44, 0.14));
 }
 
-.tile-icon.mint { background: linear-gradient(135deg, #23c58f, #11a4d9); }
+.tile-icon.mint { background: linear-gradient(135deg, #6f8cff, #4f6ef5); }
 .tile-icon.coral { background: linear-gradient(135deg, #ff6a5f, #ff9a60); }
-.tile-icon.sky { background: linear-gradient(135deg, #4aa8ff, #6ad2ff); }
+.tile-icon.sky { background: linear-gradient(135deg, #5b8dff, #7aa8ff); }
 .tile-icon.violet { background: linear-gradient(135deg, #7e7dff, #b184ff); }
 .tile-icon.amber { background: linear-gradient(135deg, #ffaf33, #ff7a18); }
 .tile-icon.slate { background: linear-gradient(135deg, #46515f, #111827); }
-.tile-icon.lime { background: linear-gradient(135deg, #98d94b, #2ebf91); }
+.tile-icon.lime { background: linear-gradient(135deg, #667085, #46566f); }
 .tile-icon.rose { background: linear-gradient(135deg, #ff5e87, #f43f5e); }
 
 .search-results-panel {
@@ -1047,13 +1047,13 @@ pre {
 }
 
 .result-item:hover {
-  background: #eef4f7;
-  border-color: #b9dce9;
+  background: #eef2ff;
+  border-color: #b7c6ff;
 }
 
 .result-type {
-  color: #256174;
-  background: #dff5fb;
+  color: #2f4db8;
+  background: #e4eaff;
 }
 
 .item-card,
@@ -1217,19 +1217,26 @@ body {
 }
 
 .search-profile-button {
+  position: relative;
   display: inline-flex;
   flex: 0 0 auto;
   align-items: center;
   justify-content: center;
   width: 36px;
   height: 36px;
+  min-width: 36px;
+  min-height: 36px;
+  max-width: 36px;
+  max-height: 36px;
   padding: 0;
   overflow: hidden;
   color: #ffffff;
   background: #2f343b;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  border-radius: 50%;
+  border: 0;
+  border-radius: 50% !important;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.12);
   -webkit-app-region: no-drag;
+  aspect-ratio: 1 / 1;
 }
 
 .search-profile-button:hover {
@@ -1237,9 +1244,31 @@ body {
 }
 
 .search-profile-button img {
+  display: block;
   width: 100%;
   height: 100%;
+  border-radius: 50%;
   object-fit: cover;
+}
+
+.app-shell.dark .search-profile-button {
+  color: #d7dde5;
+  background: #2a313a;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.1);
+}
+
+.app-shell.dark .search-profile-button:hover {
+  background: #343c47;
+}
+
+.app-shell.light .search-profile-button {
+  color: #5d6670;
+  background: #e8ebef;
+  box-shadow: 0 0 0 1px rgba(25, 32, 40, 0.08);
+}
+
+.app-shell.light .search-profile-button:hover {
+  background: #dcdfe3;
 }
 
 .app-shell.dark .search-status {
@@ -1414,6 +1443,34 @@ body {
   outline: none;
 }
 
+/* 键盘预选：浅灰圆角底；鼠标悬停只做 hover，不改键盘选中 */
+.launcher-tile.selected,
+.launcher-tile.selected:focus-visible,
+.icon-result-tile.selected,
+.icon-result-tile.selected:focus-visible {
+  background: #e8e9ea;
+  box-shadow: none;
+  outline: none;
+}
+
+.launcher-tile.selected:hover,
+.icon-result-tile.selected:hover {
+  background: #e0e1e2;
+}
+
+.app-shell.dark .launcher-tile.selected,
+.app-shell.dark .launcher-tile.selected:focus-visible,
+.app-shell.dark .icon-result-tile.selected,
+.app-shell.dark .icon-result-tile.selected:focus-visible {
+  background: rgba(255, 255, 255, 0.12);
+  box-shadow: none;
+}
+
+.app-shell.dark .launcher-tile.selected:hover,
+.app-shell.dark .icon-result-tile.selected:hover {
+  background: rgba(255, 255, 255, 0.16);
+}
+
 .launcher-tile strong,
 .icon-result-tile strong {
   display: block;
@@ -1580,7 +1637,7 @@ body {
 .settings-page input[type='checkbox'] {
   width: 20px;
   height: 20px;
-  accent-color: #25b98e;
+  accent-color: #6f8cff;
 }
 
 .shortcut-recorder {
@@ -1608,14 +1665,14 @@ body {
 }
 
 .shortcut-recorder.recording input {
-  border-color: rgba(37, 185, 142, 0.5);
-  box-shadow: 0 0 0 3px rgba(37, 185, 142, 0.14);
+  border-color: rgba(111, 140, 255, 0.55);
+  box-shadow: 0 0 0 3px rgba(111, 140, 255, 0.16);
 }
 
 .settings-page button,
 .auth-card button {
   color: #ffffff;
-  background: #247f66;
+  background: #6f8cff;
 }
 
 .auth-switch button {
@@ -1624,8 +1681,8 @@ body {
 }
 
 .auth-switch button.active {
-  color: #07251d;
-  background: #41c79b;
+  color: #1c2b66;
+  background: #e4eaff;
 }
 
 .app-shell.dark .settings-page,
@@ -1660,8 +1717,8 @@ body {
 
 .app-shell.dark .settings-page button,
 .app-shell.dark .auth-card button {
-  color: #f5fffb;
-  background: #207a62;
+  color: #ffffff;
+  background: #586fd2;
 }
 
 .app-shell.dark .auth-switch button {
@@ -1670,8 +1727,8 @@ body {
 }
 
 .app-shell.dark .auth-switch button.active {
-  color: #071d17;
-  background: #3cc79a;
+  color: #f4f6ff;
+  background: #35436f;
 }
 
 .app-shell.dark .auth-card p {
@@ -1784,12 +1841,12 @@ body {
   min-height: 32px;
   padding: 0 11px;
   color: #ffffff;
-  background: #247f66;
+  background: #6f8cff;
   border-radius: 7px;
 }
 
 .settings-modal button:hover {
-  background: #1e6e59;
+  background: #5a79f5;
 }
 
 .settings-modal .settings-modal-close {
@@ -1879,8 +1936,8 @@ body {
 
 .settings-modal input:focus,
 .settings-modal select:focus {
-  border-color: #39a889;
-  box-shadow: 0 0 0 3px rgba(37, 185, 142, 0.13);
+  border-color: #6f8cff;
+  box-shadow: 0 0 0 3px rgba(111, 140, 255, 0.16);
 }
 
 .settings-modal input:disabled {
@@ -1892,7 +1949,7 @@ body {
   width: 18px;
   height: 18px;
   padding: 0;
-  accent-color: #25a982;
+  accent-color: #6f8cff;
   box-shadow: none;
 }
 
@@ -1934,7 +1991,7 @@ body {
 }
 
 .settings-modal .auth-switch button.active {
-  color: #173128;
+  color: #1c2b66;
   background: #ffffff;
   box-shadow: 0 1px 4px rgba(20, 27, 32, 0.12);
 }
@@ -2032,23 +2089,23 @@ body {
 /* Settings theme palette. The system option resolves to either light or dark on the overlay. */
 .settings-modal-overlay.light,
 .personal-center-page.light {
-  --settings-mask: rgba(22, 30, 33, 0.46);
-  --settings-modal-bg: #eef3f1;
+  --settings-mask: rgba(22, 28, 42, 0.42);
+  --settings-modal-bg: #eef1f8;
   --settings-surface: #ffffff;
-  --settings-surface-strong: #f8faf9;
-  --settings-field: #f1f5f3;
-  --settings-text: #17201d;
-  --settings-muted: #68736f;
-  --settings-border: #ced8d4;
-  --settings-accent: #0b806b;
-  --settings-accent-hover: #086b59;
+  --settings-surface-strong: #f5f7fc;
+  --settings-field: #eef2fa;
+  --settings-text: #171d2b;
+  --settings-muted: #667085;
+  --settings-border: #d0d7e6;
+  --settings-accent: #6f8cff;
+  --settings-accent-hover: #5a79f5;
   --settings-accent-text: #ffffff;
-  --settings-accent-soft: #dcefe9;
-  --settings-secondary: #e7edf1;
-  --settings-secondary-hover: #d9e2e7;
-  --settings-secondary-text: #34434c;
+  --settings-accent-soft: #e4eaff;
+  --settings-secondary: #e7ebf4;
+  --settings-secondary-hover: #d9e0ee;
+  --settings-secondary-text: #344056;
   --settings-warning: #a85f17;
-  --settings-shadow: 0 26px 70px rgba(16, 24, 27, 0.3), 0 4px 14px rgba(16, 24, 27, 0.14);
+  --settings-shadow: 0 26px 70px rgba(28, 38, 72, 0.22), 0 4px 14px rgba(28, 38, 72, 0.12);
 }
 
 .settings-modal-overlay.dark,
@@ -2324,32 +2381,255 @@ body {
 
 .account-hero {
   display: grid;
-  grid-template-columns: 58px minmax(0, 1fr) auto;
-  gap: 14px;
+  grid-template-columns: 72px minmax(0, 1fr) auto;
+  gap: 16px;
   align-items: center;
-  min-height: 94px;
+  min-height: 96px;
   padding: 16px 18px;
   background: var(--settings-surface-strong);
   border: 1px solid var(--settings-border);
-  border-radius: 8px;
+  border-radius: 10px;
 }
 
-.account-hero-avatar {
+/* 圆形头像：提高优先级，避免被 .settings-modal button 的 7px 圆角覆盖 */
+.account-hero-avatar,
+.avatar-circle-button,
+.personal-center-page .account-hero-avatar,
+.personal-center-page .avatar-circle-button,
+.personal-center-page.settings-modal .account-hero-avatar,
+.personal-center-page.settings-modal .avatar-circle-button,
+.settings-modal .account-hero-avatar,
+.settings-modal .avatar-circle-button {
+  position: relative;
   display: inline-flex;
+  flex: 0 0 auto;
   align-items: center;
   justify-content: center;
-  width: 58px;
-  height: 58px;
+  width: 64px;
+  height: 64px;
+  min-width: 64px;
+  min-height: 64px;
+  max-width: 64px;
+  max-height: 64px;
+  padding: 0 !important;
   overflow: hidden;
-  color: var(--settings-accent-text);
-  background: var(--settings-accent);
-  border-radius: 50%;
+  color: #6b7280;
+  background: #e8ebef !important;
+  border: 0 !important;
+  border-radius: 50% !important;
+  cursor: pointer;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--settings-border, #d0d7e6) 70%, transparent);
+  aspect-ratio: 1 / 1;
 }
 
-.account-hero-avatar img {
+.personal-center-page.dark .account-hero-avatar,
+.personal-center-page.dark .avatar-circle-button,
+.personal-center-page.settings-modal.dark .account-hero-avatar,
+.personal-center-page.settings-modal.dark .avatar-circle-button,
+.settings-modal.dark .account-hero-avatar,
+.settings-modal.dark .avatar-circle-button {
+  color: #c5ccd6;
+  background: #2a313a !important;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.08);
+}
+
+.avatar-person-placeholder {
+  display: block;
   width: 100%;
   height: 100%;
+}
+
+.avatar-person-bg {
+  fill: currentColor;
+  opacity: 0.12;
+}
+
+.avatar-person-head,
+.avatar-person-body {
+  fill: currentColor;
+  opacity: 0.72;
+}
+
+.avatar-person-body {
+  opacity: 0.58;
+}
+
+.account-hero-avatar,
+.personal-center-page .account-hero-avatar,
+.personal-center-page.settings-modal .account-hero-avatar,
+.settings-modal .account-hero-avatar {
+  width: 72px;
+  height: 72px;
+  min-width: 72px;
+  min-height: 72px;
+  max-width: 72px;
+  max-height: 72px;
+}
+
+.account-hero-avatar:disabled,
+.avatar-circle-button:disabled,
+.personal-center-page .account-hero-avatar:disabled,
+.personal-center-page .avatar-circle-button:disabled {
+  cursor: wait;
+  opacity: 0.8;
+}
+
+.account-hero-avatar:hover,
+.avatar-circle-button:hover,
+.personal-center-page .account-hero-avatar:hover,
+.personal-center-page .avatar-circle-button:hover,
+.personal-center-page.settings-modal .account-hero-avatar:hover,
+.personal-center-page.settings-modal .avatar-circle-button:hover {
+  background: #dcdfe3 !important;
+}
+
+.personal-center-page.dark .account-hero-avatar:hover,
+.personal-center-page.dark .avatar-circle-button:hover,
+.personal-center-page.settings-modal.dark .account-hero-avatar:hover,
+.personal-center-page.settings-modal.dark .avatar-circle-button:hover,
+.settings-modal.dark .account-hero-avatar:hover,
+.settings-modal.dark .avatar-circle-button:hover {
+  background: #343c47 !important;
+}
+
+.account-hero-avatar img,
+.avatar-circle-button img,
+.personal-center-page .account-hero-avatar img,
+.personal-center-page .avatar-circle-button img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
   object-fit: cover;
+}
+
+.avatar-hover-mask {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  align-items: center;
+  justify-content: center;
+  color: #ffffff;
+  background: rgba(15, 18, 28, 0.52);
+  opacity: 0;
+  transition: opacity 140ms ease;
+  pointer-events: none;
+}
+
+.avatar-hover-mask em {
+  font-size: 11px;
+  font-style: normal;
+  line-height: 1;
+}
+
+.account-hero-avatar:hover .avatar-hover-mask,
+.account-hero-avatar:focus-visible .avatar-hover-mask,
+.avatar-circle-button:hover .avatar-hover-mask,
+.avatar-circle-button:focus-visible .avatar-hover-mask {
+  opacity: 1;
+}
+
+.avatar-file-input {
+  display: none;
+}
+
+.avatar-inline-field {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+}
+
+.avatar-inline-field > span {
+  color: var(--settings-muted);
+  font-size: 12px;
+}
+
+.avatar-crop-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+  display: grid;
+  place-items: center;
+  padding: 18px;
+  background: rgba(10, 14, 22, 0.58);
+  backdrop-filter: blur(4px);
+}
+
+.avatar-crop-dialog {
+  display: grid;
+  gap: 14px;
+  width: min(420px, 100%);
+  padding: 16px;
+  color: var(--settings-text, #171d2b);
+  background: var(--settings-modal-bg, #eef1f8);
+  border: 1px solid var(--settings-border, #d0d7e6);
+  border-radius: 12px;
+  box-shadow: 0 18px 48px rgba(16, 24, 40, 0.28);
+}
+
+.avatar-crop-dialog header {
+  display: grid;
+  gap: 2px;
+}
+
+.avatar-crop-dialog header strong {
+  font-size: 15px;
+}
+
+.avatar-crop-dialog header span {
+  color: var(--settings-muted, #667085);
+  font-size: 12px;
+}
+
+.avatar-crop-stage {
+  display: grid;
+  place-items: center;
+  min-height: 280px;
+  background: #111417;
+  border-radius: 10px;
+}
+
+.avatar-crop-frame {
+  position: relative;
+  width: 240px;
+  height: 240px;
+  overflow: hidden;
+  cursor: grab;
+  background: #1a1f24;
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.35);
+  user-select: none;
+}
+
+.avatar-crop-frame:active {
+  cursor: grabbing;
+}
+
+.avatar-crop-frame img {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  max-width: none;
+  pointer-events: none;
+}
+
+.avatar-crop-zoom {
+  display: grid;
+  gap: 8px;
+  color: var(--settings-muted, #667085);
+  font-size: 12px;
+}
+
+.avatar-crop-zoom input[type='range'] {
+  width: 100%;
+}
+
+.avatar-crop-dialog footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
 }
 
 .account-hero > div:nth-child(2) {
@@ -2389,12 +2669,14 @@ body {
 }
 
 .personal-center-page .account-hero {
-  grid-template-columns: 58px minmax(0, 1fr) auto;
+  grid-template-columns: 72px minmax(0, 1fr) auto;
   width: 100%;
   min-width: 0;
 }
 
 .personal-center-page .account-hero > div:nth-child(2) {
+  display: grid;
+  gap: 4px;
   min-width: 0;
 }
 
@@ -2407,16 +2689,16 @@ body {
 
 .account-section {
   display: grid;
-  gap: 14px;
+  gap: 16px;
   min-width: 0;
-  padding: 18px;
+  padding: 18px 20px 16px;
   background: var(--settings-surface);
   border: 1px solid var(--settings-border);
-  border-radius: 8px;
+  border-radius: 10px;
 }
 
 .account-section-header {
-  padding-bottom: 10px;
+  padding-bottom: 12px;
   border-bottom: 1px solid var(--settings-border);
 }
 
@@ -2425,16 +2707,81 @@ body {
   color: var(--settings-text);
   font-size: 14px;
   font-weight: 650;
+  letter-spacing: 0.01em;
+}
+
+.account-fields {
+  padding-top: 2px;
 }
 
 .account-profile-fields,
 .account-security-fields {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 14px;
   padding: 0;
 }
 
+.personal-center-page .account-profile-fields label,
+.personal-center-page .account-security-fields label {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 8px;
+  align-content: start;
+  min-width: 0;
+  margin: 0;
+  color: var(--settings-muted);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.3;
+}
+
+.personal-center-page .account-profile-fields input,
+.personal-center-page .account-security-fields input {
+  width: 100%;
+  height: 38px;
+  min-width: 0;
+  padding: 0 12px;
+  color: var(--settings-text);
+  font-size: 13px;
+  line-height: 38px;
+  background: var(--settings-field);
+  border: 1px solid var(--settings-border);
+  border-radius: 8px;
+  outline: none;
+  box-shadow: none;
+}
+
+.personal-center-page .account-profile-fields input:focus,
+.personal-center-page .account-security-fields input:focus {
+  border-color: var(--settings-accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--settings-accent) 16%, transparent);
+}
+
+.personal-center-page .account-profile-fields input:disabled {
+  color: var(--settings-muted);
+  background: var(--settings-surface-strong);
+  opacity: 1;
+}
+
 .account-section-actions {
+  display: flex;
   justify-content: flex-end;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.account-section-actions button {
+  min-width: 96px;
+  min-height: 36px;
+  padding: 0 16px;
+  border-radius: 8px;
+}
+
+@media (min-width: 720px) {
+  .account-security-fields {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 .account-footer {
@@ -2882,12 +3229,12 @@ body {
 }
 
 .personal-center-page.settings-modal button {
-  color: var(--settings-accent-text);
-  background: var(--settings-accent);
+  color: var(--settings-accent-text, #ffffff);
+  background: var(--settings-accent, #6f8cff);
 }
 
 .personal-center-page.settings-modal button:hover {
-  background: var(--settings-accent-hover);
+  background: var(--settings-accent-hover, #5a79f5);
 }
 
 .personal-center-page.settings-modal .secondary-action,
@@ -2984,6 +3331,15 @@ body {
   .account-profile-fields,
   .account-security-fields {
     grid-template-columns: 1fr;
+  }
+
+  .personal-center-page .account-hero {
+    grid-template-columns: 64px minmax(0, 1fr);
+  }
+
+  .personal-center-page .account-plan {
+    grid-column: 2;
+    justify-self: start;
   }
 
   .account-footer {
