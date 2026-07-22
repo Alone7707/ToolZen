@@ -1,41 +1,10 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
-import { ArrowLeft, ClipboardList, Download, ListChecks, Search, Store, X } from 'lucide-vue-next'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { ArrowLeft, ClipboardList, Download, ListChecks, Package, Search, Sparkles, Store, X } from 'lucide-vue-next'
 
-/** 剪贴板自动识别规则。 */
-export type StoreClipboardRule = {
-  name: string
-  pattern: string
-  example: string
-  action: string
-}
-
-/** 插件包含的功能点。 */
-export type StoreFeatureItem = {
-  name: string
-  description: string
-}
-
-/** 商店展示用官方插件条目。 */
-export type StorePluginItem = {
-  id: string
-  name: string
-  code: string
-  description: string
-  author: string
-  version: string
-  category: string
-  downloads: string
-  icon: string
-  tone: string
-  tags: string[]
+/** 商店展示用插件条目（接口 + 本地安装态）。 */
+export type StorePluginItem = StoreCatalogItem & {
   installed: boolean
-  builtin?: boolean
-  /** 官方远程 Vue 插件；内置插件 runtime 为 builtin。 */
-  runtime: 'vue' | 'builtin'
-  features: StoreFeatureItem[]
-  clipboardRules: StoreClipboardRule[]
-  packageHint: string
 }
 
 const props = defineProps<{
@@ -46,8 +15,9 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   close: []
-  download: [code: string]
+  download: [item: StoreCatalogItem]
   openInstalled: [code: string]
+  uninstall: [code: string]
 }>()
 
 const keyword = ref('')
@@ -56,278 +26,50 @@ const activeCategory = ref('全部')
 // 当前分类。
 const selectedCode = ref<string | null>(null)
 // 详情页当前插件编码。
+const catalog = ref<StoreCatalogItem[]>([])
+// 接口返回的商店目录。
+const loading = ref(false)
+// 目录加载中。
+const loadError = ref('')
+// 目录加载错误。
 
-const categories = ['全部', '开发工具', '效率办公', '媒体处理', '系统工具', '已安装'] as const
-// 商店分类。
+/** 侧栏置顶：已安装。 */
+const navPrimary = ['已安装'] as const
+/** 侧栏分类（不含已安装）。 */
+const navCategories = ['全部', '开发工具', '效率办公', '媒体处理', '系统工具'] as const
 
 /**
- * 官方商店目录：仅官方远程 Vue 插件 + 内置能力展示。
- * 不展示本地导入插件，不提供本地导入入口。
+ * 从后端拉取商店目录。
  */
-const officialCatalog = computed<StorePluginItem[]>(() => {
+async function loadCatalog(): Promise<void> {
+  loading.value = true
+  loadError.value = ''
+  try {
+    catalog.value = await window.atoolbox.listStorePlugins()
+  } catch (error) {
+    loadError.value = error instanceof Error ? error.message : '商店目录加载失败'
+    catalog.value = []
+  } finally {
+    loading.value = false
+  }
+}
+
+const storeItems = computed<StorePluginItem[]>(() => {
   const installedCodes = new Set(props.installedPlugins.map((item) => item.code))
   // 已安装插件编码集合。
-  const base: Omit<StorePluginItem, 'installed'>[] = [
-    {
-      id: 'store-encoding',
-      name: '编码助手',
-      code: 'encoding_assistant',
-      description: 'Base64 / URL / Unicode / Hash 等常用编解码与转换工具合集。唤出时可按剪贴板内容自动匹配解码类操作。',
-      author: 'AToolBox Official',
-      version: '1.0.0',
-      category: '开发工具',
-      downloads: '内置',
-      icon: '<>',
-      tone: 'sky',
-      tags: ['开发', '编码', '官方'],
-      builtin: true,
-      runtime: 'builtin',
-      packageHint: '随客户端内置，无需下载',
-      features: [
-        { name: '日期时间转换', description: '秒/毫秒时间戳与日期时间互转' },
-        { name: 'UUID / GUID 生成', description: '一键生成标准唯一标识' },
-        { name: 'Hash 摘要', description: 'MD5 / SHA1 / SHA224 / SHA256 / SHA384 / SHA512' },
-        { name: 'Base64 编解码', description: 'UTF-8 文本与 Base64 互转' },
-        { name: 'URL 编解码', description: 'URI 组件编码与还原' },
-        { name: 'Unicode 编解码', description: '\\uXXXX 转义与还原' },
-        { name: '进制转换', description: '二进制 / 八进制 / 十进制 / 十六进制' },
-        { name: 'HTML 实体编解码', description: '常见实体与文本互转' }
-      ],
-      clipboardRules: [
-        {
-          name: 'Unicode 转义',
-          pattern: '包含 \\uXXXX 形式的转义序列',
-          example: '\\u4e2d\\u6587',
-          action: '填入搜索框，提示 Unicode 解码；进入工具后自动执行'
-        },
-        {
-          name: 'HTML 实体',
-          pattern: '包含 &#...; 或 &amp; / &lt; / &gt; 等实体',
-          example: '&lt;div&gt;hello&lt;/div&gt;',
-          action: '填入搜索框，提示 HTML 实体解码'
-        },
-        {
-          name: 'URL 编码',
-          pattern: '包含 %XX 百分号编码，且 decodeURIComponent 后内容变化',
-          example: '%E4%B8%AD%E6%96%87',
-          action: '填入搜索框，提示 URL 解码'
-        },
-        {
-          name: 'Base64',
-          pattern: '长度 ≥ 8 且为 4 的倍数，字符集 [A-Za-z0-9+/]，可带 0–2 个 =；解码后为可读文本',
-          example: 'aGVsbG8=',
-          action: '填入搜索框，提示 Base64 解码；同一段内容仅自动填入一次'
-        }
-      ]
-    },
-    {
-      id: 'store-json',
-      name: 'JSON 工具箱',
-      code: 'json_toolbox',
-      description: '官方远程 Vue 插件：美化、压缩、校验与路径查询，适合接口调试。',
-      author: 'AToolBox Official',
-      version: '1.0.0',
-      category: '开发工具',
-      downloads: '官方',
-      icon: '{}',
-      tone: 'violet',
-      tags: ['JSON', 'Vue', '官方'],
-      runtime: 'vue',
-      packageHint: '官方远程 Vue 包 · 仅商店下载',
-      features: [
-        { name: 'JSON 美化', description: '缩进格式化，便于阅读' },
-        { name: 'JSON 压缩', description: '去除空白，减小体积' },
-        { name: '语法校验', description: '高亮首处错误位置' },
-        { name: '路径取值', description: '简易 JSONPath 查询' }
-      ],
-      clipboardRules: [
-        {
-          name: 'JSON 对象/数组',
-          pattern: '以 { 或 [ 开头，且可被 JSON.parse 解析',
-          example: '{"id":1,"name":"demo"}',
-          action: '唤出后填入搜索并提示打开 JSON 工具箱'
-        }
-      ]
-    },
-    {
-      id: 'store-markdown',
-      name: 'Markdown 预览',
-      code: 'markdown_preview',
-      description: '官方远程 Vue 插件：快速预览 Markdown，支持复制渲染纯文本。',
-      author: 'AToolBox Official',
-      version: '1.0.0',
-      category: '效率办公',
-      downloads: '官方',
-      icon: 'MD',
-      tone: 'mint',
-      tags: ['文档', 'Vue', '官方'],
-      runtime: 'vue',
-      packageHint: '官方远程 Vue 包 · 仅商店下载',
-      features: [
-        { name: '即时预览', description: '左侧源码右侧渲染' },
-        { name: '复制纯文本', description: '导出渲染后的纯文本' },
-        { name: '常用语法高亮', description: '标题、列表、代码块' }
-      ],
-      clipboardRules: [
-        {
-          name: 'Markdown 标题/列表',
-          pattern: '以 # 标题、`- ` / `* ` 列表或 ``` 代码围栏开头',
-          example: '# 标题\\n- item',
-          action: '唤出后提示打开 Markdown 预览'
-        }
-      ]
-    },
-    {
-      id: 'store-color',
-      name: '取色器',
-      code: 'color_picker',
-      description: '官方远程 Vue 插件：屏幕取色并输出 HEX / RGB / HSL。',
-      author: 'AToolBox Official',
-      version: '1.0.0',
-      category: '媒体处理',
-      downloads: '官方',
-      icon: '色',
-      tone: 'coral',
-      tags: ['设计', 'Vue', '官方'],
-      runtime: 'vue',
-      packageHint: '官方远程 Vue 包 · 仅商店下载',
-      features: [
-        { name: '屏幕取色', description: '吸取当前屏幕像素颜色' },
-        { name: '多格式输出', description: 'HEX / RGB / HSL 一键复制' },
-        { name: '历史色板', description: '保留最近取色记录' }
-      ],
-      clipboardRules: [
-        {
-          name: '颜色值',
-          pattern: '匹配 #RGB / #RRGGBB 或 rgb()/hsl() 文本',
-          example: '#6f8cff',
-          action: '唤出后提示在取色器中打开该颜色'
-        }
-      ]
-    },
-    {
-      id: 'store-qrcode',
-      name: '二维码工具',
-      code: 'qrcode_generator',
-      description: '官方远程 Vue 插件：文本生成二维码，支持复制与保存。',
-      author: 'AToolBox Official',
-      version: '1.0.0',
-      category: '效率办公',
-      downloads: '官方',
-      icon: '码',
-      tone: 'amber',
-      tags: ['二维码', 'Vue', '官方'],
-      runtime: 'vue',
-      packageHint: '官方远程 Vue 包 · 仅商店下载',
-      features: [
-        { name: '文本转码', description: 'URL / 文本生成二维码' },
-        { name: '导出图片', description: '保存为 PNG' },
-        { name: '尺寸调节', description: '常用边长预设' }
-      ],
-      clipboardRules: [
-        {
-          name: 'URL 链接',
-          pattern: '以 http:// 或 https:// 开头的 URL',
-          example: 'https://example.com',
-          action: '唤出后提示生成二维码'
-        }
-      ]
-    },
-    {
-      id: 'store-timestamp',
-      name: '时间戳转换',
-      code: 'timestamp_converter',
-      description: '官方远程 Vue 插件：秒/毫秒时间戳与日期时间互转。',
-      author: 'AToolBox Official',
-      version: '1.0.0',
-      category: '开发工具',
-      downloads: '官方',
-      icon: '时',
-      tone: 'slate',
-      tags: ['时间', 'Vue', '官方'],
-      runtime: 'vue',
-      packageHint: '官方远程 Vue 包 · 仅商店下载',
-      features: [
-        { name: '秒/毫秒识别', description: '按位数自动判断单位' },
-        { name: '本地时区展示', description: '按系统时区格式化' },
-        { name: '批量转换', description: '多行时间戳批量处理' }
-      ],
-      clipboardRules: [
-        {
-          name: 'Unix 时间戳',
-          pattern: '纯数字，长度 10（秒）或 13（毫秒）',
-          example: '1710000000',
-          action: '唤出后提示打开时间戳转换'
-        }
-      ]
-    },
-    {
-      id: 'store-image',
-      name: '图片压缩',
-      code: 'image_compress',
-      description: '官方远程 Vue 插件：本地压缩图片体积，适合上传前处理。',
-      author: 'AToolBox Official',
-      version: '1.0.0',
-      category: '媒体处理',
-      downloads: '官方',
-      icon: '图',
-      tone: 'lime',
-      tags: ['图片', 'Vue', '官方'],
-      runtime: 'vue',
-      packageHint: '官方远程 Vue 包 · 仅商店下载',
-      features: [
-        { name: '质量调节', description: '可调 JPEG/WebP 质量' },
-        { name: '尺寸限制', description: '按最长边等比缩放' },
-        { name: '对比预览', description: '压缩前后体积对比' }
-      ],
-      clipboardRules: [
-        {
-          name: '图片文件路径',
-          pattern: '剪贴板为本地图片路径或文件 URI（.png/.jpg/.webp）',
-          example: 'C:\\\\Users\\\\demo\\\\photo.png',
-          action: '唤出后提示在图片压缩中打开'
-        }
-      ]
-    },
-    {
-      id: 'store-process',
-      name: '进程管理',
-      code: 'process_manager',
-      description: '官方远程 Vue 插件：查看本机进程占用，快速定位高负载应用。',
-      author: 'AToolBox Official',
-      version: '1.0.0',
-      category: '系统工具',
-      downloads: '官方',
-      icon: '进',
-      tone: 'rose',
-      tags: ['系统', 'Vue', '官方'],
-      runtime: 'vue',
-      packageHint: '官方远程 Vue 包 · 仅商店下载',
-      features: [
-        { name: 'CPU / 内存排序', description: '按资源占用排序' },
-        { name: '关键字过滤', description: '按进程名快速定位' },
-        { name: '结束进程', description: '需系统权限确认' }
-      ],
-      clipboardRules: [
-        {
-          name: '进程名 / PID',
-          pattern: '纯数字 PID，或常见进程名后缀 .exe',
-          example: 'chrome.exe',
-          action: '唤出后提示在进程管理中筛选'
-        }
-      ]
-    }
-  ]
-  return base.map((item) => ({
+  return catalog.value.map((item) => ({
     ...item,
     installed: installedCodes.has(item.code) || Boolean(item.builtin)
   }))
 })
 
+/** 已安装数量（侧栏角标）。 */
+const installedCount = computed(() => storeItems.value.filter((item) => item.installed).length)
+
 const filteredPlugins = computed(() => {
   const word = keyword.value.trim().toLowerCase()
   // 搜索词。
-  return officialCatalog.value.filter((item) => {
+  return storeItems.value.filter((item) => {
     if (activeCategory.value === '已安装' && !item.installed) return false
     if (activeCategory.value !== '全部' && activeCategory.value !== '已安装' && item.category !== activeCategory.value) return false
     if (!word) return true
@@ -335,9 +77,28 @@ const filteredPlugins = computed(() => {
   })
 })
 
+/** 推荐区：优先未安装官方远程插件，不足时补已安装/内置。 */
+const featuredPlugins = computed(() => {
+  if (keyword.value.trim() || activeCategory.value !== '全部') return []
+  const items = storeItems.value
+  // 全量商店项。
+  const remote = items.filter((item) => item.runtime === 'vue' && !item.installed)
+  // 未安装远程插件。
+  const rest = items.filter((item) => !remote.some((entry) => entry.code === item.code))
+  // 其余补位。
+  return [...remote, ...rest].slice(0, 8)
+})
+
 const selectedPlugin = computed(() => {
   if (!selectedCode.value) return null
-  return officialCatalog.value.find((item) => item.code === selectedCode.value) || null
+  return storeItems.value.find((item) => item.code === selectedCode.value) || null
+})
+
+const showFeatured = computed(() => featuredPlugins.value.length > 0 && !loading.value && !loadError.value)
+
+const listTitle = computed(() => {
+  if (activeCategory.value === '全部') return '全部插件'
+  return activeCategory.value
 })
 
 watch(
@@ -347,8 +108,12 @@ watch(
       selectedCode.value = null
       keyword.value = ''
       activeCategory.value = '全部'
+      loadError.value = ''
+      return
     }
-  }
+    void loadCatalog()
+  },
+  { immediate: true }
 )
 
 /**
@@ -366,6 +131,25 @@ function backToList(): void {
 }
 
 /**
+ * Esc：详情打开时仅关闭详情（捕获阶段拦截，避免关闭整个商店）。
+ */
+function handleStoreEscape(event: KeyboardEvent): void {
+  if (!props.open || event.key !== 'Escape') return
+  if (!selectedCode.value) return
+  event.preventDefault()
+  event.stopPropagation()
+  backToList()
+}
+
+onMounted(() => {
+  window.addEventListener('keydown', handleStoreEscape, true)
+})
+
+onUnmounted(() => {
+  window.removeEventListener('keydown', handleStoreEscape, true)
+})
+
+/**
  * 详情/卡片主按钮：已安装打开，未安装下载官方远程包。
  */
 function handlePrimaryAction(item: StorePluginItem): void {
@@ -373,21 +157,37 @@ function handlePrimaryAction(item: StorePluginItem): void {
     emit('openInstalled', item.code)
     return
   }
-  emit('download', item.code)
+  emit('download', item)
 }
 
 /**
  * 主按钮文案。
  */
 function primaryLabel(item: StorePluginItem): string {
-  if (item.builtin) return '已内置 · 打开'
-  if (item.installed) return '已安装 · 打开'
-  return '下载官方插件'
+  if (item.builtin) return '打开'
+  if (item.installed) return '打开'
+  return '安装'
+}
+
+/**
+ * 是否可卸载（非内置且本地已安装）。
+ */
+function canUninstall(item: StorePluginItem): boolean {
+  return Boolean(item.installed && !item.builtin)
+}
+
+/**
+ * 卸载已安装插件。
+ */
+function handleUninstall(item: StorePluginItem): void {
+  if (!canUninstall(item)) return
+  emit('uninstall', item.code)
 }
 </script>
 
 <template>
   <section v-if="open" class="plugin-store-page" :class="themeClass" aria-label="插件商店">
+    <!-- 商店标题栏始终保留 -->
     <header class="plugin-store-header">
       <div class="plugin-store-brand">
         <span class="plugin-store-brand-icon" aria-hidden="true">
@@ -399,121 +199,250 @@ function primaryLabel(item: StorePluginItem): string {
           />
         </span>
         <div class="plugin-store-brand-text">
-          <strong>{{ selectedPlugin ? selectedPlugin.name : '插件商店' }}</strong>
-          <span>{{ selectedPlugin ? '官方远程 Vue 插件详情' : '仅官方远程 Vue 插件 · 不可导入本地包' }}</span>
+          <strong>插件商店</strong>
+          <span>{{ selectedPlugin ? '官方插件详情' : '发现官方工具 · 一键安装' }}</span>
         </div>
       </div>
-      <div v-if="!selectedPlugin" class="plugin-store-search">
-        <Search :size="16" class="plugin-store-search-icon" />
-        <input v-model="keyword" type="search" placeholder="搜索官方插件名称、标签" />
-      </div>
-      <div v-else class="plugin-store-search plugin-store-search-spacer"></div>
       <div class="plugin-store-header-actions">
-        <button v-if="selectedPlugin" type="button" class="plugin-store-secondary" @click="backToList">
-          <ArrowLeft :size="16" />
-          返回列表
-        </button>
         <button type="button" class="plugin-store-close" title="关闭" @click="emit('close')">
           <X :size="18" />
         </button>
       </div>
     </header>
 
-    <!-- 列表 -->
-    <div v-if="!selectedPlugin" class="plugin-store-body">
-      <div class="plugin-store-categories">
-        <button v-for="category in categories" :key="category" type="button" class="plugin-store-category"
-          :class="{ active: activeCategory === category }" @click="activeCategory = category">
-          {{ category }}
-        </button>
-      </div>
+    <!-- 红框区域：列表 + 详情覆盖（仅此区域，不盖商店标题栏） -->
+    <div class="plugin-store-content">
+      <div class="plugin-store-body">
+        <aside class="plugin-store-sidebar" aria-label="商店分类">
+          <button
+            v-for="item in navPrimary"
+            :key="item"
+            type="button"
+            class="plugin-store-nav-item plugin-store-nav-installed"
+            :class="{ active: activeCategory === item }"
+            @click="activeCategory = item"
+          >
+            <Package :size="16" />
+            <span>{{ item }}</span>
+            <em v-if="installedCount > 0">{{ installedCount }}</em>
+          </button>
+          <div class="plugin-store-nav-divider" role="separator"></div>
+          <button
+            v-for="category in navCategories"
+            :key="category"
+            type="button"
+            class="plugin-store-nav-item"
+            :class="{ active: activeCategory === category }"
+            @click="activeCategory = category"
+          >
+            <span>{{ category }}</span>
+          </button>
+        </aside>
 
-      <div class="plugin-store-grid">
-        <article v-for="item in filteredPlugins" :key="item.id" class="plugin-store-card" role="button" tabindex="0"
-          @click="openDetail(item)" @keydown.enter.prevent="openDetail(item)">
-          <div class="plugin-store-card-top">
-            <span class="plugin-store-card-icon" :class="item.tone">{{ item.icon }}</span>
-            <div class="plugin-store-card-meta">
-              <strong>{{ item.name }}</strong>
-              <span>{{ item.author }} · v{{ item.version }}</span>
+        <div class="plugin-store-main">
+          <div class="plugin-store-hero-search">
+            <Search :size="18" class="plugin-store-hero-search-icon" />
+            <input
+              v-model="keyword"
+              type="search"
+              placeholder="搜索插件名称、作者、标签…"
+              aria-label="搜索插件"
+            />
+          </div>
+
+          <div class="plugin-store-scroll">
+            <section v-if="showFeatured" class="plugin-store-featured">
+              <header class="plugin-store-section-head">
+                <Sparkles :size="16" />
+                <strong>推荐</strong>
+                <span>官方精选 · 横滑浏览</span>
+              </header>
+              <div class="plugin-store-featured-track">
+                <article
+                  v-for="item in featuredPlugins"
+                  :key="'featured-' + item.id"
+                  class="plugin-store-featured-card"
+                  role="button"
+                  tabindex="0"
+                  @click="openDetail(item)"
+                  @keydown.enter.prevent="openDetail(item)"
+                >
+                  <span class="plugin-store-card-icon" :class="item.tone">{{ item.icon }}</span>
+                  <div class="plugin-store-featured-meta">
+                    <strong>{{ item.name }}</strong>
+                    <span>{{ item.category }} · v{{ item.version }}</span>
+                    <p>{{ item.description }}</p>
+                  </div>
+                  <button
+                    type="button"
+                    :class="item.installed || item.builtin ? 'plugin-store-secondary' : 'plugin-store-primary'"
+                    @click.stop="handlePrimaryAction(item)"
+                  >
+                    {{ primaryLabel(item) }}
+                  </button>
+                </article>
+              </div>
+            </section>
+
+            <div v-if="loading" class="plugin-store-empty">正在加载商店目录…</div>
+            <div v-else-if="loadError" class="plugin-store-empty">
+              {{ loadError }}
+              <button type="button" class="plugin-store-secondary" style="margin-top: 12px" @click="loadCatalog">重试</button>
+            </div>
+            <div v-else class="plugin-store-list">
+              <header class="plugin-store-section-head plugin-store-list-head">
+                <strong>{{ listTitle }}</strong>
+                <span>{{ filteredPlugins.length }} 个</span>
+              </header>
+              <article
+                v-for="item in filteredPlugins"
+                :key="item.id"
+                class="plugin-store-row"
+                role="button"
+                tabindex="0"
+                @click="openDetail(item)"
+                @keydown.enter.prevent="openDetail(item)"
+              >
+                <span class="plugin-store-card-icon" :class="item.tone">{{ item.icon }}</span>
+                <div class="plugin-store-row-main">
+                  <div class="plugin-store-row-title">
+                    <strong>{{ item.name }}</strong>
+                    <em v-if="item.builtin" class="plugin-store-badge">内置</em>
+                    <em v-else-if="item.installed" class="plugin-store-badge installed">已安装</em>
+                  </div>
+                  <p>{{ item.description }}</p>
+                  <div class="plugin-store-card-tags">
+                    <em v-for="tag in item.tags.slice(0, 4)" :key="tag">{{ tag }}</em>
+                    <em class="downloads">
+                      <Download :size="12" />{{ item.downloads }}
+                    </em>
+                  </div>
+                </div>
+                <div class="plugin-store-row-actions">
+                  <button
+                    type="button"
+                    :class="item.installed || item.builtin ? 'plugin-store-secondary' : 'plugin-store-primary'"
+                    @click.stop="handlePrimaryAction(item)"
+                  >
+                    {{ primaryLabel(item) }}
+                  </button>
+                  <button
+                    v-if="canUninstall(item)"
+                    type="button"
+                    class="plugin-store-ghost plugin-store-uninstall"
+                    @click.stop="handleUninstall(item)"
+                  >
+                    卸载
+                  </button>
+                </div>
+              </article>
+              <div v-if="filteredPlugins.length === 0" class="plugin-store-empty">没有匹配的官方插件</div>
             </div>
           </div>
-          <p>{{ item.description }}</p>
-          <div class="plugin-store-card-tags">
-            <em v-for="tag in item.tags" :key="tag">{{ tag }}</em>
-            <em class="downloads">
-              <Download :size="12" />{{ item.downloads }}
-            </em>
+        </div>
+      </div>
+
+      <!-- 详情：仅覆盖标题栏以下区域；返回在 logo 左侧 -->
+      <Transition name="plugin-store-drawer">
+        <div
+          v-if="selectedPlugin"
+          :key="selectedPlugin.code"
+          class="plugin-store-detail-shell"
+          role="dialog"
+          aria-modal="true"
+          :aria-label="selectedPlugin.name + ' 详情'"
+        >
+          <div class="plugin-store-detail-body">
+            <section class="plugin-store-detail-summary">
+              <div class="plugin-store-detail-summary-main">
+                <button type="button" class="plugin-store-detail-back" title="返回列表" @click="backToList">
+                  <ArrowLeft :size="18" />
+                </button>
+                <span class="plugin-store-card-icon large" :class="selectedPlugin.tone">{{ selectedPlugin.icon }}</span>
+                <div class="plugin-store-detail-hero-meta">
+                  <div class="plugin-store-detail-title-row">
+                    <h2>{{ selectedPlugin.name }}</h2>
+                    <em v-if="selectedPlugin.builtin" class="plugin-store-badge">内置</em>
+                    <em v-else-if="selectedPlugin.installed" class="plugin-store-badge installed">已安装</em>
+                    <em v-else class="plugin-store-badge">未安装</em>
+                  </div>
+                  <p class="plugin-store-detail-author">
+                    {{ selectedPlugin.author }} · v{{ selectedPlugin.version }} · {{ selectedPlugin.category }}
+                  </p>
+                </div>
+              </div>
+              <p class="plugin-store-detail-desc">{{ selectedPlugin.description }}</p>
+              <div class="plugin-store-card-tags">
+                <em v-for="tag in selectedPlugin.tags" :key="tag">{{ tag }}</em>
+                <em>{{ selectedPlugin.runtime === 'vue' ? '远程 Vue' : '内置' }}</em>
+              </div>
+            </section>
+
+            <section class="plugin-store-detail-panel">
+              <header class="plugin-store-detail-panel-head">
+                <ListChecks :size="16" />
+                <strong>包含功能</strong>
+              </header>
+              <ul class="plugin-store-detail-list">
+                <li v-for="feature in selectedPlugin.features" :key="feature.name">
+                  <strong>{{ feature.name }}</strong>
+                  <span>{{ feature.description }}</span>
+                </li>
+              </ul>
+              <div v-if="!selectedPlugin.features?.length" class="plugin-store-empty compact">暂无功能说明</div>
+            </section>
+
+            <section class="plugin-store-detail-panel">
+              <header class="plugin-store-detail-panel-head">
+                <ClipboardList :size="16" />
+                <strong>剪贴板自动识别规则</strong>
+              </header>
+              <p class="plugin-store-detail-note">
+                全局快捷键唤出时读取剪贴板：仅当内容命中下列规则时自动填入搜索框（同一内容只填一次）。
+              </p>
+              <ul class="plugin-store-rule-list">
+                <li v-for="rule in selectedPlugin.clipboardRules" :key="rule.name" class="plugin-store-rule-item">
+                  <div class="plugin-store-rule-name">{{ rule.name }}</div>
+                  <div class="plugin-store-rule-kv">
+                    <span class="plugin-store-rule-label">匹配</span>
+                    <span class="plugin-store-rule-value">{{ rule.pattern }}</span>
+                  </div>
+                  <div class="plugin-store-rule-kv">
+                    <span class="plugin-store-rule-label">示例</span>
+                    <code class="plugin-store-rule-value plugin-store-rule-code">{{ rule.example }}</code>
+                  </div>
+                  <div class="plugin-store-rule-kv">
+                    <span class="plugin-store-rule-label">行为</span>
+                    <span class="plugin-store-rule-value">{{ rule.action }}</span>
+                  </div>
+                </li>
+              </ul>
+              <div v-if="!selectedPlugin.clipboardRules?.length" class="plugin-store-empty compact">暂无剪贴板识别规则</div>
+            </section>
+
+            <p v-if="selectedPlugin.packageHint" class="plugin-store-package-hint">{{ selectedPlugin.packageHint }}</p>
           </div>
-          <div class="plugin-store-card-actions">
-            <button type="button"
-              :class="item.installed || item.builtin ? 'plugin-store-secondary' : 'plugin-store-primary'"
-              @click.stop="handlePrimaryAction(item)">
-              {{ primaryLabel(item) }}
+
+          <footer class="plugin-store-detail-footer">
+            <button type="button" class="plugin-store-secondary" @click="backToList">返回</button>
+            <button
+              v-if="canUninstall(selectedPlugin)"
+              type="button"
+              class="plugin-store-ghost plugin-store-uninstall"
+              @click="handleUninstall(selectedPlugin)"
+            >
+              卸载
             </button>
-            <button type="button" class="plugin-store-ghost" @click.stop="openDetail(item)">详情</button>
-          </div>
-        </article>
-        <div v-if="filteredPlugins.length === 0" class="plugin-store-empty">没有匹配的官方插件</div>
-      </div>
-    </div>
-
-    <!-- 详情 -->
-    <div v-else-if="selectedPlugin" class="plugin-store-detail">
-      <section class="plugin-store-detail-hero">
-        <span class="plugin-store-card-icon large" :class="selectedPlugin.tone">{{ selectedPlugin.icon }}</span>
-        <div class="plugin-store-detail-hero-meta">
-          <h2>{{ selectedPlugin.name }}</h2>
-          <p>{{ selectedPlugin.description }}</p>
-          <div class="plugin-store-card-tags">
-            <em v-for="tag in selectedPlugin.tags" :key="tag">{{ tag }}</em>
-            <em>{{ selectedPlugin.runtime === 'vue' ? '远程 Vue' : '内置' }}</em>
-            <em>v{{ selectedPlugin.version }}</em>
-          </div>
-          <small class="plugin-store-package-hint">{{ selectedPlugin.packageHint }}</small>
+            <button
+              type="button"
+              :class="selectedPlugin.installed || selectedPlugin.builtin ? 'plugin-store-secondary' : 'plugin-store-primary'"
+              @click="handlePrimaryAction(selectedPlugin)"
+            >
+              {{ primaryLabel(selectedPlugin) }}
+            </button>
+          </footer>
         </div>
-        <div class="plugin-store-detail-hero-actions">
-          <button type="button"
-            :class="selectedPlugin.installed || selectedPlugin.builtin ? 'plugin-store-secondary' : 'plugin-store-primary'"
-            @click="handlePrimaryAction(selectedPlugin)">
-            {{ primaryLabel(selectedPlugin) }}
-          </button>
-        </div>
-      </section>
-
-      <div class="plugin-store-detail-columns">
-        <section class="plugin-store-detail-panel">
-          <header>
-            <ListChecks :size="16" />
-            <strong>包含功能</strong>
-          </header>
-          <ul>
-            <li v-for="feature in selectedPlugin.features" :key="feature.name">
-              <strong>{{ feature.name }}</strong>
-              <span>{{ feature.description }}</span>
-            </li>
-          </ul>
-        </section>
-
-        <section class="plugin-store-detail-panel">
-          <header>
-            <ClipboardList :size="16" />
-            <strong>剪贴板自动识别规则</strong>
-          </header>
-          <p class="plugin-store-detail-note">
-            全局快捷键唤出时读取剪贴板：仅当内容命中下列规则时自动填入搜索框（同一内容只填一次）；进入工具后再自动执行转换，不会直接跳进插件页。
-          </p>
-          <ul class="plugin-store-rule-list">
-            <li v-for="rule in selectedPlugin.clipboardRules" :key="rule.name">
-              <strong>{{ rule.name }}</strong>
-              <span><em>匹配</em>{{ rule.pattern }}</span>
-              <span><em>示例</em><code>{{ rule.example }}</code></span>
-              <span><em>行为</em>{{ rule.action }}</span>
-            </li>
-          </ul>
-          <div v-if="selectedPlugin.clipboardRules.length === 0" class="plugin-store-empty compact">暂无剪贴板识别规则</div>
-        </section>
-      </div>
+      </Transition>
     </div>
   </section>
 </template>

@@ -67,12 +67,23 @@ function mergeBrowserPlugins(plugins: PluginRecord[]): PluginRecord[] {
 /**
  * Remove legacy plugin entries from preview recent usage.
  */
-function normalizeBrowserRecentLaunchers(items: RecentLauncher[]): RecentLauncher[] {
-  return items.filter((item) => {
-    if (item.itemType !== 'plugin') return true
-    const pluginCode = item.pluginCode || item.itemKey.replace('plugin:', '')
+function normalizeBrowserRecentLaunchers(items: RecentLauncher[], plugins: PluginRecord[]): RecentLauncher[] {
+  const seenPluginKeys = new Set<string>()
+  // Plugin keys already retained.
+  return items.flatMap((item) => {
+    if (item.itemType !== 'plugin') return [item]
+    const cleanItem = { ...item } as RecentLauncher & { seedText?: string }
+    // Remove input content persisted by older preview builds.
+    delete cleanItem.seedText
+    const pluginCode = (item.pluginCode || item.itemKey.replace('plugin:', '')).split('#')[0]
     // Plugin code represented by the recent item.
-    return pluginCode !== 'encoding_assistant' && !removedBrowserBuiltinPluginCodes.has(pluginCode)
+    if (pluginCode === 'encoding_assistant' || removedBrowserBuiltinPluginCodes.has(pluginCode)) return []
+    const itemKey = `plugin:${pluginCode}`
+    // Keep one recent record per plugin.
+    if (seenPluginKeys.has(itemKey)) return []
+    seenPluginKeys.add(itemKey)
+    const plugin = plugins.find((candidate) => candidate.code === pluginCode)
+    return [{ ...cleanItem, itemKey, pluginCode, description: plugin?.description || cleanItem.description }]
   })
 }
 
@@ -97,20 +108,31 @@ function readBrowserData(): AppData {
   if (!storedData) return structuredClone(initialData)
   const parsedData = JSON.parse(storedData) as Partial<AppData>
   // Parsed preview data.
-  return {
+  const plugins = mergeBrowserPlugins(parsedData.plugins || [])
+  // Installed preview plugins.
+  const recentLaunchers = normalizeBrowserRecentLaunchers(parsedData.recentLaunchers || [], plugins)
+  // Recent records without legacy input content.
+  const searchHistory = (parsedData.searchHistory || []).filter((item) => item.resultType !== '快捷识别')
+  // Remove raw plugin input saved by older preview builds.
+  const data: AppData = {
     ...structuredClone(initialData),
     ...parsedData,
     users: parsedData.users || [],
     quickLinks: parsedData.quickLinks || initialData.quickLinks,
     clipboard: parsedData.clipboard || initialData.clipboard,
     commands: parsedData.commands || initialData.commands,
-    plugins: mergeBrowserPlugins(parsedData.plugins || []),
+    plugins,
     logs: parsedData.logs || [],
-    searchHistory: parsedData.searchHistory || [],
-    recentLaunchers: normalizeBrowserRecentLaunchers(parsedData.recentLaunchers || []),
+    searchHistory,
+    recentLaunchers,
     pinnedLaunchers: normalizeBrowserPinnedLaunchers(parsedData.pinnedLaunchers || []),
     settings: { ...initialData.settings, ...(parsedData.settings || {}), shortcut: !parsedData.settings?.shortcut || parsedData.settings.shortcut === 'Alt+Space' ? initialData.settings.shortcut : parsedData.settings.shortcut }
   }
+  if (
+    JSON.stringify(recentLaunchers) !== JSON.stringify(parsedData.recentLaunchers || [])
+    || JSON.stringify(searchHistory) !== JSON.stringify(parsedData.searchHistory || [])
+  ) writeBrowserData(data)
+  return data
 }
 
 /**
@@ -302,10 +324,144 @@ function createBrowserApi(): AToolBoxApi {
       writeBrowserData(data)
       return data.plugins
     },
+    installRemotePlugin: async (payload) => {
+      const data = readBrowserData()
+      // Current preview data.
+      const code = String(payload.code || '').trim()
+      // Plugin code.
+      const entryUrl = String(payload.entryUrl || '').trim()
+      // Remote ESM entry.
+      if (!code || !entryUrl) throw new Error('远程插件信息不完整')
+      const plugin: PluginRecord = {
+        id: nextBrowserId(data.plugins),
+        name: payload.name || code,
+        code,
+        description: payload.description || 'Remote Vue plugin',
+        keywords: payload.keywords || [code],
+        enabled: true,
+        pluginType: 'remote',
+        entry: entryUrl,
+        icon: payload.icon,
+        version: payload.version || '1.0.0',
+        author: payload.author || 'preview',
+        permissions: payload.permissions || [],
+        config: payload.config || {},
+        clipboardRules: payload.clipboardRules || []
+      }
+      // Preview remote plugin.
+      data.plugins = data.plugins.filter((item) => item.code !== plugin.code)
+      data.plugins.push(plugin)
+      appendBrowserLog(data, 'plugin', plugin.code, 'Install remote store plugin')
+      writeBrowserData(data)
+      return data.plugins
+    },
+    listStorePlugins: async () => {
+      return [
+        {
+          id: 'store-encoding',
+          name: '编码助手',
+          code: 'encoding_assistant',
+          description: '内置编解码工具',
+          author: 'AToolBox Official',
+          version: '1.0.0',
+          category: '开发工具',
+          downloads: '内置',
+          icon: '<>',
+          tone: 'sky',
+          tags: ['官方'],
+          builtin: true,
+          runtime: 'builtin' as const,
+          features: [],
+          clipboardRules: [],
+          packageHint: '内置'
+        },
+        {
+          id: 'store-json',
+          name: 'JSON',
+          code: 'json_toolbox',
+          description: '浏览器预览用 mock 商店条目',
+          author: 'AToolBox Official',
+          version: '1.0.0',
+          category: '开发工具',
+          downloads: '官方',
+          icon: '{}',
+          tone: 'violet',
+          tags: ['JSON', 'Demo'],
+          runtime: 'vue' as const,
+          features: [{ name: '美化', description: '格式化 JSON' }],
+          clipboardRules: [{ name: 'JSON', pattern: 'JSON 对象/数组', example: '{}', action: '打开 JSON', matchType: 'json' as const }],
+          packageHint: '远程 Vue',
+          entryUrl: 'http://localhost:3000/plugins/demo-json-toolbox/index.js',
+          keywords: ['json'],
+          permissions: ['clipboard:write']
+        }
+      ]
+    },
+    getStorePlugin: async (code) => {
+      const catalog: StoreCatalogItem[] = [
+        {
+          id: 'store-encoding',
+          name: '编码助手',
+          code: 'encoding_assistant',
+          description: '内置编解码工具',
+          author: 'AToolBox Official',
+          version: '1.0.0',
+          category: '开发工具',
+          downloads: '内置',
+          icon: '<>',
+          tone: 'sky',
+          tags: ['官方'],
+          builtin: true,
+          runtime: 'builtin',
+          features: [],
+          clipboardRules: [],
+          packageHint: '内置'
+        },
+        {
+          id: 'store-json',
+          name: 'JSON',
+          code: 'json_toolbox',
+          description: '浏览器预览用 mock 商店条目',
+          author: 'AToolBox Official',
+          version: '1.0.0',
+          category: '开发工具',
+          downloads: '官方',
+          icon: '{}',
+          tone: 'violet',
+          tags: ['JSON', 'Demo'],
+          runtime: 'vue',
+          features: [{ name: '美化', description: '格式化 JSON' }],
+          clipboardRules: [{ name: 'JSON', pattern: 'JSON 对象/数组', example: '{}', action: '打开 JSON', matchType: 'json' }],
+          packageHint: '远程 Vue',
+          entryUrl: 'http://localhost:3000/plugins/demo-json-toolbox/index.js',
+          keywords: ['json'],
+          permissions: ['clipboard:write']
+        }
+      ]
+      // Store catalog from mock list.
+      const item = catalog.find((entry) => entry.code === code)
+      // Matched item.
+      if (!item) throw new Error('商店中未找到该插件')
+      return item
+    },
     deletePlugin: async (code) => {
       const data = readBrowserData()
       // Current preview data.
-      data.plugins = data.plugins.filter((item) => item.code !== code || item.pluginType === 'builtin')
+      const plugin = data.plugins.find((item) => item.code === code)
+      // Plugin to delete.
+      if (!plugin || plugin.pluginType === 'builtin') return data.plugins
+      data.plugins = data.plugins.filter((item) => item.code !== code)
+      data.recentLaunchers = data.recentLaunchers.filter((item) => {
+        if (item.itemType !== 'plugin') return true
+        const base = String(item.pluginCode || item.itemKey || '').replace(/^plugin:/, '').split('#')[0]
+        // Base plugin code.
+        return base !== code
+      })
+      data.pinnedLaunchers = data.pinnedLaunchers.filter((item) => {
+        if (item.itemType !== 'plugin') return true
+        return !String(item.itemKey || '').startsWith('plugin:' + code)
+      })
+      data.searchHistory = data.searchHistory.filter((item) => item.title !== plugin.name)
       writeBrowserData(data)
       return data.plugins
     },
@@ -386,11 +542,18 @@ function createBrowserApi(): AToolBoxApi {
     addRecentLauncher: async (payload) => {
       const data = readBrowserData()
       // Current preview data.
-      const existingItem = data.recentLaunchers.find((item) => item.itemKey === payload.itemKey)
+      const itemKey = String(payload.itemKey || '').trim()
+      // Recent launcher dedup key.
+      const existingItem = data.recentLaunchers.find((item) => item.itemKey === itemKey)
       // Existing recent launcher.
-      const recentItem: RecentLauncher = { ...payload, id: existingItem?.id || nextBrowserId(data.recentLaunchers), lastUsedAt: new Date().toISOString() }
+      const recentItem: RecentLauncher = {
+        ...payload,
+        itemKey,
+        id: existingItem?.id || nextBrowserId(data.recentLaunchers),
+        lastUsedAt: new Date().toISOString()
+      }
       // Updated recent launcher.
-      data.recentLaunchers = [recentItem, ...data.recentLaunchers.filter((item) => item.itemKey !== payload.itemKey)].slice(0, 100)
+      data.recentLaunchers = [recentItem, ...data.recentLaunchers.filter((item) => item.itemKey !== itemKey)].slice(0, 100)
       writeBrowserData(data)
       return data.recentLaunchers
     },

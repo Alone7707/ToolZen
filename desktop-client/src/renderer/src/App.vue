@@ -11,6 +11,7 @@ import AccountAuthPanel from './components/account/AccountAuthPanel.vue'
 import AccountProfilePanel from './components/account/AccountProfilePanel.vue'
 import PreferencesPanel from './components/settings/PreferencesPanel.vue'
 import PluginStorePage from './components/plugins/PluginStorePage.vue'
+import RemotePluginHost from './components/plugins/RemotePluginHost.vue'
 import { createAuthForm, createProfileForm, useAvatarUpload } from './composables/useAvatarUpload'
 import { useStatusToast } from './composables/useStatusToast'
 import type {
@@ -104,12 +105,18 @@ const recentLaunchers = ref<RecentLauncher[]>([])
 // 本程序最近启动的应用和插件。
 const recentGridElement = ref<HTMLElement | null>(null)
 // 最近使用图标网格元素。
-const isRecentExpanded = ref(false)
-// 最近使用列表展开状态。
-const hasRecentOverflow = ref(false)
-// 最近使用列表是否超过一行。
-const pinnedLaunchers = ref<PinnedLauncher[]>([])
-// 当前账号固定启动项。
+	const isRecentExpanded = ref(false)
+	// 最近使用列表展开状态。
+	const hasRecentOverflow = ref(false)
+	// 最近使用列表是否超过一行。
+	const pinnedGridElement = ref<HTMLElement | null>(null)
+	// 已固定图标网格元素。
+	const isPinnedExpanded = ref(false)
+	// 已固定列表展开状态。
+	const hasPinnedOverflow = ref(false)
+	// 已固定列表是否超过一行。
+	const pinnedLaunchers = ref<PinnedLauncher[]>([])
+	// 当前账号固定启动项。
 const selectedPluginCode = ref('encoding_assistant')
 // 当前选中插件编码。
 const encodingOperation = ref<EncodingOperation>('base64_decode')
@@ -120,6 +127,8 @@ const pluginOutput = ref('')
 // 插件输出文本。
 const pluginConfigText = ref('{}')
 // 插件配置编辑文本。
+const remotePluginSeedText = ref('')
+// 打开远程插件时带入的剪贴板/搜索文本（粘贴自动格式化由插件自行处理）。
 const updateMessage = ref('')
 // 更新检查结果。
 const webDavMessage = ref('')
@@ -311,7 +320,13 @@ async function runRecentLauncher(item: RecentLauncher): Promise<void> {
       if (isValidEncodingOperation(operation)) await openEncodingAssistant(operation, '')
       return
     }
-    await openPlugin(item.pluginCode)
+    const baseCode = item.pluginCode.split('#')[0]
+    // 去掉 seed 后缀后的插件编码。
+    if (!plugins.value.some((plugin) => plugin.code === baseCode)) {
+      setStatus('该插件已卸载')
+      return
+    }
+    await openPlugin(baseCode)
   }
 }
 
@@ -337,25 +352,51 @@ async function runLauncherTile(tile: LauncherTile): Promise<void> {
 }
 
 /**
+ * 读取网格收起/展开高度。
+ */
+function measureLauncherGridHeights(gridElement: HTMLElement): { collapsed: number; expanded: number } {
+  const firstTile = gridElement.querySelector<HTMLElement>('.launcher-tile')
+  // 第一项图标。
+  const styles = window.getComputedStyle(gridElement)
+  // 网格样式。
+  const collapsedFallback = Number.parseFloat(styles.maxHeight) || 96
+  // 收起高度回退值。
+  if (!firstTile) return { collapsed: collapsedFallback, expanded: collapsedFallback }
+  const collapsed = Math.ceil(firstTile.getBoundingClientRect().height)
+  // 单行高度。
+  const previousMaxHeight = gridElement.style.maxHeight
+  // 临时放开高度以测量完整内容。
+  const previousOverflow = gridElement.style.overflow
+  gridElement.style.maxHeight = 'none'
+  gridElement.style.overflow = 'hidden'
+  const expanded = Math.ceil(gridElement.scrollHeight)
+  // 完整内容高度。
+  gridElement.style.maxHeight = previousMaxHeight
+  gridElement.style.overflow = previousOverflow
+  return { collapsed: Math.max(1, collapsed), expanded: Math.max(collapsed, expanded) }
+}
+
+/**
+ * 同步网格当前 max-height，并判断是否溢出。
+ */
+function syncLauncherGridHeight(gridElement: HTMLElement | null, expanded: boolean): boolean {
+  if (!gridElement) return false
+  const heights = measureLauncherGridHeights(gridElement)
+  // 收起/展开高度。
+  const hasOverflow = heights.expanded > heights.collapsed + 1
+  // 是否超过一行。
+  gridElement.style.maxHeight = `${expanded && hasOverflow ? heights.expanded : heights.collapsed}px`
+  return hasOverflow
+}
+
+/**
  * 根据实际网格高度更新最近列表溢出状态。
  */
 function updateRecentOverflow(): void {
-  const gridElement = recentGridElement.value
-  // 最近使用网格元素。
-  if (!gridElement) {
-    hasRecentOverflow.value = false
-    return
-  }
-  const firstTile = gridElement.querySelector<HTMLElement>('.launcher-tile')
-  // 第一项图标元素。
-  if (!firstTile) {
-    hasRecentOverflow.value = false
-    return
-  }
-  const firstRowHeight = firstTile.getBoundingClientRect().height
-  // 单行图标高度。
-  hasRecentOverflow.value = gridElement.scrollHeight > firstRowHeight + 1
-  if (!hasRecentOverflow.value) isRecentExpanded.value = false
+  const hasOverflow = syncLauncherGridHeight(recentGridElement.value, isRecentExpanded.value)
+  // 最近使用是否超过一行。
+  hasRecentOverflow.value = hasOverflow
+  if (!hasOverflow) isRecentExpanded.value = false
 }
 
 /**
@@ -364,6 +405,28 @@ function updateRecentOverflow(): void {
 function toggleRecentExpanded(): void {
   if (!hasRecentOverflow.value) return
   isRecentExpanded.value = !isRecentExpanded.value
+  syncLauncherGridHeight(recentGridElement.value, isRecentExpanded.value)
+  scheduleAdaptiveWindowHeight()
+}
+
+/**
+ * 根据实际网格高度更新已固定列表溢出状态。
+ */
+function updatePinnedOverflow(): void {
+  const hasOverflow = syncLauncherGridHeight(pinnedGridElement.value, isPinnedExpanded.value)
+  // 已固定是否超过一行。
+  hasPinnedOverflow.value = hasOverflow
+  if (!hasOverflow) isPinnedExpanded.value = false
+}
+
+/**
+ * 切换已固定列表展开状态（仍在主页，不跳转插件页）。
+ */
+function togglePinnedExpanded(): void {
+  if (!hasPinnedOverflow.value) return
+  isPinnedExpanded.value = !isPinnedExpanded.value
+  syncLauncherGridHeight(pinnedGridElement.value, isPinnedExpanded.value)
+  scheduleAdaptiveWindowHeight()
 }
 /**
  * 隐藏启动项右键菜单。
@@ -838,6 +901,10 @@ function handleGlobalKeydown(event: KeyboardEvent): void {
     isRecentExpanded.value = false
     return
   }
+  if (isPinnedExpanded.value) {
+    isPinnedExpanded.value = false
+    return
+  }
   void window.atoolbox.minimizeWindow()
 }
 
@@ -902,8 +969,73 @@ function buildSearchResults(word: string): SearchResult[] {
     // 自动识别功能对应的展示定义。
     results.push({ id: 'encoding-detect-' + encodingMatch.operation, itemKey: 'encoding:' + encodingMatch.operation, itemType: 'plugin', type: '快捷解码', title: operationDefinition.label, description: encodingMatch.description, action: () => openEncodingAssistant(encodingMatch.operation, word, true) })
   }
+  const pluginClipboardMatch = detectPluginClipboardMatch(word)
+  // 已安装插件的剪贴板规则命中（如 JSON）。
+  if (pluginClipboardMatch) {
+    results.push({
+      id: 'plugin-detect-' + pluginClipboardMatch.plugin.code + '-' + pluginClipboardMatch.rule.name,
+      itemKey: 'plugin:' + pluginClipboardMatch.plugin.code,
+      itemType: 'plugin',
+      type: '快捷识别',
+      title: pluginClipboardMatch.plugin.name,
+      description: pluginClipboardMatch.rule.action || pluginClipboardMatch.rule.pattern,
+      icon: getPluginIconUrl(pluginClipboardMatch.plugin),
+      action: () => openPlugin(pluginClipboardMatch.plugin.code, word)
+    })
+  }
   results.push(...encodingOperationMatches, ...pluginMatches, ...linkMatches, ...commandMatches, ...historyMatches, ...appMatches)
   return dedupeSearchResults(results).slice(0, 50)
+}
+
+/**
+ * 判断文本是否匹配单条剪贴板规则。
+ */
+function matchClipboardRule(value: string, rule: PluginClipboardRule): boolean {
+  const trimmedValue = value.trim()
+  // 去空白文本。
+  if (!trimmedValue) return false
+  const matchType = rule.matchType || (rule.regex ? 'regex' : '')
+  // 规则类型。
+  if (matchType === 'json') {
+    if (!/^[\[{]/.test(trimmedValue)) return false
+    try {
+      const parsed = JSON.parse(trimmedValue)
+      // 解析结果。
+      return parsed !== null && (typeof parsed === 'object' || Array.isArray(parsed))
+    } catch {
+      return false
+    }
+  }
+  if (matchType === 'url') return /^https?:\/\/\S+/i.test(trimmedValue)
+  if (matchType === 'timestamp') return /^\d{10}$|^\d{13}$/.test(trimmedValue)
+  if (matchType === 'color') {
+    return /^#([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(trimmedValue)
+      || /^rgba?\(/i.test(trimmedValue)
+      || /^hsla?\(/i.test(trimmedValue)
+  }
+  if (matchType === 'regex' && rule.regex) {
+    try {
+      return new RegExp(rule.regex, rule.regexFlags || 'i').test(trimmedValue)
+    } catch {
+      return false
+    }
+  }
+  return false
+}
+
+/**
+ * 在已启用插件中查找第一条命中的剪贴板规则。
+ */
+function detectPluginClipboardMatch(value: string): { plugin: PluginRecord; rule: PluginClipboardRule } | null {
+  for (const plugin of enabledPlugins.value) {
+    if (plugin.code === 'encoding_assistant') continue
+    const rules = plugin.clipboardRules || []
+    // 插件声明的规则列表。
+    for (const rule of rules) {
+      if (matchClipboardRule(value, rule)) return { plugin, rule }
+    }
+  }
+  return null
 }
 
 /**
@@ -971,7 +1103,9 @@ function handleShortcutClipboardCandidate(text: string): void {
   if (!candidateText || candidateText === lastHandledClipboardCandidate) return
   const encodingMatch = detectEncodingOperation(candidateText)
   // 剪贴板内容对应的编码助手功能。
-  if (!encodingMatch) return
+  const pluginClipboardMatch = detectPluginClipboardMatch(candidateText)
+  // 剪贴板内容对应的已安装插件规则。
+  if (!encodingMatch && !pluginClipboardMatch) return
   lastHandledClipboardCandidate = candidateText
   hideContextMenu()
   switchView('search')
@@ -1039,6 +1173,7 @@ function resetWindowSessionState(): void {
   pluginOutput.value = ''
   pluginConfigText.value = '{}'
   isRecentExpanded.value = false
+  isPinnedExpanded.value = false
   resetLinkForm()
   resetCommandForm()
   scheduleAdaptiveWindowHeight()
@@ -1215,21 +1350,76 @@ async function openInstalledPluginFromStore(code: string): Promise<void> {
 }
 
 /**
- * 从商店下载官方远程 Vue 插件。
- * 商店不允许导入本地包；仅官方通道。
+ * 从商店安装官方远程 Vue 插件。
+ * 仅写入元数据 + entryUrl；打开时 defineAsyncComponent 加载。
  */
-async function downloadOfficialPluginFromStore(code: string): Promise<void> {
+async function downloadOfficialPluginFromStore(item: StoreCatalogItem): Promise<void> {
   if (!currentUser.value) {
-    setStatus('请先登录账号再下载官方插件')
+    setStatus('请先登录账号再安装官方插件')
     openPersonalCenter()
     return
   }
-  if (code === 'encoding_assistant') {
-    await openInstalledPluginFromStore(code)
+  if (item.builtin || item.code === 'encoding_assistant') {
+    await openInstalledPluginFromStore(item.code)
     return
   }
-  // 远程 Vue 插件下载通道（后续接官方 CDN / 后端清单）。
-  setStatus('官方远程 Vue 插件「' + code + '」下载通道即将开放')
+  const entryUrl = String(item.entryUrl || '').trim()
+  // 远程 ESM 入口（去响应式后的纯字符串）。
+  if (!entryUrl) {
+    setStatus('该插件未提供远程入口地址')
+    return
+  }
+  if (typeof window.atoolbox.installRemotePlugin !== 'function') {
+    setStatus('客户端未就绪：请完全重启应用后再安装（软重载不够）')
+    return
+  }
+  try {
+    // 必须传可结构化克隆的纯对象；Vue 响应式 Proxy 经 IPC 会失败。
+    const payload = {
+      code: String(item.code || '').trim(),
+      name: String(item.name || '').trim(),
+      description: String(item.description || ''),
+      entryUrl,
+      version: String(item.version || '1.0.0'),
+      author: String(item.author || 'AToolBox Official'),
+      icon: item.icon != null ? String(item.icon) : undefined,
+      keywords: [...(item.keywords || item.tags || [])].map(String),
+      permissions: [...(item.permissions || [])].map(String),
+      clipboardRules: Array.isArray(item.clipboardRules)
+        ? item.clipboardRules.map((rule) => ({
+            name: String(rule.name || '规则'),
+            pattern: String(rule.pattern || ''),
+            example: String(rule.example || ''),
+            action: String(rule.action || ''),
+            matchType: rule.matchType,
+            regex: rule.regex != null ? String(rule.regex) : undefined,
+            regexFlags: rule.regexFlags != null ? String(rule.regexFlags) : undefined
+          }))
+        : []
+    }
+    // 安装载荷（纯数据）。
+    plugins.value = await window.atoolbox.installRemotePlugin(payload)
+    setStatus('已安装官方插件「' + payload.name + '」')
+  } catch (error) {
+    const message = error instanceof Error
+      ? error.message
+      : (typeof error === 'object' && error && 'message' in error)
+        ? String((error as { message: unknown }).message)
+        : String(error || '安装官方插件失败')
+    // 归一化 IPC 错误文案。
+    setStatus(message.includes('No handler') || message.includes('plugin:install-remote')
+      ? '安装通道未注册：请完全退出后重启应用'
+      : message)
+  }
+}
+
+/**
+ * 当前选中插件是否为可异步加载的远程 Vue 插件。
+ */
+function isSelectedRemoteVuePlugin(): boolean {
+  const plugin = selectedPlugin.value
+  // 当前插件。
+  return Boolean(plugin && plugin.pluginType === 'remote' && plugin.entry && /^https?:\/\//i.test(plugin.entry))
 }
 
 /**
@@ -1253,6 +1443,11 @@ function switchView(view: ViewTarget): void {
   if (pluginStoreOpen.value) closePluginStore()
   if (personalCenterOpen.value) closePersonalCenter()
   handleShortcutRecordingViewChange(view)
+  if (activeView.value === 'plugins' && view !== 'plugins') {
+    remotePluginSeedText.value = ''
+    pluginInput.value = ''
+    pluginOutput.value = ''
+  }
   activeView.value = view
   scheduleAdaptiveWindowHeight()
 }
@@ -1401,7 +1596,10 @@ function isLogsView(): boolean {
  * 判断当前插件是否可删除。
  */
 function canDeleteSelectedPlugin(): boolean {
-  return Boolean(selectedPlugin.value)
+  const plugin = selectedPlugin.value
+  // 当前插件。
+  if (!plugin) return false
+  return plugin.pluginType === 'local' || plugin.pluginType === 'remote'
 }
 
 /**
@@ -1457,6 +1655,8 @@ async function runSearchResult(result: SearchResult): Promise<void> {
   const searchKeyword = keyword.value || result.title
   // 执行搜索结果前保存的搜索关键词。
   await result.action()
+  if (result.type === '快捷识别') return
+  // 快捷识别的原始内容可能包含完整文档或隐私数据，不写入搜索历史。
   searchHistory.value = await window.atoolbox.addSearchHistory({ keyword: searchKeyword, resultType: result.type, title: result.title, description: result.description })
 }
 
@@ -1511,19 +1711,37 @@ function getPluginIconUrl(plugin: PluginRecord): string | undefined {
 }
 
 /**
- * 打开插件并记录最近使用。
+ * 打开插件并记录插件本身；seedText 仅传给本次打开的远程插件。
  */
-async function openPlugin(code: string): Promise<void> {
+async function openPlugin(code: string, seedText = ''): Promise<void> {
   if (code === 'encoding_assistant') {
-    await openEncodingAssistant(encodingOperation.value, '')
+    await openEncodingAssistant(encodingOperation.value, seedText)
     return
   }
   const plugin = plugins.value.find((item) => item.code === code)
   // 当前打开的插件。
+  if (!plugin) {
+    setStatus('插件不存在或已卸载')
+    return
+  }
   selectedPluginCode.value = code
   activeView.value = 'plugins'
-  if (!plugin) return
-  recentLaunchers.value = await window.atoolbox.addRecentLauncher({ itemKey: 'plugin:' + plugin.code, itemType: 'plugin', title: plugin.name, description: plugin.description, icon: getPluginIconUrl(plugin), pluginCode: plugin.code })
+  const seed = seedText.trim()
+  // 规范化后的初始输入。
+  remotePluginSeedText.value = seed
+  // 远程插件本次打开的初始文本（剪贴板识别 / 搜索）。
+  if (seed) pluginInput.value = seed
+  keyword.value = ''
+  // 内容仅用于本次打开，离开搜索页后立即清除搜索框副本。
+  recentLaunchers.value = await window.atoolbox.addRecentLauncher({
+    itemKey: 'plugin:' + plugin.code,
+    itemType: 'plugin',
+    title: plugin.name,
+    description: plugin.description,
+    icon: getPluginIconUrl(plugin),
+    pluginCode: plugin.code
+  })
+  scheduleAdaptiveWindowHeight()
 }
 
 /**
@@ -1606,11 +1824,40 @@ async function importPlugin() {
 }
 
 /**
- * 删除本地插件。
+ * 删除/卸载本地或远程插件，并同步清理最近使用 / 固定 / 搜索历史。
  */
 async function deletePlugin(code: string) {
-  plugins.value = await window.atoolbox.deletePlugin(code)
-  setStatus('插件已删除')
+  const plugin = plugins.value.find((item) => item.code === code)
+  // 待卸载插件。
+  if (!plugin) {
+    setStatus('未找到该插件')
+    return
+  }
+  if (plugin.pluginType === 'builtin' || code === 'encoding_assistant') {
+    setStatus('内置插件不可卸载')
+    return
+  }
+  try {
+    plugins.value = await window.atoolbox.deletePlugin(code)
+    recentLaunchers.value = await window.atoolbox.listRecentLaunchers()
+    pinnedLaunchers.value = await window.atoolbox.listPinnedLaunchers()
+    searchHistory.value = await window.atoolbox.listSearchHistory()
+    if (selectedPluginCode.value === code) {
+      selectedPluginCode.value = plugins.value[0]?.code || 'encoding_assistant'
+      remotePluginSeedText.value = ''
+      if (activeView.value === 'plugins') switchView('search')
+    }
+    setStatus('已卸载插件「' + plugin.name + '」')
+  } catch (error) {
+    setStatus(error instanceof Error ? error.message : '卸载插件失败')
+  }
+}
+
+/**
+ * 从商店卸载已安装插件。
+ */
+async function uninstallPluginFromStore(code: string): Promise<void> {
+  await deletePlugin(code)
 }
 
 /**
@@ -1859,6 +2106,7 @@ function resetSearchAfterApplicationLaunch(): void {
   keyword.value = ''
   activeView.value = 'search'
   isRecentExpanded.value = false
+  isPinnedExpanded.value = false
   hideContextMenu()
   scheduleAdaptiveWindowHeight()
 }
@@ -2103,6 +2351,16 @@ watch([() => recentLauncherTiles.value.length, activeView, hasSearchKeyword], as
   updateRecentOverflow()
   scheduleAdaptiveWindowHeight()
 })
+watch([() => pinnedLauncherTiles.value.length, activeView, hasSearchKeyword, showPinnedSection], async () => {
+  await nextTick()
+  updatePinnedOverflow()
+  scheduleAdaptiveWindowHeight()
+})
+watch([isRecentExpanded, isPinnedExpanded], () => {
+  syncLauncherGridHeight(recentGridElement.value, isRecentExpanded.value)
+  syncLauncherGridHeight(pinnedGridElement.value, isPinnedExpanded.value)
+  scheduleAdaptiveWindowHeight()
+})
 watch([keyword, () => searchResults.value.length, () => recentLauncherTiles.value.length, () => pinnedLauncherTiles.value.length, activeView, personalCenterOpen], () => {
   if (!canNavigateLaunchers()) {
     selectedLauncherIndex.value = -1
@@ -2210,12 +2468,16 @@ onUnmounted(() => {
           :has-recent-overflow='hasRecentOverflow'
           :is-recent-expanded='isRecentExpanded'
           :recent-count='recentLaunchers.length'
+          :has-pinned-overflow='hasPinnedOverflow'
+          :is-pinned-expanded='isPinnedExpanded'
+          :pinned-count='pinnedLauncherTiles.length'
           :selected-index='selectedLauncherIndex'
           @toggle-recent='toggleRecentExpanded'
-          @open-plugins='switchView("plugins")'
+          @toggle-pinned='togglePinnedExpanded'
           @run-tile='runLauncherTile'
           @context-menu='(event, tile) => showLauncherContextMenu(event, tile)'
           @set-recent-grid='(el) => { recentGridElement = el }'
+          @set-pinned-grid='(el) => { pinnedGridElement = el }'
         />
         <SearchResultsGrid
           v-else
@@ -2230,6 +2492,7 @@ onUnmounted(() => {
         <div class='section-actions'><button @click='loadAuxiliaryData'>刷新应用</button></div>
         <div class='icon-result-grid'>
           <button v-for='(item, index) in filteredApplications' :key='item.id' class='icon-result-tile'
+            :title='item.name'
             @click='openApplication(item.path)'
             @contextmenu.prevent.stop='showLauncherContextMenu($event, buildApplicationContextItem(item))'>
             <img v-if='item.icon' class='tile-image' :src='item.icon' alt='' draggable='false' decoding='async' />
@@ -2260,7 +2523,7 @@ onUnmounted(() => {
       </section>
 
       <section v-else-if='isPluginsView()' class='plugin-page'
-        :class='{ "encoding-page": selectedPlugin?.code === "encoding_assistant" }'>
+        :class='{ "encoding-page": selectedPlugin?.code === "encoding_assistant" || isSelectedRemoteVuePlugin() }'>
         <div v-if='selectedPlugin?.code === "encoding_assistant"' class='encoding-workspace'>
           <header class='encoding-workspace-head'>
             <div class='encoding-tabs'>
@@ -2292,6 +2555,14 @@ onUnmounted(() => {
             <pre :class='{ empty: !pluginOutput }'>{{ pluginOutput || '结果将在这里显示' }}</pre>
           </section>
         </div>
+        <RemotePluginHost
+          v-else-if='isSelectedRemoteVuePlugin() && selectedPlugin'
+          class='remote-plugin-page-host'
+          :entry-url='selectedPlugin.entry || ""'
+          :plugin-name='selectedPlugin.name'
+          :config='selectedPlugin.config || {}'
+          :initial-text='remotePluginSeedText'
+        />
         <template v-else>
           <div class='plugin-list'>
             <button v-for='plugin in plugins' :key='plugin.code' class='plugin-button'
@@ -2464,6 +2735,7 @@ onUnmounted(() => {
         @close='closePluginStore'
         @download='downloadOfficialPluginFromStore'
         @open-installed='openInstalledPluginFromStore'
+        @uninstall='uninstallPluginFromStore'
       />
 
       <ContextMenuPanel

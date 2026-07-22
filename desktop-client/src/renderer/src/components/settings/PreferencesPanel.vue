@@ -59,7 +59,7 @@ function handleOpacityPreviewEnd(): void {
   <section class="settings-view settings-preferences-view">
     <header class="settings-view-header">
       <h2>设置</h2>
-      <p>调整启动、主题、记录和同步选项</p>
+      <p>调整启动、主题和同步选项</p>
     </header>
     <div class="settings-content-scroll">
       <section class="settings-section">
@@ -112,7 +112,6 @@ function handleOpacityPreviewEnd(): void {
         </div>
         <div class="settings-control-group settings-toggle-group">
           <div class="settings-grid">
-            <label class="toggle-setting"><span>搜索历史</span><input v-model="settings.searchHistoryEnabled" type="checkbox" /></label>
             <label class="toggle-setting" title="开启后写入系统启动项，下次开机自动运行 AToolBox（打包版最可靠）">
               <span>开机自启</span><input v-model="settings.autoLaunch" type="checkbox" />
             </label>

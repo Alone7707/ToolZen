@@ -381,6 +381,9 @@ function withUserPluginConfigs(database: Database, plugins: Plugin[], userId: nu
 
 app.use(cors())
 app.use(express.json({ limit: '12mb' }))
+/** 官方插件包静态资源（远程 ESM 入口）。 */
+app.use('/plugins', express.static(join(process.cwd(), 'server/public/plugins')))
+app.use('/plugins', express.static(join(__dirname, '../public/plugins')))
 
 /** 鐢熸垚缁熶竴鍝嶅簲銆?*/
 function ok<T>(data: T, message = 'success') {
@@ -2075,6 +2078,153 @@ app.get('/api/health/db', async (_request, response) => {
   } catch (error) {
     response.status(500).json({ code: 500, message: error instanceof Error ? error.message : 'database error', data: { storageMode, connected: false } })
   }
+})
+
+/** 商店插件功能点。 */
+type StoreFeatureItem = { name: string; description: string }
+/** 商店剪贴板识别规则。 */
+type StoreClipboardRule = {
+  name: string
+  pattern: string
+  example: string
+  action: string
+  matchType?: 'json' | 'regex' | 'url' | 'timestamp' | 'color'
+  regex?: string
+  regexFlags?: string
+}
+/** 官方商店目录条目（开发者后台上传前先用种子数据）。 */
+type StoreCatalogItem = {
+  id: string
+  name: string
+  code: string
+  description: string
+  author: string
+  version: string
+  category: string
+  downloads: string
+  icon: string
+  tone: string
+  tags: string[]
+  builtin?: boolean
+  runtime: 'vue' | 'builtin'
+  features: StoreFeatureItem[]
+  clipboardRules: StoreClipboardRule[]
+  packageHint: string
+  /** 远程 ESM 入口（安装后异步组件加载）。 */
+  entryUrl?: string
+  keywords?: string[]
+  permissions?: string[]
+}
+
+/**
+ * 官方商店种子目录。
+ * 开发者上传后台就绪前由此提供；entryUrl 相对当前服务根路径。
+ */
+function getStoreCatalogSeed(request: Request): StoreCatalogItem[] {
+  const protocol = request.protocol || 'http'
+  // 请求协议。
+  const host = request.get('host') || `localhost:${port}`
+  // 请求主机。
+  const origin = `${protocol}://${host}`
+  // 商店资源绝对前缀。
+  return [
+    {
+      id: 'store-encoding',
+      name: '编码助手',
+      code: 'encoding_assistant',
+      description: 'Base64 / URL / Unicode / Hash 等常用编解码与转换工具合集。唤出时可按剪贴板内容自动匹配解码类操作。',
+      author: 'AToolBox Official',
+      version: '1.0.0',
+      category: '开发工具',
+      downloads: '内置',
+      icon: '<>',
+      tone: 'sky',
+      tags: ['开发', '编码', '官方'],
+      builtin: true,
+      runtime: 'builtin',
+      packageHint: '随客户端内置，无需下载',
+      keywords: ['encode', 'decode', 'base64', 'url', 'unicode', 'hash', '编码', '解码'],
+      features: [
+        { name: '日期时间转换', description: '秒/毫秒时间戳与日期时间互转' },
+        { name: 'UUID / GUID 生成', description: '一键生成标准唯一标识' },
+        { name: 'Hash 摘要', description: 'MD5 / SHA1 / SHA224 / SHA256 / SHA384 / SHA512' },
+        { name: 'Base64 编解码', description: 'UTF-8 文本与 Base64 互转' },
+        { name: 'URL 编解码', description: 'URI 组件编码与还原' },
+        { name: 'Unicode 编解码', description: '\\uXXXX 转义与还原' },
+        { name: '进制转换', description: '二进制 / 八进制 / 十进制 / 十六进制' },
+        { name: 'HTML 实体编解码', description: '常见实体与文本互转' }
+      ],
+      clipboardRules: [
+        { name: 'Unicode 转义', pattern: '包含 \\uXXXX 形式的转义序列', example: '\\u4e2d\\u6587', action: '填入搜索框，提示 Unicode 解码' },
+        { name: 'HTML 实体', pattern: '包含 &#...; 或 &amp; / &lt; / &gt; 等实体', example: '&lt;div&gt;hello&lt;/div&gt;', action: '填入搜索框，提示 HTML 实体解码' },
+        { name: 'URL 编码', pattern: '包含 %XX 百分号编码', example: '%E4%B8%AD%E6%96%87', action: '填入搜索框，提示 URL 解码' },
+        { name: 'Base64', pattern: '长度 ≥ 8 且为 4 的倍数的 Base64 文本', example: 'aGVsbG8=', action: '填入搜索框，提示 Base64 解码' }
+      ]
+    },
+    {
+      id: 'store-json',
+      name: 'JSON',
+      code: 'json_toolbox',
+      description: '官方远程 Vue 插件：粘贴自动格式化，支持美化、压缩与校验。',
+      author: 'AToolBox Official',
+      version: '1.0.1',
+      category: '开发工具',
+      downloads: '官方',
+      icon: '{}',
+      tone: 'violet',
+      tags: ['JSON', 'Vue', '官方'],
+      runtime: 'vue',
+      packageHint: '官方远程 Vue ESM · 异步组件安装',
+      entryUrl: `${origin}/plugins/demo-json-toolbox/index.js`,
+      keywords: ['json', 'format', 'pretty', 'compress', 'JSON'],
+      permissions: ['clipboard:write'],
+      features: [
+        { name: '粘贴自动格式化', description: '粘贴到输入框时自动美化后填入' },
+        { name: 'JSON 美化', description: '缩进格式化，便于阅读' },
+        { name: 'JSON 压缩', description: '去除空白，减小体积' },
+        { name: '语法校验', description: '显示解析错误信息' }
+      ],
+      clipboardRules: [
+        {
+          name: 'JSON 对象/数组',
+          pattern: '以 { 或 [ 开头，且可被 JSON.parse 解析',
+          example: '{"id":1,"name":"demo"}',
+          action: '唤出后填入搜索并提示打开 JSON',
+          matchType: 'json'
+        }
+      ]
+    }
+  ]
+}
+
+/** 商店目录列表（公开，无需登录）。 */
+app.get('/api/store/plugins', (request, response) => {
+  const keyword = String(request.query.keyword || '').trim().toLowerCase()
+  // 搜索词。
+  const category = String(request.query.category || '').trim()
+  // 分类过滤。
+  let items = getStoreCatalogSeed(request)
+  // 种子目录。
+  if (category && category !== '全部' && category !== '已安装') {
+    items = items.filter((item) => item.category === category)
+  }
+  if (keyword) {
+    items = items.filter((item) => [item.name, item.description, item.author, item.code, item.packageHint, ...(item.tags || [])].join(' ').toLowerCase().includes(keyword))
+  }
+  response.json(ok(items))
+})
+
+/** 商店插件详情（公开）。 */
+app.get('/api/store/plugins/:code', (request, response) => {
+  const code = String(request.params.code || '').trim()
+  // 插件编码。
+  const item = getStoreCatalogSeed(request).find((entry) => entry.code === code)
+  // 目录项。
+  if (!item) {
+    response.status(404).json({ code: 404, message: 'Store plugin not found', data: null })
+    return
+  }
+  response.json(ok(item))
 })
 
 // Unauthorized error handler for getRequestUserId failures.

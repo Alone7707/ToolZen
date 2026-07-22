@@ -15,7 +15,9 @@ const smokeDataPath = join(smokeDataDir, 'atoolbox-data.json')
 // Temporary desktop smoke data file path.
 const smokeRecentCount = 12
 // Number of recent launch records used to force a multi-row layout.
-const smokeRecentLaunchers = Array.from({ length: smokeRecentCount }, (_item, index) => ({ id: index + 1, itemKey: 'plugin:smoke_recent_' + (index + 1), itemType: 'plugin', title: 'Smoke Recent ' + (index + 1), description: 'Desktop smoke recent launcher', pluginCode: 'smoke_recent_' + (index + 1), lastUsedAt: new Date(Date.now() - index * 1000).toISOString() }))
+const smokeEncodingOperations = ['base64_decode', 'base64_encode', 'url_decode', 'url_encode', 'unicode_decode', 'unicode_encode', 'html_decode', 'html_encode', 'number_convert', 'date', 'uuid', 'md5']
+// Valid encoding assistant operations used by recent launcher smoke records.
+const smokeRecentLaunchers = smokeEncodingOperations.map((operation, index) => ({ id: index + 1, itemKey: 'encoding:' + operation, itemType: 'plugin', title: 'Smoke Recent ' + (index + 1), description: 'Desktop smoke recent launcher', pluginCode: 'encoding_assistant:' + operation, lastUsedAt: new Date(Date.now() - index * 1000).toISOString() }))
 // Explicit launch records that must remain separate from scanned local applications.
 const smokeInitialUser = { id: 1, username: 'desktop_smoke', passwordHash: '00', salt: '00', nickname: 'Desktop Smoke', email: 'desktop@smoke.test', createdAt: new Date().toISOString() }
 // Initial signed-in user used to verify the logged-in account interface.
@@ -60,7 +62,7 @@ async function run() {
         // Parsed desktop status.
         try {
           assert(status.windowVisible, 'window is not visible: ' + JSON.stringify(status))
-          assert(status.windowBounds?.width === 860 && status.windowBounds?.height >= 220 && status.windowBounds?.height <= 720, 'desktop window height is outside the adaptive range')
+          assert(status.windowBounds?.width === 860 && status.windowBounds?.height >= 220 && status.windowBounds?.height <= 720, 'desktop window height is outside the adaptive range: ' + JSON.stringify(status.windowBounds))
           assert(status.taskbarHidden === true, 'desktop window is still shown in the taskbar')
           assert(status.configuredShortcut === 'CommandOrControl+Space', 'default shortcut was not migrated to Ctrl+Space')
           assert(status.windowToggleSmoke === true, 'shortcut action did not toggle the window visibility')
@@ -134,6 +136,7 @@ async function run() {
           assert(status.rendererSmoke.recentFirstRowHeight <= 96, 'launcher tiles are still too tall')
           assert(status.rendererSmoke.recentCollapsedHeight <= status.rendererSmoke.recentFirstRowHeight + 1, 'recent list does not default to one row')
           assert(status.rendererSmoke.recentScrollHeight > status.rendererSmoke.recentCollapsedHeight, 'recent overflow content was not clipped')
+          assert(status.rendererSmoke.recentHeightTransitionSmooth, 'recent list does not use a smooth height transition')
           assert(status.rendererSmoke.recentExpanded, 'recent list did not expand after clicking the toggle')
           assert(status.rendererSmoke.recentExpandedHeight > status.rendererSmoke.recentCollapsedHeight, 'expanded recent list height did not increase')
           assert(Math.abs(status.rendererSmoke.recentExpandedHeight - status.rendererSmoke.recentExpandedScrollHeight) <= 1, 'expanded recent list does not show all items')

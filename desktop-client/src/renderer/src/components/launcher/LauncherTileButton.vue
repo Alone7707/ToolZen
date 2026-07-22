@@ -30,6 +30,7 @@ const letterIcon = computed(() => getLauncherIcon(title.value))
       variant === 'result' ? 'icon-result-tile' : 'launcher-tile',
       { selected }
     ]"
+    :title="title"
     @click="emit('click')"
     @contextmenu.prevent.stop="emit('contextmenu', $event)"
   >

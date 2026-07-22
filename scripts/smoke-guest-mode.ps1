@@ -66,6 +66,7 @@ Assert-Contains $app 'const pluginWindowHeight = 640' 'plugin workspace must use
 Assert-Contains $app "activeView.value === 'plugins'" 'plugin height synchronization must use a dedicated fixed-height branch'
 Assert-Contains $style 'grid-template-rows: auto minmax(0, 2fr) minmax(0, 1fr)' 'encoding input and result panels must fill the remaining plugin height'
 Assert-Contains $style '.encoding-workspace {' 'encoding workspace must define a full-height layout'
+Assert-Contains $style 'transition: max-height 0.28s cubic-bezier(0.22, 1, 0.36, 1)' 'recent usage must animate between collapsed and expanded heights'
 Assert-Contains $electronViteConfig 'const rendererDevPort = 5274' 'renderer dev server must avoid the Windows reserved port range'
 Assert-Contains $mainProcess "const shouldShowForSmoke = process.env.ATOOLBOX_SMOKE === '1'" 'normal startup must keep the main window hidden'
 Write-Output smoke-guest-mode:ok

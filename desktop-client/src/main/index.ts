@@ -12,7 +12,8 @@ type UserProfile = { id: number; username: string; nickname: string; email?: str
 type QuickLink = { id: number; title: string; url: string; icon?: string; keywords: string; category: string; sortOrder?: number; openCount: number; favorite: boolean; status?: number; createdAt: string }
 type ClipboardRecord = { id: number; content: string; contentType?: string; favorite: boolean; sourceApp: string; createdAt: string }
 type CommandRecord = { id: number; name: string; key: string; type: 'open_url' | 'open_path' | 'open_app' | 'open_file' | 'script'; value: string; runCount: number; createdAt: string }
-type PluginRecord = { id: number; name: string; code: string; description: string; keywords: string[]; enabled: boolean; pluginType?: 'builtin' | 'local' | 'remote'; entry?: string; icon?: string; version?: string; author?: string; permissions?: string[]; config?: Record<string, string | number | boolean> }
+type PluginClipboardRule = { name: string; pattern: string; example: string; action: string; matchType?: 'json' | 'regex' | 'url' | 'timestamp' | 'color'; regex?: string; regexFlags?: string }
+type PluginRecord = { id: number; name: string; code: string; description: string; keywords: string[]; enabled: boolean; pluginType?: 'builtin' | 'local' | 'remote'; entry?: string; icon?: string; version?: string; author?: string; permissions?: string[]; config?: Record<string, string | number | boolean>; clipboardRules?: PluginClipboardRule[] }
 type LocalApplication = { id: string; name: string; path: string; keywords: string; icon?: string; targetPath?: string; iconPath?: string }
 type ShortcutApplicationDetails = { targetPath: string; iconPath: string }
 type OperationLog = { id: number; type: string; target: string; detail: string; createdAt: string }
@@ -27,7 +28,7 @@ type Settings = { shortcut: string; theme: 'light' | 'dark' | 'system'; clipboar
 type AppData = { users: UserRecord[]; currentUserId: number | null; quickLinks: QuickLink[]; clipboard: ClipboardRecord[]; commands: CommandRecord[]; plugins: PluginRecord[]; logs: OperationLog[]; searchHistory: SearchHistoryRecord[]; recentLaunchers: RecentLauncherRecord[]; pinnedLaunchers: PinnedLauncherRecord[]; settings: Settings }
 type ServerResponse<T> = { code: number; message: string; data: T }
 type PluginManifest = { name: string; code: string; description?: string; keywords?: string[]; entry?: string; icon?: string; version?: string; author?: string; permissions?: string[]; config?: Record<string, string | number | boolean> }
-type RendererSmokeStatus = { applicationImageCount: number; applicationLetterIconCount: number; qqImageCount: number; qqLetterIconCount: number; iconTitleWhiteSpace: string; launcherTitleWhiteSpace: string; navigationControlCount: number; profileButtonCount: number; profileButtonIsCircular: boolean; profileOpensSettings: boolean; shortcutRerecordCtrlSpace: boolean; shortcutRecordingResetAfterViewChange: boolean; webDavUrlInputPresent: boolean; webDavRemotePathDefault: boolean; webDavTestButtonPresent: boolean; webDavBackupButtonPresent: boolean; webDavBackupSelectPresent: boolean; webDavRefreshButtonPresent: boolean; webDavRestoreButtonPresent: boolean; legacySyncButtonsAbsent: boolean; bodyFontSize: number; searchInputFontSize: number; searchBoxHeight: number; recentTileCount: number; recentTitles: string[]; recentToggleVisible: boolean; recentToggleText: string; recentInitiallyExpanded: boolean; recentCollapsedHeight: number; recentScrollHeight: number; recentFirstRowHeight: number; recentExpanded: boolean; recentExpandedHeight: number; recentExpandedScrollHeight: number; recentCollapseText: string; recentCollapsedAfterToggle: boolean } & PersonalCenterSmokeStatus
+type RendererSmokeStatus = { applicationImageCount: number; applicationLetterIconCount: number; qqImageCount: number; qqLetterIconCount: number; iconTitleWhiteSpace: string; launcherTitleWhiteSpace: string; navigationControlCount: number; profileButtonCount: number; profileButtonIsCircular: boolean; profileOpensSettings: boolean; shortcutRerecordCtrlSpace: boolean; shortcutRecordingResetAfterViewChange: boolean; webDavUrlInputPresent: boolean; webDavRemotePathDefault: boolean; webDavTestButtonPresent: boolean; webDavBackupButtonPresent: boolean; webDavBackupSelectPresent: boolean; webDavRefreshButtonPresent: boolean; webDavRestoreButtonPresent: boolean; legacySyncButtonsAbsent: boolean; bodyFontSize: number; searchInputFontSize: number; searchBoxHeight: number; recentTileCount: number; recentTitles: string[]; recentToggleVisible: boolean; recentToggleText: string; recentInitiallyExpanded: boolean; recentCollapsedHeight: number; recentScrollHeight: number; recentFirstRowHeight: number; recentHeightTransitionSmooth: boolean; recentExpanded: boolean; recentExpandedHeight: number; recentExpandedScrollHeight: number; recentCollapseText: string; recentCollapsedAfterToggle: boolean } & PersonalCenterSmokeStatus
 
 type PersonalCenterSmokeStatus = { personalCenterFillsWorkspace: boolean; personalCenterHasNoModalOverlay: boolean; personalCenterScrollable: boolean; personalCenterHeightTransitionSmooth: boolean; personalCenterOffsetLeft: number; personalCenterOffsetTop: number; personalCenterWidthDelta: number; personalCenterHeightDelta: number; settingsAccountDefaultVisible: boolean; accountPanelSingleColumn: boolean; accountSectionCount: number; accountSectionsDoNotOverlap: boolean; settingsSidebarNavigationWorks: boolean; settingsControlTypesGrouped: boolean; settingsToggleHeightsUniform: boolean; settingsSystemThemeFollowsOs: boolean; settingsWindowHeight: number; adaptiveWindowHeight: number }
 type WindowHeightPayload = { height: number; minimumHeight?: number; animate?: boolean }
@@ -293,31 +294,139 @@ function mergeDefaultPlugins(plugins: PluginRecord[]): PluginRecord[] {
   return Array.from(pluginMap.values())
 }
 /**
+ * 从最近/固定记录解析基础插件 code（去掉 seed 后缀；编码助手功能项返回 encoding_assistant）。
+ */
+function resolveBasePluginCode(pluginCode?: string, itemKey?: string): string {
+  let raw = String(pluginCode || itemKey || '').trim()
+  // 原始标识。
+  if (!raw) return ''
+  if (raw.startsWith('plugin:')) raw = raw.slice('plugin:'.length)
+  if (raw.startsWith('encoding_assistant:') || raw.startsWith('encoding:')) return 'encoding_assistant'
+  return raw.split('#')[0]
+}
+
+/**
+ * 是否为编码助手「功能」最近项（应保留，而非整插件入口）。
+ */
+function isEncodingFeatureRecent(item: { pluginCode?: string; itemKey?: string }): boolean {
+  const raw = String(item.pluginCode || item.itemKey || '')
+  // 原始标识。
+  return raw.startsWith('encoding_assistant:') || raw.startsWith('encoding:')
+}
+
+/**
  * 清理已删除插件和旧编码助手整体入口的最近使用记录。
  */
-function normalizeRecentLaunchers(items: RecentLauncherRecord[]): RecentLauncherRecord[] {
-  return items.filter((item) => {
-    if (item.itemType !== 'plugin') return true
-    const pluginCode = item.pluginCode || item.itemKey.replace('plugin:', '')
+function normalizeRecentLaunchers(items: RecentLauncherRecord[], plugins: PluginRecord[] = []): RecentLauncherRecord[] {
+  const installedCodes = new Set(plugins.map((plugin) => plugin.code))
+  // 当前已安装插件编码。
+  const seenPluginKeys = new Set<string>()
+  // 已保留的插件最近记录键。
+  return items.flatMap((item) => {
+    if (item.itemType !== 'plugin') return [item]
+    const cleanItem = { ...item } as RecentLauncherRecord & { seedText?: string }
+    // 兼容并清除曾经持久化的输入内容。
+    delete cleanItem.seedText
+    if (isEncodingFeatureRecent(cleanItem)) return [cleanItem]
+    const baseCode = resolveBasePluginCode(item.pluginCode, item.itemKey)
     // 最近使用项对应的插件编码。
-    return pluginCode !== 'encoding_assistant' && !removedBuiltinPluginCodes.has(pluginCode)
+    if (!baseCode || baseCode === 'encoding_assistant') return []
+    if (removedBuiltinPluginCodes.has(baseCode)) return []
+    if (installedCodes.size > 0 && !installedCodes.has(baseCode) && !builtinPluginCodes.has(baseCode)) return []
+    const itemKey = `plugin:${baseCode}`
+    // 同一插件只保留最近的一条记录。
+    if (seenPluginKeys.has(itemKey)) return []
+    seenPluginKeys.add(itemKey)
+    const plugin = plugins.find((candidate) => candidate.code === baseCode)
+    // 当前插件元数据。
+    return [{ ...cleanItem, itemKey, pluginCode: baseCode, description: plugin?.description || cleanItem.description }]
   })
+}
+
+/**
+ * 清除旧版曾为插件快捷识别保存的原始输入内容。
+ */
+function normalizeSearchHistory(items: SearchHistoryRecord[]): SearchHistoryRecord[] {
+  return items.filter((item) => item.resultType !== '快捷识别')
 }
 /**
  * 清理已删除插件和旧编码助手整体入口的固定记录。
  */
-function normalizePinnedLaunchers(items: PinnedLauncherRecord[]): PinnedLauncherRecord[] {
+function normalizePinnedLaunchers(items: PinnedLauncherRecord[], plugins: PluginRecord[] = []): PinnedLauncherRecord[] {
+  const installedCodes = new Set(plugins.map((plugin) => plugin.code))
+  // 当前已安装插件编码。
   return items.filter((item) => {
     if (item.itemType !== 'plugin' || !item.itemKey.startsWith('plugin:')) return true
-    const pluginCode = item.itemKey.replace('plugin:', '')
+    const baseCode = resolveBasePluginCode(undefined, item.itemKey)
     // 固定项对应的插件编码。
-    return pluginCode !== 'encoding_assistant' && !removedBuiltinPluginCodes.has(pluginCode)
+    if (!baseCode || baseCode === 'encoding_assistant') return false
+    if (removedBuiltinPluginCodes.has(baseCode)) return false
+    if (installedCodes.size > 0 && !installedCodes.has(baseCode) && !builtinPluginCodes.has(baseCode)) return false
+    return true
+  })
+}
+
+/**
+ * 卸载插件后清理最近使用、固定项与搜索历史中的关联记录。
+ */
+function purgePluginRelatedRecords(data: AppData, code: string, pluginName?: string): void {
+  const pluginCode = String(code || '').trim()
+  // 被卸载的插件编码。
+  if (!pluginCode) return
+  const lower = pluginCode.toLowerCase()
+  // 小写编码。
+  const name = String(pluginName || '').trim()
+  // 插件显示名（删除前传入）。
+  data.recentLaunchers = data.recentLaunchers.filter((item) => {
+    if (item.itemType !== 'plugin') return true
+    return resolveBasePluginCode(item.pluginCode, item.itemKey) !== pluginCode
+  })
+  data.pinnedLaunchers = data.pinnedLaunchers.filter((item) => {
+    if (item.itemType !== 'plugin') return true
+    return resolveBasePluginCode(undefined, item.itemKey) !== pluginCode
+  })
+  data.searchHistory = data.searchHistory.filter((item) => {
+    if (name && item.title === name) return false
+    const blob = [item.keyword, item.title, item.description, item.resultType].join('\n').toLowerCase()
+    // 搜索历史拼接文本。
+    return !blob.includes(lower)
   })
 }
 /**
  * 读取本地应用数据。
  */
-function readData(): AppData { const dataPath = getDataPath(); if (!existsSync(dataPath)) return structuredClone(defaultData); const parsedData = JSON.parse(readFileSync(dataPath, 'utf-8')) as Partial<AppData>; return { ...structuredClone(defaultData), ...parsedData, users: parsedData.users || [], quickLinks: parsedData.quickLinks || defaultData.quickLinks, clipboard: parsedData.clipboard || [], commands: parsedData.commands || defaultData.commands, plugins: mergeDefaultPlugins(parsedData.plugins || []), logs: parsedData.logs || [], searchHistory: parsedData.searchHistory || [], recentLaunchers: normalizeRecentLaunchers(parsedData.recentLaunchers || []), pinnedLaunchers: normalizePinnedLaunchers(parsedData.pinnedLaunchers || []), settings: normalizeSettings(parsedData.settings) } }
+function readData(): AppData {
+  const dataPath = getDataPath()
+  // 数据文件路径。
+  if (!existsSync(dataPath)) return structuredClone(defaultData)
+  const parsedData = JSON.parse(readFileSync(dataPath, 'utf-8')) as Partial<AppData>
+  // 磁盘原始数据。
+  const plugins = mergeDefaultPlugins(parsedData.plugins || [])
+  // 合并内置后的插件列表。
+  const recentLaunchers = normalizeRecentLaunchers(parsedData.recentLaunchers || [], plugins)
+  // 清理旧版最近记录中的输入内容及重复插件项。
+  const searchHistory = normalizeSearchHistory(parsedData.searchHistory || [])
+  // 清理旧版快捷识别搜索历史中的原始内容。
+  const data: AppData = {
+    ...structuredClone(defaultData),
+    ...parsedData,
+    users: parsedData.users || [],
+    quickLinks: parsedData.quickLinks || defaultData.quickLinks,
+    clipboard: parsedData.clipboard || [],
+    commands: parsedData.commands || defaultData.commands,
+    plugins,
+    logs: parsedData.logs || [],
+    searchHistory,
+    recentLaunchers,
+    pinnedLaunchers: normalizePinnedLaunchers(parsedData.pinnedLaunchers || [], plugins),
+    settings: normalizeSettings(parsedData.settings)
+  }
+  if (
+    JSON.stringify(recentLaunchers) !== JSON.stringify(parsedData.recentLaunchers || [])
+    || JSON.stringify(searchHistory) !== JSON.stringify(parsedData.searchHistory || [])
+  ) writeData(data)
+  return data
+}
 /**
  * 写入本地应用数据。
  */
@@ -376,11 +485,18 @@ function deletePinnedLauncherRecord(data: AppData, itemKey: string): PinnedLaunc
  * 记录应用或插件的最近启动信息。
  */
 function addRecentLauncherRecord(data: AppData, payload: RecentLauncherPayload): RecentLauncherRecord[] {
-  const existingItem = data.recentLaunchers.find((item) => item.itemKey === payload.itemKey)
+  const itemKey = String(payload.itemKey || '').trim()
+  // 最近启动项去重键。
+  const existingItem = data.recentLaunchers.find((item) => item.itemKey === itemKey)
   // 已存在的最近启动项。
-  const recentItem: RecentLauncherRecord = { ...payload, id: existingItem?.id || nextId(data.recentLaunchers), lastUsedAt: new Date().toISOString() }
+  const recentItem: RecentLauncherRecord = {
+    ...payload,
+    itemKey,
+    id: existingItem?.id || nextId(data.recentLaunchers),
+    lastUsedAt: new Date().toISOString()
+  }
   // 更新后的最近启动项。
-  data.recentLaunchers = [recentItem, ...data.recentLaunchers.filter((item) => item.itemKey !== payload.itemKey)].slice(0, 100)
+  data.recentLaunchers = [recentItem, ...data.recentLaunchers.filter((item) => item.itemKey !== itemKey)].slice(0, 100)
   return data.recentLaunchers
 }
 
@@ -1560,8 +1676,12 @@ async function getRendererSmokeStatus(applicationSearchTerm: string): Promise<Re
       // 最近使用列表完整内容高度。
       const recentFirstRowHeight = recentTiles[0]?.getBoundingClientRect().height || 0;
       // 最近使用列表单行高度。
+      const recentGridStyle = recentGrid ? getComputedStyle(recentGrid) : null;
+      // 最近使用网格的计算样式。
+      const recentHeightTransitionSmooth = Boolean(recentGridStyle && recentGridStyle.transitionProperty.split(',').some((property) => ['all', 'max-height'].includes(property.trim())) && recentGridStyle.transitionDuration.split(',').some((duration) => Number.parseFloat(duration) > 0));
+      // 最近使用高度是否配置了有效过渡。
       recentToggle?.click();
-      await wait(100);
+      await wait(360);
       const recentExpanded = Boolean(recentGrid?.classList.contains('expanded'));
       // 最近使用列表点击后的展开状态。
       const recentExpandedHeight = recentGrid?.clientHeight || 0;
@@ -1571,14 +1691,14 @@ async function getRendererSmokeStatus(applicationSearchTerm: string): Promise<Re
       const recentCollapseText = recentToggle?.textContent?.trim() || '';
       // 最近使用列表展开后的按钮文本。
       recentToggle?.click();
-      await wait(100);
+      await wait(360);
       const recentCollapsedAfterToggle = Boolean(recentGrid && !recentGrid.classList.contains('expanded'));
       // 最近使用列表是否可再次收起。
       const launcherTitle = recentTiles[0]?.querySelector('strong');
       // 最近使用启动项标题。
       const launcherTitleWhiteSpace = launcherTitle ? getComputedStyle(launcherTitle).whiteSpace : '';
       // 最近使用标题换行方式。
-      return { applicationImageCount, applicationLetterIconCount, qqImageCount, qqLetterIconCount, iconTitleWhiteSpace, launcherTitleWhiteSpace, navigationControlCount, profileButtonCount, profileButtonIsCircular, profileOpensSettings, personalCenterFillsWorkspace, personalCenterHasNoModalOverlay, personalCenterScrollable, personalCenterHeightTransitionSmooth, personalCenterOffsetLeft, personalCenterOffsetTop, personalCenterWidthDelta, personalCenterHeightDelta, settingsAccountDefaultVisible, accountPanelSingleColumn, accountSectionCount, accountSectionsDoNotOverlap, settingsSidebarNavigationWorks, settingsControlTypesGrouped, settingsToggleHeightsUniform, settingsSystemThemeFollowsOs, settingsWindowHeight, adaptiveWindowHeight, shortcutRerecordCtrlSpace, shortcutRecordingResetAfterViewChange, webDavUrlInputPresent, webDavRemotePathDefault, webDavTestButtonPresent, webDavBackupButtonPresent, webDavBackupSelectPresent, webDavRefreshButtonPresent, webDavRestoreButtonPresent, legacySyncButtonsAbsent, bodyFontSize, searchInputFontSize, searchBoxHeight, recentTileCount, recentTitles, recentToggleVisible, recentToggleText, recentInitiallyExpanded, recentCollapsedHeight, recentScrollHeight, recentFirstRowHeight, recentExpanded, recentExpandedHeight, recentExpandedScrollHeight, recentCollapseText, recentCollapsedAfterToggle };
+      return { applicationImageCount, applicationLetterIconCount, qqImageCount, qqLetterIconCount, iconTitleWhiteSpace, launcherTitleWhiteSpace, navigationControlCount, profileButtonCount, profileButtonIsCircular, profileOpensSettings, personalCenterFillsWorkspace, personalCenterHasNoModalOverlay, personalCenterScrollable, personalCenterHeightTransitionSmooth, personalCenterOffsetLeft, personalCenterOffsetTop, personalCenterWidthDelta, personalCenterHeightDelta, settingsAccountDefaultVisible, accountPanelSingleColumn, accountSectionCount, accountSectionsDoNotOverlap, settingsSidebarNavigationWorks, settingsControlTypesGrouped, settingsToggleHeightsUniform, settingsSystemThemeFollowsOs, settingsWindowHeight, adaptiveWindowHeight, shortcutRerecordCtrlSpace, shortcutRecordingResetAfterViewChange, webDavUrlInputPresent, webDavRemotePathDefault, webDavTestButtonPresent, webDavBackupButtonPresent, webDavBackupSelectPresent, webDavRefreshButtonPresent, webDavRestoreButtonPresent, legacySyncButtonsAbsent, bodyFontSize, searchInputFontSize, searchBoxHeight, recentTileCount, recentTitles, recentToggleVisible, recentToggleText, recentInitiallyExpanded, recentCollapsedHeight, recentScrollHeight, recentFirstRowHeight, recentHeightTransitionSmooth, recentExpanded, recentExpandedHeight, recentExpandedScrollHeight, recentCollapseText, recentCollapsedAfterToggle };
     })()
   `) as Promise<RendererSmokeStatus>
 }
@@ -1966,7 +2086,20 @@ function registerIpc(): void {
   ipcMain.handle('clipboard:delete', (_event, id: number) => { const data = readData(); data.clipboard = data.clipboard.filter((item) => item.id !== id); writeData(data); return data.clipboard })
   ipcMain.handle('clipboard:clear', () => { const data = readData(); data.clipboard = []; appendLog(data, 'clipboard', 'all', 'Clear clipboard'); writeData(data); return data.clipboard })
   ipcMain.handle('plugin:toggle', (_event, code: string) => { const data = readData(); data.plugins = data.plugins.map((item) => item.code === code ? { ...item, enabled: !item.enabled } : item); appendLog(data, 'plugin', code, 'Toggle plugin'); writeData(data); return data.plugins })
-  ipcMain.handle('plugin:delete', (_event, code: string) => { const data = readData(); const plugin = data.plugins.find((item) => item.code === code); if (!plugin || plugin.pluginType === 'builtin') return data.plugins; data.plugins = data.plugins.filter((item) => item.code !== code); appendLog(data, 'plugin', code, 'Delete local plugin'); writeData(data); return data.plugins })
+  ipcMain.handle('plugin:delete', (_event, code: string) => {
+    const data = readData()
+    // 当前应用数据。
+    const plugin = data.plugins.find((item) => item.code === code)
+    // 待删除插件。
+    if (!plugin || plugin.pluginType === 'builtin') return data.plugins
+    const pluginName = plugin.name
+    // 删除前保留名称，用于清理搜索历史。
+    data.plugins = data.plugins.filter((item) => item.code !== code)
+    purgePluginRelatedRecords(data, code, pluginName)
+    appendLog(data, 'plugin', code, 'Delete local plugin')
+    writeData(data)
+    return data.plugins
+  })
   ipcMain.handle('plugin:save-config', (_event, payload: { code: string; config: Record<string, string | number | boolean> }) => { const data = readData(); data.plugins = data.plugins.map((item) => item.code === payload.code ? { ...item, config: payload.config } : item); appendLog(data, 'plugin', payload.code, 'Save plugin config'); writeData(data); return data.plugins })
   ipcMain.handle('encoding:hash', (_event, payload: { algorithm: string; text: string }) => {
     const algorithm = payload.algorithm.toLowerCase()
@@ -1977,6 +2110,114 @@ function registerIpc(): void {
     return createHash(algorithm).update(payload.text, 'utf8').digest('hex')
   })
   ipcMain.handle('plugin:import', async () => { const result = await dialog.showOpenDialog({ title: 'Select plugin manifest', filters: [{ name: 'Plugin Manifest', extensions: ['json'] }], properties: ['openFile'] }); if (result.canceled || !result.filePaths[0]) return readData().plugins; const manifest = readPluginManifest(result.filePaths[0]); const data = readData(); const plugin: PluginRecord = { id: nextId(data.plugins), name: manifest.name, code: manifest.code, description: manifest.description || 'Local plugin', keywords: manifest.keywords || [manifest.code], enabled: true, pluginType: 'local', entry: manifest.entry, icon: manifest.icon, version: manifest.version || '1.0.0', author: manifest.author, permissions: manifest.permissions || [], config: manifest.config || {} }; data.plugins = data.plugins.filter((item) => item.code !== plugin.code); data.plugins.push(plugin); appendLog(data, 'plugin', plugin.code, 'Import local plugin'); writeData(data); return data.plugins })
+  /**
+   * 从官方商店安装远程 Vue 插件（仅写入元数据 + entryUrl，运行时异步组件加载）。
+   */
+  ipcMain.handle('plugin:install-remote', (_event, payload: { code: string; name: string; description?: string; entryUrl: string; version?: string; author?: string; icon?: string; keywords?: string[]; permissions?: string[]; config?: Record<string, string | number | boolean>; clipboardRules?: PluginClipboardRule[] }) => {
+    try {
+      const data = readData()
+      // 当前应用数据。
+      const plain = payload && typeof payload === 'object' ? JSON.parse(JSON.stringify(payload)) as typeof payload : null
+      // 去除不可克隆/Proxy 字段后的纯载荷。
+      if (!plain) throw new Error('安装参数无效')
+      const code = String(plain.code || '').trim()
+      // 插件编码。
+      const entryUrl = String(plain.entryUrl || '').trim()
+      // 远程 ESM 入口。
+      if (!code) throw new Error('插件编码不能为空')
+      if (!entryUrl || !/^https?:\/\//i.test(entryUrl)) throw new Error('无效的远程插件入口地址：' + (entryUrl || '(空)'))
+      if (builtinPluginCodes.has(code)) throw new Error('内置插件无需安装')
+      const existing = data.plugins.find((item) => item.code === code)
+      // 已存在的同编码插件。
+      const clipboardRules = Array.isArray(plain.clipboardRules)
+        ? plain.clipboardRules.map((rule) => ({
+            name: String(rule.name || '规则'),
+            pattern: String(rule.pattern || ''),
+            example: String(rule.example || ''),
+            action: String(rule.action || ''),
+            matchType: rule.matchType,
+            regex: rule.regex != null ? String(rule.regex) : undefined,
+            regexFlags: rule.regexFlags != null ? String(rule.regexFlags) : undefined
+          }))
+        : (existing?.clipboardRules || [])
+      // 剪贴板自动识别规则。
+      const nextPlugin: PluginRecord = {
+        id: existing?.id || nextId(data.plugins),
+        name: String(plain.name || existing?.name || code).trim() || code,
+        code,
+        description: String(plain.description || existing?.description || 'Remote Vue plugin'),
+        keywords: Array.isArray(plain.keywords) && plain.keywords.length ? plain.keywords.map(String) : (existing?.keywords || [code]),
+        enabled: true,
+        pluginType: 'remote',
+        entry: entryUrl,
+        icon: plain.icon != null ? String(plain.icon) : existing?.icon,
+        version: String(plain.version || existing?.version || '1.0.0'),
+        author: String(plain.author || existing?.author || 'AToolBox Official'),
+        permissions: Array.isArray(plain.permissions) ? plain.permissions.map(String) : (existing?.permissions || []),
+        config: plain.config && typeof plain.config === 'object' ? plain.config : (existing?.config || {}),
+        clipboardRules
+      }
+      // 安装/更新后的远程插件记录（同 code 覆盖名称与入口）。
+      data.plugins = data.plugins.filter((item) => item.code !== code)
+      data.plugins.push(nextPlugin)
+      appendLog(data, 'plugin', code, 'Install remote store plugin')
+      writeData(data)
+      return data.plugins
+    } catch (error) {
+      throw new Error(error instanceof Error ? error.message : '安装官方插件失败')
+    }
+  })
+  /**
+   * 拉取官方商店目录（服务端种子 / 后续开发者后台）。
+   */
+  ipcMain.handle('store:list-plugins', async (_event, query?: { keyword?: string; category?: string }) => {
+    try {
+      const data = readData()
+      // 当前设置（API 基址）。
+      const baseUrl = String(data.settings.apiBaseUrl || 'http://localhost:3000').replace(/\/$/, '')
+      // 后端地址。
+      const params = new URLSearchParams()
+      // 查询参数。
+      if (query?.keyword) params.set('keyword', String(query.keyword))
+      if (query?.category) params.set('category', String(query.category))
+      const url = `${baseUrl}/api/store/plugins${params.toString() ? `?${params}` : ''}`
+      // 商店列表 URL。
+      const response = await fetch(url)
+      // HTTP 响应。
+      if (!response.ok) throw new Error(`商店接口请求失败（${response.status}），请确认后端已启动：${baseUrl}`)
+      const body = await response.json() as { code?: number; message?: string; data?: unknown }
+      // 统一响应体。
+      if (body.code !== 200) throw new Error(body.message || '商店接口返回错误')
+      return Array.isArray(body.data) ? body.data : []
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '商店目录加载失败'
+      // 错误文案。
+      if (/fetch failed|ECONNREFUSED|ENOTFOUND|network/i.test(message)) {
+        throw new Error('无法连接后端商店接口，请先运行 pnpm dev:server')
+      }
+      throw new Error(message)
+    }
+  })
+  /**
+   * 拉取官方商店插件详情。
+   */
+  ipcMain.handle('store:get-plugin', async (_event, code: string) => {
+    const data = readData()
+    // 当前设置。
+    const pluginCode = String(code || '').trim()
+    // 插件编码。
+    if (!pluginCode) throw new Error('插件编码不能为空')
+    const baseUrl = String(data.settings.apiBaseUrl || 'http://localhost:3000').replace(/\/$/, '')
+    // 后端地址。
+    const response = await fetch(`${baseUrl}/api/store/plugins/${encodeURIComponent(pluginCode)}`)
+    // HTTP 响应。
+    if (response.status === 404) throw new Error('商店中未找到该插件')
+    if (!response.ok) throw new Error(`商店详情请求失败（${response.status}）`)
+    const body = await response.json() as { code?: number; message?: string; data?: unknown }
+    // 统一响应体。
+    if (body.code !== 200) throw new Error(body.message || '商店详情返回错误')
+    return body.data
+  })
   /**
    * 仅预览窗口透明度，不写入设置文件。
    * 用于设置页拖动滑块时实时预览；松开后由渲染层恢复为已保存值。

@@ -39,6 +39,28 @@ type CommandRecord = {
   createdAt: string
 }
 
+/** 插件剪贴板自动识别规则（可执行匹配）。 */
+type PluginClipboardRule = {
+  name: string
+  /** 人类可读匹配说明（商店展示）。 */
+  pattern: string
+  example: string
+  action: string
+  /**
+   * 匹配类型：
+   * - json：可被 JSON.parse 的对象/数组
+   * - regex：使用 regex 字段
+   * - url：http(s) URL
+   * - timestamp：10/13 位 Unix 时间戳
+   * - color：#RGB / rgb() / hsl()
+   */
+  matchType?: 'json' | 'regex' | 'url' | 'timestamp' | 'color'
+  /** matchType=regex 时的正则（可不含首尾 /）。 */
+  regex?: string
+  /** 正则标志，默认 i。 */
+  regexFlags?: string
+}
+
 type PluginRecord = {
   id: number
   name: string
@@ -46,13 +68,39 @@ type PluginRecord = {
   description: string
   keywords: string[]
   enabled: boolean
-  pluginType?: 'builtin' | 'local'
+  pluginType?: 'builtin' | 'local' | 'remote'
+  /** 本地路径或远程 ESM 入口 URL。 */
   entry?: string
   icon?: string
   version?: string
   author?: string
   permissions?: string[]
   config?: Record<string, string | number | boolean>
+  /** 剪贴板自动识别规则（安装自商店时写入）。 */
+  clipboardRules?: PluginClipboardRule[]
+}
+
+/** 官方商店目录条目（接口返回）。 */
+type StoreCatalogItem = {
+  id: string
+  name: string
+  code: string
+  description: string
+  author: string
+  version: string
+  category: string
+  downloads: string
+  icon: string
+  tone: string
+  tags: string[]
+  builtin?: boolean
+  runtime: 'vue' | 'builtin'
+  features: Array<{ name: string; description: string }>
+  clipboardRules: PluginClipboardRule[]
+  packageHint: string
+  entryUrl?: string
+  keywords?: string[]
+  permissions?: string[]
 }
 
 type LocalApplication = {
@@ -219,6 +267,24 @@ type AToolBoxApi = {
   clearClipboard: () => Promise<ClipboardRecord[]>
   togglePlugin: (code: string) => Promise<PluginRecord[]>
   importPlugin: () => Promise<PluginRecord[]>
+  /** 安装官方远程 Vue 插件（元数据 + entryUrl）。 */
+  installRemotePlugin: (payload: {
+    code: string
+    name: string
+    description?: string
+    entryUrl: string
+    version?: string
+    author?: string
+    icon?: string
+    keywords?: string[]
+    permissions?: string[]
+    config?: Record<string, string | number | boolean>
+    clipboardRules?: PluginClipboardRule[]
+  }) => Promise<PluginRecord[]>
+  /** 拉取官方商店目录。 */
+  listStorePlugins: (query?: { keyword?: string; category?: string }) => Promise<StoreCatalogItem[]>
+  /** 拉取官方商店插件详情。 */
+  getStorePlugin: (code: string) => Promise<StoreCatalogItem>
   deletePlugin: (code: string) => Promise<PluginRecord[]>
   savePluginConfig: (payload: { code: string; config: Record<string, string | number | boolean> }) => Promise<PluginRecord[]>
   hashText: (payload: { algorithm: string; text: string }) => Promise<string>
