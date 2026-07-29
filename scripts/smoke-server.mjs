@@ -1,15 +1,71 @@
 ﻿import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, rmSync } from 'node:fs'
+import { createServer } from 'node:net'
+import { createRequire } from 'node:module'
 import { join } from 'node:path'
 
-const port = Number(process.env.SMOKE_PORT || 3911)
-// Smoke server port.
-const baseUrl = 'http://127.0.0.1:' + port
+const require = createRequire(join(process.cwd(), 'server/package.json'))
+// 从 server 的依赖树解析 mysql2 / dotenv（pnpm workspace 不会提升到仓库根）。
+const mysql = require('mysql2/promise')
+const dotenv = require('dotenv')
+
+dotenv.config({ path: join(process.cwd(), 'server/.env') })
+dotenv.config()
+
+let port = Number(process.env.SMOKE_PORT || 3911)
+// Smoke server port（Windows 上 WinNAT 会保留成片端口，运行时自动改选可用的）。
+let baseUrl = 'http://127.0.0.1:' + port
 // Smoke server base URL.
-const dataPath = join(process.cwd(), 'data', 'server-data.json')
-// JSON fallback data path.
+const smokeDatabase = process.env.SMOKE_DB_DATABASE || 'personal_tools_smoke'
+// 冒烟测试专用库，与真实库隔离。
 const timeoutMs = 30000
 // Server startup timeout.
+const allowedOrigin = 'http://localhost:5173'
+// 冒烟测试中配置的唯一跨域白名单来源。
+const authRateLimitMax = 20
+// 冒烟测试中认证接口的单 IP 配额：要高于主流程用掉的认证请求数，又低到能快速打满。
+const rateLimitWindowMs = 600000
+// 限流窗口拉长到 10 分钟：每次登录都要全量读库，探测本身耗时可观，
+// 用默认的 60 秒窗口会在打满前先跨窗重置，计数清零，断言随机失败。
+
+/** 探测端口能否真正绑定：Windows 上 WinNAT 保留区间会直接 EACCES。 */
+async function canListen(candidate) {
+  return new Promise((resolve) => {
+    const tester = createServer()
+    // 探测用的临时服务。
+    tester.once('error', () => resolve(false))
+    tester.once('listening', () => tester.close(() => resolve(true)))
+    tester.listen(candidate)
+  })
+}
+
+/** 从首选端口起向上找一个可用端口，并同步更新 baseUrl。 */
+async function selectPort(preferred) {
+  for (let candidate = preferred; candidate < preferred + 200; candidate += 1) {
+    if (await canListen(candidate)) {
+      port = candidate
+      baseUrl = 'http://127.0.0.1:' + port
+      if (candidate !== preferred) console.log(`端口 ${preferred} 不可绑定（可能落在 WinNAT 保留区间），改用 ${candidate}`)
+      return
+    }
+  }
+  throw new Error(`${preferred} 起连续 200 个端口都不可用`)
+}
+
+/** 丢弃冒烟库，让服务端重新建表，等价于过去删除 JSON 数据文件。 */
+async function resetSmokeDatabase() {
+  const connection = await mysql.createConnection({
+    host: process.env.DB_HOST || '10.0.0.1',
+    port: Number(process.env.DB_PORT || 3306),
+    user: process.env.DB_USERNAME || 'root',
+    password: process.env.DB_PASSWORD || '',
+    connectTimeout: 10000
+  })
+  try {
+    await connection.query('DROP DATABASE IF EXISTS ??', [smokeDatabase])
+  } finally {
+    await connection.end()
+  }
+}
 
 function assert(condition, message) {
   if (!condition) throw new Error(message)
@@ -57,12 +113,79 @@ async function waitForServer() {
   throw new Error('server did not become ready')
 }
 
+/** 基础安全响应头必须存在，且不暴露 Express 指纹。 */
+async function verifySecurityHeaders() {
+  const response = await fetch(baseUrl + '/api/health/db')
+  // 健康检查响应。
+  assert(response.headers.get('x-content-type-options') === 'nosniff', 'missing X-Content-Type-Options: nosniff')
+  assert(response.headers.get('x-frame-options') === 'DENY', 'missing X-Frame-Options: DENY')
+  assert(!response.headers.get('x-powered-by'), 'X-Powered-By must be disabled')
+}
+
+/**
+ * 跨域白名单：白名单内来源放行，白名单外来源不回 Access-Control-Allow-Origin，
+ * 无 Origin 的桌面客户端请求不受影响。
+ */
+async function verifyCorsAllowlist() {
+  const allowed = await fetch(baseUrl + '/api/health/db', { headers: { Origin: allowedOrigin } })
+  // 白名单来源的响应。
+  assert(allowed.headers.get('access-control-allow-origin') === allowedOrigin, 'allowed origin was not echoed back')
+
+  const blocked = await fetch(baseUrl + '/api/health/db', { headers: { Origin: 'https://evil.example' } })
+  // 白名单外来源的响应。
+  assert(!blocked.headers.get('access-control-allow-origin'), 'unlisted origin must not receive CORS approval')
+
+  const native = await fetch(baseUrl + '/api/health/db')
+  // 无 Origin（桌面客户端）请求的响应。
+  assert(native.ok, 'requests without Origin (desktop client) must still be served')
+}
+
+/** 认证接口限流：打满单 IP 配额后必须出现 429，防撞库。 */
+async function verifyAuthRateLimit() {
+  const maxProbes = authRateLimitMax + 1
+  // 探测次数上限：主流程已经用掉一部分配额，配额 + 1 次必然越界。
+  let probes = 0
+  // 实际探测次数。
+  let tooManyRequestsAt = 0
+  // 首次收到 429 的探测序号，0 表示始终没触发。
+  while (probes < maxProbes && !tooManyRequestsAt) {
+    probes += 1
+    const response = await fetch(baseUrl + '/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'smoke_rate_probe', password: 'wrong-password' })
+    })
+    // 单次探测响应。
+    if (response.status === 429) {
+      tooManyRequestsAt = probes
+      assert(response.headers.get('retry-after'), '429 response must carry Retry-After')
+    } else {
+      assert(response.status === 401, 'unexpected login probe status ' + response.status)
+    }
+  }
+  assert(tooManyRequestsAt, `auth endpoint served ${probes} failed logins without ever returning 429 (limit=${authRateLimitMax})`)
+  console.log(`认证限流生效：第 ${tooManyRequestsAt} 次探测返回 429（配额 ${authRateLimitMax}/窗口）`)
+}
+
 async function run() {
-  if (existsSync(dataPath)) rmSync(dataPath, { force: true })
+  await selectPort(port)
+  await resetSmokeDatabase()
 
   const child = spawn(process.execPath, ['server/dist/main.js'], {
     cwd: process.cwd(),
-    env: { ...process.env, PORT: String(port), DB_CONNECT_RETRIES: '0', JWT_SECRET: 'smoke_secret', DB_DATABASE: process.env.SMOKE_DB_DATABASE || 'personal_tools_smoke', STORAGE_MODE: process.env.STORAGE_MODE || 'json' },
+    env: {
+      ...process.env,
+      PORT: String(port),
+      DB_CONNECT_RETRIES: '3',
+      JWT_SECRET: 'smoke_secret',
+      DB_DATABASE: smokeDatabase,
+      // 显式固定为开发模式，避免外部 shell 的 NODE_ENV 影响断言结果。
+      NODE_ENV: 'development',
+      CORS_ORIGINS: allowedOrigin,
+      RATE_LIMIT_WINDOW_MS: String(rateLimitWindowMs),
+      AUTH_RATE_LIMIT_MAX: String(authRateLimitMax),
+      API_RATE_LIMIT_MAX: '5000'
+    },
     stdio: ['ignore', 'pipe', 'pipe']
   })
   // Server child process.
@@ -142,8 +265,8 @@ async function run() {
     const scriptCommand = await request('POST', '/api/commands', { commandName: 'Script Command', commandKey: 'script', commandType: 'script', commandValue: 'echo unsafe' }, tokenA)
     await request('POST', '/api/commands/' + scriptCommand.payload.data.id + '/run', null, tokenA, [403])
 
-    const pluginsA = await request('GET', '/api/plugins?keyword=json', null, tokenA)
-    assert(pluginsA.payload.data.some((item) => item.code === 'json_formatter'), 'builtin plugin missing')
+    const pluginsA = await request('GET', '/api/plugins?keyword=encode', null, tokenA)
+    assert(pluginsA.payload.data.some((item) => item.code === 'encoding_assistant'), 'builtin plugin missing')
     const localPluginCode = 'smoke_plugin_' + suffix
     // Local smoke plugin code.
     const localPlugin = await request('POST', '/api/plugins', { name: 'Smoke Plugin', code: localPluginCode, description: 'Smoke plugin', keywords: ['smoke'], pluginType: 'builtin', permissions: ['clipboard:read'] }, tokenA)
@@ -162,6 +285,10 @@ async function run() {
     assert(history.payload.data.some((item) => item.keyword === 'smoke'), 'search history missing smoke keyword')
     const logs = await request('GET', '/api/logs', null, tokenA)
     assert(logs.payload.data.length > 0, 'logs are empty')
+
+    await verifySecurityHeaders()
+    await verifyCorsAllowlist()
+    await verifyAuthRateLimit()
 
     console.log('smoke-server: ok')
   } finally {

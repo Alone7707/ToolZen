@@ -7,11 +7,17 @@
     "dev:server": "pnpm --filter server dev",
     "build": "pnpm --filter desktop-client build && pnpm --filter server build",
     "typecheck": "pnpm --filter desktop-client typecheck && pnpm --filter server typecheck",
+    "db:check": "node scripts/db-reset.mjs",
+    "db:reset": "node scripts/db-reset.mjs --yes",
     "smoke:server": "pnpm --filter server build && node scripts/smoke-server.mjs",
+    "smoke:store": "pnpm --filter server build && node scripts/smoke-store.mjs",
     "smoke:desktop": "node scripts/smoke-desktop.mjs",
+    "smoke:url-params": "node scripts/smoke-url-params.mjs",
     "smoke:webdav": "tsx scripts/smoke-webdav-backup.ts",
     "smoke:docker-config": "node scripts/smoke-docker-config.mjs",
     "smoke:guest": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/smoke-guest-mode.ps1",
+    "create-plugin": "node scripts/create-plugin.mjs",
+    "publish-plugin": "node scripts/publish-plugin.mjs",
     "package": "pnpm --filter desktop-client package",
     "package:dir": "pnpm --filter desktop-client package:dir",
     "package:zip": "pnpm --filter desktop-client package:zip"
@@ -21,4 +27,3 @@
     "server"
   ]
 }
-

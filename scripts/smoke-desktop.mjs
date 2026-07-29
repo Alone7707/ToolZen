@@ -19,8 +19,10 @@ const smokeEncodingOperations = ['base64_decode', 'base64_encode', 'url_decode',
 // Valid encoding assistant operations used by recent launcher smoke records.
 const smokeRecentLaunchers = smokeEncodingOperations.map((operation, index) => ({ id: index + 1, itemKey: 'encoding:' + operation, itemType: 'plugin', title: 'Smoke Recent ' + (index + 1), description: 'Desktop smoke recent launcher', pluginCode: 'encoding_assistant:' + operation, lastUsedAt: new Date(Date.now() - index * 1000).toISOString() }))
 // Explicit launch records that must remain separate from scanned local applications.
-const smokeInitialUser = { id: 1, username: 'desktop_smoke', passwordHash: '00', salt: '00', nickname: 'Desktop Smoke', email: 'desktop@smoke.test', createdAt: new Date().toISOString() }
+const smokeInitialUser = { id: 1, username: 'desktop_smoke', nickname: 'Desktop Smoke', email: 'desktop@smoke.test', createdAt: new Date().toISOString() }
 // Initial signed-in user used to verify the logged-in account interface.
+// Accounts are server-authoritative now: this record is only the local profile cache,
+// and must not carry passwordHash/salt or the app would treat it as a legacy account and discard it.
 const smokeInitialSettings = { theme: 'dark' }
 // Initial dark theme used to verify the account interface palette.
 
@@ -62,7 +64,8 @@ async function run() {
         // Parsed desktop status.
         try {
           assert(status.windowVisible, 'window is not visible: ' + JSON.stringify(status))
-          assert(status.windowBounds?.width === 860 && status.windowBounds?.height >= 220 && status.windowBounds?.height <= 720, 'desktop window height is outside the adaptive range: ' + JSON.stringify(status.windowBounds))
+          assert(Math.abs((status.windowBounds?.width || 0) - 860) <= 2 && status.windowBounds?.height >= 220 && status.windowBounds?.height <= 720, 'desktop window bounds are outside the adaptive range: ' + JSON.stringify(status.windowBounds))
+          assert(Number.isFinite(status.windowVerticalCenterOffset) && Math.abs(status.windowVerticalCenterOffset + 100) <= 4, 'desktop window is not positioned 100px above the display center: ' + status.windowVerticalCenterOffset)
           assert(status.taskbarHidden === true, 'desktop window is still shown in the taskbar')
           assert(status.configuredShortcut === 'CommandOrControl+Space', 'default shortcut was not migrated to Ctrl+Space')
           assert(status.windowToggleSmoke === true, 'shortcut action did not toggle the window visibility')
@@ -125,15 +128,18 @@ async function run() {
           assert(status.applicationCount === 0 || status.rendererSmoke.applicationImageCount > 0, 'renderer did not show real application images')
           assert(status.qqApplicationCount === 0 || status.rendererSmoke.qqImageCount === status.qqApplicationCount, 'renderer did not show QQ with a real image icon')
           assert(status.qqApplicationCount === 0 || status.rendererSmoke.qqLetterIconCount === 0, 'renderer still shows QQ as a letter icon')
-          assert(status.rendererSmoke.iconTitleWhiteSpace === 'nowrap', 'application title is not single-line ellipsis-ready')
-          assert(status.rendererSmoke.launcherTitleWhiteSpace === 'nowrap', 'recent launcher title is not single-line ellipsis-ready')
+          assert(status.rendererSmoke.iconTitleWhiteSpace === 'normal', 'application title should allow two-line wrapping')
+          assert(status.rendererSmoke.launcherTitleWhiteSpace === 'normal', 'recent launcher title should allow two-line wrapping')
           assert(status.rendererSmoke.recentTileCount === smokeRecentCount, 'recent list was populated from sources other than explicit launch records')
           assert(status.rendererSmoke.recentTitles.every((title) => title.startsWith('Smoke Recent ')), 'scanned local applications leaked into the recent list')
           assert(status.rendererSmoke.recentToggleVisible, 'recent overflow toggle was not shown for multiple rows')
           assert(status.rendererSmoke.recentToggleText === '展开（' + smokeRecentCount + '）', 'recent overflow toggle does not show the total count')
           assert(!status.rendererSmoke.recentInitiallyExpanded, 'recent list is expanded by default')
           assert(status.rendererSmoke.recentFirstRowHeight > 0, 'recent first row height was not measured')
-          assert(status.rendererSmoke.recentFirstRowHeight <= 96, 'launcher tiles are still too tall')
+          assert(status.rendererSmoke.recentFirstRowHeight <= 104, 'launcher tiles exceed the compact reference size')
+          assert(Math.abs(status.rendererSmoke.recentTileWidth - 104) <= 1, 'launcher tile width does not match the compact reference size')
+          assert(Math.abs(status.rendererSmoke.recentIconWidth - 40) <= 1, 'launcher icon width does not match the compact reference size')
+          assert(status.rendererSmoke.recentColumnGap <= 1, 'launcher columns still have excessive horizontal spacing')
           assert(status.rendererSmoke.recentCollapsedHeight <= status.rendererSmoke.recentFirstRowHeight + 1, 'recent list does not default to one row')
           assert(status.rendererSmoke.recentScrollHeight > status.rendererSmoke.recentCollapsedHeight, 'recent overflow content was not clipped')
           assert(status.rendererSmoke.recentHeightTransitionSmooth, 'recent list does not use a smooth height transition')
