@@ -1,0 +1,334 @@
+# AToolBox Plugin Spec v2 — 第三方插件开发规格
+
+本规范定义 AToolBox 插件商店的**第三方插件**开发、打包、上传、审核与运行规则。服务端实现见 `server/src/store.ts`（`validateStoreManifest` 为校验的唯一事实来源），客户端加载见 `desktop-client/src/renderer/src/utils/remotePlugins.ts`。
+
+> 上手教程与目录结构详解见 [插件开发指南](./plugin-dev-guide.md)；本文为硬性规格参考。
+
+## 0. 总览
+
+角色与链路：
+
+```text
+开发者                         后台（server）                    用户（桌面端）
+──────                        ─────────────                    ─────────────
+create-plugin 脚手架
+  ↓ 本地开发（Vue ESM）
+publish-plugin 上传包  ──→  校验 manifest/文件 → draft
+  ↓ submit 送审        ──→  submitted
+                            管理员 publish ──→ published ──→  商店目录可见
+                                                              ↓ 安装（仅存元数据）
+                                                              ↓ 打开时 import(entryUrl)
+                                                              defineAsyncComponent 异步加载
+```
+
+- 商店目录 = **官方种子 ∪ 已发布（published）第三方插件**，同 `code` 时第三方覆盖种子。
+- 用户安装只保存元数据 + `entryUrl`；组件在首次打开时按 `entryUrl?v=<version>` 异步加载并缓存。
+
+## 1. 包结构
+
+```text
+my_plugin/
+  manifest.json    # 商店与安装元数据（必填）
+  index.js         # ESM 入口，default export Vue 组件（必填）
+  README.md        # 可选
+  *.mjs / *.css    # 可选依赖模块与样式（入口内相对路径引用）
+```
+
+上传包硬性限制（服务端强制）：
+
+| 限制 | 值 |
+|------|-----|
+| 文件数量 | ≤ 20 |
+| 单文件大小 | ≤ 512 KB |
+| 包总大小 | ≤ 2 MB |
+| 路径深度 | ≤ 3 层 |
+| 扩展名白名单 | `.js` `.mjs` `.json` `.css` `.md` `.svg` `.txt` `.png` `.jpg` `.jpeg` `.webp` `.gif` |
+| 路径字符 | `A-Z a-z 0-9 _ - . /`，禁止 `..`、绝对路径、重复路径 |
+
+上传后托管路径与入口：
+
+```text
+server: data/store-packages/<code>/<version>/**
+entryUrl = /store-packages/<code>/<version>/<entry>   （目录输出时补全为绝对地址）
+```
+
+## 2. manifest.json
+
+校验失败会返回 400 与全部问题列表。
+
+### 必填字段
+
+| 字段 | 类型 | 校验规则 |
+|------|------|----------|
+| `code` | string | 2-50 位 snake_case 小写、字母开头：`/^[a-z][a-z0-9_]{1,49}$/`；全商店唯一，先到先得 |
+| `name` | string | 1-50 字符 |
+| `version` | string | semver 三段式 `x.y.z`（如 `1.0.0`） |
+| `description` | string | 1-500 字符 |
+| `author` | string | 1-50 字符 |
+| `entry` | string | 包内相对路径的 `.js`/`.mjs` 文件（如 `index.js`），必须存在于包内 |
+| `runtime` | string | 固定 `"vue"` |
+| `category` | string | 四选一：`开发工具` / `效率办公` / `媒体处理` / `系统工具` |
+
+### 可选字段
+
+| 字段 | 类型 | 校验规则 |
+|------|------|----------|
+| `keywords` | string[] | ≤ 10 项，单项 ≤ 30 字符（主搜索匹配用） |
+| `tags` | string[] | ≤ 10 项，单项 ≤ 30 字符（商店展示用） |
+| `icon` | string | ≤ 8 字符的字符/emoji 图标，或 ≤ 300 字符的 http(s) URL |
+| `permissions` | string[] | 白名单见 §5 |
+| `features` | `{ name, description, code?, cmds? }[]` | ≤ 12 项；name ≤ 30、description ≤ 100 字符；`code`/`cmds` 见下方「features[].cmds」 |
+| `clipboardRules` | rule[] | ≤ 8 条，见 §4；无规则省略或 `[]` |
+| `config` | object | ≤ 20 键；值仅 string / number / boolean（用户可覆盖的默认配置） |
+| `homepage` | string | http(s) 地址，≤ 300 字符（商店详情“主页”链接） |
+| `screenshots` | string[] | ≤ 6 张；每项为包内相对图片路径 / 站内 `/` 路径 / 外链 http(s)，≤ 500 字符（详情截图轮播） |
+| `changelog` | `{ version, date?, notes }[]` | ≤ 30 条；version 为 semver、notes ≤ 500 字符（更新记录，新→旧） |
+| `platform` | string[] | 取值 `win32` / `darwin` / `linux`；空表示全平台 |
+
+> 商店展示元数据（`rating`、`ratingCount`、`downloadCount`、`updatedAt`、`publishedAt`）由服务端/商店维护，**不在 manifest 声明**。`screenshots` 的包内相对路径会在上传后自动补全为站内地址（`/store-packages/<code>/<version>/...`）。
+
+### features[].cmds（指令触发，对齐 uTools）
+
+功能可声明 `cmds` 让主搜索直接触发（与 §4 剪贴板识别互补）。每个功能：
+
+| 字段 | 校验 | 说明 |
+|------|------|------|
+| `code` | 可选；1-30 位字母开头的字母/数字/`_`/`-` | 功能编码，进入插件时通过 `enterAction.code` 回传 |
+| `cmds` | 可选；≤ 12 条 | 触发指令列表，四种形态见下 |
+
+指令形态：
+
+| 形态 | 示例 | 触发条件 | enterAction.type |
+|------|------|----------|------------------|
+| 字符串关键字 | `"json"` | 输入词与关键字前缀互相匹配 | `text` |
+| regex | `{ "type": "regex", "match": "^#[0-9a-f]{6}$", "flags": "i" }` | 输入整体命中正则（match ≤ 300 字符、须可编译） | `regex` |
+| over | `{ "type": "over", "minLength": 10, "maxLength": 500 }` | 任意文本长度落在区间内 | `over` |
+| img | `{ "type": "img" }` | 剪贴板/粘贴图片候选栏 | `img` |
+
+```json
+{
+  "features": [
+    { "name": "JSON 美化", "description": "缩进格式化", "code": "json_pretty", "cmds": ["json", "格式化"] }
+  ]
+}
+```
+
+### 示例
+
+```json
+{
+  "code": "word_counter",
+  "name": "字数统计",
+  "version": "1.0.0",
+  "description": "统计文本字数、词数与行数",
+  "author": "someone@example.com",
+  "entry": "index.js",
+  "runtime": "vue",
+  "category": "效率办公",
+  "keywords": ["count", "word", "字数"],
+  "tags": ["文本", "社区"],
+  "icon": "🔢",
+  "permissions": ["clipboard:write"],
+  "features": [{ "name": "字数统计", "description": "字符 / 词 / 行三维统计" }],
+  "clipboardRules": [],
+  "config": { "trimWhitespace": true },
+  "homepage": "https://github.com/example/word-counter",
+  "platform": ["win32", "darwin", "linux"],
+  "screenshots": ["assets/shot-1.png"],
+  "changelog": [{ "version": "1.0.0", "date": "2025-07-01", "notes": "首个版本" }]
+}
+```
+
+## 3. 运行时契约
+
+### 加载方式
+
+宿主先把 Vue 运行时挂到 `window.Vue`，再动态加载：
+
+```js
+const mod = await import(`${entryUrl}?v=${version}`)
+const Component = mod.default || mod.Plugin
+// defineAsyncComponent 挂载，超时 20s；同 entryUrl+version 只加载一次
+```
+
+### 组件要求
+
+1. **ESM**：`export default` Vue 组件（或 `export { Plugin }`）。
+2. **不要打包 Vue**，从宿主取运行时：
+
+```js
+const { defineComponent, ref, h } = window.Vue
+```
+
+3. **props**（宿主传入）：
+
+| prop | 类型 | 说明 |
+|------|------|------|
+| `config` | `Record<string, string \| number \| boolean>` | manifest 默认配置合并用户覆盖 |
+| `initialText` | `string` | 打开时带入文本（剪贴板识别 / 搜索）；无则 `''` |
+| `enterAction` | `{ code, type, payload }` | 本次进入动作：命中的 feature `code`（主入口 `main`、剪贴板 `clipboard`、跳转 `redirect`），`type` 为 `open`/`text`/`regex`/`over`/`img`，`payload` 为携带文本或图片 dataUrl |
+| `api` | `AToolBoxPluginApi \| null` | 宿主 API 对象（见下「宿主 api」）；浏览器直开预览等场景可能为 null，注意判空 |
+
+### 宿主 api（对齐 uTools window.utools）
+
+| 方法 | 签名 | uTools 对应 | 说明 |
+|------|------|-------------|------|
+| `copyText` | `(text) => Promise<boolean>` | `utools.copyText` | 走主进程复制，窗口失焦可用；需声明 `clipboard:write` |
+| `showNotification` | `(body, title?) => Promise<boolean>` | `utools.showNotification` | 系统通知，title 默认插件名 |
+| `hideMainWindow` | `() => void` | `utools.hideMainWindow` | 最小化主窗口 |
+| `outPlugin` | `() => void` | `utools.outPlugin` | 退出插件返回搜索页 |
+| `redirect` | `(code, payload?) => void` | `utools.redirect` | 跳转到另一个已安装插件，payload 作为其进入文本 |
+| `getEnterAction` | `() => enterAction` | — | 当前进入动作 |
+| `onPluginEnter` | `(cb) => 取消函数` | `utools.onPluginEnter` | 挂载与再次进入触发 |
+| `onPluginOut` | `(cb) => 取消函数` | `utools.onPluginOut` | 组件卸载触发 |
+| `db.get/put/remove` | `key` 级 JSON 文档 | `utools.db` | 按插件 code 隔离持久化 |
+| `dbStorage.*` | localStorage 语义 | `utools.dbStorage` | 按插件 code 隔离 |
+| `screenColorPick` | `() => Promise<{ hex } \| null>` | `utools.screenColorPick` | 全屏取色，取消返回 null |
+| `shellOpenExternal` | `(url) => void` | `utools.shellOpenExternal` | 系统浏览器打开 http(s) 链接 |
+| `isDarkColors` | `() => boolean` | `utools.isDarkColors` | 宿主当前是否深色主题 |
+
+`api` 由 `RemotePluginHost` 创建（实现见 `desktop-client/src/renderer/src/utils/pluginApi.ts`），存储命名空间为 `atoolbox-plugin-db:<code>:`。
+
+4. **多文件**：入口内用相对路径 `import('./helper.mjs')`，同版本目录下解析。
+5. **样式**：可复用宿主 class（如 `encoding-workspace`），自建样式请用 `plugin-` 前缀类名，禁止覆盖宿主全局样式。
+6. **禁止**依赖 Node / Electron 主进程 API；渲染层无 `require`，仅浏览器环境能力。
+7. 发布版本内容**不可变**：客户端按 `entryUrl?v=<version>` 长缓存，改动必须递增 `version`。
+
+### 最小组件骨架
+
+```js
+const { defineComponent, ref, h } = window.Vue
+
+export default defineComponent({
+  name: 'MyPlugin',
+  props: {
+    config: { type: Object, default: () => ({}) },
+    initialText: { type: String, default: '' }
+  },
+  setup(props) {
+    const text = ref(props.initialText || '')
+    return () => h('div', { class: 'encoding-workspace' }, [
+      h('p', null, text.value || 'Hello AToolBox plugin')
+    ])
+  }
+})
+```
+
+## 4. clipboardRules（可选）
+
+全局快捷键唤出时，剪贴板内容命中规则则自动填入搜索框并提示打开该插件。无需求省略即可（如取色器）。
+
+| 字段 | 校验 | 说明 |
+|------|------|------|
+| `name` | ≤ 30 字符 | 规则名 |
+| `pattern` | ≤ 200 字符 | 人类可读说明（商店展示） |
+| `example` | ≤ 200 字符 | 示例 |
+| `action` | ≤ 200 字符 | 命中后的动作说明 |
+| `matchType` | `json` \| `regex` \| `url` \| `timestamp` \| `color` | 匹配类型 |
+| `regex` | ≤ 300 字符、须可编译 | 仅 `matchType=regex` 必填 |
+| `regexFlags` | 默认 `i` | 正则标志 |
+
+客户端匹配逻辑见 `desktop-client` 的 `matchClipboardRule`。
+
+## 5. permissions（声明制）
+
+manifest 中声明、商店详情页向用户展示；未声明的能力后续版本将逐步在运行时强制拦截。
+
+| 权限 | 含义 |
+|------|------|
+| `clipboard:read` | 读取系统剪贴板 |
+| `clipboard:write` | 写入系统剪贴板（复制结果） |
+| `network:fetch` | 访问网络接口（fetch 请求） |
+
+声明白名单外的权限会被 400 拒绝。
+
+## 6. 上传与发布 API
+
+所有开发者接口需 JWT：先 `POST /api/auth/register` / `POST /api/auth/login` 取 token，带 `Authorization: Bearer <token>`。
+
+### 状态机
+
+```text
+draft ──submit──→ submitted ──publish(管理员)──→ published
+  ↑                   │
+  │                reject(管理员)
+  └── 上传新版本 ←── rejected
+```
+
+- `publishedVersion` 记录当前对外可见版本；上传新版本回到 `draft`，**旧的已发布版本继续在目录可见**，直到新版本再次 publish。
+- 已发布版本号不可覆盖上传（409 思路：返回 400 要求递增 version）。
+
+### 接口
+
+| 方法 | 路径 | 权限 | 说明 |
+|------|------|------|------|
+| GET | `/api/store/plugins?keyword=&category=&sort=` | 公开 | 商店目录（种子 ∪ published）；`sort` 可选 `recommended`（默认，官方优先 + 评分/下载） / `newest`（更新时间） / `hottest`（下载量） |
+| GET | `/api/store/plugins/:code` | 公开 | 插件详情 |
+| POST | `/api/store/plugins/:code/download` | 公开 | 安装成功后计数上报 |
+| GET | `/api/dev/plugins` | 登录 | 本人提交列表（管理员见全部） |
+| POST | `/api/dev/plugins` | 登录 | 创建/更新元数据 draft（可登记外链 `entryUrl`） |
+| POST | `/api/dev/plugins/:code/package` | 登录 | **上传插件包**（见下） |
+| POST | `/api/dev/plugins/:code/submit` | 登录（作者） | draft → submitted 送审 |
+| POST | `/api/dev/plugins/:code/publish` | 管理员 | 发布当前版本 |
+| POST | `/api/dev/plugins/:code/reject` | 管理员 | 驳回，body `{ "reason": "..." }` |
+| DELETE | `/api/dev/plugins/:code` | 作者/管理员 | 删除记录与包文件 |
+
+管理员由服务端 `.env` 的 `STORE_ADMIN_USER_IDS=1,2` 指定。`NODE_ENV=production` 下未配置则发布/审核接口一律返回 403——商店插件会被其他用户的客户端当作远程 ESM 加载执行，等同于下发可执行代码，不能对任意登录用户开放。仅当 `NODE_ENV` 不是 `production` 且未配置管理员时，才放开给任意登录用户（本地开发便利）。
+
+### 上传包载荷
+
+`POST /api/dev/plugins/:code/package`：
+
+```json
+{
+  "files": [
+    { "path": "manifest.json", "content": "{ ... }" },
+    { "path": "index.js", "content": "..." },
+    { "path": "assets/logo.svg", "content": "PHN2Zy4uLg==", "encoding": "base64" }
+  ]
+}
+```
+
+- `encoding` 省略为 `utf8`；二进制文件用 `base64`。
+- 包内必须含 `manifest.json`，`manifest.code` 必须与 URL `:code` 一致，`manifest.entry` 必须在 `files` 中。
+- 校验通过后写盘并回填 `entryUrl`，状态置为 `draft`。
+
+### 外链模式（备选）
+
+不上传包也可 `POST /api/dev/plugins` 登记自托管 `entryUrl`（http(s) 或以 `/` 开头的站内路径）。审核发布流程一致；自托管地址需保证 CORS 允许桌面端加载，且生产环境要求 https。
+
+## 7. 本地开发
+
+```bash
+# 1. 从模板生成
+node scripts/create-plugin.mjs my_tool --name "我的工具"
+
+# 2. 本地调试：目录放 server/public/plugins/<folder>/，启动 pnpm dev:server
+#    临时 entryUrl: http://localhost:3000/plugins/<folder>/index.js
+
+# 3. 上传到商店后台（注册/登录 → 上传包 → 送审）
+node scripts/publish-plugin.mjs server/public/plugins/<folder> \
+  --api http://localhost:3000 --username dev1 --password secret --submit
+
+# 4. 管理员发布后即出现在商店目录
+```
+
+商店全流程冒烟：`pnpm smoke:store`。
+
+## 8. 审核基线（管理员）
+
+发布前至少确认：
+
+1. manifest 与实际功能一致，无误导描述；
+2. 声明的 permissions 与代码行为匹配（无未声明的剪贴板/网络访问）；
+3. 无混淆/加密的不可读代码，无远程执行任意代码的加载器（入口之外再动态拉取脚本需说明用途）；
+4. clipboardRules 正则无灾难性回溯风险，匹配范围克制；
+5. 不采集用户数据；确需上报需在 description 中明示。
+
+## 9. 参考实现
+
+| 插件 | code | 路径 | 剪贴板 |
+|------|------|------|--------|
+| JSON | `json_toolbox` | `server/public/plugins/demo-json-toolbox/` | JSON + URL Params |
+| 取色器 | `color_picker` | `server/public/plugins/demo-color-picker/` | 无 |
+| 模板 | — | `plugins/_template/` | 无 |

@@ -1,0 +1,22 @@
+{
+  "code": "__CODE__",
+  "name": "__NAME__",
+  "version": "1.0.0",
+  "description": "AToolBox 远程 Vue 插件模板",
+  "author": "Developer",
+  "entry": "index.js",
+  "runtime": "vue",
+  "category": "开发工具",
+  "keywords": ["__CODE__"],
+  "tags": ["模板"],
+  "icon": "◆",
+  "permissions": [],
+  "features": [
+    { "name": "示例面板", "description": "展示 initialText 与 config", "code": "main", "cmds": ["__CODE__"] }
+  ],
+  "clipboardRules": [],
+  "platform": ["win32", "darwin", "linux"],
+  "changelog": [
+    { "version": "1.0.0", "notes": "首个版本" }
+  ]
+}
