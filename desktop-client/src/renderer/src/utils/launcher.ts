@@ -40,6 +40,8 @@ export function getSearchResultPriority(result: SearchResult): number {
   if (result.type === '应用' && result.icon) return 0
   if (result.type === '应用') return 1
   if (result.type === '快捷解码') return 2
+  if (result.type === '插件指令') return 2
+  if (result.type === '快捷指令') return 2
   if (result.type === '编码助手') return 3
   if (result.type === '插件') return 4
   if (result.type === '网页') return 5

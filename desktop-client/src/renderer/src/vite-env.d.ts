@@ -53,12 +53,40 @@ type PluginClipboardRule = {
    * - url：http(s) URL
    * - timestamp：10/13 位 Unix 时间戳
    * - color：#RGB / rgb() / hsl()
+   * - image：剪贴板 / 粘贴的图片内容（data:image URL）
    */
-  matchType?: 'json' | 'regex' | 'url' | 'timestamp' | 'color'
+  matchType?: 'json' | 'regex' | 'url' | 'timestamp' | 'color' | 'image'
   /** matchType=regex 时的正则（可不含首尾 /）。 */
   regex?: string
   /** 正则标志，默认 i。 */
   regexFlags?: string
+}
+
+/** 功能触发指令（对齐 uTools features[].cmds）。 */
+type PluginFeatureCmd =
+  | string
+  | { type: 'regex'; match: string; flags?: string }
+  | { type: 'over'; minLength?: number; maxLength?: number }
+  | { type: 'img' }
+
+/** 插件功能点（cmds 声明该功能如何被主搜索触发）。 */
+type PluginFeatureItem = {
+  name: string
+  description: string
+  /** 功能编码（进入插件时通过 enterAction.code 回传）。 */
+  code?: string
+  /** 触发指令：字符串关键字 / regex / over / img。 */
+  cmds?: PluginFeatureCmd[]
+}
+
+/** 插件打开时的进入动作（对齐 uTools onPluginEnter 参数）。 */
+type PluginEnterAction = {
+  /** 命中的 feature code；主入口为 'main'，剪贴板识别为 'clipboard'。 */
+  code: string
+  /** 触发方式。 */
+  type: 'open' | 'text' | 'regex' | 'over' | 'img'
+  /** 携带内容：搜索词 / 命中文本 / 图片 dataUrl。 */
+  payload: string
 }
 
 type PluginRecord = {
@@ -76,9 +104,18 @@ type PluginRecord = {
   author?: string
   permissions?: string[]
   config?: Record<string, string | number | boolean>
+  /** 商店卡片主题色（安装自商店时写入，启动器磁贴同色）。 */
+  tone?: string
   /** 剪贴板自动识别规则（安装自商店时写入）。 */
   clipboardRules?: PluginClipboardRule[]
+  /** 功能点与触发指令（安装自商店时写入）。 */
+  features?: PluginFeatureItem[]
+  /** 官方插件：随客户端默认安装，不可安装/卸载。 */
+  official?: boolean
 }
+
+/** 版本更新记录条目（商店详情展示）。 */
+type StoreChangelogEntry = { version: string; date?: string; notes: string }
 
 /** 官方商店目录条目（接口返回）。 */
 type StoreCatalogItem = {
@@ -94,13 +131,33 @@ type StoreCatalogItem = {
   tone: string
   tags: string[]
   builtin?: boolean
+  /** 官方插件：随客户端默认安装，不可安装/卸载，仅可查看详情。 */
+  official?: boolean
   runtime: 'vue' | 'builtin'
-  features: Array<{ name: string; description: string }>
+  features: PluginFeatureItem[]
   clipboardRules: PluginClipboardRule[]
   packageHint: string
   entryUrl?: string
   keywords?: string[]
   permissions?: string[]
+  /** 插件主页 / 仓库地址。 */
+  homepage?: string
+  /** 截图 URL 列表（详情轮播）。 */
+  screenshots?: string[]
+  /** 版本更新记录（新→旧）。 */
+  changelog?: StoreChangelogEntry[]
+  /** 支持平台：win32 / darwin / linux。 */
+  platform?: string[]
+  /** 平均评分（0-5）。 */
+  rating?: number
+  /** 评分人数。 */
+  ratingCount?: number
+  /** 数值下载量。 */
+  downloadCount?: number
+  /** 最近更新时间（ISO）。 */
+  updatedAt?: string
+  /** 首次发布时间（ISO）。 */
+  publishedAt?: string
 }
 
 type LocalApplication = {
@@ -279,15 +336,45 @@ type AToolBoxApi = {
     keywords?: string[]
     permissions?: string[]
     config?: Record<string, string | number | boolean>
+    tone?: string
     clipboardRules?: PluginClipboardRule[]
+    features?: PluginFeatureItem[]
   }) => Promise<PluginRecord[]>
   /** 拉取官方商店目录。 */
-  listStorePlugins: (query?: { keyword?: string; category?: string }) => Promise<StoreCatalogItem[]>
+  listStorePlugins: (query?: { keyword?: string; category?: string; sort?: string }) => Promise<StoreCatalogItem[]>
   /** 拉取官方商店插件详情。 */
   getStorePlugin: (code: string) => Promise<StoreCatalogItem>
+  /** 安装成功后上报商店下载计数（失败静默）。 */
+  reportStoreDownload: (code: string) => Promise<boolean>
   deletePlugin: (code: string) => Promise<PluginRecord[]>
   savePluginConfig: (payload: { code: string; config: Record<string, string | number | boolean> }) => Promise<PluginRecord[]>
   hashText: (payload: { algorithm: string; text: string }) => Promise<string>
+  /** 全屏取色（Electron 内替代原生 EyeDropper；null 表示取消）。 */
+  pickScreenColor: () => Promise<{ sRGBHex: string } | null>
+  /** 取色覆盖窗读取本屏截图（仅覆盖窗使用）。 */
+  getScreenPickImage: () => Promise<string>
+  /** 取色覆盖窗回传取色结果（仅覆盖窗使用）。 */
+  completeScreenPick: (hex: string | null) => void
+  /** 发送系统通知。 */
+  showNotification: (payload: { title: string; body?: string }) => Promise<boolean>
+  /** 悬浮图片：创建置顶图片窗口。 */
+  showFloatImage: (dataUrl: string) => Promise<boolean>
+  /** 悬浮图片窗口读取自身图片内容（仅悬浮窗使用）。 */
+  getFloatImageData: () => Promise<string>
+  /** 悬浮图片窗口请求等比缩放（仅悬浮窗使用）。 */
+  resizeFloatImage: (size: { width: number; height: number }) => void
+  /** 悬浮图片窗口开始拖拽移动 / 缩放（仅悬浮窗使用）。 */
+  beginFloatImageDrag: (mode: string) => void
+  /** 悬浮图片窗口拖拽中跟随光标更新（仅悬浮窗使用）。 */
+  updateFloatImageDrag: () => void
+  /** 悬浮图片窗口结束拖拽（仅悬浮窗使用）。 */
+  endFloatImageDrag: () => void
+  /** 悬浮图片窗口弹出右键菜单（仅悬浮窗使用）。 */
+  showFloatImageMenu: () => void
+  /** 悬浮图片窗口请求关闭自身（仅悬浮窗使用）。 */
+  closeFloatImage: () => void
+  /** 快捷键唤出时剪贴板图片候选。 */
+  onShortcutClipboardImageCandidate: (callback: (dataUrl: string) => void) => () => void
   saveSettings: (settings: Settings) => Promise<Settings>
   /** 仅预览窗口透明度（不写入设置）。 */
   previewWindowOpacity: (opacity: number) => Promise<boolean>

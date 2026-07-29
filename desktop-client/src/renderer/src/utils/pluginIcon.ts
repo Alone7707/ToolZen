@@ -1,0 +1,99 @@
+/**
+ * 插件图标统一渲染（图标 + 底色一体）：
+ * - 字符 / emoji 图标：连同 tone 渐变底色一起烘焙成 SVG data URL
+ * - 图片图标（data: / http(s) / file:）：原样使用，透明底，不再叠加任何底色
+ *
+ * 商店卡片与启动器磁贴共用本模块，保证两处图标与底色逐像素一致。
+ */
+
+/** tone → 渐变起止色（商店与磁贴唯一色板）。 */
+const TONE_GRADIENTS: Record<string, [string, string]> = {
+  mint: ['#6f8cff', '#4f6ef5'],
+  coral: ['#ff6a5f', '#ff9a60'],
+  sky: ['#5b8dff', '#7aa8ff'],
+  violet: ['#7e7dff', '#b184ff'],
+  amber: ['#ffaf33', '#ff7a18'],
+  slate: ['#6b7785', '#4b5563'],
+  lime: ['#7bcf4a', '#3f9f3a'],
+  rose: ['#f472b6', '#e11d48']
+}
+
+/** 未知 tone 的回退色。 */
+const FALLBACK_TONE = 'slate'
+
+/**
+ * 官方设计图标：字符标识 → 手绘 SVG 图形（白色描边，96×96 画布）。
+ * 不依赖系统字体渲染，保证任意平台观感一致；底色由 tone 渐变一体烘焙。
+ */
+const DESIGNED_GLYPHS: Record<string, string> = {
+  // JSON：一对大括号包裹三个数据点。
+  '{}': [
+    '<g fill="none" stroke="#ffffff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">',
+    '<path d="M32 24c-7 0-7 5-7 12 0 7-3 10-7 12 4 2 7 5 7 12 0 7 0 12 7 12"/>',
+    '<path d="M64 24c7 0 7 5 7 12 0 7 3 10 7 12-4 2-7 5-7 12 0 7 0 12-7 12"/>',
+    '</g>',
+    '<g fill="#ffffff"><circle cx="40" cy="48" r="3.6"/><circle cx="48" cy="48" r="3.6"/><circle cx="56" cy="48" r="3.6"/></g>'
+  ].join(''),
+  // 编码助手：尖括号包裹斜杠的代码标记。
+  '<>': [
+    '<g fill="none" stroke="#ffffff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round">',
+    '<path d="M38 32 22 48l16 16"/>',
+    '<path d="M58 32l16 16-16 16"/>',
+    '<path d="M53 26 43 70"/>',
+    '</g>'
+  ].join('')
+}
+
+/**
+ * 是否为图片型图标（自带底色/透明，不再烘焙渐变）。
+ */
+export function isImageIconSource(icon?: string): boolean {
+  return /^(data:image\/|https?:\/\/|file:\/\/)/i.test(String(icon || '').trim())
+}
+
+/**
+ * XML 文本转义。
+ */
+function escapeXmlText(value: string): string {
+  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+}
+
+/**
+ * 把字符/emoji 图标与 tone 渐变底色烘焙为 SVG data URL。
+ * 96×96 画布、圆角 24（等比于 48px 显示时的 12px 圆角）。
+ * 命中官方设计图标时用手绘图形，否则回落到字符渲染。
+ */
+export function buildBakedIconDataUrl(icon: string, tone?: string): string {
+  const [fromColor, toColor] = TONE_GRADIENTS[String(tone || '').trim()] || TONE_GRADIENTS[FALLBACK_TONE]
+  // 渐变起止色。
+  const key = String(icon || '').trim()
+  // 图标标识。
+  const designed = DESIGNED_GLYPHS[key]
+  // 官方设计图形。
+  const glyphs = Array.from(key).slice(0, 2)
+  // 参与绘制的字符（最多 2 个）。
+  const glyph = escapeXmlText(glyphs.join(''))
+  // 转义后的图标字符。
+  const fontSize = glyphs.length > 1 ? 40 : 50
+  // 多字符图标适当缩小，避免溢出圆角。
+  const content = designed
+    || `<text x="48" y="50" font-family="'Segoe UI Emoji','Apple Color Emoji','Noto Color Emoji','Segoe UI',Arial,sans-serif" font-size="${fontSize}" font-weight="700" fill="#ffffff" text-anchor="middle" dominant-baseline="central">${glyph}</text>`
+  // 图标主体。
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${fromColor}"/><stop offset="1" stop-color="${toColor}"/></linearGradient></defs><rect width="96" height="96" rx="24" fill="url(#g)"/>${content}</svg>`
+  // 圆角渐变底 + 图标主体。
+  return 'data:image/svg+xml,' + encodeURIComponent(svg)
+}
+
+/**
+ * 解析插件图标为最终图片地址：
+ * 图片图标透明底原样返回；字符图标烘焙底色；无图标时用名称首字符烘焙。
+ */
+export function resolvePluginIconSource(icon?: string, tone?: string, fallbackTitle = ''): string {
+  const trimmed = String(icon || '').trim()
+  // 插件声明的图标。
+  if (isImageIconSource(trimmed)) return trimmed
+  if (trimmed) return buildBakedIconDataUrl(trimmed, tone)
+  const letter = String(fallbackTitle || '').trim().slice(0, 1).toUpperCase() || 'A'
+  // 名称首字符回退。
+  return buildBakedIconDataUrl(letter, tone)
+}

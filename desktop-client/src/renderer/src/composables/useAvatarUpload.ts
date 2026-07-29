@@ -50,6 +50,8 @@ export function useAvatarUpload(options: UseAvatarUploadOptions) {
   // 导出头像边长。
   let avatarWindowHoldActive = false
   // 头像选择/裁剪期间是否已锁定主窗口可见。
+  let avatarPickerOpening = false
+  // 是否正在打开文件选择器，防止连点弹出多个系统对话框。
 
   /**
    * 锁定主窗口可见，避免文件选择/裁剪时失焦隐藏。
@@ -73,11 +75,16 @@ export function useAvatarUpload(options: UseAvatarUploadOptions) {
    * 打开头像文件选择器，期间保持窗口不因失焦隐藏。
    */
   async function openAvatarPicker(target: AvatarUploadTarget): Promise<void> {
-    if (isAvatarUploading.value) return
-    avatarUploadTarget.value = target
-    await holdAvatarWindowVisible()
-    await nextTick()
-    avatarFileInput.value?.click()
+    if (isAvatarUploading.value || avatarCropOpen.value || avatarPickerOpening) return
+    avatarPickerOpening = true
+    try {
+      avatarUploadTarget.value = target
+      await holdAvatarWindowVisible()
+      await nextTick()
+      avatarFileInput.value?.click()
+    } finally {
+      avatarPickerOpening = false
+    }
   }
 
   /**
@@ -296,7 +303,7 @@ export function useAvatarUpload(options: UseAvatarUploadOptions) {
       const avatarUrl = cachedUrl || remoteUrl
       // 最终展示地址。
       if (avatarUploadTarget.value === 'register') {
-        options.authForm.avatar = avatarUrl
+        options.authForm.avatar = remoteUrl
         closeAvatarCrop()
         options.setStatus('头像已上传，注册后将使用该头像')
         return
@@ -318,7 +325,7 @@ export function useAvatarUpload(options: UseAvatarUploadOptions) {
         return
       }
       closeAvatarCrop()
-      options.setStatus('头像已上传到图床')
+      options.setStatus('头像已上传')
     } catch (error) {
       options.setStatus(error instanceof Error ? error.message : '头像上传失败')
     } finally {
