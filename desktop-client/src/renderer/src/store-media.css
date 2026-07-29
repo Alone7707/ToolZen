@@ -1,0 +1,109 @@
+  .plugin-store-page {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  .plugin-store-sidebar {
+    flex-direction: row;
+    flex-wrap: nowrap;
+    gap: 6px;
+    align-items: center;
+    padding: 0 10px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    border-right: 0;
+    border-bottom: 1px solid var(--ps-outline-variant);
+    scrollbar-width: none;
+  }
+
+  .plugin-store-sidebar::-webkit-scrollbar {
+    display: none;
+  }
+
+  .plugin-store-brand {
+    min-height: 48px;
+    margin-bottom: 0;
+  }
+
+  .plugin-store-brand-name {
+    display: none;
+  }
+
+  .plugin-store-nav {
+    flex: 1 1 auto;
+    flex-direction: row;
+  }
+
+  .plugin-store-nav-item {
+    flex: 0 0 auto;
+    width: auto;
+    min-height: 32px;
+    padding: 0 12px;
+    white-space: nowrap;
+  }
+
+  .plugin-store-toolbar {
+    padding: 10px 14px;
+  }
+
+  .plugin-store-scroll {
+    padding: 0 14px 18px;
+  }
+
+  .plugin-store-grid,
+  .plugin-store-grid.wide {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .plugin-store-card.horizontal {
+    flex-direction: column;
+  }
+
+  .plugin-store-card-art {
+    flex: 0 0 96px;
+  }
+
+  .plugin-store-cta {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .plugin-store-cta-art {
+    display: none;
+  }
+
+  .plugin-store-detail-body {
+    padding: 14px;
+  }
+
+  .plugin-store-detail-summary-main {
+    grid-template-columns: 32px 52px minmax(0, 1fr) 32px;
+    gap: 10px;
+  }
+
+  .plugin-store-detail-back {
+    width: 32px;
+    height: 32px;
+  }
+
+  .plugin-store-detail-close {
+    width: 32px;
+    height: 32px;
+    min-width: 32px;
+    min-height: 32px;
+  }
+
+  .plugin-store-detail-summary .plugin-store-card-icon.large {
+    width: 52px;
+    height: 52px;
+  }
+
+  .plugin-store-detail-footer {
+    justify-content: stretch;
+  }
+
+  .plugin-store-detail-footer button {
+    flex: 1 1 auto;
+  }
+}
+

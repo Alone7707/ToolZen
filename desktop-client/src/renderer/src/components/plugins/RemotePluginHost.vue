@@ -1,49 +1,81 @@
 <script setup lang="ts">
-import * as Vue from 'vue'
-import { computed, defineAsyncComponent, onMounted, shallowRef, watch } from 'vue'
+import { computed, defineAsyncComponent, onMounted, onUnmounted, shallowRef, watch } from 'vue'
+import { clearRemotePluginCache, exposeVueRuntimeForPlugins, loadRemotePluginComponent } from '../../utils/remotePlugins'
+import { createPluginApiContext, type PluginApiContext } from '../../utils/pluginApi'
 
 const props = defineProps<{
   entryUrl: string
   pluginName?: string
+  /** 插件编码（宿主 API 存储命名空间 / 事件标识）。 */
+  pluginCode?: string
+  /** 插件版本（作为远程模块缓存指纹）。 */
+  version?: string
   config?: Record<string, string | number | boolean>
   /** 打开插件时带入的初始文本（剪贴板识别 / 搜索）。 */
   initialText?: string
+  /** 打开插件时的进入动作（feature cmds 命中信息）。 */
+  enterAction?: PluginEnterAction | null
+  /** 宿主当前是否深色主题。 */
+  dark?: boolean
 }>()
 
 /** 将 Vue 运行时挂到 window，供远程 ESM 插件使用。 */
 onMounted(() => {
-  ;(window as Window & { Vue?: typeof Vue }).Vue = Vue
+  exposeVueRuntimeForPlugins()
+})
+
+/** 当前进入动作（缺省按纯打开处理）。 */
+const resolvedEnterAction = computed<PluginEnterAction>(() => {
+  if (props.enterAction) return props.enterAction
+  const payload = String(props.initialText || '')
+  // 兜底载荷。
+  return { code: 'main', type: payload ? 'text' : 'open', payload }
+})
+
+/** 每个插件 code 一个宿主 API 上下文。 */
+const apiContext = computed<PluginApiContext | null>(() => {
+  const code = String(props.pluginCode || '').trim()
+  // 插件编码。
+  if (!code) return null
+  return createPluginApiContext({
+    pluginCode: code,
+    pluginName: props.pluginName,
+    getEnterAction: () => resolvedEnterAction.value,
+    isDarkColors: () => Boolean(props.dark)
+  })
+})
+
+/** 组件挂载或进入动作变化时向插件派发 onPluginEnter。 */
+watch(
+  () => [apiContext.value, resolvedEnterAction.value] as const,
+  ([context, action], previous) => {
+    const previousContext = previous?.[0]
+    // 上一个 API 上下文。
+    if (previousContext && previousContext !== context) previousContext.emitOut()
+    context?.emitEnter(action)
+  },
+  { flush: 'post' }
+)
+
+onUnmounted(() => {
+  apiContext.value?.emitOut()
 })
 
 const loadError = shallowRef('')
 // 远程模块加载错误。
-
-/**
- * 从远程 ESM 入口加载 Vue 组件。
- */
-async function loadRemoteComponent(entryUrl: string) {
-  loadError.value = ''
-  // 清空上一轮错误。
-  const module = await import(/* @vite-ignore */ entryUrl)
-  // 远程 ESM 模块。
-  const component = module.default || module.Plugin || module
-  // 默认导出组件。
-  if (!component) throw new Error('远程插件未导出默认组件')
-  return component
-}
+const reloadToken = shallowRef(0)
+// 手动重试计数（触发异步组件重建）。
 
 const AsyncRemotePlugin = computed(() => {
   const entryUrl = props.entryUrl?.trim()
   // 当前入口。
-  if (!entryUrl) {
-    return null
-  }
-  // 带时间戳避免开发期缓存旧版远程包。
-  const cacheBustedUrl = entryUrl.includes('?') ? `${entryUrl}&_t=${Date.now()}` : `${entryUrl}?_t=${Date.now()}`
+  if (!entryUrl) return null
+  void reloadToken.value
+  // 依赖重试计数，点击重试后重建异步组件。
   return defineAsyncComponent({
-    loader: () => loadRemoteComponent(cacheBustedUrl).catch((error) => {
-      loadError.value = error instanceof Error ? error.message : String(error)
-      throw error
+    loader: () => loadRemotePluginComponent(entryUrl, props.version).then((component) => {
+      loadError.value = ''
+      return component
     }),
     delay: 80,
     timeout: 20000,
@@ -54,8 +86,19 @@ const AsyncRemotePlugin = computed(() => {
   })
 })
 
+/**
+ * 清除缓存后重新加载远程插件。
+ */
+function retryLoad(): void {
+  const entryUrl = props.entryUrl?.trim()
+  // 当前入口。
+  if (entryUrl) clearRemotePluginCache(entryUrl)
+  loadError.value = ''
+  reloadToken.value += 1
+}
+
 watch(
-  () => props.entryUrl,
+  () => [props.entryUrl, props.version],
   () => {
     loadError.value = ''
   }
@@ -66,13 +109,19 @@ watch(
   <div class="remote-plugin-host">
     <p v-if="!entryUrl" class="remote-plugin-host-empty">未配置远程插件入口</p>
     <template v-else>
-      <p v-if="loadError" class="remote-plugin-host-error">加载失败：{{ loadError }}</p>
+      <div v-if="loadError" class="remote-plugin-host-error">
+        <p>加载失败：{{ loadError }}</p>
+        <button type="button" class="remote-plugin-host-retry" @click="retryLoad">重试</button>
+      </div>
       <Suspense v-else>
         <component
           :is="AsyncRemotePlugin"
           v-if="AsyncRemotePlugin"
+          :key="entryUrl + '@' + (version || '') + '#' + reloadToken"
           :config="config || {}"
           :initial-text="initialText || ''"
+          :enter-action="resolvedEnterAction"
+          :api="apiContext?.api || null"
         />
         <template #fallback>
           <p class="remote-plugin-host-loading">正在加载远程插件{{ pluginName ? `「${pluginName}」` : '' }}…</p>
