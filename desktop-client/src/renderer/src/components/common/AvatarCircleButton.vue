@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { Upload } from 'lucide-vue-next'
+import { Loader2, Upload } from 'lucide-vue-next'
 
 const props = withDefaults(defineProps<{
   avatarUrl?: string | null
@@ -102,7 +102,8 @@ const showImage = computed(() => Boolean(displayUrl.value) && !imageFailed.value
     :class="{
       'account-hero-avatar': size === 'lg',
       'search-profile-button': size === 'sm',
-      'is-placeholder': !showImage
+      'is-placeholder': !showImage,
+      'is-uploading': uploading
     }"
     :title="title"
     :disabled="disabled || uploading"
@@ -125,9 +126,10 @@ const showImage = computed(() => Boolean(displayUrl.value) && !imageFailed.value
     </span>
     <!-- 小头像：轻量悬停遮罩，仅提示可点击 -->
     <span v-if="size === 'sm'" class="avatar-hover-mask avatar-hover-mask-compact" aria-hidden="true"></span>
-    <!-- 中大头像：悬停显示上传提示 -->
-    <span v-else-if="showHoverMask" class="avatar-hover-mask">
-      <Upload :size="size === 'lg' ? 20 : 18" />
+    <!-- 中大头像：悬停显示上传提示；上传中常显 loading -->
+    <span v-else-if="showHoverMask || uploading" class="avatar-hover-mask">
+      <Loader2 v-if="uploading" :size="size === 'lg' ? 20 : 18" class="action-spinner" />
+      <Upload v-else :size="size === 'lg' ? 20 : 18" />
       <em>{{ uploading ? '上传中' : '上传' }}</em>
     </span>
   </button>

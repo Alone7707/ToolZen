@@ -1,12 +1,16 @@
 <script setup lang="ts">
-import { LogOut } from 'lucide-vue-next'
+import { computed } from 'vue'
+import { Loader2, LogOut, Mail, BadgeCheck, Shield } from 'lucide-vue-next'
 import type { ProfileFormState } from '../../types/ui'
 import AvatarCircleButton from '../common/AvatarCircleButton.vue'
 
-defineProps<{
+const props = defineProps<{
   currentUser: UserProfile
   profileForm: ProfileFormState
   isAvatarUploading: boolean
+  isProfileSaving: boolean
+  isPasswordSaving: boolean
+  isLoggingOut: boolean
 }>()
 
 const emit = defineEmits<{
@@ -15,6 +19,11 @@ const emit = defineEmits<{
   'save-password': []
   logout: []
 }>()
+
+const isBusy = computed(
+  () => props.isProfileSaving || props.isPasswordSaving || props.isLoggingOut || props.isAvatarUploading
+)
+// 任一账号操作进行中时，锁定其余账号操作，避免并发写同一份账号数据。
 </script>
 
 <template>
@@ -24,45 +33,102 @@ const emit = defineEmits<{
         :avatar-url="profileForm.avatar || currentUser.avatar"
         size="lg"
         :uploading="isAvatarUploading"
+        :disabled="isProfileSaving || isPasswordSaving || isLoggingOut"
         @click="emit('pick-avatar')"
       />
-      <div>
+      <div class="account-hero-meta">
         <strong>{{ currentUser.nickname || currentUser.username }}</strong>
-        <span>{{ currentUser.email || currentUser.username }}</span>
-      </div>
-      <div class="account-hero-actions">
-        <span class="account-plan">已登录</span>
-        <button type="button" class="secondary-action account-logout-button" @click="emit('logout')">
-          <LogOut :size="16" /><span>退出登录</span>
-        </button>
+        <span class="account-hero-email">
+          <Mail :size="15" />
+          {{ currentUser.email || currentUser.username }}
+        </span>
+        <span class="account-plan">
+          <i class="account-plan-dot" aria-hidden="true"></i>
+          已登录
+        </span>
       </div>
     </div>
 
     <section class="account-section account-profile-section">
       <header class="account-section-header">
-        <h3>个人资料</h3>
+        <h3><BadgeCheck :size="18" /><span>个人资料</span></h3>
       </header>
-      <div class="settings-grid account-fields account-profile-fields">
-        <label>当前账号<input :value="currentUser.username" disabled /></label>
-        <label>昵称<input v-model="profileForm.nickname" /></label>
-        <label>邮箱<input v-model="profileForm.email" /></label>
-      </div>
-      <div class="settings-inline-actions account-section-actions">
-        <button type="button" @click="emit('save-profile')">保存资料</button>
+      <div class="account-fields account-profile-fields">
+        <div class="account-field-row">
+          <span class="account-field-label">当前账号</span>
+          <div class="account-field-value">{{ currentUser.username }}</div>
+        </div>
+        <div class="account-field-divider" aria-hidden="true"></div>
+        <label class="account-field-row">
+          <span class="account-field-label">昵称</span>
+          <input
+            v-model="profileForm.nickname"
+            class="account-field-input"
+            placeholder="设置昵称"
+            :disabled="isProfileSaving"
+          />
+        </label>
+        <div class="account-field-divider" aria-hidden="true"></div>
+        <label class="account-field-row">
+          <span class="account-field-label">邮箱</span>
+          <input
+            v-model="profileForm.email"
+            class="account-field-input"
+            type="email"
+            placeholder="可选邮箱"
+            :disabled="isProfileSaving"
+          />
+        </label>
       </div>
     </section>
 
     <section class="account-section account-security-section">
       <header class="account-section-header">
-        <h3>账号安全</h3>
+        <h3><Shield :size="18" /><span>账号安全</span></h3>
       </header>
-      <div class="settings-grid account-fields account-security-fields">
-        <label>旧密码<input v-model="profileForm.oldPassword" type="password" autocomplete="current-password" /></label>
-        <label>新密码<input v-model="profileForm.newPassword" type="password" autocomplete="new-password" /></label>
+      <div class="account-fields account-security-fields">
+        <label class="account-field-row">
+          <span class="account-field-label">旧密码</span>
+          <input
+            v-model="profileForm.oldPassword"
+            class="account-field-input"
+            type="password"
+            autocomplete="current-password"
+            placeholder="当前密码"
+            :disabled="isPasswordSaving"
+          />
+        </label>
+        <div class="account-field-divider" aria-hidden="true"></div>
+        <label class="account-field-row">
+          <span class="account-field-label">新密码</span>
+          <input
+            v-model="profileForm.newPassword"
+            class="account-field-input"
+            type="password"
+            autocomplete="new-password"
+            placeholder="新密码"
+            :disabled="isPasswordSaving"
+          />
+        </label>
       </div>
-      <div class="settings-inline-actions account-section-actions">
-        <button type="button" @click="emit('save-password')">修改密码</button>
+      <div class="account-section-actions">
+        <button type="button" class="secondary-action" :disabled="isBusy" @click="emit('save-password')">
+          <Loader2 v-if="isPasswordSaving" :size="14" class="action-spinner" />
+          <span>{{ isPasswordSaving ? '修改中...' : '修改密码' }}</span>
+        </button>
       </div>
     </section>
+
+    <footer class="account-footer">
+      <button type="button" class="account-logout-button" :disabled="isBusy" @click="emit('logout')">
+        <Loader2 v-if="isLoggingOut" :size="16" class="action-spinner" />
+        <LogOut v-else :size="16" />
+        <span>{{ isLoggingOut ? '退出中...' : '退出登录' }}</span>
+      </button>
+      <button type="button" class="account-save-button" :disabled="isBusy" @click="emit('save-profile')">
+        <Loader2 v-if="isProfileSaving" :size="14" class="action-spinner" />
+        <span>{{ isProfileSaving ? '保存中...' : '保存修改' }}</span>
+      </button>
+    </footer>
   </div>
 </template>

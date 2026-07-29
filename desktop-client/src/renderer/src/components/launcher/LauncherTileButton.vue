@@ -1,8 +1,7 @@
 ﻿<script setup lang="ts">
 import { computed } from 'vue'
-import { CodeXml } from 'lucide-vue-next'
 import type { LauncherTile, SearchResult } from '../../types/ui'
-import { getLauncherIcon, getLauncherTone, isEncodingLauncherItem } from '../../utils/launcher'
+import { getLauncherIcon, getLauncherTone } from '../../utils/launcher'
 
 const props = defineProps<{
   tile?: LauncherTile
@@ -21,7 +20,8 @@ const title = computed(() => props.tile?.title || props.result?.title || '')
 const iconUrl = computed(() => props.tile?.iconUrl || props.result?.icon)
 const itemKey = computed(() => props.tile?.itemKey || props.result?.itemKey || '')
 const tone = computed(() => props.tile?.tone || getLauncherTone(props.index || 0))
-const letterIcon = computed(() => getLauncherIcon(title.value))
+const letterIcon = computed(() => props.tile?.icon || getLauncherIcon(title.value))
+// 磁贴字符图标：优先用启动项解析出的插件图标（{} / 🎨 等），回退标题首字符。
 </script>
 
 <template>
@@ -35,9 +35,6 @@ const letterIcon = computed(() => getLauncherIcon(title.value))
     @contextmenu.prevent.stop="emit('contextmenu', $event)"
   >
     <img v-if="iconUrl" class="tile-image" :src="iconUrl" alt="" draggable="false" decoding="async" />
-    <span v-else-if="isEncodingLauncherItem(itemKey)" class="tile-icon encoding-tool-icon">
-      <CodeXml :size="27" />
-    </span>
     <span v-else class="tile-icon" :class="tone">{{ letterIcon }}</span>
     <strong>{{ title }}</strong>
   </button>

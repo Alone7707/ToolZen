@@ -5,6 +5,7 @@ import StatusToast from './components/common/StatusToast.vue'
 import AvatarCircleButton from './components/common/AvatarCircleButton.vue'
 import AvatarCropDialog from './components/common/AvatarCropDialog.vue'
 import ContextMenuPanel from './components/common/ContextMenuPanel.vue'
+import ConfirmDialog from './components/common/ConfirmDialog.vue'
 import LauncherHomeBoard from './components/launcher/LauncherHomeBoard.vue'
 import SearchResultsGrid from './components/launcher/SearchResultsGrid.vue'
 import AccountAuthPanel from './components/account/AccountAuthPanel.vue'
@@ -13,6 +14,7 @@ import PreferencesPanel from './components/settings/PreferencesPanel.vue'
 import PluginStorePage from './components/plugins/PluginStorePage.vue'
 import RemotePluginHost from './components/plugins/RemotePluginHost.vue'
 import { createAuthForm, createProfileForm, useAvatarUpload } from './composables/useAvatarUpload'
+import { useAsyncAction } from './composables/useAsyncAction'
 import { useStatusToast } from './composables/useStatusToast'
 import type {
   ContextMenuState,
@@ -40,11 +42,15 @@ import {
   matchKeyword,
   normalizeResultTitle
 } from './utils/launcher'
+import { PLUGIN_REDIRECT_EVENT, type PluginRedirectDetail } from './utils/pluginApi'
+import { resolvePluginIconSource } from './utils/pluginIcon'
 
 const { statusMessage, setStatus } = useStatusToast()
 // 全局状态提示。
 const keyword = ref('')
 // 全局搜索关键词。
+const imageCandidate = ref('')
+// 剪贴板 / 粘贴识别到的图片候选（data URL），供悬浮图片等声明 image 规则的插件使用。
 const currentUser = ref<UserProfile | null>(null)
 // 当前登录用户。
 const activeView = ref<ViewKey>('search')
@@ -59,8 +65,6 @@ const pluginStoreOpen = ref(false)
 // 插件商店独立全屏页面是否打开。
 const authMode = ref<'login' | 'register'>('login')
 // 当前认证模式。
-const authError = ref('')
-// 认证错误信息。
 const authForm = createAuthForm()
 // 登录注册表单。
 const profileForm = createProfileForm()
@@ -128,6 +132,8 @@ const pluginOutput = ref('')
 const pluginConfigText = ref('{}')
 // 插件配置编辑文本。
 const remotePluginSeedText = ref('')
+const remotePluginEnterAction = ref<PluginEnterAction | null>(null)
+// 远程插件本次打开的进入动作（feature cmds 命中信息，供 onPluginEnter）。
 // 打开远程插件时带入的剪贴板/搜索文本（粘贴自动格式化由插件自行处理）。
 const updateMessage = ref('')
 // 更新检查结果。
@@ -156,6 +162,8 @@ let themeMediaQuery: MediaQueryList | null = null
 let removeShortcutRecordingCapturedListener: (() => void) | null = null
 // 快捷键录制捕获事件清理方法。
 let removeShortcutClipboardCandidateListener: (() => void) | null = null
+let removeShortcutClipboardImageCandidateListener: (() => void) | null = null
+// 快捷键唤出剪贴板图片候选监听器清理函数。
 // 快捷键唤出剪贴板候选事件清理方法。
 let removeSystemThemeChangedListener: (() => void) | null = null
 // 主进程系统主题变化事件清理方法。
@@ -175,8 +183,8 @@ let windowHiddenAt = 0
 // 主窗口最近一次隐藏的时间戳。
 let windowSessionResetTimer: number | null = null
 // 隐藏后延迟重置界面状态的定时器。
-const adaptiveWindowMinimumHeight = 220
-// 普通工作区最小窗口高度。
+const adaptiveWindowMinimumHeight = 140
+// 普通工作区最小窗口高度（仅防止拖拽/空态过小，正常高度完全由内容决定）。
 const settingsWindowMinimumHeight = 580
 // 设置模态窗口打开时的最小窗口高度。
 const pluginWindowHeight = 640
@@ -331,17 +339,56 @@ async function runRecentLauncher(item: RecentLauncher): Promise<void> {
 }
 
 /**
- * 构建最近使用启动项。
+ * 插件图标：图标与底色一体（字符烘焙渐变底，图片图标透明底）。
+ * 商店卡片与所有插件入口共用同一实现。
+ */
+function pluginTileIcon(plugin?: PluginRecord, fallbackTitle = ''): string {
+  return resolvePluginIconSource(plugin?.icon, plugin?.tone, fallbackTitle || plugin?.name || '')
+}
+
+/**
+ * 编码助手（内置插件）及其独立功能的统一图标。
+ */
+function encodingTileIcon(): string {
+  const plugin = plugins.value.find((item) => item.code === 'encoding_assistant')
+  // 内置编码助手记录。
+  return resolvePluginIconSource(plugin?.icon || '<>', plugin?.tone || 'sky', '编码助手')
+}
+
+/**
+ * 启动项磁贴视觉：插件项用与商店完全相同的一体化图标（图标 + 底色烘焙在图片内）。
+ * 图片型图标透明底原样使用，不再叠加 CSS 底色。
+ */
+function resolveLauncherTileVisual(item: { itemType: string; itemKey: string; title: string; icon?: string; pluginCode?: string }, index: number): { icon: string; iconUrl?: string; tone: string } {
+  if (item.itemType === 'plugin') {
+    if (isEncodingLauncherItem(item.itemKey)) {
+      return { icon: getLauncherIcon(item.title), iconUrl: encodingTileIcon(), tone: 'sky' }
+    }
+    const pluginCode = (item.pluginCode || item.itemKey.replace('plugin:', '')).split('#')[0]
+    // 磁贴对应的插件编码。
+    const plugin = plugins.value.find((candidate) => candidate.code === pluginCode)
+    // 已安装插件记录。
+    if (plugin) {
+      const tone = plugin.tone || getLauncherTone(index)
+      // 插件主题色（旧记录回退轮换色）。
+      return { icon: getLauncherIcon(item.title), iconUrl: resolvePluginIconSource(plugin.icon || item.icon, tone, item.title), tone }
+    }
+  }
+  return { icon: getLauncherIcon(item.title), iconUrl: item.icon, tone: getLauncherTone(index) }
+}
+
+/**
+ * 构建最近使用启动项磁贴。
  */
 function buildRecentLauncherTiles(): LauncherTile[] {
-  return recentLaunchers.value.map((item, index) => ({ id: 'recent-tile-' + item.id, itemKey: item.itemKey, itemType: item.itemType, title: item.title, detail: item.description, description: item.description, icon: getLauncherIcon(item.title), iconUrl: item.icon, tone: getLauncherTone(index), applicationPath: item.applicationPath, targetPath: item.targetPath, action: () => runRecentLauncher(item) }))
+  return recentLaunchers.value.map((item, index) => ({ id: 'recent-tile-' + item.id, itemKey: item.itemKey, itemType: item.itemType, title: item.title, detail: item.description, description: item.description, ...resolveLauncherTileVisual(item, index), applicationPath: item.applicationPath, targetPath: item.targetPath, action: () => runRecentLauncher(item) }))
 }
 
 /**
  * 构建固定启动项。
  */
 function buildPinnedLauncherTiles(): LauncherTile[] {
-  return pinnedLaunchers.value.slice(0, 18).map((item, index) => ({ id: 'pin-tile-' + item.id, itemKey: item.itemKey, itemType: item.itemType, title: item.title, detail: item.description, description: item.description, icon: getLauncherIcon(item.title), iconUrl: item.icon, tone: getLauncherTone(index), keyword: item.keyword, applicationPath: item.applicationPath, targetPath: item.targetPath, action: () => runPinnedLauncher(item) }))
+  return pinnedLaunchers.value.slice(0, 18).map((item, index) => ({ id: 'pin-tile-' + item.id, itemKey: item.itemKey, itemType: item.itemType, title: item.title, detail: item.description, description: item.description, ...resolveLauncherTileVisual(item, index), keyword: item.keyword, applicationPath: item.applicationPath, targetPath: item.targetPath, action: () => runPinnedLauncher(item) }))
 }
 
 /**
@@ -352,40 +399,82 @@ async function runLauncherTile(tile: LauncherTile): Promise<void> {
 }
 
 /**
- * 读取网格收起/展开高度。
+ * 读取网格收起/展开高度（不改写当前 max-height，避免打断过渡）。
  */
 function measureLauncherGridHeights(gridElement: HTMLElement): { collapsed: number; expanded: number } {
   const firstTile = gridElement.querySelector<HTMLElement>('.launcher-tile')
   // 第一项图标。
   const styles = window.getComputedStyle(gridElement)
   // 网格样式。
-  const collapsedFallback = Number.parseFloat(styles.maxHeight) || 96
+  const collapsedFallback = Number.parseFloat(styles.maxHeight) || 104
   // 收起高度回退值。
   if (!firstTile) return { collapsed: collapsedFallback, expanded: collapsedFallback }
   const collapsed = Math.ceil(firstTile.getBoundingClientRect().height)
   // 单行高度。
-  const previousMaxHeight = gridElement.style.maxHeight
-  // 临时放开高度以测量完整内容。
-  const previousOverflow = gridElement.style.overflow
-  gridElement.style.maxHeight = 'none'
-  gridElement.style.overflow = 'hidden'
-  const expanded = Math.ceil(gridElement.scrollHeight)
+  const clone = gridElement.cloneNode(true) as HTMLElement
+  // 离屏克隆用于测量完整高度。
+  clone.style.cssText = [
+    'position:absolute',
+    'visibility:hidden',
+    'pointer-events:none',
+    'left:-9999px',
+    'top:0',
+    `width:${gridElement.getBoundingClientRect().width}px`,
+    'max-height:none',
+    'height:auto',
+    'overflow:visible'
+  ].join(';')
+  document.body.appendChild(clone)
+  const expanded = Math.ceil(clone.scrollHeight)
   // 完整内容高度。
-  gridElement.style.maxHeight = previousMaxHeight
-  gridElement.style.overflow = previousOverflow
+  clone.remove()
   return { collapsed: Math.max(1, collapsed), expanded: Math.max(collapsed, expanded) }
 }
 
 /**
- * 同步网格当前 max-height，并判断是否溢出。
+ * 正在播放高度过渡的网格，避免外部同步冲掉动画。
  */
-function syncLauncherGridHeight(gridElement: HTMLElement | null, expanded: boolean): boolean {
+const animatingLauncherGrids = new WeakSet<HTMLElement>()
+// 动画中的网格集合。
+
+/**
+ * 同步网格当前 max-height，并判断是否溢出。
+ * 返回 null 表示网格当前不可见（如个人中心/商店页把主页 display:none），
+ * 此时不写样式不改状态——隐藏时测量到的高度全是 0，写入会把网格压成 1px。
+ */
+function syncLauncherGridHeight(gridElement: HTMLElement | null, expanded: boolean, animate = false): boolean | null {
   if (!gridElement) return false
+  if (gridElement.getBoundingClientRect().width < 1) return null
+  if (animatingLauncherGrids.has(gridElement) && !animate) {
+    const firstTile = gridElement.querySelector<HTMLElement>('.launcher-tile')
+    // 动画中仅做溢出判断，不改高度。
+    if (!firstTile) return false
+    return gridElement.scrollHeight > firstTile.getBoundingClientRect().height + 1
+  }
   const heights = measureLauncherGridHeights(gridElement)
   // 收起/展开高度。
   const hasOverflow = heights.expanded > heights.collapsed + 1
   // 是否超过一行。
-  gridElement.style.maxHeight = `${expanded && hasOverflow ? heights.expanded : heights.collapsed}px`
+  const fromHeight = Math.max(1, Math.round(gridElement.getBoundingClientRect().height) || heights.collapsed)
+  // 动画起点：当前可见高度。
+  const toHeight = expanded && hasOverflow ? heights.expanded : heights.collapsed
+  // 动画终点。
+  if (!animate || Math.abs(fromHeight - toHeight) < 2) {
+    gridElement.style.maxHeight = `${toHeight}px`
+    return hasOverflow
+  }
+  animatingLauncherGrids.add(gridElement)
+  gridElement.style.transition = 'max-height 0.3s cubic-bezier(0.22, 1, 0.36, 1)'
+  gridElement.style.maxHeight = `${fromHeight}px`
+  requestAnimationFrame(() => {
+    requestAnimationFrame(() => {
+      gridElement.style.maxHeight = `${toHeight}px`
+    })
+  })
+  window.setTimeout(() => {
+    animatingLauncherGrids.delete(gridElement)
+    gridElement.style.maxHeight = `${toHeight}px`
+  }, 320)
   return hasOverflow
 }
 
@@ -393,8 +482,12 @@ function syncLauncherGridHeight(gridElement: HTMLElement | null, expanded: boole
  * 根据实际网格高度更新最近列表溢出状态。
  */
 function updateRecentOverflow(): void {
-  const hasOverflow = syncLauncherGridHeight(recentGridElement.value, isRecentExpanded.value)
-  // 最近使用是否超过一行。
+  const grid = recentGridElement.value
+  // 最近使用网格。
+  if (grid && animatingLauncherGrids.has(grid)) return
+  const hasOverflow = syncLauncherGridHeight(grid, isRecentExpanded.value, false)
+  // 最近使用是否超过一行（null 表示网格不可见，保持现状）。
+  if (hasOverflow === null) return
   hasRecentOverflow.value = hasOverflow
   if (!hasOverflow) isRecentExpanded.value = false
 }
@@ -405,7 +498,7 @@ function updateRecentOverflow(): void {
 function toggleRecentExpanded(): void {
   if (!hasRecentOverflow.value) return
   isRecentExpanded.value = !isRecentExpanded.value
-  syncLauncherGridHeight(recentGridElement.value, isRecentExpanded.value)
+  syncLauncherGridHeight(recentGridElement.value, isRecentExpanded.value, true)
   scheduleAdaptiveWindowHeight()
 }
 
@@ -413,8 +506,12 @@ function toggleRecentExpanded(): void {
  * 根据实际网格高度更新已固定列表溢出状态。
  */
 function updatePinnedOverflow(): void {
-  const hasOverflow = syncLauncherGridHeight(pinnedGridElement.value, isPinnedExpanded.value)
-  // 已固定是否超过一行。
+  const grid = pinnedGridElement.value
+  // 已固定网格。
+  if (grid && animatingLauncherGrids.has(grid)) return
+  const hasOverflow = syncLauncherGridHeight(grid, isPinnedExpanded.value, false)
+  // 已固定是否超过一行（null 表示网格不可见，保持现状）。
+  if (hasOverflow === null) return
   hasPinnedOverflow.value = hasOverflow
   if (!hasOverflow) isPinnedExpanded.value = false
 }
@@ -425,7 +522,7 @@ function updatePinnedOverflow(): void {
 function togglePinnedExpanded(): void {
   if (!hasPinnedOverflow.value) return
   isPinnedExpanded.value = !isPinnedExpanded.value
-  syncLauncherGridHeight(pinnedGridElement.value, isPinnedExpanded.value)
+  syncLauncherGridHeight(pinnedGridElement.value, isPinnedExpanded.value, true)
   scheduleAdaptiveWindowHeight()
 }
 /**
@@ -858,6 +955,13 @@ function handleGlobalKeydown(event: KeyboardEvent): void {
     void recordShortcutFromEvent(event)
     return
   }
+  // 图片候选栏出现时优先响应回车：直接执行默认图片插件，无需鼠标点击。
+  if (hasImageCandidate.value && !contextMenu.visible && canNavigateLaunchers() && event.key === 'Enter' && !event.isComposing) {
+    event.preventDefault()
+    event.stopPropagation()
+    activateImageCandidate()
+    return
+  }
   if (canNavigateLaunchers() && getNavigableLauncherItems().length > 0) {
     if (event.key === 'ArrowUp' || event.key === 'ArrowDown' || event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
       event.preventDefault()
@@ -879,17 +983,32 @@ function handleGlobalKeydown(event: KeyboardEvent): void {
     hideContextMenu()
     return
   }
+  // 头像裁剪弹层是最上层浮层，Esc 只关闭它（等同「取消」），不冒泡到个人中心。
+  if (avatarCropOpen.value) {
+    // 上传中不允许中断，与「取消」按钮的禁用态保持一致。
+    if (!isAvatarUploading.value) closeAvatarCrop()
+    return
+  }
+  // 放弃修改确认框优先响应 Esc（等同「取消」，保留草稿）。
+  if (discardProfileConfirmOpen.value) {
+    cancelDiscardProfileChanges()
+    return
+  }
   if (pluginStoreOpen.value) {
     closePluginStore()
     return
   }
   if (personalCenterOpen.value) {
     if (personalCenterView.value === 'settings') selectPersonalCenterView('account')
-    else closePersonalCenter()
+    else requestClosePersonalCenter()
     return
   }
   if (activeView.value !== 'search') {
     switchView('search')
+    return
+  }
+  if (imageCandidate.value) {
+    dismissImageCandidate()
     return
   }
   if (keyword.value.trim()) {
@@ -945,14 +1064,87 @@ function rankSearchItems<T>(items: T[], word: string, pick: (item: T) => Array<s
 }
 
 /**
+ * 构建插件功能指令（features[].cmds，对齐 uTools）搜索结果：
+ * - 字符串关键字：与输入词双向前缀匹配（输入 cmd 即出现该功能）
+ * - regex / over：输入整体命中时以"快捷指令"形式建议
+ * - img 指令由图片候选栏处理，此处跳过
+ */
+function buildFeatureCmdMatches(word: string): SearchResult[] {
+  const trimmed = word.trim()
+  // 规范化输入。
+  if (!trimmed) return []
+  const lower = trimmed.toLowerCase()
+  // 小写输入。
+  const results: SearchResult[] = []
+  // 指令命中结果。
+  for (const plugin of enabledPlugins.value) {
+    for (const feature of plugin.features || []) {
+      const featureCode = feature.code || 'main'
+      // 回传给插件的功能编码。
+      for (const cmd of feature.cmds || []) {
+        if (typeof cmd === 'string') {
+          const cmdKeyword = cmd.toLowerCase()
+          // 关键字指令。
+          if (!(cmdKeyword === lower || cmdKeyword.startsWith(lower) || lower.startsWith(cmdKeyword))) continue
+          results.push({
+            id: 'plugin-cmd-' + plugin.code + '-' + featureCode + '-' + cmd,
+            itemKey: 'plugin:' + plugin.code + '#' + featureCode,
+            itemType: 'plugin',
+            type: '插件指令',
+            title: feature.name,
+            description: plugin.name + (feature.description ? ' · ' + feature.description : ''),
+            icon: pluginTileIcon(plugin),
+            action: () => openPlugin(plugin.code, trimmed, { code: featureCode, type: 'text', payload: trimmed })
+          })
+          break
+        }
+        if (cmd.type === 'regex' && cmd.match) {
+          try {
+            if (!new RegExp(cmd.match, cmd.flags || 'i').test(trimmed)) continue
+          } catch {
+            continue
+          }
+          results.push({
+            id: 'plugin-cmd-' + plugin.code + '-' + featureCode + '-regex',
+            itemKey: 'plugin:' + plugin.code + '#' + featureCode,
+            itemType: 'plugin',
+            type: '快捷指令',
+            title: feature.name,
+            description: plugin.name + (feature.description ? ' · ' + feature.description : ''),
+            icon: pluginTileIcon(plugin),
+            action: () => openPlugin(plugin.code, trimmed, { code: featureCode, type: 'regex', payload: trimmed })
+          })
+          break
+        }
+        if (cmd.type === 'over') {
+          if (trimmed.length < (cmd.minLength ?? 1) || trimmed.length > (cmd.maxLength ?? 10000)) continue
+          results.push({
+            id: 'plugin-cmd-' + plugin.code + '-' + featureCode + '-over',
+            itemKey: 'plugin:' + plugin.code + '#' + featureCode,
+            itemType: 'plugin',
+            type: '快捷指令',
+            title: feature.name,
+            description: plugin.name + (feature.description ? ' · ' + feature.description : ''),
+            icon: pluginTileIcon(plugin),
+            action: () => openPlugin(plugin.code, trimmed, { code: featureCode, type: 'over', payload: trimmed })
+          })
+          break
+        }
+      }
+    }
+  }
+  return results.slice(0, 8)
+}
+
+/**
  * 构建全局搜索结果。
  */
 function buildSearchResults(word: string): SearchResult[] {
   const results: SearchResult[] = []
   // 搜索结果集合。
-  const pluginMatches = rankSearchItems(enabledPlugins.value, word, (plugin) => [plugin.name, plugin.code, plugin.description, plugin.keywords.join(',')]).map((plugin) => ({ id: 'plugin-' + plugin.code, itemKey: 'plugin:' + plugin.code, itemType: 'plugin' as const, type: '插件', title: plugin.name, description: plugin.description, action: () => openPlugin(plugin.code) }))
+  const pluginMatches = rankSearchItems(enabledPlugins.value, word, (plugin) => [plugin.name, plugin.code, plugin.description, plugin.keywords.join(',')]).map((plugin) => ({ id: 'plugin-' + plugin.code, itemKey: 'plugin:' + plugin.code, itemType: 'plugin' as const, type: '插件', title: plugin.name, description: plugin.description, icon: plugin.code === 'encoding_assistant' ? encodingTileIcon() : pluginTileIcon(plugin), action: () => openPlugin(plugin.code) }))
   // 插件匹配结果。
-  const encodingOperationMatches = rankSearchItems(encodingOperations, word, (operation) => [operation.label, operation.code, operation.keywords.join(',')]).map((operation) => ({ id: 'encoding-operation-' + operation.code, itemKey: 'encoding:' + operation.code, itemType: 'plugin' as const, type: '编码助手', title: operation.label, description: '编码助手独立功能', action: () => openEncodingAssistant(operation.code, '') }))
+  const encodingOperationMatches = rankSearchItems(encodingOperations, word, (operation) => [operation.label, operation.code, operation.keywords.join(',')]).map((operation) => ({ id: 'encoding-operation-' + operation.code, itemKey: 'encoding:' + operation.code, itemType: 'plugin' as const, type: '编码助手', title: operation.label, description: '编码助手独立功能', icon: encodingTileIcon(), action: () => openEncodingAssistant(operation.code, '') }))
   // 编码助手独立功能匹配结果。
   const linkMatches = rankSearchItems(quickLinks.value, word, (item) => [item.title, item.url, item.keywords, item.category], (item) => item.openCount, (item) => item.createdAt).map((item) => ({ id: 'link-' + item.id, itemKey: 'link:' + item.id, itemType: 'link' as const, type: '网页', title: item.title, description: item.url, action: () => openQuickLink(item.id) }))
   // 网页匹配结果。
@@ -967,7 +1159,7 @@ function buildSearchResults(word: string): SearchResult[] {
   if (encodingMatch) {
     const operationDefinition = getEncodingDefinition(encodingMatch.operation)
     // 自动识别功能对应的展示定义。
-    results.push({ id: 'encoding-detect-' + encodingMatch.operation, itemKey: 'encoding:' + encodingMatch.operation, itemType: 'plugin', type: '快捷解码', title: operationDefinition.label, description: encodingMatch.description, action: () => openEncodingAssistant(encodingMatch.operation, word, true) })
+    results.push({ id: 'encoding-detect-' + encodingMatch.operation, itemKey: 'encoding:' + encodingMatch.operation, itemType: 'plugin', type: '快捷解码', title: operationDefinition.label, description: encodingMatch.description, icon: encodingTileIcon(), action: () => openEncodingAssistant(encodingMatch.operation, word, true) })
   }
   const pluginClipboardMatch = detectPluginClipboardMatch(word)
   // 已安装插件的剪贴板规则命中（如 JSON）。
@@ -979,11 +1171,13 @@ function buildSearchResults(word: string): SearchResult[] {
       type: '快捷识别',
       title: pluginClipboardMatch.plugin.name,
       description: pluginClipboardMatch.rule.action || pluginClipboardMatch.rule.pattern,
-      icon: getPluginIconUrl(pluginClipboardMatch.plugin),
-      action: () => openPlugin(pluginClipboardMatch.plugin.code, word)
+      icon: pluginTileIcon(pluginClipboardMatch.plugin),
+      action: () => openPlugin(pluginClipboardMatch.plugin.code, word, { code: 'clipboard', type: 'text', payload: word })
     })
   }
-  results.push(...encodingOperationMatches, ...pluginMatches, ...linkMatches, ...commandMatches, ...historyMatches, ...appMatches)
+  const featureCmdMatches = buildFeatureCmdMatches(word)
+  // 插件功能指令命中结果。
+  results.push(...featureCmdMatches, ...encodingOperationMatches, ...pluginMatches, ...linkMatches, ...commandMatches, ...historyMatches, ...appMatches)
   return dedupeSearchResults(results).slice(0, 50)
 }
 
@@ -1013,6 +1207,7 @@ function matchClipboardRule(value: string, rule: PluginClipboardRule): boolean {
       || /^rgba?\(/i.test(trimmedValue)
       || /^hsla?\(/i.test(trimmedValue)
   }
+  if (matchType === 'image') return /^data:image\//i.test(trimmedValue)
   if (matchType === 'regex' && rule.regex) {
     try {
       return new RegExp(rule.regex, rule.regexFlags || 'i').test(trimmedValue)
@@ -1117,6 +1312,80 @@ function handleShortcutClipboardCandidate(text: string): void {
   })
 }
 
+const imageCandidatePlugins = computed<PluginRecord[]>(() =>
+  enabledPlugins.value.filter((plugin) =>
+    (plugin.clipboardRules || []).some((rule) => rule.matchType === 'image')
+    || (plugin.features || []).some((feature) => (feature.cmds || []).some((cmd) => typeof cmd === 'object' && cmd.type === 'img'))
+  )
+)
+// 声明了图片识别规则或 img 指令的已启用插件（如悬浮图片）。
+
+const hasImageCandidate = computed(() => Boolean(imageCandidate.value) && imageCandidatePlugins.value.length > 0)
+// 图片候选栏是否真正可用（有图片且有可处理它的插件）。
+
+const primaryImageCandidatePlugin = computed<PluginRecord | null>(() => imageCandidatePlugins.value[0] || null)
+// 回车执行的默认图片插件（列表首项）。
+
+/**
+ * 快捷键唤出时：剪贴板为图片且有插件声明 image 规则，则展示图片候选栏。
+ */
+function handleShortcutClipboardImageCandidate(dataUrl: string): void {
+  if (!/^data:image\//i.test(dataUrl)) return
+  if (!imageCandidatePlugins.value.length) return
+  hideContextMenu()
+  switchView('search')
+  imageCandidate.value = dataUrl
+  focusSearchInput()
+}
+
+/**
+ * 搜索框粘贴图片：读取为 data URL 并展示图片候选栏。
+ */
+function handleSearchPaste(event: ClipboardEvent): void {
+  const imageFile = Array.from(event.clipboardData?.files || []).find((file) => file.type.startsWith('image/'))
+  // 粘贴内容中的图片文件。
+  if (!imageFile || !imageCandidatePlugins.value.length) return
+  event.preventDefault()
+  const reader = new FileReader()
+  // 图片读取器。
+  reader.onload = () => {
+    const dataUrl = String(reader.result || '')
+    // 图片 data URL。
+    if (/^data:image\//i.test(dataUrl)) imageCandidate.value = dataUrl
+  }
+  reader.readAsDataURL(imageFile)
+}
+
+/**
+ * 用图片候选打开目标插件，并清除候选栏。
+ */
+function openImageCandidatePlugin(plugin: PluginRecord): void {
+  const seed = imageCandidate.value
+  // 本次传给插件的图片内容。
+  imageCandidate.value = ''
+  const imgFeature = (plugin.features || []).find((feature) => (feature.cmds || []).some((cmd) => typeof cmd === 'object' && cmd.type === 'img'))
+  // 声明 img 指令的功能。
+  void openPlugin(plugin.code, seed, { code: imgFeature?.code || 'clipboard', type: 'img', payload: seed })
+}
+
+/**
+ * 回车触发图片候选栏：执行默认图片插件。
+ */
+function activateImageCandidate(): void {
+  const targetPlugin = primaryImageCandidatePlugin.value
+  // 本次回车要执行的图片插件。
+  if (!targetPlugin) return
+  openImageCandidatePlugin(targetPlugin)
+}
+
+/**
+ * Esc 忽略图片候选栏，并把焦点交回搜索输入框继续输入。
+ */
+function dismissImageCandidate(): void {
+  imageCandidate.value = ''
+  focusSearchInput()
+}
+
 /**
  * 读取窗口隐藏后重置秒数，默认 30，范围 0-3600。
  * 0 表示隐藏后立即重置。
@@ -1158,11 +1427,18 @@ function resetWindowSessionState(): void {
     personalCenterOpen.value = false
     personalCenterView.value = 'account'
   }
+  // 会话重置属于系统行为，不弹未保存确认，直接丢弃资料草稿。
+  discardProfileConfirmOpen.value = false
+  pendingPersonalCenterAction = null
+  resetProfileFormFromUser()
+  authMode.value = 'login'
+  resetAuthForm()
+  // 会话重置后再唤出，登录面板应回到干净的登录态。
   activeView.value = 'search'
   keyword.value = ''
+  imageCandidate.value = ''
   selectedLauncherIndex.value = -1
   statusMessage.value = ''
-  authError.value = ''
   updateMessage.value = ''
   webDavMessage.value = ''
   isWebDavBusy.value = false
@@ -1243,11 +1519,12 @@ function handleWindowFocusSearch(): void {
 
 /**
  * 计算当前工作区内容需要的自然高度。
+ * 高度完全由内容底边决定，仅留极小保底防止空面板塌陷。
  */
 function getAdaptiveContentHeight(): number {
   const contentElement = document.querySelector<HTMLElement>('.workspace > .panel, .workspace > .grid-page, .workspace > .plugin-page')
   // 当前工作区内容容器。
-  if (!contentElement) return 120
+  if (!contentElement) return 48
   const contentBounds = contentElement.getBoundingClientRect()
   // 当前工作区内容容器边界。
   const contentChildren = Array.from(contentElement.children).filter((child): child is HTMLElement => child instanceof HTMLElement && getComputedStyle(child).position !== 'fixed')
@@ -1258,7 +1535,7 @@ function getAdaptiveContentHeight(): number {
   // 当前工作区底部内边距。
   const contentBottom = contentChildren.reduce((maximumBottom, child) => Math.max(maximumBottom, child.getBoundingClientRect().bottom), contentBounds.top)
   // 所有工作区子元素的最底部坐标。
-  return Math.max(120, Math.ceil(contentBottom - contentBounds.top + paddingBottom))
+  return Math.max(32, Math.ceil(contentBottom - contentBounds.top + paddingBottom))
 }
 
 /**
@@ -1280,6 +1557,9 @@ async function syncAdaptiveWindowHeight(): Promise<void> {
   // 主窗口标题与搜索区域。
   const titlebarHeight = titlebarElement?.getBoundingClientRect().height || 76
   // 主窗口标题与搜索区域高度。
+  updateRecentOverflow()
+  updatePinnedOverflow()
+  // 测量前先按当前可见状态恢复网格 max-height（个人中心/商店期间的隐藏测量可能留下脏值）。
   const requestedHeight = Math.max(adaptiveWindowMinimumHeight, Math.ceil(titlebarHeight + getAdaptiveContentHeight()))
   // 当前工作区请求的窗口高度。
   await window.atoolbox.resizeWindowHeight({ height: requestedHeight, minimumHeight: adaptiveWindowMinimumHeight, animate: shouldAnimate })
@@ -1293,7 +1573,15 @@ function scheduleAdaptiveWindowHeight(): void {
   if (adaptiveHeightTimer !== null) window.clearTimeout(adaptiveHeightTimer)
   adaptiveHeightTimer = window.setTimeout(() => {
     adaptiveHeightTimer = null
-    void nextTick().then(syncAdaptiveWindowHeight)
+    void nextTick().then(() => {
+      // 连等两帧，确保新布局已提交并渲染完成后再调整窗口高度，
+      // 避免窗口先变高、内容后到位而暴露未绘制区域（Windows 分层窗口鬼影）。
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          void syncAdaptiveWindowHeight()
+        })
+      })
+    })
   }, 80)
 }
 
@@ -1306,6 +1594,85 @@ function openPersonalCenter(): void {
   personalCenterOpen.value = true
   hideContextMenu()
   scheduleAdaptiveWindowHeight()
+}
+
+/**
+ * 账号资料是否存在未保存修改。
+ * 头像在裁剪确认时即已落库，故不计入草稿；仅比对昵称、邮箱与密码字段。
+ */
+const hasUnsavedProfileChanges = computed(() => {
+  if (!currentUser.value) return false
+  if (profileForm.oldPassword.trim() || profileForm.newPassword.trim()) return true
+  return profileForm.nickname !== (currentUser.value.nickname || '')
+    || profileForm.email !== (currentUser.value.email || '')
+})
+
+/** 放弃修改确认框是否打开。 */
+const discardProfileConfirmOpen = ref(false)
+
+/** 确认放弃后要继续执行的动作。 */
+let pendingPersonalCenterAction: { type: 'close' } | { type: 'view'; view: PersonalCenterView } | null = null
+
+/**
+ * 把资料表单回滚到账号当前值。
+ */
+function resetProfileFormFromUser(): void {
+  profileForm.nickname = currentUser.value?.nickname || ''
+  profileForm.email = currentUser.value?.email || ''
+  profileForm.avatar = currentUser.value?.avatar || ''
+  profileForm.oldPassword = ''
+  profileForm.newPassword = ''
+}
+
+/**
+ * 离开账号页前的未保存拦截：有草稿则先弹确认框并挂起动作。
+ * 返回 true 表示已拦截，调用方应立即结束。
+ */
+function guardUnsavedProfile(action: { type: 'close' } | { type: 'view'; view: PersonalCenterView }): boolean {
+  if (personalCenterView.value !== 'account') return false
+  if (!hasUnsavedProfileChanges.value) return false
+  pendingPersonalCenterAction = action
+  discardProfileConfirmOpen.value = true
+  return true
+}
+
+/**
+ * 关闭确认框并放弃草稿，继续执行挂起的动作。
+ */
+function confirmDiscardProfileChanges(): void {
+  discardProfileConfirmOpen.value = false
+  resetProfileFormFromUser()
+  const action = pendingPersonalCenterAction
+  // 挂起的目标动作。
+  pendingPersonalCenterAction = null
+  if (!action) return
+  if (action.type === 'close') closePersonalCenter()
+  else selectPersonalCenterView(action.view)
+}
+
+/**
+ * 取消放弃：留在当前页并保留草稿。
+ */
+function cancelDiscardProfileChanges(): void {
+  discardProfileConfirmOpen.value = false
+  pendingPersonalCenterAction = null
+}
+
+/**
+ * 侧栏切换入口：先做未保存拦截。
+ */
+function requestSelectPersonalCenterView(view: PersonalCenterView): void {
+  if (view === personalCenterView.value) return
+  if (guardUnsavedProfile({ type: 'view', view })) return
+  selectPersonalCenterView(view)
+}
+
+/**
+ * 关闭个人中心入口（✕ 与 Esc）：先做未保存拦截。
+ */
+function requestClosePersonalCenter(): void {
+  if (guardUnsavedProfile({ type: 'close' })) return
+  closePersonalCenter()
 }
 
 /**
@@ -1354,13 +1721,14 @@ async function openInstalledPluginFromStore(code: string): Promise<void> {
  * 仅写入元数据 + entryUrl；打开时 defineAsyncComponent 加载。
  */
 async function downloadOfficialPluginFromStore(item: StoreCatalogItem): Promise<void> {
+  // 官方插件随客户端默认安装：直接打开，不走安装流程（也无需登录）。
+  if (item.official || item.builtin || item.code === 'encoding_assistant' || plugins.value.some((plugin) => plugin.code === item.code && plugin.official)) {
+    await openInstalledPluginFromStore(item.code)
+    return
+  }
   if (!currentUser.value) {
     setStatus('请先登录账号再安装官方插件')
     openPersonalCenter()
-    return
-  }
-  if (item.builtin || item.code === 'encoding_assistant') {
-    await openInstalledPluginFromStore(item.code)
     return
   }
   const entryUrl = String(item.entryUrl || '').trim()
@@ -1383,6 +1751,7 @@ async function downloadOfficialPluginFromStore(item: StoreCatalogItem): Promise<
       version: String(item.version || '1.0.0'),
       author: String(item.author || 'AToolBox Official'),
       icon: item.icon != null ? String(item.icon) : undefined,
+      tone: item.tone ? String(item.tone) : undefined,
       keywords: [...(item.keywords || item.tags || [])].map(String),
       permissions: [...(item.permissions || [])].map(String),
       clipboardRules: Array.isArray(item.clipboardRules)
@@ -1395,10 +1764,24 @@ async function downloadOfficialPluginFromStore(item: StoreCatalogItem): Promise<
             regex: rule.regex != null ? String(rule.regex) : undefined,
             regexFlags: rule.regexFlags != null ? String(rule.regexFlags) : undefined
           }))
+        : [],
+      features: Array.isArray(item.features)
+        ? item.features.map((feature) => ({
+            name: String(feature.name || '功能'),
+            description: String(feature.description || ''),
+            code: feature.code != null ? String(feature.code) : undefined,
+            cmds: Array.isArray(feature.cmds)
+              ? (JSON.parse(JSON.stringify(feature.cmds)) as PluginFeatureCmd[])
+              : undefined
+          }))
         : []
     }
     // 安装载荷（纯数据）。
     plugins.value = await window.atoolbox.installRemotePlugin(payload)
+    if (typeof window.atoolbox.reportStoreDownload === 'function') {
+      void window.atoolbox.reportStoreDownload(payload.code)
+      // 上报下载计数（失败静默）。
+    }
     setStatus('已安装官方插件「' + payload.name + '」')
   } catch (error) {
     const message = error instanceof Error
@@ -1494,23 +1877,40 @@ async function loadAuxiliaryData(): Promise<void> {
 /**
  * 提交登录或注册。
  */
-async function submitAuth(): Promise<void> {
-  authError.value = ''
+async function performAuthSubmit(): Promise<void> {
+  const isRegister = authMode.value === 'register'
+  // 本次提交是否为注册。
   try {
-    currentUser.value = authMode.value === 'register'
+    currentUser.value = isRegister
       ? await window.atoolbox.registerUser({ ...authForm })
       : await window.atoolbox.loginUser({ username: authForm.username, password: authForm.password })
     await loadData()
     await loadAuxiliaryData()
+    resetAuthForm()
+    // 登录成功后立即清掉凭据，避免退出登录时旧信息又出现在表单里。
+    setStatus(isRegister ? '注册成功，已自动登录' : '登录成功')
   } catch (error) {
-    authError.value = error instanceof Error ? error.message : '认证失败'
+    // 登录要连服务端，失败信息可能较长（含服务端地址），给足阅读时间。
+    setStatus(error instanceof Error ? error.message : (isRegister ? '注册失败' : '登录失败'), 6000)
   }
+}
+
+const { pending: isAuthSubmitting, run: submitAuth } = useAsyncAction(performAuthSubmit)
+// 登录/注册提交：请求期间禁用按钮，并拦截连点重复提交。
+
+/**
+ * 清空登录 / 注册表单，避免用户名密码在切换或退出后残留。
+ */
+function resetAuthForm(): void {
+  Object.assign(authForm, { username: '', password: '', nickname: '', email: '', avatar: '' })
 }
 
 /**
  * 设置认证模式为登录。
  */
 function setLoginMode(): void {
+  if (authMode.value !== 'login') resetAuthForm()
+  // 仅在真正切换时清空，重复点击当前标签不该清掉正在输入的内容。
   authMode.value = 'login'
 }
 
@@ -1518,6 +1918,7 @@ function setLoginMode(): void {
  * 设置认证模式为注册。
  */
 function setRegisterMode(): void {
+  if (authMode.value !== 'register') resetAuthForm()
   authMode.value = 'register'
 }
 
@@ -1599,6 +2000,8 @@ function canDeleteSelectedPlugin(): boolean {
   const plugin = selectedPlugin.value
   // 当前插件。
   if (!plugin) return false
+  // 官方插件随客户端默认安装，不提供卸载入口。
+  if (plugin.official) return false
   return plugin.pluginType === 'local' || plugin.pluginType === 'remote'
 }
 
@@ -1621,18 +2024,30 @@ function isRegisterMode(): boolean {
  * 切换登录和注册模式。
  */
 function toggleAuthMode(): void {
-  authMode.value = authMode.value === 'login' ? 'register' : 'login'
+  if (authMode.value === 'login') setRegisterMode()
+  else setLoginMode()
 }
 
 /**
  * 退出当前账号。
  */
-async function logout(): Promise<void> {
-  await window.atoolbox.logoutUser()
-  currentUser.value = null
-  pinnedLaunchers.value = []
-  hideContextMenu()
+async function performLogout(): Promise<void> {
+  try {
+    await window.atoolbox.logoutUser()
+    currentUser.value = null
+    pinnedLaunchers.value = []
+    authMode.value = 'login'
+    resetAuthForm()
+    // 退出后账号页会切回登录/注册面板，这里保证它是干净的登录态。
+    resetProfileFormFromUser()
+    hideContextMenu()
+  } catch (error) {
+    setStatus(error instanceof Error ? error.message : '退出登录失败')
+  }
 }
+
+const { pending: isLoggingOut, run: logout } = useAsyncAction(performLogout)
+// 退出登录：请求期间禁用按钮，并拦截连点。
 
 /**
  * 隐藏主窗口。
@@ -1711,9 +2126,10 @@ function getPluginIconUrl(plugin: PluginRecord): string | undefined {
 }
 
 /**
- * 打开插件并记录插件本身；seedText 仅传给本次打开的远程插件。
+ * 打开插件并记录插件本身；seedText 仅传给本次打开的远程插件；
+ * enterAction 为 feature cmds 命中信息（省略时按纯打开/文本进入构造）。
  */
-async function openPlugin(code: string, seedText = ''): Promise<void> {
+async function openPlugin(code: string, seedText = '', enterAction?: PluginEnterAction): Promise<void> {
   if (code === 'encoding_assistant') {
     await openEncodingAssistant(encodingOperation.value, seedText)
     return
@@ -1730,6 +2146,8 @@ async function openPlugin(code: string, seedText = ''): Promise<void> {
   // 规范化后的初始输入。
   remotePluginSeedText.value = seed
   // 远程插件本次打开的初始文本（剪贴板识别 / 搜索）。
+  remotePluginEnterAction.value = enterAction || { code: 'main', type: seed ? 'text' : 'open', payload: seed }
+  // 本次进入动作（供插件 onPluginEnter / getEnterAction）。
   if (seed) pluginInput.value = seed
   keyword.value = ''
   // 内容仅用于本次打开，离开搜索页后立即清除搜索框副本。
@@ -1742,6 +2160,16 @@ async function openPlugin(code: string, seedText = ''): Promise<void> {
     pluginCode: plugin.code
   })
   scheduleAdaptiveWindowHeight()
+}
+
+/**
+ * 插件 api.redirect 跨插件跳转（pluginApi 派发的自定义事件）。
+ */
+function handlePluginRedirect(event: Event): void {
+  const detail = (event as CustomEvent<PluginRedirectDetail>).detail
+  // 跳转载荷。
+  if (!detail?.code) return
+  void openPlugin(detail.code, detail.payload || '', { code: 'redirect', type: detail.payload ? 'text' : 'open', payload: detail.payload || '' })
 }
 
 /**
@@ -1835,6 +2263,10 @@ async function deletePlugin(code: string) {
   }
   if (plugin.pluginType === 'builtin' || code === 'encoding_assistant') {
     setStatus('内置插件不可卸载')
+    return
+  }
+  if (plugin.official) {
+    setStatus('官方插件默认安装，不可卸载')
     return
   }
   try {
@@ -2127,7 +2559,7 @@ async function openApplication(applicationPath: string): Promise<void> {
 /**
  * 保存用户资料。
  */
-async function saveProfile() {
+async function performSaveProfile(): Promise<void> {
   try {
     currentUser.value = await window.atoolbox.updateUserProfile({ nickname: profileForm.nickname, email: profileForm.email, avatar: profileForm.avatar })
     profileForm.avatar = currentUser.value?.avatar || profileForm.avatar
@@ -2137,15 +2569,29 @@ async function saveProfile() {
   }
 }
 
+const { pending: isProfileSaving, run: saveProfile } = useAsyncAction(performSaveProfile)
+// 保存资料：请求期间禁用按钮，并拦截连点。
+
 /**
  * 修改密码。
  */
-async function savePassword(): Promise<void> {
-  await window.atoolbox.updateUserPassword({ oldPassword: profileForm.oldPassword, newPassword: profileForm.newPassword })
-  profileForm.oldPassword = ''
-  profileForm.newPassword = ''
-  setStatus('密码已修改')
+async function performSavePassword(): Promise<void> {
+  if (!profileForm.oldPassword || !profileForm.newPassword) {
+    setStatus('请填写旧密码和新密码')
+    return
+  }
+  try {
+    await window.atoolbox.updateUserPassword({ oldPassword: profileForm.oldPassword, newPassword: profileForm.newPassword })
+    profileForm.oldPassword = ''
+    profileForm.newPassword = ''
+    setStatus('密码已修改')
+  } catch (error) {
+    setStatus(error instanceof Error ? error.message : '密码修改失败')
+  }
 }
+
+const { pending: isPasswordSaving, run: savePassword } = useAsyncAction(performSavePassword)
+// 修改密码：请求期间禁用按钮，并拦截连点。
 
 /**
  * 保存设置。
@@ -2356,9 +2802,20 @@ watch([() => pinnedLauncherTiles.value.length, activeView, hasSearchKeyword, sho
   updatePinnedOverflow()
   scheduleAdaptiveWindowHeight()
 })
-watch([isRecentExpanded, isPinnedExpanded], () => {
-  syncLauncherGridHeight(recentGridElement.value, isRecentExpanded.value)
-  syncLauncherGridHeight(pinnedGridElement.value, isPinnedExpanded.value)
+watch(isRecentExpanded, () => {
+  const grid = recentGridElement.value
+  // 最近使用网格。
+  if (grid && !animatingLauncherGrids.has(grid)) {
+    syncLauncherGridHeight(grid, isRecentExpanded.value, true)
+  }
+  scheduleAdaptiveWindowHeight()
+})
+watch(isPinnedExpanded, () => {
+  const grid = pinnedGridElement.value
+  // 已固定网格。
+  if (grid && !animatingLauncherGrids.has(grid)) {
+    syncLauncherGridHeight(grid, isPinnedExpanded.value, true)
+  }
   scheduleAdaptiveWindowHeight()
 })
 watch([keyword, () => searchResults.value.length, () => recentLauncherTiles.value.length, () => pinnedLauncherTiles.value.length, activeView, personalCenterOpen], () => {
@@ -2381,8 +2838,10 @@ onMounted(async () => {
   window.addEventListener('click', hideContextMenu)
   window.addEventListener('keydown', handleGlobalKeydown)
   window.addEventListener('resize', updateRecentOverflow)
+  window.addEventListener(PLUGIN_REDIRECT_EVENT, handlePluginRedirect)
   removeShortcutRecordingCapturedListener = window.atoolbox.onShortcutRecordingCaptured(handleShortcutRecordingCaptured)
   removeShortcutClipboardCandidateListener = window.atoolbox.onShortcutClipboardCandidate(handleShortcutClipboardCandidate)
+  removeShortcutClipboardImageCandidateListener = window.atoolbox.onShortcutClipboardImageCandidate(handleShortcutClipboardImageCandidate)
   removeWindowHiddenListener = window.atoolbox.onWindowHidden(handleWindowHidden)
   removeWindowShownListener = window.atoolbox.onWindowShown(handleWindowShown)
   removeWindowFocusSearchListener = window.atoolbox.onWindowFocusSearch(handleWindowFocusSearch)
@@ -2411,6 +2870,8 @@ onUnmounted(() => {
   removeShortcutRecordingCapturedListener = null
   removeShortcutClipboardCandidateListener?.()
   removeShortcutClipboardCandidateListener = null
+  removeShortcutClipboardImageCandidateListener?.()
+  removeShortcutClipboardImageCandidateListener = null
   removeWindowHiddenListener?.()
   removeWindowHiddenListener = null
   removeWindowShownListener?.()
@@ -2427,6 +2888,7 @@ onUnmounted(() => {
   window.removeEventListener('click', hideContextMenu)
   window.removeEventListener('keydown', handleGlobalKeydown)
   window.removeEventListener('resize', updateRecentOverflow)
+  window.removeEventListener(PLUGIN_REDIRECT_EVENT, handlePluginRedirect)
 })
 </script>
 
@@ -2438,7 +2900,7 @@ onUnmounted(() => {
       <header v-if='!isPluginsView() && !pluginStoreOpen' class='titlebar'>
         <div class='search-box'>
           <Search :size='28' class='search-mark' />
-          <input v-model='keyword' placeholder='搜索功能 / 粘贴文件、图片' @focus='openSearchView' />
+          <input v-model='keyword' placeholder='搜索功能 / 粘贴文件、图片' @focus='openSearchView' @paste='handleSearchPaste' />
           <span v-if='statusMessage' class='search-status'>{{ statusMessage }}</span>
           <button
             type='button'
@@ -2460,6 +2922,23 @@ onUnmounted(() => {
       </header>
 
       <section v-if='isSearchView()' class='panel'>
+        <div v-if='hasImageCandidate' class='image-candidate-bar'>
+          <img class='image-candidate-thumb' :src='imageCandidate' alt='' draggable='false' />
+          <div class='image-candidate-meta'>
+            <strong>识别到图片</strong>
+            <span>回车执行「{{ primaryImageCandidatePlugin?.name }}」 · Esc 忽略并回到输入</span>
+          </div>
+          <button
+            v-for='(plugin, index) in imageCandidatePlugins'
+            :key='plugin.code'
+            type='button'
+            class='image-candidate-action'
+            :class='{ "is-primary": index === 0 }'
+            @click='openImageCandidatePlugin(plugin)'
+          ><span>{{ plugin.icon && plugin.icon.length <= 4 ? plugin.icon + ' ' : '' }}{{ plugin.name }}</span><span
+              v-if='index === 0' class='image-candidate-key'>⏎</span></button>
+          <button type='button' class='image-candidate-dismiss' title='忽略（Esc）' @click='dismissImageCandidate'>✕</button>
+        </div>
         <LauncherHomeBoard
           v-if='!hasSearchKeyword'
           :recent-tiles='recentLauncherTiles'
@@ -2560,14 +3039,21 @@ onUnmounted(() => {
           class='remote-plugin-page-host'
           :entry-url='selectedPlugin.entry || ""'
           :plugin-name='selectedPlugin.name'
+          :plugin-code='selectedPlugin.code'
+          :version='selectedPlugin.version'
           :config='selectedPlugin.config || {}'
           :initial-text='remotePluginSeedText'
+          :enter-action='remotePluginEnterAction'
+          :dark='themeClass === "dark"'
         />
         <template v-else>
           <div class='plugin-list'>
             <button v-for='plugin in plugins' :key='plugin.code' class='plugin-button'
               :class='{ active: selectedPluginCode === plugin.code }' @click='selectedPluginCode = plugin.code'>
-              <strong>{{ plugin.icon || '◆' }} {{ plugin.name }}</strong>
+              <strong>
+                <img class='plugin-button-icon' :src='pluginTileIcon(plugin)' alt='' draggable='false' decoding='async' />
+                {{ plugin.name }}
+              </strong>
               <small>{{ plugin.description }}</small>
             </button>
             <button class='plugin-button import-plugin' @click='importPlugin'>导入本地插件</button>
@@ -2655,7 +3141,7 @@ onUnmounted(() => {
         <header class='settings-modal-header personal-center-header'>
           <div><strong>个人中心</strong><span>{{ personalCenterView === 'account' ? '账号信息' : '偏好设置' }}</span></div>
           <button type='button' class='settings-modal-close personal-center-close' title='关闭'
-            @click='closePersonalCenter'>
+            @click='requestClosePersonalCenter'>
             <X :size='18' />
           </button>
         </header>
@@ -2663,11 +3149,11 @@ onUnmounted(() => {
         <div class='settings-center-layout'>
           <aside class='settings-sidebar'>
             <button type='button' class='settings-sidebar-button' :class='{ active: personalCenterView === "account" }'
-              @click='selectPersonalCenterView("account")'>
+              @click='requestSelectPersonalCenterView("account")'>
               <UserRound :size='19' /><span>我的账号</span>
             </button>
             <button type='button' class='settings-sidebar-button settings-sidebar-settings'
-              :class='{ active: personalCenterView === "settings" }' @click='selectPersonalCenterView("settings")'>
+              :class='{ active: personalCenterView === "settings" }' @click='requestSelectPersonalCenterView("settings")'>
               <SettingsIcon :size='19' /><span>设置</span>
             </button>
           </aside>
@@ -2676,14 +3162,14 @@ onUnmounted(() => {
             <section v-if='personalCenterView === "account"' class='settings-view settings-account-view'>
               <header class='settings-view-header'>
                 <h2>我的账号</h2>
-                <p>{{ currentUser ? '管理本地账号资料和安全信息' : '登录后可安装插件并同步账号数据' }}</p>
+                <p>{{ currentUser ? '管理服务端账号资料和安全信息' : '登录后可安装插件并同步账号数据' }}</p>
               </header>
               <AccountAuthPanel
                 v-if='!currentUser'
                 :auth-mode='authMode'
                 :auth-form='authForm'
-                :auth-error='authError'
                 :is-avatar-uploading='isAvatarUploading'
+                :is-submitting='isAuthSubmitting'
                 @set-login='setLoginMode'
                 @set-register='setRegisterMode'
                 @submit='submitAuth'
@@ -2694,6 +3180,9 @@ onUnmounted(() => {
                 :current-user='currentUser'
                 :profile-form='profileForm'
                 :is-avatar-uploading='isAvatarUploading'
+                :is-profile-saving='isProfileSaving'
+                :is-password-saving='isPasswordSaving'
+                :is-logging-out='isLoggingOut'
                 @pick-avatar='openAvatarPicker("profile")'
                 @save-profile='saveProfile'
                 @save-password='savePassword'
@@ -2726,6 +3215,16 @@ onUnmounted(() => {
             />
           </main>
         </div>
+
+        <ConfirmDialog
+          :open='discardProfileConfirmOpen'
+          title='放弃未保存的修改？'
+          description='个人资料有尚未保存的改动，离开后这些改动会丢失。'
+          confirm-label='放弃修改'
+          cancel-label='取消'
+          @confirm='confirmDiscardProfileChanges'
+          @cancel='cancelDiscardProfileChanges'
+        />
       </section>
 
       <PluginStorePage
@@ -2759,6 +3258,7 @@ onUnmounted(() => {
         :image-style='avatarCropImageStyle'
         :zoom='avatarCropZoom'
         :uploading='isAvatarUploading'
+        :theme-class='themeClass'
         @update:zoom='avatarCropZoom = $event'
         @close='closeAvatarCrop'
         @confirm='confirmAvatarCropUpload'
