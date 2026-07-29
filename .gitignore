@@ -4,7 +4,9 @@ out/
 desktop-client/out/
 desktop-client/release*/
 desktop-client/dist-win-x64/
+desktop-client/electron.vite.config.*.mjs
 data/
+backups/
 mysql_data/
 *.log
 .env
