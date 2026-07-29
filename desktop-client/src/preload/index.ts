@@ -1,77 +1,144 @@
 import { contextBridge, ipcRenderer } from 'electron'
 
+const ERROR_WRAPPER_PREFIXES = [
+  /^Error invoking remote method '[^']*':\s*/,
+  /^Error occurred in handler for '[^']*':\s*/,
+  /^Uncaught \(in promise\)\s*/,
+  /^[A-Za-z_$][\w$]*Error:\s*/,
+  /^Error:\s*/
+]
+// IPC 错误可能出现的包装前缀。Electron 33 渲染层实际收到的是 "Error invoking remote method '<通道>': Error: <正文>"。
+
+/**
+ * 剥掉 Electron 对主进程错误的包装，只留最后那句可读信息。
+ * 包装可能叠多层（通道名 + 错误类名），所以循环剥到不再变化为止。
+ */
+function unwrapHandlerError(error: unknown): Error {
+  const raw = error instanceof Error ? error.message : String(error ?? '')
+  // 原始错误文本。
+  let message = raw.split('\n')[0].trim()
+  // 只取首行，丢掉主进程堆栈。
+  for (let stripped = true; stripped;) {
+    stripped = false
+    for (const prefix of ERROR_WRAPPER_PREFIXES) {
+      const next = message.replace(prefix, '').trim()
+      // 去掉一层包装后的文本。
+      if (next !== message) { message = next; stripped = true }
+    }
+  }
+  return new Error(message || '操作失败')
+}
+
+/**
+ * 调用主进程处理器，失败时抛出剥离包装后的可读错误。
+ */
+function invoke(channel: string, ...args: unknown[]): Promise<unknown> {
+  return ipcRenderer.invoke(channel, ...args).catch((error: unknown) => { throw unwrapHandlerError(error) })
+}
+
 const api = {
-  getData: () => ipcRenderer.invoke('app:data'),
-  registerUser: (payload: unknown) => ipcRenderer.invoke('auth:register', payload),
-  loginUser: (payload: unknown) => ipcRenderer.invoke('auth:login', payload),
-  logoutUser: () => ipcRenderer.invoke('auth:logout'),
-  updateUserProfile: (payload: unknown) => ipcRenderer.invoke('auth:update-profile', payload),
-  updateUserPassword: (payload: unknown) => ipcRenderer.invoke('auth:update-password', payload),
-  uploadAvatar: (payload: unknown) => ipcRenderer.invoke('avatar:upload', payload),
-  resolveAvatar: (remoteUrl: string) => ipcRenderer.invoke('avatar:resolve', remoteUrl),
+  getData: () => invoke('app:data'),
+  registerUser: (payload: unknown) => invoke('auth:register', payload),
+  loginUser: (payload: unknown) => invoke('auth:login', payload),
+  logoutUser: () => invoke('auth:logout'),
+  updateUserProfile: (payload: unknown) => invoke('auth:update-profile', payload),
+  updateUserPassword: (payload: unknown) => invoke('auth:update-password', payload),
+  uploadAvatar: (payload: unknown) => invoke('avatar:upload', payload),
+  resolveAvatar: (remoteUrl: string) => invoke('avatar:resolve', remoteUrl),
   onAvatarCacheReady: (callback: (payload: { sourceUrl: string; dataUrl: string }) => void) => {
     const listener = (_event: Electron.IpcRendererEvent, payload: { sourceUrl: string; dataUrl: string }) => callback(payload)
     // 头像本地缓存就绪事件监听器。
     ipcRenderer.on('avatar:cache-ready', listener)
     return () => ipcRenderer.removeListener('avatar:cache-ready', listener)
   },
-  saveQuickLink: (payload: unknown) => ipcRenderer.invoke('quick-link:save', payload),
-  deleteQuickLink: (id: number) => ipcRenderer.invoke('quick-link:delete', id),
-  openQuickLink: (id: number) => ipcRenderer.invoke('quick-link:open', id),
-  saveCommand: (payload: unknown) => ipcRenderer.invoke('command:save', payload),
-  deleteCommand: (id: number) => ipcRenderer.invoke('command:delete', id),
-  runCommand: (id: number) => ipcRenderer.invoke('command:run', id),
-  copyClipboard: (text: string) => ipcRenderer.invoke('clipboard:copy', text),
-  favoriteClipboard: (id: number) => ipcRenderer.invoke('clipboard:favorite', id),
-  deleteClipboard: (id: number) => ipcRenderer.invoke('clipboard:delete', id),
-  clearClipboard: () => ipcRenderer.invoke('clipboard:clear'),
-  togglePlugin: (code: string) => ipcRenderer.invoke('plugin:toggle', code),
-  importPlugin: () => ipcRenderer.invoke('plugin:import'),
-  installRemotePlugin: (payload: unknown) => ipcRenderer.invoke('plugin:install-remote', payload),
-  listStorePlugins: (query?: unknown) => ipcRenderer.invoke('store:list-plugins', query),
-  getStorePlugin: (code: string) => ipcRenderer.invoke('store:get-plugin', code),
-  deletePlugin: (code: string) => ipcRenderer.invoke('plugin:delete', code),
-  savePluginConfig: (payload: unknown) => ipcRenderer.invoke('plugin:save-config', payload),
-  hashText: (payload: { algorithm: string; text: string }) => ipcRenderer.invoke('encoding:hash', payload),
-  saveSettings: (settings: unknown) => ipcRenderer.invoke('settings:save', settings),
+  saveQuickLink: (payload: unknown) => invoke('quick-link:save', payload),
+  deleteQuickLink: (id: number) => invoke('quick-link:delete', id),
+  openQuickLink: (id: number) => invoke('quick-link:open', id),
+  saveCommand: (payload: unknown) => invoke('command:save', payload),
+  deleteCommand: (id: number) => invoke('command:delete', id),
+  runCommand: (id: number) => invoke('command:run', id),
+  copyClipboard: (text: string) => invoke('clipboard:copy', text),
+  favoriteClipboard: (id: number) => invoke('clipboard:favorite', id),
+  deleteClipboard: (id: number) => invoke('clipboard:delete', id),
+  clearClipboard: () => invoke('clipboard:clear'),
+  togglePlugin: (code: string) => invoke('plugin:toggle', code),
+  importPlugin: () => invoke('plugin:import'),
+  installRemotePlugin: (payload: unknown) => invoke('plugin:install-remote', payload),
+  listStorePlugins: (query?: unknown) => invoke('store:list-plugins', query),
+  getStorePlugin: (code: string) => invoke('store:get-plugin', code),
+  reportStoreDownload: (code: string) => invoke('store:report-download', code),
+  deletePlugin: (code: string) => invoke('plugin:delete', code),
+  savePluginConfig: (payload: unknown) => invoke('plugin:save-config', payload),
+  hashText: (payload: { algorithm: string; text: string }) => invoke('encoding:hash', payload),
+  /** 全屏取色（主进程 desktopCapturer 抓屏 + 覆盖窗点选）。 */
+  pickScreenColor: () => invoke('screen:pick-color'),
+  /** 取色覆盖窗读取本屏截图。 */
+  getScreenPickImage: () => invoke('screen-pick:image'),
+  /** 取色覆盖窗回传取色结果（null 表示取消）。 */
+  completeScreenPick: (hex: string | null) => { ipcRenderer.send('screen-pick:complete', hex) },
+  /** 发送系统通知。 */
+  showNotification: (payload: { title: string; body?: string }) => invoke('notification:show', payload),
+  /** 悬浮图片：创建置顶图片窗口。 */
+  showFloatImage: (dataUrl: string) => invoke('float-image:show', dataUrl),
+  /** 悬浮图片窗口读取自身图片内容。 */
+  getFloatImageData: () => invoke('float-image:data'),
+  /** 悬浮图片窗口请求等比缩放。 */
+  resizeFloatImage: (size: { width: number; height: number }) => { ipcRenderer.send('float-image:resize', size) },
+  /** 悬浮图片窗口按下后开始拖拽：'move' 移动窗口，方位值为等比缩放。 */
+  beginFloatImageDrag: (mode: string) => { ipcRenderer.send('float-image:drag-begin', mode) },
+  /** 悬浮图片窗口拖拽中跟随光标移动 / 等比缩放。 */
+  updateFloatImageDrag: () => { ipcRenderer.send('float-image:drag-update') },
+  /** 悬浮图片窗口结束拖拽。 */
+  endFloatImageDrag: () => { ipcRenderer.send('float-image:drag-end') },
+  /** 悬浮图片窗口弹出右键菜单（复制 / 还原大小 / 关闭）。 */
+  showFloatImageMenu: () => { ipcRenderer.send('float-image:menu') },
+  /** 悬浮图片窗口请求关闭自身。 */
+  closeFloatImage: () => { ipcRenderer.send('float-image:close') },
+  onShortcutClipboardImageCandidate: (callback: (dataUrl: string) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, dataUrl: string) => callback(dataUrl)
+    // 快捷键唤出时剪贴板图片候选监听器。
+    ipcRenderer.on('shortcut:clipboard-image-candidate', listener)
+    return () => ipcRenderer.removeListener('shortcut:clipboard-image-candidate', listener)
+  },
+  saveSettings: (settings: unknown) => invoke('settings:save', settings),
   /** 仅预览窗口透明度，不落盘。 */
-  previewWindowOpacity: (opacity: number) => ipcRenderer.invoke('window:set-opacity', opacity),
-  getAutoLaunchStatus: () => ipcRenderer.invoke('settings:auto-launch-status'),
-  getSystemTheme: () => ipcRenderer.invoke('theme:system'),
+  previewWindowOpacity: (opacity: number) => invoke('window:set-opacity', opacity),
+  getAutoLaunchStatus: () => invoke('settings:auto-launch-status'),
+  getSystemTheme: () => invoke('theme:system'),
   onSystemThemeChanged: (callback: (theme: 'light' | 'dark') => void) => {
     const listener = (_event: Electron.IpcRendererEvent, theme: 'light' | 'dark') => callback(theme)
     // 系统主题变化事件监听器。
     ipcRenderer.on('theme:system-changed', listener)
     return () => ipcRenderer.removeListener('theme:system-changed', listener)
   },
-  checkUpdate: () => ipcRenderer.invoke('settings:check-update'),
-  exportData: () => ipcRenderer.invoke('data:export'),
-  importData: () => ipcRenderer.invoke('data:import'),
-  testWebDavConnection: (settings: unknown) => ipcRenderer.invoke('webdav:test', settings),
-  backupToWebDav: (settings: unknown) => ipcRenderer.invoke('webdav:backup', settings),
-  listWebDavBackups: (settings: unknown) => ipcRenderer.invoke('webdav:list-backups', settings),
-  restoreWebDavBackup: (payload: unknown) => ipcRenderer.invoke('webdav:restore', payload),
-  testSyncConnection: () => ipcRenderer.invoke('sync:test'),
-  loginServer: (payload: unknown) => ipcRenderer.invoke('sync:login', payload),
-  pullServerData: () => ipcRenderer.invoke('sync:pull'),
-  listApplications: () => ipcRenderer.invoke('application:list'),
-  openApplication: (applicationPath: string) => ipcRenderer.invoke('application:open', applicationPath),
-  showApplicationInFolder: (applicationPath: string) => ipcRenderer.invoke('application:show-item-in-folder', applicationPath),
-  openApplicationAsAdmin: (applicationPath: string) => ipcRenderer.invoke('application:open-as-admin', applicationPath),
-  listRecentLaunchers: () => ipcRenderer.invoke('recent-launcher:list'),
-  addRecentLauncher: (payload: unknown) => ipcRenderer.invoke('recent-launcher:add', payload),
-  deleteRecentLauncher: (id: number) => ipcRenderer.invoke('recent-launcher:delete', id),
-  listPinnedLaunchers: () => ipcRenderer.invoke('launcher-pin:list'),
-  togglePinnedLauncher: (payload: unknown) => ipcRenderer.invoke('launcher-pin:toggle', payload),
-  deletePinnedLauncher: (itemKey: string) => ipcRenderer.invoke('launcher-pin:delete', itemKey),
-  listLogs: () => ipcRenderer.invoke('log:list'),
-  clearLogs: () => ipcRenderer.invoke('log:clear'),
-  listSearchHistory: () => ipcRenderer.invoke('search-history:list'),
-  addSearchHistory: (payload: unknown) => ipcRenderer.invoke('search-history:add', payload),
-  deleteSearchHistory: (id: number) => ipcRenderer.invoke('search-history:delete', id),
-  clearSearchHistory: () => ipcRenderer.invoke('search-history:clear'),
-  suspendGlobalShortcut: () => ipcRenderer.invoke('shortcut:suspend-recording'),
-  resumeGlobalShortcut: () => ipcRenderer.invoke('shortcut:resume-recording'),
+  checkUpdate: () => invoke('settings:check-update'),
+  exportData: () => invoke('data:export'),
+  importData: () => invoke('data:import'),
+  testWebDavConnection: (settings: unknown) => invoke('webdav:test', settings),
+  backupToWebDav: (settings: unknown) => invoke('webdav:backup', settings),
+  listWebDavBackups: (settings: unknown) => invoke('webdav:list-backups', settings),
+  restoreWebDavBackup: (payload: unknown) => invoke('webdav:restore', payload),
+  testSyncConnection: () => invoke('sync:test'),
+  loginServer: (payload: unknown) => invoke('sync:login', payload),
+  pullServerData: () => invoke('sync:pull'),
+  listApplications: () => invoke('application:list'),
+  openApplication: (applicationPath: string) => invoke('application:open', applicationPath),
+  showApplicationInFolder: (applicationPath: string) => invoke('application:show-item-in-folder', applicationPath),
+  openApplicationAsAdmin: (applicationPath: string) => invoke('application:open-as-admin', applicationPath),
+  listRecentLaunchers: () => invoke('recent-launcher:list'),
+  addRecentLauncher: (payload: unknown) => invoke('recent-launcher:add', payload),
+  deleteRecentLauncher: (id: number) => invoke('recent-launcher:delete', id),
+  listPinnedLaunchers: () => invoke('launcher-pin:list'),
+  togglePinnedLauncher: (payload: unknown) => invoke('launcher-pin:toggle', payload),
+  deletePinnedLauncher: (itemKey: string) => invoke('launcher-pin:delete', itemKey),
+  listLogs: () => invoke('log:list'),
+  clearLogs: () => invoke('log:clear'),
+  listSearchHistory: () => invoke('search-history:list'),
+  addSearchHistory: (payload: unknown) => invoke('search-history:add', payload),
+  deleteSearchHistory: (id: number) => invoke('search-history:delete', id),
+  clearSearchHistory: () => invoke('search-history:clear'),
+  suspendGlobalShortcut: () => invoke('shortcut:suspend-recording'),
+  resumeGlobalShortcut: () => invoke('shortcut:resume-recording'),
   onShortcutRecordingCaptured: (callback: (shortcut: string) => void) => {
     const listener = (_event: Electron.IpcRendererEvent, shortcut: string) => callback(shortcut)
     // 主进程快捷键捕获事件监听器。
@@ -102,11 +169,11 @@ const api = {
     ipcRenderer.on('window:focus-search', listener)
     return () => ipcRenderer.removeListener('window:focus-search', listener)
   },
-  resizeWindowHeight: (payload: { height: number; minimumHeight?: number; animate?: boolean }) => ipcRenderer.invoke('window:resize-height', payload),
-  holdWindowVisible: () => ipcRenderer.invoke('window:hold-visible'),
-  releaseWindowVisible: () => ipcRenderer.invoke('window:release-visible'),
-  minimizeWindow: () => ipcRenderer.invoke('window:minimize'),
-  closeWindow: () => ipcRenderer.invoke('window:close'),
+  resizeWindowHeight: (payload: { height: number; minimumHeight?: number; animate?: boolean }) => invoke('window:resize-height', payload),
+  holdWindowVisible: () => invoke('window:hold-visible'),
+  releaseWindowVisible: () => invoke('window:release-visible'),
+  minimizeWindow: () => invoke('window:minimize'),
+  closeWindow: () => invoke('window:close'),
   onClipboardChanged: (callback: (items: unknown) => void) => ipcRenderer.on('clipboard:changed', (_event, items) => callback(items))
 }
 // 渲染进程可访问的安全 API。

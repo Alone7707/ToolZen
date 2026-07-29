@@ -37,7 +37,7 @@
     "vue-tsc": "^2.1.10"
   },
   "build": {
-    "appId": "com.personal.atoolbox",
+    "appId": "com.alone.atoolbox",
     "productName": "AToolBox",
     "electronVersion": "33.4.11",
     "npmRebuild": false,

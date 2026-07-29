@@ -1,5 +1,5 @@
-﻿import { app, BrowserWindow, Menu, Tray, clipboard, dialog, globalShortcut, ipcMain, nativeImage, shell } from 'electron'
-import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto'
+﻿import { app, BrowserWindow, Menu, Notification, Tray, clipboard, desktopCapturer, dialog, globalShortcut, ipcMain, nativeImage, shell } from 'electron'
+import { createHash } from 'node:crypto'
 import { screen } from 'electron'
 import { nativeTheme } from 'electron'
 import { spawn, spawnSync } from 'node:child_process'
@@ -7,13 +7,17 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync,
 import { basename, dirname, extname, join } from 'node:path'
 import { createWebDavBackupArchive, downloadWebDavBackup, listWebDavBackups, readWebDavBackupArchive, testWebDavConnection, uploadWebDavBackup, type WebDavConnectionSettings } from './webdavBackup'
 
-type UserRecord = { id: number; username: string; passwordHash: string; salt: string; nickname: string; email?: string; avatar?: string; createdAt: string; lastLoginAt?: string }
+type UserRecord = { id: number; username: string; nickname: string; email?: string; avatar?: string; createdAt: string; lastLoginAt?: string }
+// 服务端账号的本地缓存。账号与密码由服务端权威保管，这里只留展示用的资料，绝不存任何凭据。
+type ServerUserProfile = { id: number; username: string; nickname: string; email?: string | null; avatar?: string | null; lastLoginTime?: string | null }
 type UserProfile = { id: number; username: string; nickname: string; email?: string; avatar?: string }
 type QuickLink = { id: number; title: string; url: string; icon?: string; keywords: string; category: string; sortOrder?: number; openCount: number; favorite: boolean; status?: number; createdAt: string }
 type ClipboardRecord = { id: number; content: string; contentType?: string; favorite: boolean; sourceApp: string; createdAt: string }
 type CommandRecord = { id: number; name: string; key: string; type: 'open_url' | 'open_path' | 'open_app' | 'open_file' | 'script'; value: string; runCount: number; createdAt: string }
-type PluginClipboardRule = { name: string; pattern: string; example: string; action: string; matchType?: 'json' | 'regex' | 'url' | 'timestamp' | 'color'; regex?: string; regexFlags?: string }
-type PluginRecord = { id: number; name: string; code: string; description: string; keywords: string[]; enabled: boolean; pluginType?: 'builtin' | 'local' | 'remote'; entry?: string; icon?: string; version?: string; author?: string; permissions?: string[]; config?: Record<string, string | number | boolean>; clipboardRules?: PluginClipboardRule[] }
+type PluginClipboardRule = { name: string; pattern: string; example: string; action: string; matchType?: 'json' | 'regex' | 'url' | 'timestamp' | 'color' | 'image'; regex?: string; regexFlags?: string }
+type PluginFeatureCmd = string | { type: 'regex'; match: string; flags?: string } | { type: 'over'; minLength?: number; maxLength?: number } | { type: 'img' }
+type PluginFeatureItem = { name: string; description: string; code?: string; cmds?: PluginFeatureCmd[] }
+type PluginRecord = { id: number; name: string; code: string; description: string; keywords: string[]; enabled: boolean; pluginType?: 'builtin' | 'local' | 'remote'; entry?: string; icon?: string; version?: string; author?: string; permissions?: string[]; config?: Record<string, string | number | boolean>; tone?: string; clipboardRules?: PluginClipboardRule[]; features?: PluginFeatureItem[]; /** 官方插件：随客户端默认安装，不可安装/卸载。 */ official?: boolean }
 type LocalApplication = { id: string; name: string; path: string; keywords: string; icon?: string; targetPath?: string; iconPath?: string }
 type ShortcutApplicationDetails = { targetPath: string; iconPath: string }
 type OperationLog = { id: number; type: string; target: string; detail: string; createdAt: string }
@@ -28,7 +32,7 @@ type Settings = { shortcut: string; theme: 'light' | 'dark' | 'system'; clipboar
 type AppData = { users: UserRecord[]; currentUserId: number | null; quickLinks: QuickLink[]; clipboard: ClipboardRecord[]; commands: CommandRecord[]; plugins: PluginRecord[]; logs: OperationLog[]; searchHistory: SearchHistoryRecord[]; recentLaunchers: RecentLauncherRecord[]; pinnedLaunchers: PinnedLauncherRecord[]; settings: Settings }
 type ServerResponse<T> = { code: number; message: string; data: T }
 type PluginManifest = { name: string; code: string; description?: string; keywords?: string[]; entry?: string; icon?: string; version?: string; author?: string; permissions?: string[]; config?: Record<string, string | number | boolean> }
-type RendererSmokeStatus = { applicationImageCount: number; applicationLetterIconCount: number; qqImageCount: number; qqLetterIconCount: number; iconTitleWhiteSpace: string; launcherTitleWhiteSpace: string; navigationControlCount: number; profileButtonCount: number; profileButtonIsCircular: boolean; profileOpensSettings: boolean; shortcutRerecordCtrlSpace: boolean; shortcutRecordingResetAfterViewChange: boolean; webDavUrlInputPresent: boolean; webDavRemotePathDefault: boolean; webDavTestButtonPresent: boolean; webDavBackupButtonPresent: boolean; webDavBackupSelectPresent: boolean; webDavRefreshButtonPresent: boolean; webDavRestoreButtonPresent: boolean; legacySyncButtonsAbsent: boolean; bodyFontSize: number; searchInputFontSize: number; searchBoxHeight: number; recentTileCount: number; recentTitles: string[]; recentToggleVisible: boolean; recentToggleText: string; recentInitiallyExpanded: boolean; recentCollapsedHeight: number; recentScrollHeight: number; recentFirstRowHeight: number; recentHeightTransitionSmooth: boolean; recentExpanded: boolean; recentExpandedHeight: number; recentExpandedScrollHeight: number; recentCollapseText: string; recentCollapsedAfterToggle: boolean } & PersonalCenterSmokeStatus
+type RendererSmokeStatus = { applicationImageCount: number; applicationLetterIconCount: number; qqImageCount: number; qqLetterIconCount: number; iconTitleWhiteSpace: string; launcherTitleWhiteSpace: string; navigationControlCount: number; profileButtonCount: number; profileButtonIsCircular: boolean; profileOpensSettings: boolean; shortcutRerecordCtrlSpace: boolean; shortcutRecordingResetAfterViewChange: boolean; webDavUrlInputPresent: boolean; webDavRemotePathDefault: boolean; webDavTestButtonPresent: boolean; webDavBackupButtonPresent: boolean; webDavBackupSelectPresent: boolean; webDavRefreshButtonPresent: boolean; webDavRestoreButtonPresent: boolean; legacySyncButtonsAbsent: boolean; bodyFontSize: number; searchInputFontSize: number; searchBoxHeight: number; recentTileCount: number; recentTitles: string[]; recentToggleVisible: boolean; recentToggleText: string; recentInitiallyExpanded: boolean; recentCollapsedHeight: number; recentScrollHeight: number; recentFirstRowHeight: number; recentTileWidth: number; recentIconWidth: number; recentColumnGap: number; recentHeightTransitionSmooth: boolean; recentExpanded: boolean; recentExpandedHeight: number; recentExpandedScrollHeight: number; recentCollapseText: string; recentCollapsedAfterToggle: boolean } & PersonalCenterSmokeStatus
 
 type PersonalCenterSmokeStatus = { personalCenterFillsWorkspace: boolean; personalCenterHasNoModalOverlay: boolean; personalCenterScrollable: boolean; personalCenterHeightTransitionSmooth: boolean; personalCenterOffsetLeft: number; personalCenterOffsetTop: number; personalCenterWidthDelta: number; personalCenterHeightDelta: number; settingsAccountDefaultVisible: boolean; accountPanelSingleColumn: boolean; accountSectionCount: number; accountSectionsDoNotOverlap: boolean; settingsSidebarNavigationWorks: boolean; settingsControlTypesGrouped: boolean; settingsToggleHeightsUniform: boolean; settingsSystemThemeFollowsOs: boolean; settingsWindowHeight: number; adaptiveWindowHeight: number }
 type WindowHeightPayload = { height: number; minimumHeight?: number; animate?: boolean }
@@ -41,6 +45,8 @@ let lastClipboardText = ''
 // 最近一次采集的剪贴板文本。
 let lastShortcutClipboardCandidate = ''
 // 最近一次因快捷键唤出而推送给渲染层的剪贴板候选（相同内容只推一次）。
+let lastShortcutClipboardImageHash = ''
+// 最近一次推送的剪贴板图片指纹（相同图片只推一次）。
 let clipboardTimer: NodeJS.Timeout | null = null
 // 剪贴板轮询定时器。
 let windowHeightAnimationTimer: NodeJS.Timeout | null = null
@@ -65,10 +71,12 @@ const mainWindowSkipsTaskbar = true
 // 主窗口是否从系统任务栏隐藏。
 const mainWindowMinimumWidth = 680
 // 主窗口最小宽度。
-const mainWindowMinimumHeight = 220
-// 普通内容场景允许的最小窗口高度。
+const mainWindowMinimumHeight = 140
+// 普通内容场景允许的最小窗口高度（高度以内容自适应为准，此值仅为硬下限）。
 const mainWindowMaximumHeight = 720
 // 主窗口自适应高度上限。
+const mainWindowVerticalOffset = 100
+// 主窗口相对当前显示器工作区中心向上的偏移距离。
 const mainWindowHeightAnimationDuration = 120
 // 主窗口高度过渡动画时长（略短以降低卡顿感）。
 const mainWindowHeightAnimationFrameMs = 32
@@ -77,14 +85,14 @@ const mainWindowHeightAnimationMinDelta = 4
 // 小于该像素差时跳过动画，直接落地。
 
 const defaultPlugins: PluginRecord[] = [
-  { id: 1, name: '编码助手', code: 'encoding_assistant', description: '编码、解码、哈希与常用格式转换', keywords: ['encode', 'decode', 'base64', 'url', 'unicode', 'hash', '编码', '解码'], enabled: true, pluginType: 'builtin', version: '1.0.0', author: 'system' }
+  { id: 1, name: '编码助手', code: 'encoding_assistant', description: '编码、解码、哈希与常用格式转换', keywords: ['encode', 'decode', 'base64', 'url', 'unicode', 'hash', '编码', '解码'], enabled: true, pluginType: 'builtin', official: true, version: '1.0.0', author: 'system', icon: '<>', tone: 'sky' }
 ]
 // 内置插件清单。
 const builtinPluginCodes = new Set(['encoding_assistant'])
 // 当前允许保留的内置插件编码。
-const removedBuiltinPluginCodes = new Set(['json_formatter', 'base64_tool', 'url_codec', 'timestamp_converter', 'qrcode_generator', 'text_tool', 'calculator', 'color_picker'])
+const removedBuiltinPluginCodes = new Set(['json_formatter', 'base64_tool', 'url_codec', 'timestamp_converter', 'qrcode_generator', 'text_tool', 'calculator'])
 // 已删除的旧版内置插件编码。
-const defaultSettings: Settings = { shortcut: 'CommandOrControl+Space', theme: 'system', clipboardEnabled: true, clipboardAutoCleanup: true, clipboardRetentionHours: 168, clipboardFilterSensitive: true, searchHistoryEnabled: true, maxClipboard: 100, maxSearchHistory: 100, opacity: 96, sessionResetSeconds: 30, autoLaunch: false, autoUpdate: false, apiBaseUrl: 'http://localhost:3000', syncEnabled: false, serverToken: '', webdavUrl: '', webdavUsername: '', webdavPassword: '', webdavRemotePath: '/AToolBox/backups' }
+const defaultSettings: Settings = { shortcut: 'CommandOrControl+Space', theme: 'system', clipboardEnabled: true, clipboardAutoCleanup: true, clipboardRetentionHours: 168, clipboardFilterSensitive: true, searchHistoryEnabled: true, maxClipboard: 100, maxSearchHistory: 100, opacity: 96, sessionResetSeconds: 30, autoLaunch: false, autoUpdate: false, apiBaseUrl: process.env.ATOOLBOX_API_BASE_URL || 'http://localhost:3000', syncEnabled: false, serverToken: '', webdavUrl: '', webdavUsername: '', webdavPassword: '', webdavRemotePath: '/AToolBox/backups' }
 // 默认设置。
 const defaultData: AppData = { users: [], currentUserId: null, quickLinks: [{ id: 1, title: 'GitHub', url: 'https://github.com', keywords: 'github,code', category: 'Dev', sortOrder: 0, openCount: 0, favorite: true, status: 1, createdAt: new Date().toISOString() }, { id: 2, title: 'ChatGPT', url: 'https://chat.openai.com', keywords: 'ai,chatgpt', category: 'AI', sortOrder: 1, openCount: 0, favorite: true, status: 1, createdAt: new Date().toISOString() }], clipboard: [], commands: [{ id: 1, name: 'Open GitHub', key: 'github', type: 'open_url', value: 'https://github.com', runCount: 0, createdAt: new Date().toISOString() }], plugins: defaultPlugins, logs: [], searchHistory: [], recentLaunchers: [], pinnedLaunchers: [], settings: defaultSettings }
 // 默认应用数据。
@@ -269,13 +277,44 @@ function toUserProfile(user: UserRecord | undefined): UserProfile | null {
   }
 }
 /**
- * 生成密码哈希。
+ * 把服务端返回的账号资料写入本地缓存，并设为当前登录用户。
+ * 本地不再保存任何凭据，登录态完全由 settings.serverToken 承载。
  */
-function hashPassword(password: string, salt = randomBytes(16).toString('hex')): Pick<UserRecord, 'passwordHash' | 'salt'> { return { passwordHash: scryptSync(password, salt, 64).toString('hex'), salt } }
+function cacheServerUser(data: AppData, profile: ServerUserProfile): UserRecord {
+  const existingUser = data.users.find((item) => item.id === profile.id)
+  // 已缓存的同一服务端账号。
+  const user: UserRecord = {
+    id: profile.id,
+    username: profile.username,
+    nickname: profile.nickname || profile.username,
+    email: profile.email || undefined,
+    avatar: profile.avatar || undefined,
+    createdAt: existingUser?.createdAt || new Date().toISOString(),
+    lastLoginAt: profile.lastLoginTime || new Date().toISOString()
+  }
+  data.users = [...data.users.filter((item) => item.id !== profile.id), user]
+  data.currentUserId = user.id
+  return user
+}
 /**
- * 校验密码是否匹配。
+ * 服务端登录：换取 token 并缓存账号资料。
+ * 桌面端不再本地校验密码，账号体系以服务端为准。
  */
-function verifyPassword(password: string, user: UserRecord): boolean { const candidateHash = scryptSync(password, user.salt, 64); const storedHash = Buffer.from(user.passwordHash, 'hex'); return storedHash.length === candidateHash.length && timingSafeEqual(storedHash, candidateHash) }
+async function loginAgainstServer(data: AppData, payload: { username: string; password: string }): Promise<UserRecord> {
+  const result = await requestServer<{ token: string; userInfo: ServerUserProfile }>(
+    { ...data.settings, serverToken: '' },
+    '/api/auth/login',
+    { method: 'POST', body: JSON.stringify({ username: payload.username, password: payload.password }) }
+  )
+  // 服务端登录结果。
+  if (!result?.token || !result.userInfo) throw new Error('服务端未返回登录令牌')
+  data.settings.serverToken = result.token
+  data.settings.syncEnabled = true
+  const user = cacheServerUser(data, result.userInfo)
+  // 缓存后的当前用户。
+  if (user.avatar && /^https?:\/\//i.test(user.avatar)) await cacheRemoteAvatar(user.avatar)
+  return user
+}
 /**
  * 获取本地数据文件路径。
  */
@@ -283,7 +322,167 @@ function getDataPath(): string { return process.env.ATOOLBOX_DATA_PATH || join(a
 /**
  * 合并编码助手与用户导入插件，并清理旧版内置插件。
  */
-function mergeDefaultPlugins(plugins: PluginRecord[]): PluginRecord[] {
+/**
+ * 官方远程插件种子（与服务端商店目录一致）：
+ * 这些插件随客户端默认安装，不可安装/卸载；entry 由「设置 - 服务端地址」拼出，
+ * 服务端地址变化后自动跟随，无需重新安装。
+ */
+type OfficialRemotePluginSeed = Omit<PluginRecord, 'id' | 'entry'> & { entryPath: string }
+
+const officialRemotePluginSeeds: OfficialRemotePluginSeed[] = [
+  {
+    name: 'JSON',
+    code: 'json_toolbox',
+    description: '官方远程 Vue 插件：支持 JSON 美化、压缩、校验及 URL Params 转换。',
+    keywords: ['json', 'format', 'pretty', 'compress', 'url params', 'query string', 'JSON', '参数转换'],
+    enabled: true,
+    pluginType: 'remote',
+    official: true,
+    entryPath: '/plugins/demo-json-toolbox/index.js',
+    version: '1.1.0',
+    author: 'AToolBox Official',
+    icon: '{}',
+    tone: 'violet',
+    permissions: ['clipboard:write'],
+    features: [
+      { name: '粘贴自动格式化', description: '粘贴到输入框时自动美化后填入' },
+      { name: 'JSON 美化', description: '缩进格式化，便于阅读', code: 'json_pretty', cmds: ['json', 'pretty', '格式化'] },
+      { name: 'JSON 压缩', description: '去除空白，减小体积', code: 'json_minify', cmds: ['minify', '压缩'] },
+      { name: '语法校验', description: '显示解析错误信息' },
+      { name: 'URL Params 转 JSON', description: '支持完整 URL、查询串与重复参数数组', code: 'url_params', cmds: ['urlparams', '参数转换'] }
+    ],
+    clipboardRules: [
+      {
+        name: 'JSON 对象/数组',
+        pattern: '以 { 或 [ 开头，且可被 JSON.parse 解析',
+        example: '{"id":1,"name":"demo"}',
+        action: '打开 JSON',
+        matchType: 'json'
+      },
+      {
+        name: 'URL Params',
+        pattern: '完整 URL 查询参数，或 key=value&key2=value2 参数串',
+        example: '__RAND__=1&id=2',
+        action: '打开 JSON 转换',
+        matchType: 'regex',
+        regex: '^(?:https?:\\/\\/[^\\s]+\\?[^\\s#]+(?:#[^\\s]*)?|\\??[^\\s?&#=]+=[^\\s#]*(?:&[^\\s#]*)*)$',
+        regexFlags: 'i'
+      }
+    ]
+  },
+  {
+    name: '取色器',
+    code: 'color_picker',
+    description: '官方远程 Vue 插件：打开即全屏取色，取色完成自动复制 HEX 色值。',
+    keywords: ['color', 'eyedropper', 'hex', 'rgb', '取色', '拾色'],
+    enabled: true,
+    pluginType: 'remote',
+    official: true,
+    entryPath: '/plugins/demo-color-picker/index.js',
+    version: '1.1.0',
+    author: 'AToolBox Official',
+    icon: '🎨',
+    tone: 'rose',
+    permissions: ['clipboard:write'],
+    features: [
+      { name: '全屏取色', description: '打开插件直接开始屏幕取色，可取任意窗口颜色', code: 'pick_color', cmds: ['取色', 'color', 'cp'] },
+      { name: '自动复制', description: '取色完成自动复制 HEX 到剪贴板' }
+    ],
+    clipboardRules: []
+  },
+  {
+    name: '悬浮图片',
+    code: 'float_image',
+    description: '官方远程 Vue 插件：把剪贴板或粘贴的图片悬浮在屏幕最上层，可拖动、滚轮缩放，Esc 关闭。',
+    keywords: ['image', 'pin', 'float', '悬浮', '图片', '贴图'],
+    enabled: true,
+    pluginType: 'remote',
+    official: true,
+    entryPath: '/plugins/demo-float-image/index.js',
+    version: '1.0.0',
+    author: 'AToolBox Official',
+    icon: '🖼️',
+    tone: 'amber',
+    permissions: ['clipboard:read'],
+    features: [
+      { name: '置顶悬浮', description: '图片悬浮在所有窗口之上，不被遮挡', code: 'pin_image', cmds: ['贴图', 'pin', { type: 'img' }] },
+      { name: '拖动缩放', description: '鼠标拖动移动位置，滚轮或 +/- 键缩放' },
+      { name: '剪贴板识别', description: '唤出主窗口自动识别剪贴板图片，或直接粘贴到输入框' },
+      { name: 'Esc 关闭', description: '焦点在悬浮图片上按 Esc 即可关闭' }
+    ],
+    clipboardRules: [
+      {
+        name: '剪贴板图片',
+        pattern: '剪贴板中的图片内容（截图 / 复制的图片）',
+        example: '截图后唤出主窗口',
+        action: '悬浮显示图片',
+        matchType: 'image'
+      }
+    ]
+  }
+]
+
+/** 官方插件编码：内置编码助手 + 官方远程插件，均不可安装/卸载。 */
+const officialPluginCodes = new Set<string>([...builtinPluginCodes, ...officialRemotePluginSeeds.map((seed) => seed.code)])
+
+/**
+ * 是否为官方插件（默认安装、不可卸载）。
+ */
+function isOfficialPluginCode(code: string): boolean {
+  return officialPluginCodes.has(String(code || '').trim())
+}
+
+/**
+ * 官方远程插件默认剪贴板规则（升级旧安装缺失规则）。
+ */
+const officialRemoteClipboardRules: Record<string, PluginClipboardRule[]> = Object.fromEntries(
+  officialRemotePluginSeeds.map((seed) => [seed.code, seed.clipboardRules || []])
+)
+
+/**
+ * 官方远程插件默认主题色（升级旧安装缺失 tone，与商店 tone 一致）。
+ */
+const officialRemoteTones: Record<string, string> = Object.fromEntries(
+  officialRemotePluginSeeds.filter((seed) => seed.tone).map((seed) => [seed.code, String(seed.tone)])
+)
+
+/**
+ * 补齐已安装官方远程插件缺失的主题色。
+ */
+function ensureOfficialTone(plugin: PluginRecord): PluginRecord {
+  if (plugin.tone) return plugin
+  const tone = officialRemoteTones[plugin.code]
+  // 该编码的官方主题色。
+  return tone ? { ...plugin, tone } : plugin
+}
+
+/**
+ * 合并官方默认剪贴板规则到已安装远程插件。
+ */
+function ensureOfficialClipboardRules(plugin: PluginRecord): PluginRecord {
+  const defaults = officialRemoteClipboardRules[plugin.code]
+  // 该编码的官方默认规则。
+  if (!defaults?.length) return plugin
+  const existing = plugin.clipboardRules || []
+  // 已有规则。
+  const names = new Set(existing.map((rule) => String(rule.name || '').trim().toLowerCase()))
+  // 已有规则名。
+  const missing = defaults.filter((rule) => !names.has(String(rule.name || '').trim().toLowerCase()))
+  // 缺失的官方规则。
+  if (!missing.length) return plugin
+  return { ...plugin, clipboardRules: [...existing, ...missing] }
+}
+
+/**
+ * 官方远程插件入口地址：服务端地址 + 种子相对路径。
+ */
+function resolveOfficialEntryUrl(entryPath: string, apiBaseUrl?: string): string {
+  const baseUrl = String(apiBaseUrl || defaultSettings.apiBaseUrl).replace(/\/+$/, '')
+  // 服务端地址（去掉尾部斜杠）。
+  return baseUrl + entryPath
+}
+
+function mergeDefaultPlugins(plugins: PluginRecord[], apiBaseUrl?: string): PluginRecord[] {
   const pluginMap = new Map<string, PluginRecord>()
   // 按插件编码去重的插件映射。
   for (const plugin of defaultPlugins) pluginMap.set(plugin.code, plugin)
@@ -291,7 +490,20 @@ function mergeDefaultPlugins(plugins: PluginRecord[]): PluginRecord[] {
     if (plugin.pluginType === 'builtin' && !builtinPluginCodes.has(plugin.code)) continue
     pluginMap.set(plugin.code, { ...pluginMap.get(plugin.code), ...plugin })
   }
-  return Array.from(pluginMap.values())
+  // 官方远程插件按种子补齐/校正：默认安装、元数据与入口以官方为准，仅保留用户的插件配置。
+  for (const seed of officialRemotePluginSeeds) {
+    const { entryPath, ...seedRecord } = seed
+    // 去掉相对入口后的种子记录。
+    const existing = pluginMap.get(seed.code)
+    // 本地已有记录（历史安装或上一次种子）。
+    pluginMap.set(seed.code, {
+      ...seedRecord,
+      id: existing?.id || nextId(Array.from(pluginMap.values())),
+      entry: resolveOfficialEntryUrl(entryPath, apiBaseUrl),
+      config: existing?.config || {}
+    })
+  }
+  return Array.from(pluginMap.values()).map(ensureOfficialClipboardRules).map(ensureOfficialTone)
 }
 /**
  * 从最近/固定记录解析基础插件 code（去掉 seed 后缀；编码助手功能项返回 encoding_assistant）。
@@ -393,16 +605,34 @@ function purgePluginRelatedRecords(data: AppData, code: string, pluginName?: str
   })
 }
 /**
+ * 判断本地是否残留旧版账号体系。
+ * 旧版在本地用 scrypt 自建账号，从不联网校验，所以服务端删库后旧密码仍能登录。
+ * 现在账号以服务端为准，凡带本地密码哈希的记录一律作废。
+ */
+function hasLegacyLocalAccounts(users: unknown): boolean {
+  if (!Array.isArray(users)) return false
+  return users.some((item) => item && typeof item === 'object' && ('passwordHash' in item || 'salt' in item))
+}
+/**
  * 读取本地应用数据。
  */
 function readData(): AppData {
   const dataPath = getDataPath()
   // 数据文件路径。
-  if (!existsSync(dataPath)) return structuredClone(defaultData)
+  if (!existsSync(dataPath)) {
+    const initialData = structuredClone(defaultData)
+    // 首次启动的初始数据（官方插件默认已安装）。
+    initialData.plugins = mergeDefaultPlugins(initialData.plugins, initialData.settings.apiBaseUrl)
+    return initialData
+  }
   const parsedData = JSON.parse(readFileSync(dataPath, 'utf-8')) as Partial<AppData>
   // 磁盘原始数据。
-  const plugins = mergeDefaultPlugins(parsedData.plugins || [])
-  // 合并内置后的插件列表。
+  const legacyAccounts = hasLegacyLocalAccounts(parsedData.users)
+  // 是否检测到旧版本地账号。
+  const settings = normalizeSettings(parsedData.settings)
+  // 规范化后的设置（官方插件入口按服务端地址拼接）。
+  const plugins = mergeDefaultPlugins(parsedData.plugins || [], settings.apiBaseUrl)
+  // 合并官方插件后的插件列表。
   const recentLaunchers = normalizeRecentLaunchers(parsedData.recentLaunchers || [], plugins)
   // 清理旧版最近记录中的输入内容及重复插件项。
   const searchHistory = normalizeSearchHistory(parsedData.searchHistory || [])
@@ -419,11 +649,23 @@ function readData(): AppData {
     searchHistory,
     recentLaunchers,
     pinnedLaunchers: normalizePinnedLaunchers(parsedData.pinnedLaunchers || [], plugins),
-    settings: normalizeSettings(parsedData.settings)
+    settings
+  }
+  if (legacyAccounts) {
+    // 旧版本地用户 ID 与服务端 ID 无关，按 userId 绑定的固定启动项一并丢弃，避免错挂到别人的账号上。
+    data.users = []
+    data.currentUserId = null
+    data.pinnedLaunchers = []
+    data.settings.serverToken = ''
+    data.settings.syncEnabled = false
+    appendLog(data, 'auth', 'legacy', 'Discard legacy local accounts, re-register required')
+    writeData(data)
+    return data
   }
   if (
     JSON.stringify(recentLaunchers) !== JSON.stringify(parsedData.recentLaunchers || [])
     || JSON.stringify(searchHistory) !== JSON.stringify(parsedData.searchHistory || [])
+    || JSON.stringify(plugins) !== JSON.stringify(parsedData.plugins || [])
   ) writeData(data)
   return data
 }
@@ -442,7 +684,7 @@ function appendLog(data: AppData, type: string, target: string, detail: string):
 /**
  * 请求远程服务。
  */
-async function requestServer<T>(settings: Settings, path: string, init: RequestInit = {}): Promise<T> { const headers = new Headers(init.headers); headers.set('Content-Type', 'application/json'); if (settings.serverToken) headers.set('Authorization', 'Bearer ' + settings.serverToken); const response = await fetch(settings.apiBaseUrl + path, { ...init, headers }); const payload = await response.json() as ServerResponse<T>; if (!response.ok || payload.code >= 400) throw new Error(payload.message || 'Request failed'); return payload.data }
+async function requestServer<T>(settings: Settings, path: string, init: RequestInit = {}): Promise<T> { const headers = new Headers(init.headers); headers.set('Content-Type', 'application/json'); if (settings.serverToken) headers.set('Authorization', 'Bearer ' + settings.serverToken); const baseUrl = (settings.apiBaseUrl || defaultSettings.apiBaseUrl).replace(/\/+$/, ''); let response: Response; try { response = await fetch(baseUrl + path, { ...init, headers }) } catch { throw new Error('无法连接服务端 ' + baseUrl + '，请检查网络与「设置 - 服务端地址」') } const payload = await response.json().catch(() => null) as ServerResponse<T> | null; if (!response.ok || !payload || payload.code >= 400) throw new Error(payload?.message || '服务端返回异常（HTTP ' + response.status + '）'); return payload.data }
 /**
  * 获取当前登录用户。
  */
@@ -836,7 +1078,7 @@ function hideMainWindow(): void {
 }
 
 /**
- * 将主窗口移动到鼠标所在屏幕的工作区中心（多屏适配）。
+ * 将主窗口移动到鼠标所在屏幕的工作区中央上方 100px（多屏适配）。
  */
 function positionMainWindowOnCursorDisplay(): void {
   if (!mainWindow) return
@@ -848,8 +1090,8 @@ function positionMainWindowOnCursorDisplay(): void {
   // 主窗口当前边界。
   const targetX = Math.round(workArea.x + (workArea.width - currentBounds.width) / 2)
   // 目标水平居中坐标。
-  const targetY = Math.round(workArea.y + (workArea.height - currentBounds.height) / 2)
-  // 目标垂直居中坐标。
+  const targetY = Math.round(workArea.y + (workArea.height - currentBounds.height) / 2 - mainWindowVerticalOffset)
+  // 相对工作区中心向上偏移后的目标坐标。
   if (currentBounds.x === targetX && currentBounds.y === targetY) return
   stopWindowHeightAnimation()
   mainWindow.setBounds({ x: targetX, y: targetY, width: currentBounds.width, height: currentBounds.height }, false)
@@ -901,6 +1143,536 @@ async function runWithVisibleNativeDialog<T>(action: (ownerWindow: BrowserWindow
   }
 }
 
+let screenPickResolver: ((result: { sRGBHex: string } | null) => void) | null = null
+// 屏幕取色完成回调（非空表示取色进行中）。
+let screenPickOverlays: BrowserWindow[] = []
+// 屏幕取色全屏覆盖窗口列表（每个显示器一个）。
+const screenPickImages = new Map<number, string>()
+// 覆盖窗口 webContents.id → 对应显示器截图 data URL。
+
+/**
+ * 生成屏幕取色覆盖窗页面：窗口全透明（用户看到的是真实屏幕），
+ * 截图仅在隐藏画布中用于采样像素；可见元素只有跟随鼠标的放大镜。
+ * 左键取色、右键 / Esc 取消。
+ */
+function buildScreenPickOverlayHtml(): string {
+  const script = [
+    "const shot=document.getElementById('shot');",
+    "const ctx=shot.getContext('2d',{willReadFrequently:true});",
+    "const loupe=document.getElementById('loupe');",
+    "const zoom=document.getElementById('zoom');",
+    "const zctx=zoom.getContext('2d');",
+    "const hexLabel=document.getElementById('hex');",
+    "let currentHex='';",
+    "const toHex=(value)=>value.toString(16).padStart(2,'0').toUpperCase();",
+    'function sample(clientX,clientY){',
+    'const x=Math.min(shot.width-1,Math.max(0,Math.round(clientX*shot.width/window.innerWidth)));',
+    'const y=Math.min(shot.height-1,Math.max(0,Math.round(clientY*shot.height/window.innerHeight)));',
+    'const data=ctx.getImageData(x,y,1,1).data;',
+    "return {x,y,hex:'#'+toHex(data[0])+toHex(data[1])+toHex(data[2])};",
+    '}',
+    "document.addEventListener('mousemove',(event)=>{",
+    "if(!document.body.classList.contains('ready'))return;",
+    'const point=sample(event.clientX,event.clientY);',
+    'currentHex=point.hex;',
+    'hexLabel.textContent=point.hex;',
+    'zctx.imageSmoothingEnabled=false;',
+    'zctx.clearRect(0,0,110,110);',
+    'zctx.drawImage(shot,point.x-5,point.y-5,11,11,0,0,110,110);',
+    "zctx.strokeStyle='rgba(255,255,255,.9)';",
+    'zctx.strokeRect(50,50,10,10);',
+    'const left=event.clientX+150>window.innerWidth?event.clientX-134:event.clientX+24;',
+    'const top=event.clientY+160>window.innerHeight?event.clientY-150:event.clientY+24;',
+    "loupe.style.transform='translate('+left+'px,'+top+'px)';",
+    "loupe.style.display='block';",
+    '});',
+    "document.addEventListener('mousedown',(event)=>{",
+    'if(event.button===0&&currentHex){window.atoolbox.completeScreenPick(currentHex);return;}',
+    'if(event.button===2)window.atoolbox.completeScreenPick(null);',
+    '});',
+    "document.addEventListener('contextmenu',(event)=>event.preventDefault());",
+    "document.addEventListener('keydown',(event)=>{if(event.key==='Escape')window.atoolbox.completeScreenPick(null);});",
+    'window.atoolbox.getScreenPickImage().then((dataUrl)=>{',
+    'if(!dataUrl){window.atoolbox.completeScreenPick(null);return;}',
+    'const img=new Image();',
+    "img.onload=()=>{shot.width=img.naturalWidth;shot.height=img.naturalHeight;ctx.drawImage(img,0,0);document.body.classList.add('ready');};",
+    'img.onerror=()=>window.atoolbox.completeScreenPick(null);',
+    'img.src=dataUrl;',
+    '});'
+  ].join('')
+  // 覆盖窗内联脚本。
+  return [
+    '<!DOCTYPE html><html><head><meta charset="utf-8"><style>',
+    'html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:transparent;cursor:crosshair;}',
+    '#shot{display:none;}',
+    '#loupe{position:fixed;left:0;top:0;display:none;pointer-events:none;border:2px solid rgba(255,255,255,.9);border-radius:10px;overflow:hidden;box-shadow:0 4px 16px rgba(0,0,0,.45);}',
+    '#zoom{display:block;width:110px;height:110px;image-rendering:pixelated;background:#000;}',
+    '#hex{position:absolute;left:0;right:0;bottom:0;padding:2px 0;font:12px/16px monospace;text-align:center;color:#fff;background:rgba(0,0,0,.6);}',
+    '</style></head><body>',
+    '<canvas id="shot"></canvas>',
+    '<div id="loupe"><canvas id="zoom" width="110" height="110"></canvas><span id="hex">#000000</span></div>',
+    `<script>${script}</script></body></html>`
+  ].join('')
+}
+
+/**
+ * 结束屏幕取色：关闭全部覆盖窗并回传结果（主窗口保持隐藏，不打断用户粘贴）。
+ */
+function finishScreenPick(hex: string | null): void {
+  const resolver = screenPickResolver
+  // 本次取色的完成回调。
+  screenPickResolver = null
+  const overlays = screenPickOverlays
+  // 待关闭的覆盖窗口。
+  screenPickOverlays = []
+  screenPickImages.clear()
+  for (const overlay of overlays) {
+    if (!overlay.isDestroyed()) overlay.destroy()
+  }
+  resolver?.(hex ? { sRGBHex: hex } : null)
+}
+
+/**
+ * 全屏取色：desktopCapturer 抓取每个显示器截图，覆盖窗中点选像素。
+ * Electron 未实现 Chromium 系统级 EyeDropper（原生只能取本窗口内容），故由主进程代理。
+ */
+async function pickScreenColorFromScreen(): Promise<{ sRGBHex: string } | null> {
+  if (screenPickResolver) return null
+  if (mainWindow?.isVisible()) {
+    hideMainWindow()
+    // 等待窗口真正从屏幕消失后再截屏，避免截图中出现本应用。
+    await new Promise((resolve) => setTimeout(resolve, 160))
+  } else {
+    // 调用方可能刚隐藏主窗口，稍等合成器移除后再截屏。
+    await new Promise((resolve) => setTimeout(resolve, 60))
+  }
+  const displays = screen.getAllDisplays()
+  // 全部显示器。
+  const captureWidth = Math.max(...displays.map((display) => Math.round(display.size.width * display.scaleFactor)))
+  // 截图请求宽度（按最大显示器物理像素）。
+  const captureHeight = Math.max(...displays.map((display) => Math.round(display.size.height * display.scaleFactor)))
+  // 截图请求高度。
+  const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: captureWidth, height: captureHeight } })
+  // 各显示器屏幕截图来源。
+  if (!sources.length) throw new Error('无法捕获屏幕内容，请检查系统屏幕录制权限')
+  const cursorPoint = screen.getCursorScreenPoint()
+  // 取色开始时的鼠标位置（用于聚焦对应覆盖窗）。
+  return new Promise((resolve) => {
+    screenPickResolver = resolve
+    displays.forEach((display, index) => {
+      const source = sources.find((item) => item.display_id === String(display.id)) || sources[index] || sources[0]
+      // 该显示器对应的截图来源。
+      const overlay = new BrowserWindow({
+        x: display.bounds.x,
+        y: display.bounds.y,
+        width: display.bounds.width,
+        height: display.bounds.height,
+        frame: false,
+        show: false,
+        transparent: true,
+        skipTaskbar: true,
+        resizable: false,
+        movable: false,
+        minimizable: false,
+        fullscreenable: false,
+        hasShadow: false,
+        roundedCorners: false,
+        webPreferences: { preload: join(__dirname, '../preload/index.js'), contextIsolation: true, nodeIntegration: false, backgroundThrottling: false }
+      })
+      // 该显示器的取色覆盖窗（全透明，仅放大镜可见）。
+      overlay.setAlwaysOnTop(true, 'screen-saver')
+      screenPickImages.set(overlay.webContents.id, source.thumbnail.toDataURL())
+      overlay.on('closed', () => {
+        if (screenPickOverlays.includes(overlay)) finishScreenPick(null)
+      })
+      overlay.once('ready-to-show', () => {
+        if (!screenPickResolver || overlay.isDestroyed()) return
+        // 透明窗显示时用户不可见，直接显示即可；鼠标所在屏聚焦以响应 Esc。
+        if (screen.getDisplayNearestPoint(cursorPoint).id === display.id) {
+          overlay.show()
+          overlay.focus()
+        } else {
+          overlay.showInactive()
+        }
+      })
+      screenPickOverlays.push(overlay)
+      void overlay.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(buildScreenPickOverlayHtml()))
+    })
+  })
+}
+
+/**
+ * 发送系统通知（系统不支持时静默忽略）。
+ */
+function showSystemNotification(title: string, body: string): boolean {
+  if (!Notification.isSupported()) return false
+  new Notification({ title: title.slice(0, 60), body: body.slice(0, 200), silent: true }).show()
+  return true
+}
+
+const floatImageWindows = new Set<BrowserWindow>()
+// 悬浮图片置顶窗口集合（可同时悬浮多张）。
+const floatImageSources = new Map<number, string>()
+// 悬浮图片窗口 webContents.id → 图片 data URL。
+const floatImageResizeSessions = new Map<number, FloatImageDragSession>()
+// 悬浮图片窗口 webContents.id → 正在进行的拖拽（移动 / 缩放）会话。
+const floatImageMeta = new Map<number, FloatImageMeta>()
+// 悬浮图片窗口 webContents.id → 图片原始信息（比例 / 原始宽度）。
+
+const FLOAT_IMAGE_MIN_WIDTH = 60
+// 悬浮图片窗口最小宽度。
+const FLOAT_IMAGE_MIN_HEIGHT = 40
+// 悬浮图片窗口最小高度。
+const FLOAT_IMAGE_EDGES = ['n', 's', 'e', 'w', 'nw', 'ne', 'sw', 'se'] as const
+// 支持拖拽缩放的八个方位。
+
+type FloatImageEdge = (typeof FLOAT_IMAGE_EDGES)[number]
+type FloatImageDragMode = FloatImageEdge | 'move'
+
+interface FloatImageMeta {
+  /** 图片原始宽高比（所有缩放都锁定该比例）。 */
+  ratio: number
+  /** 图片原始像素宽度（「还原大小」用）。 */
+  naturalWidth: number
+}
+
+interface FloatImageDragSession {
+  /** 拖整窗移动，或拖某个方位缩放。 */
+  mode: FloatImageDragMode
+  /** 按下时的窗口边界。 */
+  startBounds: Electron.Rectangle
+  /** 按下时的屏幕光标位置。 */
+  startCursor: Electron.Point
+}
+
+/**
+ * 按图片原始宽高比换算窗口尺寸：以宽度为准推导高度，并保证不低于最小尺寸。
+ * 高度始终由宽度推导，避免多次缩放后因取整误差累积出现拉伸变形。
+ */
+function fitFloatImageSize(width: number, ratio: number): { width: number; height: number } {
+  const safeRatio = ratio > 0 ? ratio : 1
+  // 有效宽高比。
+  const boundedWidth = Math.max(FLOAT_IMAGE_MIN_WIDTH, FLOAT_IMAGE_MIN_HEIGHT * safeRatio, width)
+  // 同时满足最小宽、最小高的宽度。
+  return { width: Math.round(boundedWidth), height: Math.round(boundedWidth / safeRatio) }
+}
+
+/**
+ * 生成悬浮图片窗口页面：整窗拖动移动，八向边角等比缩放，
+ * 滚轮 / +- 键等比缩放，右键菜单，Esc 关闭。
+ * 移动与缩放都交给主进程按屏幕光标计算，不使用 -webkit-app-region：
+ * 拖动区在 Windows 上会被系统当作标题栏，右键会被系统菜单截走。
+ */
+function buildFloatImageHtml(): string {
+  const script = [
+    "const pic=document.getElementById('pic');",
+    'window.atoolbox.getFloatImageData().then((dataUrl)=>{',
+    'if(!dataUrl){window.atoolbox.closeFloatImage();return;}',
+    'pic.src=dataUrl;',
+    '});',
+    'function zoomBy(factor){',
+    'window.atoolbox.resizeFloatImage({width:Math.round(window.innerWidth*factor),height:Math.round(window.innerHeight*factor)});',
+    '}',
+    'let dragPointer=null;',
+    'function startDrag(mode,event){',
+    'if(event.button!==0)return;',
+    'event.preventDefault();',
+    'dragPointer=event.pointerId;',
+    'document.body.setPointerCapture(event.pointerId);',
+    'window.atoolbox.beginFloatImageDrag(mode);',
+    '}',
+    'function endDrag(event){',
+    'if(dragPointer!==event.pointerId)return;',
+    'dragPointer=null;',
+    'if(document.body.hasPointerCapture(event.pointerId))document.body.releasePointerCapture(event.pointerId);',
+    'window.atoolbox.endFloatImageDrag();',
+    '}',
+    "document.body.addEventListener('pointerdown',(event)=>startDrag('move',event));",
+    "document.body.addEventListener('pointermove',(event)=>{if(dragPointer===event.pointerId)window.atoolbox.updateFloatImageDrag();});",
+    "document.body.addEventListener('pointerup',endDrag);",
+    "document.body.addEventListener('pointercancel',endDrag);",
+    "document.body.addEventListener('lostpointercapture',endDrag);",
+    `${JSON.stringify(FLOAT_IMAGE_EDGES)}.forEach((edge)=>{`,
+    "const grip=document.createElement('div');",
+    "grip.className='grip grip-'+edge;",
+    "grip.addEventListener('pointerdown',(event)=>{event.stopPropagation();startDrag(edge,event);});",
+    'document.body.appendChild(grip);',
+    '});',
+    "window.addEventListener('wheel',(event)=>{event.preventDefault();zoomBy(event.deltaY<0?1.1:0.9);},{passive:false});",
+    "window.addEventListener('keydown',(event)=>{",
+    "if(event.key==='Escape'){window.atoolbox.closeFloatImage();return;}",
+    "if(event.key==='+'||event.key==='=')zoomBy(1.1);",
+    "if(event.key==='-')zoomBy(0.9);",
+    '});',
+    "document.addEventListener('contextmenu',(event)=>{event.preventDefault();window.atoolbox.showFloatImageMenu();});"
+  ].join('')
+  // 悬浮图片窗口内联脚本。
+  return [
+    '<!DOCTYPE html><html><head><meta charset="utf-8"><style>',
+    'html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#000;}',
+    'body{cursor:move;}',
+    'img{display:block;width:100vw;height:100vh;-webkit-user-drag:none;user-select:none;pointer-events:none;}',
+    '.grip{position:fixed;z-index:2;}',
+    '.grip-n{top:0;left:0;right:0;height:7px;cursor:ns-resize;}',
+    '.grip-s{bottom:0;left:0;right:0;height:7px;cursor:ns-resize;}',
+    '.grip-w{top:0;bottom:0;left:0;width:7px;cursor:ew-resize;}',
+    '.grip-e{top:0;bottom:0;right:0;width:7px;cursor:ew-resize;}',
+    '.grip-nw,.grip-ne,.grip-sw,.grip-se{width:15px;height:15px;z-index:3;}',
+    '.grip-nw{top:0;left:0;cursor:nwse-resize;}',
+    '.grip-ne{top:0;right:0;cursor:nesw-resize;}',
+    '.grip-sw{bottom:0;left:0;cursor:nesw-resize;}',
+    '.grip-se{bottom:0;right:0;cursor:nwse-resize;}',
+    '</style></head><body>',
+    '<img id="pic" alt="" />',
+    `<script>${script}</script></body></html>`
+  ].join('')
+}
+
+/**
+ * 创建悬浮图片窗口：置顶于所有窗口之上，初始尺寸按图片比例缩放至工作区 60% 内。
+ */
+function showFloatImageWindow(dataUrl: string): boolean {
+  const raw = String(dataUrl || '')
+  // 图片 data URL。
+  if (!raw.startsWith('data:image/')) throw new Error('仅支持图片内容悬浮')
+  if (raw.length > 24 * 1024 * 1024) throw new Error('图片过大，无法悬浮显示')
+  const image = nativeImage.createFromDataURL(raw)
+  // 待悬浮的图片。
+  if (image.isEmpty()) throw new Error('无效的图片数据')
+  const imageSize = image.getSize()
+  // 图片原始尺寸。
+  const ratio = imageSize.height > 0 ? imageSize.width / imageSize.height : 1
+  // 图片原始宽高比。
+  const workArea = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea
+  // 鼠标所在显示器工作区。
+  const fitScale = Math.min(1, (workArea.width * 0.6) / imageSize.width, (workArea.height * 0.6) / imageSize.height)
+  // 初始显示缩放比例。
+  const initialSize = fitFloatImageSize(imageSize.width * fitScale, ratio)
+  // 初始窗口尺寸（按图片比例并满足最小尺寸）。
+  const minSize = fitFloatImageSize(0, ratio)
+  // 该比例下的最小窗口尺寸（与页面内缩放下限保持一致）。
+  const width = initialSize.width
+  // 初始窗口宽度。
+  const height = initialSize.height
+  // 初始窗口高度。
+  const floatWindow = new BrowserWindow({
+    x: Math.round(workArea.x + (workArea.width - width) / 2),
+    y: Math.round(workArea.y + (workArea.height - height) / 2),
+    width,
+    height,
+    minWidth: minSize.width,
+    minHeight: minSize.height,
+    frame: false,
+    show: false,
+    skipTaskbar: true,
+    resizable: true,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    hasShadow: true,
+    roundedCorners: false,
+    backgroundColor: '#000000',
+    webPreferences: { preload: join(__dirname, '../preload/index.js'), contextIsolation: true, nodeIntegration: false }
+  })
+  // 悬浮图片窗口。
+  floatWindow.setAlwaysOnTop(true, 'screen-saver')
+  floatWindow.setAspectRatio(ratio)
+  // 原生边框拖拽同样锁定图片比例（与页面内把手行为保持一致）。
+  const contentsId = floatWindow.webContents.id
+  // 该窗口的 webContents.id（closed 后不可再读）。
+  floatImageSources.set(contentsId, raw)
+  floatImageMeta.set(contentsId, { ratio, naturalWidth: imageSize.width })
+  floatImageWindows.add(floatWindow)
+  floatWindow.on('closed', () => {
+    floatImageWindows.delete(floatWindow)
+    floatImageSources.delete(contentsId)
+    floatImageResizeSessions.delete(contentsId)
+    floatImageMeta.delete(contentsId)
+  })
+  floatWindow.once('ready-to-show', () => {
+    if (floatWindow.isDestroyed()) return
+    floatWindow.show()
+    floatWindow.focus()
+  })
+  void floatWindow.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(buildFloatImageHtml()))
+  return true
+}
+
+/**
+ * 按 webContents.id 查找悬浮图片窗口。
+ */
+function findFloatImageWindow(contentsId: number): BrowserWindow | undefined {
+  return Array.from(floatImageWindows).find((item) => !item.isDestroyed() && item.webContents.id === contentsId)
+}
+
+/**
+ * 按 webContents.id 读取悬浮图片的宽高比（元信息丢失时退回当前窗口比例）。
+ */
+function getFloatImageRatio(contentsId: number, bounds: Electron.Rectangle): number {
+  const stored = floatImageMeta.get(contentsId)?.ratio
+  // 创建时记录的图片原始宽高比。
+  if (stored && stored > 0) return stored
+  return bounds.height > 0 ? bounds.width / bounds.height : 1
+}
+
+/**
+ * 以窗口中心为锚点等比缩放到目标宽度，限制在最小尺寸到工作区 2 倍之间。
+ */
+function applyFloatImageWidth(contentsId: number, targetWidth: number): void {
+  const floatWindow = findFloatImageWindow(contentsId)
+  // 请求缩放的悬浮图片窗口。
+  if (!floatWindow) return
+  const bounds = floatWindow.getBounds()
+  // 当前窗口边界。
+  const workArea = screen.getDisplayMatching(bounds).workArea
+  // 所在显示器工作区。
+  const ratio = getFloatImageRatio(contentsId, bounds)
+  // 图片宽高比。
+  const maxWidth = Math.min(workArea.width * 2, workArea.height * 2 * ratio)
+  // 上限对应的宽度（宽高两个方向都不超过工作区 2 倍）。
+  const next = fitFloatImageSize(Math.min(targetWidth, maxWidth), ratio)
+  // 修正后的窗口尺寸。
+  floatWindow.setBounds({
+    x: Math.round(bounds.x + (bounds.width - next.width) / 2),
+    y: Math.round(bounds.y + (bounds.height - next.height) / 2),
+    width: next.width,
+    height: next.height
+  }, false)
+}
+
+/**
+ * 等比缩放悬浮图片窗口（滚轮 / +- 键）：只取请求宽度，高度由图片比例推导。
+ */
+function resizeFloatImageWindow(contentsId: number, payload: { width?: unknown; height?: unknown }): void {
+  const requestedWidth = Math.round(Number(payload?.width))
+  // 请求宽度。
+  const requestedHeight = Math.round(Number(payload?.height))
+  // 请求高度（仅用于校验请求是否有效）。
+  if (!Number.isFinite(requestedWidth) || !Number.isFinite(requestedHeight) || requestedWidth <= 0 || requestedHeight <= 0) return
+  applyFloatImageWidth(contentsId, requestedWidth)
+}
+
+/**
+ * 把悬浮图片复制到系统剪贴板，并发送系统通知告知结果。
+ */
+function copyFloatImage(contentsId: number): void {
+  const raw = floatImageSources.get(contentsId)
+  // 该窗口的图片 data URL。
+  if (!raw) return
+  const image = nativeImage.createFromDataURL(raw)
+  // 待复制的图片。
+  if (image.isEmpty()) {
+    showSystemNotification('悬浮图片', '复制失败：图片数据无效')
+    return
+  }
+  clipboard.writeImage(image)
+  showSystemNotification('悬浮图片', '已复制到剪贴板')
+}
+
+/**
+ * 还原到图片原始像素尺寸（仍受最小尺寸与工作区 2 倍上限约束）。
+ */
+function restoreFloatImageSize(contentsId: number): void {
+  const meta = floatImageMeta.get(contentsId)
+  // 图片原始信息。
+  if (!meta) return
+  applyFloatImageWidth(contentsId, meta.naturalWidth)
+}
+
+/**
+ * 悬浮图片窗口右键菜单：复制 / 还原大小 / 关闭。
+ * 点击回调触发时窗口可能已关闭，故在回调内重新查找。
+ */
+function showFloatImageMenu(contentsId: number): void {
+  const floatWindow = findFloatImageWindow(contentsId)
+  // 弹出菜单的悬浮图片窗口。
+  if (!floatWindow) return
+  const menu = Menu.buildFromTemplate([
+    { label: '复制', click: () => copyFloatImage(contentsId) },
+    { label: '还原大小', click: () => restoreFloatImageSize(contentsId) },
+    { type: 'separator' as const },
+    { label: '关闭', click: () => findFloatImageWindow(contentsId)?.close() }
+  ])
+  // 右键菜单。
+  menu.popup({ window: floatWindow })
+}
+
+/**
+ * 记录一次拖拽（移动 / 缩放）的起点（窗口边界 + 光标位置）。
+ * 后续位移全部在主进程按屏幕坐标计算，避免渲染层缩放倍率带来的偏差。
+ */
+function beginFloatImageDrag(contentsId: number, mode: unknown): void {
+  const floatWindow = findFloatImageWindow(contentsId)
+  // 请求拖拽的悬浮图片窗口。
+  if (!floatWindow) return
+  if (mode !== 'move' && !FLOAT_IMAGE_EDGES.includes(mode as FloatImageEdge)) return
+  floatImageResizeSessions.set(contentsId, {
+    mode: mode as FloatImageDragMode,
+    startBounds: floatWindow.getBounds(),
+    startCursor: screen.getCursorScreenPoint()
+  })
+}
+
+/**
+ * 跟随光标移动或等比缩放悬浮图片窗口：缩放始终锁定图片原始宽高比，绝不拉伸变形。
+ * 拖角以变化更大的一边为准并固定对角；拖边由该方向推导另一方向，
+ * 未拖拽方向保持中心不动。
+ */
+function updateFloatImageDrag(contentsId: number): void {
+  const session = floatImageResizeSessions.get(contentsId)
+  // 当前拖拽会话。
+  const floatWindow = findFloatImageWindow(contentsId)
+  // 请求拖拽的悬浮图片窗口。
+  if (!session || !floatWindow) return
+  const cursor = screen.getCursorScreenPoint()
+  // 当前光标屏幕坐标。
+  const start = session.startBounds
+  // 按下瞬间的窗口边界。
+  const deltaX = cursor.x - session.startCursor.x
+  // 光标横向位移。
+  const deltaY = cursor.y - session.startCursor.y
+  // 光标纵向位移。
+  if (session.mode === 'move') {
+    floatWindow.setBounds({ x: start.x + deltaX, y: start.y + deltaY, width: start.width, height: start.height }, false)
+    return
+  }
+  const ratio = getFloatImageRatio(contentsId, start)
+  // 图片宽高比。
+  const dragWest = session.mode.includes('w')
+  // 是否拖拽左边。
+  const dragEast = session.mode.includes('e')
+  // 是否拖拽右边。
+  const dragNorth = session.mode.includes('n')
+  // 是否拖拽上边。
+  const dragSouth = session.mode.includes('s')
+  // 是否拖拽下边。
+  const widthByX = start.width + (dragEast ? deltaX : -deltaX)
+  // 横向拖拽推导出的宽度。
+  const widthByY = (start.height + (dragSouth ? deltaY : -deltaY)) * ratio
+  // 纵向拖拽推导出的宽度（按比例换算）。
+  const horizontal = dragWest || dragEast
+  // 是否包含横向。
+  const vertical = dragNorth || dragSouth
+  // 是否包含纵向。
+  const targetWidth = horizontal && vertical ? Math.max(widthByX, widthByY) : horizontal ? widthByX : widthByY
+  // 目标宽度（拖角时取变化更大的一边）。
+  const next = fitFloatImageSize(targetWidth, ratio)
+  // 修正后的窗口尺寸。
+  floatWindow.setBounds({
+    x: dragWest ? start.x + start.width - next.width : dragEast ? start.x : Math.round(start.x + (start.width - next.width) / 2),
+    y: dragNorth ? start.y + start.height - next.height : dragSouth ? start.y : Math.round(start.y + (start.height - next.height) / 2),
+    width: next.width,
+    height: next.height
+  }, false)
+}
+
+/**
+ * 结束拖拽会话。
+ */
+function endFloatImageDrag(contentsId: number): void {
+  floatImageResizeSessions.delete(contentsId)
+}
+
 /**
  * 停止正在执行的主窗口高度动画。
  */
@@ -908,6 +1680,28 @@ function stopWindowHeightAnimation(): void {
   if (!windowHeightAnimationTimer) return
   clearInterval(windowHeightAnimationTimer)
   windowHeightAnimationTimer = null
+}
+
+/**
+ * 主窗口底色跟随当前主题：
+ * 高度变化瞬间新暴露区域由系统先用窗口底色填充，颜色一致可避免闪色块。
+ */
+function syncMainWindowBackgroundColor(): void {
+  if (!mainWindow) return
+  const theme = readData().settings.theme
+  // 用户主题设置。
+  const isDark = theme === 'dark' || (theme !== 'light' && nativeTheme.shouldUseDarkColors)
+  // 是否按深色渲染。
+  mainWindow.setBackgroundColor(isDark ? '#0d1114' : '#f4f6fb')
+}
+
+/**
+ * 强制重绘主窗口整个表面。
+ * setOpacity 使窗口成为分层窗口（WS_EX_LAYERED），Windows 上改变边界后
+ * DWM 可能把陈旧的屏幕内容合成进新表面（鬼影条带），必须整帧重绘清除。
+ */
+function invalidateMainWindow(): void {
+  mainWindow?.webContents.invalidate()
 }
 
 /**
@@ -927,6 +1721,7 @@ function animateMainWindowBounds(targetBounds: { x: number; y: number; width: nu
     mainWindow.setMinimumSize(mainWindowMinimumWidth, finalMinimumHeight)
     if (startBounds.height !== targetBounds.height || startBounds.y !== targetBounds.y) {
       mainWindow.setBounds({ x: startBounds.x, y: targetBounds.y, width: startBounds.width, height: targetBounds.height }, false)
+      invalidateMainWindow()
     }
     return
   }
@@ -954,6 +1749,7 @@ function animateMainWindowBounds(targetBounds: { x: number; y: number; width: nu
     stopWindowHeightAnimation()
     mainWindow.setBounds({ x: startBounds.x, y: targetBounds.y, width: startBounds.width, height: targetBounds.height }, false)
     mainWindow.setMinimumSize(mainWindowMinimumWidth, finalMinimumHeight)
+    invalidateMainWindow()
   }, mainWindowHeightAnimationFrameMs)
 }
 
@@ -989,11 +1785,14 @@ function resizeMainWindowHeight(payload: WindowHeightPayload): number {
   const currentMinimumHeight = mainWindow.getMinimumSize()[1]
   // 当前主窗口最小高度限制。
   if (effectiveMinimumHeight < currentMinimumHeight) mainWindow.setMinimumSize(mainWindowMinimumWidth, effectiveMinimumHeight)
-  if (payload.animate) animateMainWindowBounds(targetBounds, effectiveMinimumHeight)
+  // Windows 上 setOpacity 分层窗口 + 逐帧 setBounds 会产生 DWM 鬼影条带，
+  // 因此 win32 一律单次落地并整帧重绘；其余平台保留过渡动画。
+  if (payload.animate && process.platform !== 'win32') animateMainWindowBounds(targetBounds, effectiveMinimumHeight)
   else {
     stopWindowHeightAnimation()
     mainWindow.setMinimumSize(mainWindowMinimumWidth, effectiveMinimumHeight)
     mainWindow.setBounds(targetBounds, false)
+    invalidateMainWindow()
   }
   return targetHeight
 }
@@ -1020,6 +1819,24 @@ function emitShortcutClipboardCandidate(candidateText = clipboard.readText()): v
 }
 
 /**
+ * 将快捷键唤出时的剪贴板图片发送给渲染层识别（悬浮图片等插件）。
+ * 相同图片只发送一次。
+ */
+function emitShortcutClipboardImageCandidate(): void {
+  const image = clipboard.readImage()
+  // 快捷键唤出时读取的剪贴板图片。
+  if (image.isEmpty()) return
+  const pngBuffer = image.toPNG()
+  // 图片 PNG 字节。
+  if (!pngBuffer.length || pngBuffer.length > 16 * 1024 * 1024) return
+  const imageHash = createHash('sha1').update(pngBuffer).digest('hex')
+  // 图片内容指纹。
+  if (imageHash === lastShortcutClipboardImageHash) return
+  lastShortcutClipboardImageHash = imageHash
+  mainWindow?.webContents.send('shortcut:clipboard-image-candidate', 'data:image/png;base64,' + pngBuffer.toString('base64'))
+}
+
+/**
  * 显示或隐藏主窗口，并可在显示后检查剪贴板候选内容。
  */
 function toggleWindow(inspectClipboard = false): void {
@@ -1031,7 +1848,10 @@ function toggleWindow(inspectClipboard = false): void {
     return
   }
   showMainWindow({ followCursorDisplay: true })
-  if (inspectClipboard) emitShortcutClipboardCandidate()
+  if (inspectClipboard) {
+    emitShortcutClipboardCandidate()
+    emitShortcutClipboardImageCandidate()
+  }
 }
 /**
  * 判断是否为页面刷新类快捷键（Ctrl/Cmd+R、Ctrl/Cmd+Shift+R、F5 等）。
@@ -1058,10 +1878,11 @@ function disableWindowReloadShortcuts(window: BrowserWindow): void {
  * 创建主窗口。
  */
 function createWindow(): void {
-  mainWindow = new BrowserWindow({ width: 860, height: 580, minWidth: mainWindowMinimumWidth, minHeight: mainWindowMinimumHeight, show: false, skipTaskbar: mainWindowSkipsTaskbar, frame: false, title: 'AToolBox', backgroundColor: '#11181c', webPreferences: { preload: join(__dirname, '../preload/index.js'), contextIsolation: true, nodeIntegration: false } })
+  mainWindow = new BrowserWindow({ width: 860, height: 580, minWidth: mainWindowMinimumWidth, minHeight: mainWindowMinimumHeight, resizable: false, maximizable: false, show: false, skipTaskbar: mainWindowSkipsTaskbar, frame: false, title: 'AToolBox', backgroundColor: '#11181c', webPreferences: { preload: join(__dirname, '../preload/index.js'), contextIsolation: true, nodeIntegration: false } })
   const data = readData()
   // 当前窗口设置数据。
   mainWindow.setOpacity(data.settings.opacity / 100)
+  syncMainWindowBackgroundColor()
   mainWindow.on('blur', handleMainWindowBlur)
   disableWindowReloadShortcuts(mainWindow)
   if (process.env.ELECTRON_RENDERER_URL) void mainWindow.loadURL(process.env.ELECTRON_RENDERER_URL)
@@ -1256,10 +2077,8 @@ function runRestoreVisibilitySmoke(): boolean {
  * 验证本地账号、剪贴板和日志数据持久化。
  */
 async function runLocalDataSmoke(): Promise<boolean> {
-  const passwordPayload = hashPassword('old-pass-1')
-  // 本地烟测密码哈希。
-  const smokeUser: UserRecord = { id: 1, username: 'local_smoke', passwordHash: passwordPayload.passwordHash, salt: passwordPayload.salt, nickname: 'Local Smoke', email: 'local@smoke.test', createdAt: new Date().toISOString() }
-  // 本地烟测用户。
+  const smokeUser: UserRecord = { id: 1, username: 'local_smoke', nickname: 'Local Smoke', email: 'local@smoke.test', createdAt: new Date().toISOString() }
+  // 本地烟测用户（服务端账号的本地缓存，不含任何凭据）。
   const oldDate = new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString()
   // 过期剪贴板时间。
   const manifestPath = join(dirname(getDataPath()), 'local-plugin-smoke.json')
@@ -1290,13 +2109,6 @@ async function runLocalDataSmoke(): Promise<boolean> {
   // 本地烟测数据。
   nextData.users[0].nickname = 'Local Smoke Updated'
   appendLog(nextData, 'auth', nextData.users[0].username, 'Update profile')
-  if (!verifyPassword('old-pass-1', nextData.users[0])) throw new Error('local password verification failed')
-  if (verifyPassword('bad-old-pass', nextData.users[0])) throw new Error('local old password negative check failed')
-  const nextPasswordPayload = hashPassword('new-pass-1')
-  // 更新后的本地烟测密码哈希。
-  nextData.users[0].passwordHash = nextPasswordPayload.passwordHash
-  nextData.users[0].salt = nextPasswordPayload.salt
-  appendLog(nextData, 'auth', nextData.users[0].username, 'Update password')
   mkdirSync(dirname(manifestPath), { recursive: true })
   writeFileSync(manifestPath, JSON.stringify(manifestPayload), 'utf-8')
   const manifest = readPluginManifest(manifestPath)
@@ -1317,10 +2129,7 @@ async function runLocalDataSmoke(): Promise<boolean> {
   // 已持久化数据文本。
   const restoredData = readData()
   // 恢复后的本地数据。
-  if (serializedData.includes('old-pass-1')) throw new Error('plaintext password leaked into local data')
-  if (serializedData.includes('new-pass-1')) throw new Error('new plaintext password leaked into local data')
-  if (verifyPassword('old-pass-1', restoredData.users[0])) throw new Error('local old password still works after update')
-  if (!verifyPassword('new-pass-1', restoredData.users[0])) throw new Error('local new password does not work after update')
+  if (/"passwordHash"|"salt"/.test(serializedData)) throw new Error('local account credentials leaked into local data')
   if (restoredData.users[0]?.nickname !== 'Local Smoke Updated') throw new Error('local profile update was not persisted')
   if (restoredData.clipboard.some((item) => item.content === 'expired clipboard')) throw new Error('expired clipboard was not cleaned')
   if (!restoredData.clipboard.some((item) => item.content === 'favorite clipboard')) throw new Error('favorite clipboard was cleaned unexpectedly')
@@ -1357,6 +2166,20 @@ async function runLocalDataSmoke(): Promise<boolean> {
     invalidBackupRejected = true
   }
   if (!invalidBackupRejected) throw new Error('invalid backup was not rejected')
+  // 旧版本地账号必须在读取时被作废：服务端删库后旧密码还能登录就是这里没清干净。
+  writeFileSync(getDataPath(), JSON.stringify({
+    users: [{ id: 7, username: 'legacy_smoke', passwordHash: 'deadbeef', salt: 'cafebabe', nickname: 'Legacy', createdAt: new Date().toISOString() }],
+    currentUserId: 7,
+    pinnedLaunchers: [{ id: 1, userId: 7, itemKey: 'encoding:md5', itemType: 'plugin', title: 'Legacy Pinned', pluginCode: 'encoding_assistant:md5', createdAt: new Date().toISOString() }],
+    settings: { ...defaultSettings, serverToken: 'legacy-token', syncEnabled: true }
+  }, null, 2), 'utf-8')
+  const migratedData = readData()
+  // 作废旧版账号后的本地数据。
+  if (migratedData.users.length) throw new Error('legacy local accounts were not discarded')
+  if (migratedData.currentUserId !== null) throw new Error('legacy login state was not cleared')
+  if (migratedData.pinnedLaunchers.length) throw new Error('legacy pinned launchers bound to local user ids were not cleared')
+  if (migratedData.settings.serverToken || migratedData.settings.syncEnabled) throw new Error('legacy server token was not cleared')
+  if (/"passwordHash"|"salt"/.test(readFileSync(getDataPath(), 'utf-8'))) throw new Error('legacy credentials were left on disk')
   return true
 }
 
@@ -1398,9 +2221,15 @@ async function emitSmokeStatus(): Promise<void> {
   // 数据还原期间主窗口可见性烟测结果。
   const windowBounds = mainWindow?.getBounds()
   // 主窗口实际尺寸。
+  const windowWorkArea = windowBounds ? screen.getDisplayMatching(windowBounds).workArea : null
+  // 主窗口所在显示器的工作区。
+  const windowVerticalCenterOffset = windowBounds && windowWorkArea
+    ? Math.round(windowBounds.y + windowBounds.height / 2 - (windowWorkArea.y + windowWorkArea.height / 2))
+    : null
+  // 主窗口中心相对显示器工作区中心的垂直偏移。
   const configuredShortcut = readData().settings.shortcut
   // 当前配置的全局快捷键。
-  const status = { windowVisible: Boolean(mainWindow?.isVisible()), windowBounds, taskbarHidden: mainWindowSkipsTaskbar, configuredShortcut, windowToggleSmoke, shortcutClipboardSearchSmoke, pluginFixedHeightSmoke, applicationLaunchHideSmoke, windowRecallAfterBlurSmoke, nativeDialogVisibilitySmoke, restoreVisibilitySmoke, trayReady: Boolean(tray), trayMenuLabels, shortcutRegistered, clipboardWatcherReady: Boolean(clipboardTimer), applicationCount: applications.length, applicationIconCount, qqApplicationCount, qqApplicationIconCount, qqApplicationPngIconCount, uninstallApplicationCount, rendererSmoke, localDataSmoke }
+  const status = { windowVisible: Boolean(mainWindow?.isVisible()), windowBounds, windowVerticalCenterOffset, taskbarHidden: mainWindowSkipsTaskbar, configuredShortcut, windowToggleSmoke, shortcutClipboardSearchSmoke, pluginFixedHeightSmoke, applicationLaunchHideSmoke, windowRecallAfterBlurSmoke, nativeDialogVisibilitySmoke, restoreVisibilitySmoke, trayReady: Boolean(tray), trayMenuLabels, shortcutRegistered, clipboardWatcherReady: Boolean(clipboardTimer), applicationCount: applications.length, applicationIconCount, qqApplicationCount, qqApplicationIconCount, qqApplicationPngIconCount, uninstallApplicationCount, rendererSmoke, localDataSmoke }
   // 桌面烟测状态。
   const serializedStatus = JSON.stringify(status)
   // 序列化后的烟测状态。
@@ -1676,6 +2505,14 @@ async function getRendererSmokeStatus(applicationSearchTerm: string): Promise<Re
       // 最近使用列表完整内容高度。
       const recentFirstRowHeight = recentTiles[0]?.getBoundingClientRect().height || 0;
       // 最近使用列表单行高度。
+      const recentTileBounds = recentTiles.map((tile) => tile.getBoundingClientRect());
+      // 最近使用启动项边界。
+      const recentTileWidth = recentTileBounds[0]?.width || 0;
+      // 最近使用单项宽度。
+      const recentIconWidth = recentTiles[0]?.querySelector('.tile-image, .tile-icon')?.getBoundingClientRect().width || 0;
+      // 最近使用图标宽度。
+      const recentColumnGap = recentTileBounds.length > 1 ? Math.max(0, recentTileBounds[1].left - recentTileBounds[0].right) : 0;
+      // 最近使用相邻列的水平间距。
       const recentGridStyle = recentGrid ? getComputedStyle(recentGrid) : null;
       // 最近使用网格的计算样式。
       const recentHeightTransitionSmooth = Boolean(recentGridStyle && recentGridStyle.transitionProperty.split(',').some((property) => ['all', 'max-height'].includes(property.trim())) && recentGridStyle.transitionDuration.split(',').some((duration) => Number.parseFloat(duration) > 0));
@@ -1698,7 +2535,7 @@ async function getRendererSmokeStatus(applicationSearchTerm: string): Promise<Re
       // 最近使用启动项标题。
       const launcherTitleWhiteSpace = launcherTitle ? getComputedStyle(launcherTitle).whiteSpace : '';
       // 最近使用标题换行方式。
-      return { applicationImageCount, applicationLetterIconCount, qqImageCount, qqLetterIconCount, iconTitleWhiteSpace, launcherTitleWhiteSpace, navigationControlCount, profileButtonCount, profileButtonIsCircular, profileOpensSettings, personalCenterFillsWorkspace, personalCenterHasNoModalOverlay, personalCenterScrollable, personalCenterHeightTransitionSmooth, personalCenterOffsetLeft, personalCenterOffsetTop, personalCenterWidthDelta, personalCenterHeightDelta, settingsAccountDefaultVisible, accountPanelSingleColumn, accountSectionCount, accountSectionsDoNotOverlap, settingsSidebarNavigationWorks, settingsControlTypesGrouped, settingsToggleHeightsUniform, settingsSystemThemeFollowsOs, settingsWindowHeight, adaptiveWindowHeight, shortcutRerecordCtrlSpace, shortcutRecordingResetAfterViewChange, webDavUrlInputPresent, webDavRemotePathDefault, webDavTestButtonPresent, webDavBackupButtonPresent, webDavBackupSelectPresent, webDavRefreshButtonPresent, webDavRestoreButtonPresent, legacySyncButtonsAbsent, bodyFontSize, searchInputFontSize, searchBoxHeight, recentTileCount, recentTitles, recentToggleVisible, recentToggleText, recentInitiallyExpanded, recentCollapsedHeight, recentScrollHeight, recentFirstRowHeight, recentHeightTransitionSmooth, recentExpanded, recentExpandedHeight, recentExpandedScrollHeight, recentCollapseText, recentCollapsedAfterToggle };
+      return { applicationImageCount, applicationLetterIconCount, qqImageCount, qqLetterIconCount, iconTitleWhiteSpace, launcherTitleWhiteSpace, navigationControlCount, profileButtonCount, profileButtonIsCircular, profileOpensSettings, personalCenterFillsWorkspace, personalCenterHasNoModalOverlay, personalCenterScrollable, personalCenterHeightTransitionSmooth, personalCenterOffsetLeft, personalCenterOffsetTop, personalCenterWidthDelta, personalCenterHeightDelta, settingsAccountDefaultVisible, accountPanelSingleColumn, accountSectionCount, accountSectionsDoNotOverlap, settingsSidebarNavigationWorks, settingsControlTypesGrouped, settingsToggleHeightsUniform, settingsSystemThemeFollowsOs, settingsWindowHeight, adaptiveWindowHeight, shortcutRerecordCtrlSpace, shortcutRecordingResetAfterViewChange, webDavUrlInputPresent, webDavRemotePathDefault, webDavTestButtonPresent, webDavBackupButtonPresent, webDavBackupSelectPresent, webDavRefreshButtonPresent, webDavRestoreButtonPresent, legacySyncButtonsAbsent, bodyFontSize, searchInputFontSize, searchBoxHeight, recentTileCount, recentTitles, recentToggleVisible, recentToggleText, recentInitiallyExpanded, recentCollapsedHeight, recentScrollHeight, recentFirstRowHeight, recentTileWidth, recentIconWidth, recentColumnGap, recentHeightTransitionSmooth, recentExpanded, recentExpandedHeight, recentExpandedScrollHeight, recentCollapseText, recentCollapsedAfterToggle };
     })()
   `) as Promise<RendererSmokeStatus>
 }
@@ -2048,23 +2885,50 @@ function registerIpc(): void {
     writeData(data)
     return result
   })
-  ipcMain.handle('auth:register', (_event, payload: { username: string; password: string; nickname?: string; email?: string; avatar?: string }) => { const data = readData(); if (data.users.some((user) => user.username === payload.username)) throw new Error('Username already exists'); if (payload.email && data.users.some((user) => user.email === payload.email)) throw new Error('Email already exists'); const passwordPayload = hashPassword(payload.password); const user: UserRecord = { id: nextId(data.users), username: payload.username, passwordHash: passwordPayload.passwordHash, salt: passwordPayload.salt, nickname: payload.nickname || payload.username, email: payload.email, avatar: payload.avatar, createdAt: new Date().toISOString(), lastLoginAt: new Date().toISOString() }; data.users.push(user); data.currentUserId = user.id; appendLog(data, 'auth', user.username, 'Register and login'); writeData(data); return toUserProfile(user) })
-  ipcMain.handle('auth:login', (_event, payload: { username: string; password: string }) => { const data = readData(); const user = data.users.find((item) => item.username === payload.username); if (!user || !verifyPassword(payload.password, user)) throw new Error('Invalid username or password'); user.lastLoginAt = new Date().toISOString(); data.currentUserId = user.id; appendLog(data, 'auth', user.username, 'Login'); writeData(data); return toUserProfile(user) })
-  ipcMain.handle('auth:logout', () => { const data = readData(); const user = data.users.find((item) => item.id === data.currentUserId); appendLog(data, 'auth', user?.username || 'unknown', 'Logout'); data.currentUserId = null; writeData(data); return true })
+  ipcMain.handle('auth:register', async (_event, payload: { username: string; password: string; nickname?: string; email?: string; avatar?: string }) => {
+    const data = readData()
+    // 当前应用数据。
+    // 注册与查重都交给服务端：本地没有账号表，重名/重邮箱只有服务端能判定。
+    await requestServer<ServerUserProfile>(
+      { ...data.settings, serverToken: '' },
+      '/api/auth/register',
+      { method: 'POST', body: JSON.stringify({ username: payload.username, password: payload.password, nickname: payload.nickname, email: payload.email, avatar: payload.avatar }) }
+    )
+    // 注册接口只回资料不回令牌，紧接着登录换取 token。
+    const user = await loginAgainstServer(data, payload)
+    // 注册后登录得到的当前用户。
+    appendLog(data, 'auth', user.username, 'Register and login')
+    writeData(data)
+    return toUserProfile(user)
+  })
+  ipcMain.handle('auth:login', async (_event, payload: { username: string; password: string }) => {
+    const data = readData()
+    // 当前应用数据。
+    const user = await loginAgainstServer(data, payload)
+    // 服务端校验通过的当前用户。
+    appendLog(data, 'auth', user.username, 'Login')
+    writeData(data)
+    return toUserProfile(user)
+  })
+  ipcMain.handle('auth:logout', () => { const data = readData(); const user = data.users.find((item) => item.id === data.currentUserId); appendLog(data, 'auth', user?.username || 'unknown', 'Logout'); data.currentUserId = null; data.settings.serverToken = ''; data.settings.syncEnabled = false; writeData(data); return true })
   ipcMain.handle('auth:update-profile', async (_event, payload: { nickname?: string; email?: string; avatar?: string }) => {
     const data = readData()
     // 当前应用数据。
-    const user = getCurrentUser(data)
+    const currentUser = getCurrentUser(data)
     // 当前登录用户。
-    if (payload.email && data.users.some((item) => item.id !== user.id && item.email === payload.email)) throw new Error('Email already exists')
-    user.nickname = payload.nickname?.trim() || user.nickname
-    if (payload.email !== undefined) user.email = payload.email
-    if (payload.avatar !== undefined) {
-      const stableAvatar = normalizeAvatarSourceUrl(payload.avatar || '')
-      // 写入资料时去掉缓存破坏参数，保证缓存键稳定。
-      user.avatar = stableAvatar || payload.avatar
-      if (user.avatar && /^https?:\/\//i.test(user.avatar)) await cacheRemoteAvatar(user.avatar)
-    }
+    const requestedAvatar = payload.avatar === undefined ? undefined : (normalizeAvatarSourceUrl(payload.avatar || '') || payload.avatar)
+    // 界面提交的头像地址，可能是仅用于展示的本地缓存 data URL。
+    const stableAvatar = requestedAvatar && /^(data|file|blob):/i.test(requestedAvatar) ? currentUser.avatar : requestedAvatar
+    // 写入资料时保留服务端远程头像地址，避免把本地 Base64 缓存同步到 MySQL。
+    // 邮箱查重与落库都在服务端完成，本地只同步结果。
+    const profile = await requestServer<ServerUserProfile>(data.settings, '/api/user/profile', {
+      method: 'PUT',
+      body: JSON.stringify({ nickname: payload.nickname?.trim() || currentUser.nickname, email: payload.email, avatar: stableAvatar })
+    })
+    // 服务端返回的最新资料。
+    const user = cacheServerUser(data, profile)
+    // 同步后的本地缓存用户。
+    if (user.avatar && /^https?:\/\//i.test(user.avatar)) await cacheRemoteAvatar(user.avatar)
     appendLog(data, 'auth', user.username, 'Update profile')
     writeData(data)
     return toUserProfile(user)
@@ -2074,7 +2938,20 @@ function registerIpc(): void {
     if (remoteUrl.startsWith('data:') || remoteUrl.startsWith('file:') || remoteUrl.startsWith('blob:')) return remoteUrl
     return (await cacheRemoteAvatar(remoteUrl)) || remoteUrl
   })
-  ipcMain.handle('auth:update-password', (_event, payload: { oldPassword: string; newPassword: string }) => { const data = readData(); const user = getCurrentUser(data); if (!verifyPassword(payload.oldPassword || '', user)) throw new Error('Old password is incorrect'); if (!payload.newPassword || payload.newPassword.length < 6) throw new Error('New password must be at least 6 characters'); const passwordPayload = hashPassword(payload.newPassword); user.passwordHash = passwordPayload.passwordHash; user.salt = passwordPayload.salt; appendLog(data, 'auth', user.username, 'Update password'); writeData(data); return true })
+  ipcMain.handle('auth:update-password', async (_event, payload: { oldPassword: string; newPassword: string }) => {
+    const data = readData()
+    // 当前应用数据。
+    const user = getCurrentUser(data)
+    // 当前登录用户。
+    if (!payload.newPassword || payload.newPassword.length < 6) throw new Error('New password must be at least 6 characters')
+    // 原密码校验与改密都在服务端完成，本地没有密码哈希可比对。
+    await requestServer(data.settings, '/api/user/password', { method: 'PUT', body: JSON.stringify({ oldPassword: payload.oldPassword || '', newPassword: payload.newPassword }) })
+    // 改密后旧 token 仍有效，这里主动用新密码换一次令牌，保证本地登录态与新密码一致。
+    await loginAgainstServer(data, { username: user.username, password: payload.newPassword })
+    appendLog(data, 'auth', user.username, 'Update password')
+    writeData(data)
+    return true
+  })
   ipcMain.handle('quick-link:save', (_event, payload: Partial<QuickLink>) => { const data = readData(); if (payload.id) data.quickLinks = data.quickLinks.map((item) => item.id === payload.id ? { ...item, ...payload } as QuickLink : item); else data.quickLinks.unshift({ id: nextId(data.quickLinks), title: payload.title || 'Untitled link', url: payload.url || 'https://example.com', icon: payload.icon, keywords: payload.keywords || '', category: payload.category || 'Default', sortOrder: payload.sortOrder || 0, openCount: 0, favorite: Boolean(payload.favorite), status: 1, createdAt: new Date().toISOString() }); appendLog(data, 'quick_link', payload.title || 'Quick link', payload.id ? 'Update quick link' : 'Create quick link'); writeData(data); return data.quickLinks })
   ipcMain.handle('quick-link:delete', (_event, id: number) => { const data = readData(); data.quickLinks = data.quickLinks.filter((item) => item.id !== id); appendLog(data, 'quick_link', String(id), 'Delete quick link'); writeData(data); return data.quickLinks })
   ipcMain.handle('quick-link:open', async (_event, id: number) => { const data = readData(); const link = data.quickLinks.find((item) => item.id === id); if (link) { link.openCount += 1; appendLog(data, 'quick_link', link.title, 'Open ' + link.url); writeData(data); await shell.openExternal(link.url) } return data.quickLinks })
@@ -2085,13 +2962,15 @@ function registerIpc(): void {
   ipcMain.handle('clipboard:favorite', (_event, id: number) => { const data = readData(); data.clipboard = data.clipboard.map((item) => item.id === id ? { ...item, favorite: !item.favorite } : item); writeData(data); return data.clipboard })
   ipcMain.handle('clipboard:delete', (_event, id: number) => { const data = readData(); data.clipboard = data.clipboard.filter((item) => item.id !== id); writeData(data); return data.clipboard })
   ipcMain.handle('clipboard:clear', () => { const data = readData(); data.clipboard = []; appendLog(data, 'clipboard', 'all', 'Clear clipboard'); writeData(data); return data.clipboard })
-  ipcMain.handle('plugin:toggle', (_event, code: string) => { const data = readData(); data.plugins = data.plugins.map((item) => item.code === code ? { ...item, enabled: !item.enabled } : item); appendLog(data, 'plugin', code, 'Toggle plugin'); writeData(data); return data.plugins })
+  ipcMain.handle('plugin:toggle', (_event, code: string) => { const data = readData(); const target = data.plugins.find((item) => item.code === code); if (!target || target.pluginType === 'builtin' || isOfficialPluginCode(code)) return data.plugins; data.plugins = data.plugins.map((item) => item.code === code ? { ...item, enabled: !item.enabled } : item); appendLog(data, 'plugin', code, 'Toggle plugin'); writeData(data); return data.plugins })
   ipcMain.handle('plugin:delete', (_event, code: string) => {
     const data = readData()
     // 当前应用数据。
     const plugin = data.plugins.find((item) => item.code === code)
     // 待删除插件。
     if (!plugin || plugin.pluginType === 'builtin') return data.plugins
+    // 官方插件随客户端默认安装，不允许卸载。
+    if (isOfficialPluginCode(code)) throw new Error('官方插件不可卸载')
     const pluginName = plugin.name
     // 删除前保留名称，用于清理搜索历史。
     data.plugins = data.plugins.filter((item) => item.code !== code)
@@ -2113,7 +2992,7 @@ function registerIpc(): void {
   /**
    * 从官方商店安装远程 Vue 插件（仅写入元数据 + entryUrl，运行时异步组件加载）。
    */
-  ipcMain.handle('plugin:install-remote', (_event, payload: { code: string; name: string; description?: string; entryUrl: string; version?: string; author?: string; icon?: string; keywords?: string[]; permissions?: string[]; config?: Record<string, string | number | boolean>; clipboardRules?: PluginClipboardRule[] }) => {
+  ipcMain.handle('plugin:install-remote', (_event, payload: { code: string; name: string; description?: string; entryUrl: string; version?: string; author?: string; icon?: string; keywords?: string[]; permissions?: string[]; config?: Record<string, string | number | boolean>; tone?: string; clipboardRules?: PluginClipboardRule[]; features?: PluginFeatureItem[] }) => {
     try {
       const data = readData()
       // 当前应用数据。
@@ -2127,6 +3006,7 @@ function registerIpc(): void {
       if (!code) throw new Error('插件编码不能为空')
       if (!entryUrl || !/^https?:\/\//i.test(entryUrl)) throw new Error('无效的远程插件入口地址：' + (entryUrl || '(空)'))
       if (builtinPluginCodes.has(code)) throw new Error('内置插件无需安装')
+      if (isOfficialPluginCode(code)) throw new Error('官方插件已默认安装，无需安装')
       const existing = data.plugins.find((item) => item.code === code)
       // 已存在的同编码插件。
       const clipboardRules = Array.isArray(plain.clipboardRules)
@@ -2141,6 +3021,15 @@ function registerIpc(): void {
           }))
         : (existing?.clipboardRules || [])
       // 剪贴板自动识别规则。
+      const features = Array.isArray(plain.features)
+        ? plain.features.map((feature) => ({
+            name: String(feature.name || '功能'),
+            description: String(feature.description || ''),
+            code: feature.code != null ? String(feature.code) : undefined,
+            cmds: Array.isArray(feature.cmds) ? feature.cmds : undefined
+          }))
+        : (existing?.features || [])
+      // 功能点与触发指令（features[].cmds）。
       const nextPlugin: PluginRecord = {
         id: existing?.id || nextId(data.plugins),
         name: String(plain.name || existing?.name || code).trim() || code,
@@ -2151,11 +3040,13 @@ function registerIpc(): void {
         pluginType: 'remote',
         entry: entryUrl,
         icon: plain.icon != null ? String(plain.icon) : existing?.icon,
+        tone: plain.tone != null ? String(plain.tone) : existing?.tone,
         version: String(plain.version || existing?.version || '1.0.0'),
         author: String(plain.author || existing?.author || 'AToolBox Official'),
         permissions: Array.isArray(plain.permissions) ? plain.permissions.map(String) : (existing?.permissions || []),
         config: plain.config && typeof plain.config === 'object' ? plain.config : (existing?.config || {}),
-        clipboardRules
+        clipboardRules,
+        features
       }
       // 安装/更新后的远程插件记录（同 code 覆盖名称与入口）。
       data.plugins = data.plugins.filter((item) => item.code !== code)
@@ -2170,7 +3061,7 @@ function registerIpc(): void {
   /**
    * 拉取官方商店目录（服务端种子 / 后续开发者后台）。
    */
-  ipcMain.handle('store:list-plugins', async (_event, query?: { keyword?: string; category?: string }) => {
+  ipcMain.handle('store:list-plugins', async (_event, query?: { keyword?: string; category?: string; sort?: string }) => {
     try {
       const data = readData()
       // 当前设置（API 基址）。
@@ -2180,6 +3071,7 @@ function registerIpc(): void {
       // 查询参数。
       if (query?.keyword) params.set('keyword', String(query.keyword))
       if (query?.category) params.set('category', String(query.category))
+      if (query?.sort) params.set('sort', String(query.sort))
       const url = `${baseUrl}/api/store/plugins${params.toString() ? `?${params}` : ''}`
       // 商店列表 URL。
       const response = await fetch(url)
@@ -2219,6 +3111,25 @@ function registerIpc(): void {
     return body.data
   })
   /**
+   * 安装成功后上报商店下载计数（失败静默，不影响安装流程）。
+   */
+  ipcMain.handle('store:report-download', async (_event, code: string) => {
+    try {
+      const data = readData()
+      // 当前设置。
+      const pluginCode = String(code || '').trim()
+      // 插件编码。
+      if (!pluginCode) return false
+      const baseUrl = String(data.settings.apiBaseUrl || 'http://localhost:3000').replace(/\/$/, '')
+      // 后端地址。
+      const response = await fetch(`${baseUrl}/api/store/plugins/${encodeURIComponent(pluginCode)}/download`, { method: 'POST' })
+      // HTTP 响应。
+      return response.ok
+    } catch {
+      return false
+    }
+  })
+  /**
    * 仅预览窗口透明度，不写入设置文件。
    * 用于设置页拖动滑块时实时预览；松开后由渲染层恢复为已保存值。
    */
@@ -2238,6 +3149,7 @@ function registerIpc(): void {
     appendLog(data, 'settings', 'preferences', 'Save settings')
     writeData(data)
     mainWindow?.setOpacity(data.settings.opacity / 100)
+    syncMainWindowBackgroundColor()
     shortcutSuspendedForRecording = false
     registerShortcut()
     if (!shortcutRegistered) {
@@ -2310,8 +3222,8 @@ function registerIpc(): void {
   ipcMain.handle('webdav:list-backups', async (_event, settings: WebDavConnectionSettings) => listWebDavBackups(settings))
   ipcMain.handle('webdav:restore', async (_event, payload: { settings: WebDavConnectionSettings; remoteFilePath: string }) => restoreWebDavBackup(payload.settings, payload.remoteFilePath))
   ipcMain.handle('sync:test', async () => requestServer<{ connected: boolean; storageMode: string; database: string }>(readData().settings, '/api/health/db'))
-  ipcMain.handle('sync:login', async (_event, payload: { username: string; password: string }) => { const data = readData(); const result = await requestServer<{ token: string }>(data.settings, '/api/auth/login', { method: 'POST', body: JSON.stringify(payload) }); data.settings.serverToken = result.token; data.settings.syncEnabled = true; writeData(data); return data.settings })
-  ipcMain.handle('sync:pull', async () => { const data = readData(); const quickLinks = await requestServer<QuickLink[]>(data.settings, '/api/quick-links'); const plugins = await requestServer<PluginRecord[]>(data.settings, '/api/plugins'); const nextData = { ...data, quickLinks, plugins: mergeDefaultPlugins(plugins) }; writeData(nextData); return { ...nextData, users: [], currentUser: toUserProfile(nextData.users.find((user) => user.id === nextData.currentUserId)) } })
+  ipcMain.handle('sync:login', async (_event, payload: { username: string; password: string }) => { const data = readData(); const user = await loginAgainstServer(data, payload); appendLog(data, 'auth', user.username, 'Login from sync settings'); writeData(data); return data.settings })
+  ipcMain.handle('sync:pull', async () => { const data = readData(); const quickLinks = await requestServer<QuickLink[]>(data.settings, '/api/quick-links'); const plugins = await requestServer<PluginRecord[]>(data.settings, '/api/plugins'); const nextData = { ...data, quickLinks, plugins: mergeDefaultPlugins(plugins, data.settings.apiBaseUrl) }; writeData(nextData); return { ...nextData, users: [], currentUser: toUserProfile(nextData.users.find((user) => user.id === nextData.currentUserId)) } })
   ipcMain.handle('application:list', () => scanLocalApplications())
   ipcMain.handle('application:open', async (_event, applicationPath: string) => launchApplicationAndHideWindow(() => openLocalApplication(applicationPath)))
   ipcMain.handle('application:show-item-in-folder', (_event, applicationPath: string) => showLocalApplicationInFolder(applicationPath))
@@ -2353,6 +3265,20 @@ function registerIpc(): void {
   ipcMain.handle('shortcut:suspend-recording', () => suspendShortcutForRecording())
   ipcMain.handle('shortcut:resume-recording', () => resumeShortcutAfterRecording())
   ipcMain.handle('theme:system', () => nativeTheme.shouldUseDarkColors ? 'dark' : 'light')
+  ipcMain.handle('screen:pick-color', () => pickScreenColorFromScreen())
+  ipcMain.handle('screen-pick:image', (event) => screenPickImages.get(event.sender.id) || '')
+  ipcMain.on('screen-pick:complete', (_event, hex: unknown) => finishScreenPick(typeof hex === 'string' && /^#[0-9A-Fa-f]{6}$/.test(hex) ? hex.toUpperCase() : null))
+  ipcMain.handle('float-image:show', (_event, dataUrl: string) => showFloatImageWindow(dataUrl))
+  ipcMain.handle('float-image:data', (event) => floatImageSources.get(event.sender.id) || '')
+  ipcMain.on('float-image:resize', (event, payload: { width?: unknown; height?: unknown }) => resizeFloatImageWindow(event.sender.id, payload))
+  ipcMain.on('float-image:drag-begin', (event, mode: unknown) => beginFloatImageDrag(event.sender.id, mode))
+  ipcMain.on('float-image:drag-update', (event) => updateFloatImageDrag(event.sender.id))
+  ipcMain.on('float-image:drag-end', (event) => endFloatImageDrag(event.sender.id))
+  ipcMain.on('float-image:menu', (event) => showFloatImageMenu(event.sender.id))
+  ipcMain.on('float-image:close', (event) => findFloatImageWindow(event.sender.id)?.close())
+  ipcMain.handle('notification:show', (_event, payload: { title?: unknown; body?: unknown }) => {
+    return showSystemNotification(String(payload?.title || 'AToolBox'), String(payload?.body || ''))
+  })
   ipcMain.handle('window:resize-height', (_event, payload: WindowHeightPayload) => resizeMainWindowHeight(payload))
   ipcMain.handle('window:hold-visible', () => acquireMainWindowVisibilityLock())
   ipcMain.handle('window:release-visible', () => releaseMainWindowVisibilityLock())
@@ -2361,7 +3287,7 @@ function registerIpc(): void {
 }
 
 app.whenReady().then(() => {
-  if (process.platform === 'win32') app.setAppUserModelId('com.personal.atoolbox')
+  if (process.platform === 'win32') app.setAppUserModelId('AToolBox')
   // 移除默认应用菜单，避免 View > Reload / Ctrl+R 触发刷新。
   Menu.setApplicationMenu(null)
   createWindow()
@@ -2374,7 +3300,10 @@ app.whenReady().then(() => {
   } catch (error) {
     console.warn('[AToolBox] Failed to apply auto launch on startup:', error)
   }
-  nativeTheme.on('updated', () => mainWindow?.webContents.send('theme:system-changed', nativeTheme.shouldUseDarkColors ? 'dark' : 'light'))
+  nativeTheme.on('updated', () => {
+    syncMainWindowBackgroundColor()
+    mainWindow?.webContents.send('theme:system-changed', nativeTheme.shouldUseDarkColors ? 'dark' : 'light')
+  })
   const shouldShowForSmoke = process.env.ATOOLBOX_SMOKE === '1'
   // 烟测环境是否需要主动显示主窗口。
   if (shouldShowForSmoke) {
