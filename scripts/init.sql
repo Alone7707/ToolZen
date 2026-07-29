@@ -5,147 +5,148 @@ COLLATE utf8mb4_general_ci;
 USE personal_tools;
 
 CREATE TABLE IF NOT EXISTS users (
-  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'user id',
-  username VARCHAR(50) NOT NULL COMMENT 'username',
-  password VARCHAR(255) NOT NULL COMMENT 'password hash',
-  nickname VARCHAR(50) DEFAULT NULL COMMENT 'nickname',
-  email VARCHAR(100) DEFAULT NULL COMMENT 'email',
-  status TINYINT NOT NULL DEFAULT 1 COMMENT 'status',
-  last_login_time DATETIME DEFAULT NULL COMMENT 'last login time',
-  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'created time',
-  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT 'updated time',
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '用户ID',
+  username VARCHAR(50) NOT NULL COMMENT '用户名',
+  password VARCHAR(255) NOT NULL COMMENT '密码哈希',
+  nickname VARCHAR(50) DEFAULT NULL COMMENT '昵称',
+  avatar MEDIUMTEXT NULL COMMENT '头像地址',
+  email VARCHAR(100) DEFAULT NULL COMMENT '邮箱',
+  status TINYINT NOT NULL DEFAULT 1 COMMENT '状态：1 正常，0 禁用',
+  last_login_time DATETIME DEFAULT NULL COMMENT '最后登录时间',
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
   PRIMARY KEY (id),
   UNIQUE KEY uk_username (username),
   UNIQUE KEY uk_email (email)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='users';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='用户表';
 
 CREATE TABLE IF NOT EXISTS user_settings (
-  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'setting id',
-  user_id BIGINT UNSIGNED NOT NULL DEFAULT 1 COMMENT 'user id',
-  settings_json TEXT DEFAULT NULL COMMENT 'settings json',
-  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'created time',
-  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT 'updated time',
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '设置ID',
+  user_id BIGINT UNSIGNED NOT NULL DEFAULT 1 COMMENT '用户ID',
+  settings_json TEXT DEFAULT NULL COMMENT '设置JSON',
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
   PRIMARY KEY (id),
   UNIQUE KEY uk_user_id (user_id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='user settings';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='用户设置表';
 
 CREATE TABLE IF NOT EXISTS quick_links (
-  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'link id',
-  user_id BIGINT UNSIGNED NOT NULL DEFAULT 1 COMMENT 'user id',
-  title VARCHAR(100) NOT NULL COMMENT 'site title',
-  url VARCHAR(500) NOT NULL COMMENT 'site url',
-  icon VARCHAR(500) DEFAULT NULL COMMENT 'icon url',
-  keywords VARCHAR(255) DEFAULT NULL COMMENT 'search keywords',
-  category VARCHAR(50) DEFAULT NULL COMMENT 'category',
-  sort_order INT NOT NULL DEFAULT 0 COMMENT 'sort order',
-  open_count INT NOT NULL DEFAULT 0 COMMENT 'open count',
-  is_favorite TINYINT NOT NULL DEFAULT 0 COMMENT 'favorite flag',
-  status TINYINT NOT NULL DEFAULT 1 COMMENT 'status',
-  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'created time',
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '链接ID',
+  user_id BIGINT UNSIGNED NOT NULL DEFAULT 1 COMMENT '用户ID',
+  title VARCHAR(100) NOT NULL COMMENT '站点标题',
+  url VARCHAR(500) NOT NULL COMMENT '站点地址',
+  icon VARCHAR(500) DEFAULT NULL COMMENT '图标地址',
+  keywords VARCHAR(255) DEFAULT NULL COMMENT '搜索关键词',
+  category VARCHAR(50) DEFAULT NULL COMMENT '分类',
+  sort_order INT NOT NULL DEFAULT 0 COMMENT '排序',
+  open_count INT NOT NULL DEFAULT 0 COMMENT '打开次数',
+  is_favorite TINYINT NOT NULL DEFAULT 0 COMMENT '是否收藏',
+  status TINYINT NOT NULL DEFAULT 1 COMMENT '状态：1 正常，0 禁用',
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
   PRIMARY KEY (id),
   KEY idx_user_id (user_id),
   KEY idx_title (title),
   KEY idx_category (category)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='quick links';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='快捷链接表';
 
 CREATE TABLE IF NOT EXISTS plugins (
-  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'plugin id',
-  user_id BIGINT UNSIGNED DEFAULT NULL COMMENT 'user id',
-  name VARCHAR(100) NOT NULL COMMENT 'plugin name',
-  code VARCHAR(100) NOT NULL COMMENT 'plugin code',
-  description VARCHAR(500) DEFAULT NULL COMMENT 'description',
-  keywords TEXT DEFAULT NULL COMMENT 'keywords json',
-  enabled TINYINT NOT NULL DEFAULT 1 COMMENT 'enabled flag',
-  plugin_type VARCHAR(50) DEFAULT 'builtin' COMMENT 'plugin type',
-  entry VARCHAR(255) DEFAULT NULL COMMENT 'entry path',
-  icon VARCHAR(500) DEFAULT NULL COMMENT 'icon url',
-  version VARCHAR(20) DEFAULT '1.0.0' COMMENT 'version',
-  author VARCHAR(100) DEFAULT NULL COMMENT 'author',
-  permissions_json TEXT DEFAULT NULL COMMENT 'permissions json',
-  config_json TEXT DEFAULT NULL COMMENT 'config json',
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '插件ID',
+  user_id BIGINT UNSIGNED DEFAULT NULL COMMENT '用户ID，为空表示内置插件',
+  name VARCHAR(100) NOT NULL COMMENT '插件名称',
+  code VARCHAR(100) NOT NULL COMMENT '插件编码',
+  description VARCHAR(500) DEFAULT NULL COMMENT '插件描述',
+  keywords TEXT DEFAULT NULL COMMENT '关键词JSON',
+  enabled TINYINT NOT NULL DEFAULT 1 COMMENT '是否启用',
+  plugin_type VARCHAR(50) DEFAULT 'builtin' COMMENT '插件类型：builtin 内置，local 本地，remote 远程',
+  entry VARCHAR(255) DEFAULT NULL COMMENT '入口地址',
+  icon VARCHAR(500) DEFAULT NULL COMMENT '图标地址',
+  version VARCHAR(20) DEFAULT '1.0.0' COMMENT '版本号',
+  author VARCHAR(100) DEFAULT NULL COMMENT '作者',
+  permissions_json TEXT DEFAULT NULL COMMENT '权限声明JSON',
+  config_json TEXT DEFAULT NULL COMMENT '配置JSON',
   PRIMARY KEY (id),
   UNIQUE KEY uk_code (code),
   KEY idx_user_id (user_id),
   KEY idx_name (name)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='plugins';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='插件表';
 
 CREATE TABLE IF NOT EXISTS plugin_settings (
-  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'setting id',
-  user_id BIGINT UNSIGNED NOT NULL DEFAULT 1 COMMENT 'user id',
-  plugin_id BIGINT UNSIGNED NOT NULL COMMENT 'plugin id',
-  setting_key VARCHAR(100) NOT NULL COMMENT 'setting key',
-  setting_value TEXT COMMENT 'setting value',
-  value_type VARCHAR(20) DEFAULT 'string' COMMENT 'value type',
-  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'created time',
-  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT 'updated time',
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '配置ID',
+  user_id BIGINT UNSIGNED NOT NULL DEFAULT 1 COMMENT '用户ID',
+  plugin_id BIGINT UNSIGNED NOT NULL COMMENT '插件ID',
+  setting_key VARCHAR(100) NOT NULL COMMENT '配置键',
+  setting_value TEXT COMMENT '配置值',
+  value_type VARCHAR(20) DEFAULT 'string' COMMENT '值类型',
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
   PRIMARY KEY (id),
   UNIQUE KEY uk_plugin_setting (user_id, plugin_id, setting_key),
   KEY idx_user_plugin (user_id, plugin_id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='plugin settings';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='插件配置表';
 
 CREATE TABLE IF NOT EXISTS user_plugins (
-  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'user plugin id',
-  user_id BIGINT UNSIGNED NOT NULL DEFAULT 1 COMMENT 'user id',
-  plugin_id BIGINT UNSIGNED NOT NULL COMMENT 'plugin id',
-  is_enabled TINYINT NOT NULL DEFAULT 1 COMMENT 'enabled flag',
-  sort_order INT NOT NULL DEFAULT 0 COMMENT 'sort order',
-  install_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'install time',
-  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT 'updated time',
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '用户插件ID',
+  user_id BIGINT UNSIGNED NOT NULL DEFAULT 1 COMMENT '用户ID',
+  plugin_id BIGINT UNSIGNED NOT NULL COMMENT '插件ID',
+  is_enabled TINYINT NOT NULL DEFAULT 1 COMMENT '是否启用',
+  sort_order INT NOT NULL DEFAULT 0 COMMENT '排序',
+  install_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '安装时间',
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
   PRIMARY KEY (id),
   UNIQUE KEY uk_user_plugin (user_id, plugin_id),
   KEY idx_user_id (user_id),
   KEY idx_plugin_id (plugin_id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='user plugins';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='用户插件表';
 
 CREATE TABLE IF NOT EXISTS clipboard_histories (
-  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'record id',
-  user_id BIGINT UNSIGNED NOT NULL DEFAULT 1 COMMENT 'user id',
-  content_type VARCHAR(20) NOT NULL DEFAULT 'text' COMMENT 'content type',
-  content TEXT NOT NULL COMMENT 'content',
-  source_app VARCHAR(100) DEFAULT NULL COMMENT 'source app',
-  favorite TINYINT NOT NULL DEFAULT 0 COMMENT 'favorite flag',
-  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'created time',
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '记录ID',
+  user_id BIGINT UNSIGNED NOT NULL DEFAULT 1 COMMENT '用户ID',
+  content_type VARCHAR(20) NOT NULL DEFAULT 'text' COMMENT '内容类型',
+  content TEXT NOT NULL COMMENT '内容',
+  source_app VARCHAR(100) DEFAULT NULL COMMENT '来源应用',
+  favorite TINYINT NOT NULL DEFAULT 0 COMMENT '是否收藏',
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
   PRIMARY KEY (id),
   KEY idx_user_id (user_id),
   KEY idx_created_at (created_at)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='clipboard histories';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='剪贴板历史表';
 
 CREATE TABLE IF NOT EXISTS custom_commands (
-  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'command id',
-  user_id BIGINT UNSIGNED NOT NULL DEFAULT 1 COMMENT 'user id',
-  command_name VARCHAR(100) NOT NULL COMMENT 'command name',
-  command_key VARCHAR(100) NOT NULL COMMENT 'command key',
-  command_type VARCHAR(50) NOT NULL COMMENT 'command type',
-  command_value VARCHAR(500) NOT NULL COMMENT 'command value',
-  run_count INT NOT NULL DEFAULT 0 COMMENT 'run count',
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '命令ID',
+  user_id BIGINT UNSIGNED NOT NULL DEFAULT 1 COMMENT '用户ID',
+  command_name VARCHAR(100) NOT NULL COMMENT '命令名称',
+  command_key VARCHAR(100) NOT NULL COMMENT '触发键',
+  command_type VARCHAR(50) NOT NULL COMMENT '命令类型',
+  command_value VARCHAR(500) NOT NULL COMMENT '命令内容',
+  run_count INT NOT NULL DEFAULT 0 COMMENT '执行次数',
   PRIMARY KEY (id),
   KEY idx_user_id (user_id),
   KEY idx_command_key (command_key)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='custom commands';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='自定义命令表';
 
 CREATE TABLE IF NOT EXISTS operation_logs (
-  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'log id',
-  user_id BIGINT UNSIGNED NOT NULL DEFAULT 1 COMMENT 'user id',
-  log_type VARCHAR(50) NOT NULL COMMENT 'log type',
-  target VARCHAR(255) NOT NULL COMMENT 'target',
-  detail VARCHAR(500) DEFAULT NULL COMMENT 'detail',
-  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'created time',
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '日志ID',
+  user_id BIGINT UNSIGNED NOT NULL DEFAULT 1 COMMENT '用户ID',
+  log_type VARCHAR(50) NOT NULL COMMENT '日志类型',
+  target VARCHAR(255) NOT NULL COMMENT '操作对象',
+  detail VARCHAR(500) DEFAULT NULL COMMENT '操作详情',
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
   PRIMARY KEY (id),
   KEY idx_user_id (user_id),
   KEY idx_log_type (log_type),
   KEY idx_created_at (created_at)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='operation logs';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='操作日志表';
 
 CREATE TABLE IF NOT EXISTS search_histories (
-  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'search history id',
-  user_id BIGINT UNSIGNED NOT NULL DEFAULT 1 COMMENT 'user id',
-  keyword VARCHAR(255) NOT NULL COMMENT 'keyword',
-  result_type VARCHAR(50) NOT NULL COMMENT 'result type',
-  title VARCHAR(255) NOT NULL COMMENT 'title',
-  description VARCHAR(500) DEFAULT NULL COMMENT 'description',
-  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'created time',
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '记录ID',
+  user_id BIGINT UNSIGNED NOT NULL DEFAULT 1 COMMENT '用户ID',
+  keyword VARCHAR(255) NOT NULL COMMENT '关键词',
+  result_type VARCHAR(50) NOT NULL COMMENT '结果类型',
+  title VARCHAR(255) NOT NULL COMMENT '结果标题',
+  description VARCHAR(500) DEFAULT NULL COMMENT '结果描述',
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
   PRIMARY KEY (id),
   KEY idx_user_id (user_id),
   KEY idx_keyword (keyword),
   KEY idx_created_at (created_at)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='search histories';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='搜索历史表';

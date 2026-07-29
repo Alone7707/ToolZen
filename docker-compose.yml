@@ -35,6 +35,14 @@ services:
       JWT_SECRET: ${JWT_SECRET:-change_me_in_production}
       IMAGE_BED_URL: ${IMAGE_BED_URL:-https://img.770733914.xyz}
       IMAGE_BED_TOKEN: ${IMAGE_BED_TOKEN:-}
+      # 商店发布 = 向所有客户端下发可执行代码，生产环境必须显式指定管理员，否则接口全拒。
+      STORE_ADMIN_USER_IDS: ${STORE_ADMIN_USER_IDS:-}
+      # 浏览器跨域来源白名单；桌面客户端不带 Origin，留空不影响它。
+      CORS_ORIGINS: ${CORS_ORIGINS:-}
+      TRUST_PROXY_HOPS: ${TRUST_PROXY_HOPS:-1}
+      RATE_LIMIT_WINDOW_MS: ${RATE_LIMIT_WINDOW_MS:-60000}
+      AUTH_RATE_LIMIT_MAX: ${AUTH_RATE_LIMIT_MAX:-30}
+      API_RATE_LIMIT_MAX: ${API_RATE_LIMIT_MAX:-600}
       NODE_ENV: ${NODE_ENV:-production}
     depends_on:
       - mysql
