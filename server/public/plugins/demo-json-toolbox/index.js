@@ -1,7 +1,9 @@
 /**
  * 官方 Demo 远程 Vue 插件：JSON
- * 带行号的代码编辑器；粘贴自动格式化；支持 initialText。
+ * 带行号的代码编辑器；粘贴自动格式化；支持 URL Params 转 JSON 与 initialText。
  */
+import { convertUrlParamsToJson } from './url-params.mjs?v=1.1.0'
+
 const { defineComponent, ref, computed, watch, h, nextTick } = window.Vue
 
 /**
@@ -42,6 +44,9 @@ function seedContent(text) {
   const pretty = tryPrettyJson(raw)
   // 格式化结果。
   if (pretty != null) return { value: pretty, status: '已自动格式化' }
+  const paramsJson = convertUrlParamsToJson(raw)
+  // URL Params 转换结果。
+  if (paramsJson != null) return { value: paramsJson, status: '已自动将 URL Params 转为 JSON' }
   return { value: raw, status: '' }
 }
 
@@ -156,17 +161,35 @@ const JsonPlugin = defineComponent({
       }
     }
 
+    /**
+     * 将编辑区中的 URL Params 转换为格式化 JSON。
+     */
+    const convertUrlParamsInPlace = () => {
+      const converted = convertUrlParamsToJson(content.value)
+      // URL Params 转换结果。
+      if (converted == null) {
+        error.value = '未识别到 URL Params，请输入完整 URL、?a=1&b=2 或 a=1&b=2'
+        status.value = ''
+        return
+      }
+      content.value = converted
+      error.value = ''
+      status.value = '已将 URL Params 转为 JSON'
+    }
+
     const onPaste = (event) => {
       const clipboardText = event.clipboardData?.getData('text') || ''
       // 剪贴板文本。
       if (!clipboardText.trim()) return
       const pretty = tryPrettyJson(clipboardText)
       // 格式化后的粘贴内容。
-      if (pretty == null) return
+      const paramsJson = pretty == null ? convertUrlParamsToJson(clipboardText) : null
+      // URL Params 粘贴转换结果。
+      if (pretty == null && paramsJson == null) return
       event.preventDefault()
-      content.value = pretty
+      content.value = pretty ?? paramsJson
       error.value = ''
-      status.value = '已粘贴并格式化'
+      status.value = pretty != null ? '已粘贴并格式化' : '已粘贴并将 URL Params 转为 JSON'
     }
 
     const copyContent = async () => {
@@ -243,7 +266,7 @@ const JsonPlugin = defineComponent({
               value: content.value,
               spellcheck: false,
               wrap: 'off',
-              placeholder: '粘贴 JSON，将自动格式化填入…',
+              placeholder: '粘贴 JSON 或 URL Params，将自动转换填入…',
               onInput: (event) => {
                 content.value = event.target.value
                 status.value = ''
@@ -256,6 +279,7 @@ const JsonPlugin = defineComponent({
           ]),
           h('div', { class: 'encoding-panel-actions' }, [
             h('button', { type: 'button', onClick: formatInPlace }, '格式化'),
+            h('button', { type: 'button', class: 'remote-json-secondary-btn', onClick: convertUrlParamsInPlace }, 'URL Params 转 JSON'),
             h('button', { type: 'button', class: 'remote-json-secondary-btn', onClick: compressInPlace }, '压缩'),
             h('button', { type: 'button', class: 'remote-json-secondary-btn', onClick: validateOnly }, '校验'),
             h('button', { type: 'button', class: 'remote-json-secondary-btn', onClick: copyContent, disabled: !content.value }, '复制'),

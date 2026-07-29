@@ -1,0 +1,19 @@
+{
+  "code": "color_picker",
+  "name": "取色器",
+  "version": "1.1.0",
+  "description": "打开即全屏取色，取色完成自动复制 HEX 色值。",
+  "author": "AToolBox Official",
+  "entry": "index.js",
+  "runtime": "vue",
+  "category": "开发工具",
+  "keywords": ["color", "eyedropper", "hex", "rgb", "取色", "拾色"],
+  "tags": ["取色", "官方"],
+  "icon": "🎨",
+  "permissions": ["clipboard:write"],
+  "features": [
+    { "name": "全屏取色", "description": "打开插件直接开始屏幕取色，可取任意窗口颜色" },
+    { "name": "自动复制", "description": "取色完成自动复制 HEX 到剪贴板" }
+  ],
+  "clipboardRules": []
+}

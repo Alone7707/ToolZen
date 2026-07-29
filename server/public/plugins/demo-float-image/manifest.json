@@ -1,0 +1,29 @@
+{
+  "code": "float_image",
+  "name": "悬浮图片",
+  "version": "1.0.0",
+  "description": "把剪贴板或粘贴的图片悬浮在屏幕最上层，可拖动、滚轮缩放，Esc 关闭。",
+  "author": "AToolBox Official",
+  "entry": "index.js",
+  "runtime": "vue",
+  "category": "效率办公",
+  "keywords": ["image", "pin", "float", "悬浮", "图片", "贴图"],
+  "tags": ["贴图", "官方"],
+  "icon": "🖼️",
+  "permissions": ["clipboard:read"],
+  "features": [
+    { "name": "置顶悬浮", "description": "图片悬浮在所有窗口之上，不被遮挡" },
+    { "name": "拖动缩放", "description": "鼠标拖动移动位置，滚轮或 +/- 键缩放" },
+    { "name": "剪贴板识别", "description": "唤出主窗口自动识别剪贴板图片，或直接粘贴到输入框" },
+    { "name": "Esc 关闭", "description": "焦点在悬浮图片上按 Esc 即可关闭" }
+  ],
+  "clipboardRules": [
+    {
+      "name": "剪贴板图片",
+      "pattern": "剪贴板中的图片内容（截图 / 复制的图片）",
+      "example": "截图后唤出主窗口",
+      "action": "悬浮显示图片",
+      "matchType": "image"
+    }
+  ]
+}
