@@ -998,6 +998,18 @@ async function scanLocalApplications(): Promise<LocalApplication[]> {
     }))
 }
 
+let pendingApplicationScan: Promise<LocalApplication[]> | null = null
+// 进行中的应用扫描，用于合并并发请求。
+
+/**
+ * 列出本地应用；并发调用共用同一次扫描，避免窗口频繁唤出时重复扫盘。
+ */
+function listLocalApplicationsDeduped(): Promise<LocalApplication[]> {
+  if (pendingApplicationScan) return pendingApplicationScan
+  pendingApplicationScan = scanLocalApplications().finally(() => { pendingApplicationScan = null })
+  return pendingApplicationScan
+}
+
 /**
  * 打开本地应用入口。
  */
@@ -3224,7 +3236,7 @@ function registerIpc(): void {
   ipcMain.handle('sync:test', async () => requestServer<{ connected: boolean; storageMode: string; database: string }>(readData().settings, '/api/health/db'))
   ipcMain.handle('sync:login', async (_event, payload: { username: string; password: string }) => { const data = readData(); const user = await loginAgainstServer(data, payload); appendLog(data, 'auth', user.username, 'Login from sync settings'); writeData(data); return data.settings })
   ipcMain.handle('sync:pull', async () => { const data = readData(); const quickLinks = await requestServer<QuickLink[]>(data.settings, '/api/quick-links'); const plugins = await requestServer<PluginRecord[]>(data.settings, '/api/plugins'); const nextData = { ...data, quickLinks, plugins: mergeDefaultPlugins(plugins, data.settings.apiBaseUrl) }; writeData(nextData); return { ...nextData, users: [], currentUser: toUserProfile(nextData.users.find((user) => user.id === nextData.currentUserId)) } })
-  ipcMain.handle('application:list', () => scanLocalApplications())
+  ipcMain.handle('application:list', () => listLocalApplicationsDeduped())
   ipcMain.handle('application:open', async (_event, applicationPath: string) => launchApplicationAndHideWindow(() => openLocalApplication(applicationPath)))
   ipcMain.handle('application:show-item-in-folder', (_event, applicationPath: string) => showLocalApplicationInFolder(applicationPath))
   ipcMain.handle('application:open-as-admin', async (_event, applicationPath: string) => launchApplicationAndHideWindow(() => openLocalApplicationAsAdmin(applicationPath)))

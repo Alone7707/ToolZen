@@ -1504,10 +1504,12 @@ function handleWindowShown(): void {
   if (hiddenDuration >= resetDelayMs) {
     resetWindowSessionState()
     focusSearchInput()
-    return
+  } else {
+    windowHiddenAt = 0
+    focusSearchInput()
   }
-  windowHiddenAt = 0
-  focusSearchInput()
+  // 后台静默刷新应用列表，确保新安装的软件能被搜到。
+  window.atoolbox.listApplications().then((list) => { applications.value = list }).catch(() => {})
 }
 
 /**
