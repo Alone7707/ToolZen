@@ -1,5 +1,5 @@
 ﻿import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
@@ -27,6 +27,20 @@ const smokeInitialSettings = { theme: 'dark' }
 // Initial dark theme used to verify the account interface palette.
 
 /**
+ * 校验渲染层与主进程的窗口高度上限常量一致。
+ * 两边各有一份 720，渲染层用它换算展开行数；一旦漂移，展开的末行会重新被裁断。
+ */
+function assertWindowMaxHeightInSync() {
+  const mainSource = readFileSync(resolve(process.cwd(), 'desktop-client', 'src', 'main', 'index.ts'), 'utf8')
+  const rendererSource = readFileSync(resolve(process.cwd(), 'desktop-client', 'src', 'renderer', 'src', 'App.vue'), 'utf8')
+  const mainMatch = mainSource.match(/const mainWindowMaximumHeight\s*=\s*(\d+)/)
+  const rendererMatch = rendererSource.match(/const mainWindowMaximumHeight\s*=\s*(\d+)/)
+  assert(mainMatch, 'main process mainWindowMaximumHeight not found')
+  assert(rendererMatch, 'renderer mainWindowMaximumHeight not found')
+  assert(mainMatch[1] === rendererMatch[1], `mainWindowMaximumHeight drifted: main=${mainMatch[1]} renderer=${rendererMatch[1]}`)
+}
+
+/**
  * Assert smoke condition and stop execution with readable failure message.
  */
 function assert(condition, message) {
@@ -38,6 +52,7 @@ function assert(condition, message) {
  */
 async function run() {
   assert(existsSync(exePath), 'packaged executable does not exist: ' + exePath)
+  assertWindowMaxHeightInSync()
   writeFileSync(smokeDataPath, JSON.stringify({ users: [smokeInitialUser], currentUserId: smokeInitialUser.id, recentLaunchers: smokeRecentLaunchers, settings: smokeInitialSettings }, null, 2), 'utf8')
   const child = spawn(exePath, [], {
     cwd: process.cwd(),

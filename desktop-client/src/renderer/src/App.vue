@@ -189,6 +189,9 @@ const settingsWindowMinimumHeight = 580
 // 设置模态窗口打开时的最小窗口高度。
 const pluginWindowHeight = 640
 // 插件工作区固定窗口高度。
+const mainWindowMaximumHeight = 720
+// 主窗口高度硬上限，需与主进程 mainWindowMaximumHeight 保持一致：
+// 超出部分会被主进程直接裁掉，网格末行会被从标签中间切断。
 const defaultSessionResetSeconds = 30
 // 窗口隐藏后重置为初始状态的默认秒数。
 const encodingOperations: EncodingOperationDefinition[] = [
@@ -402,9 +405,46 @@ async function runLauncherTile(tile: LauncherTile): Promise<void> {
 const maxExpandedLauncherRows = 3
 
 /**
+ * 计算网格展开时可用的行数上限。
+ * 除了 maxExpandedLauncherRows，还要受主窗口高度上限约束：窗口高度是内容
+ * 自适应的，但主进程有 mainWindowMaximumHeight 硬上限，超出会被直接裁掉，
+ * 末行就会从标签中间被切断。因此这里把「网格之外的固定开销」（标题栏、
+ * section 标题行、板块间距、padding，以及另一个同时展开的网格）先扣掉，
+ * 再换算成还能放下几整行。
+ */
+function resolveExpandedRowLimit(gridElement: HTMLElement, rowHeight: number, rowGap: number): number {
+  if (rowHeight <= 0) return maxExpandedLauncherRows
+  const panelElement = document.querySelector<HTMLElement>('.workspace > .panel')
+  // 工作区内容容器。
+  const titlebarHeight = document.querySelector<HTMLElement>('.titlebar')?.getBoundingClientRect().height || 76
+  // 标题与搜索区高度。
+  if (!panelElement) return maxExpandedLauncherRows
+  const panelBounds = panelElement.getBoundingClientRect()
+  // 内容容器边界。
+  const paddingBottom = Number.parseFloat(getComputedStyle(panelElement).paddingBottom) || 0
+  // 内容容器底部内边距。
+  const contentBottom = Array.from(panelElement.children)
+    .filter((child): child is HTMLElement => child instanceof HTMLElement && getComputedStyle(child).position !== 'fixed')
+    .reduce((maximumBottom, child) => Math.max(maximumBottom, child.getBoundingClientRect().bottom), panelBounds.top)
+  // 当前所有内容的最底部坐标。
+  const currentContentHeight = Math.ceil(contentBottom - panelBounds.top + paddingBottom)
+  // 当前内容高度（含本网格当前可见高度）。
+  const currentGridHeight = Math.round(gridElement.getBoundingClientRect().height)
+  // 本网格当前占用高度。
+  const overheadHeight = titlebarHeight + currentContentHeight - currentGridHeight
+  // 除本网格外的固定开销。
+  const availableForGrid = mainWindowMaximumHeight - overheadHeight
+  // 留给本网格的可用高度。
+  const fittableRows = Math.floor((availableForGrid + rowGap) / (rowHeight + rowGap))
+  // 可用高度能容纳的整行数。
+  return Math.max(1, Math.min(maxExpandedLauncherRows, fittableRows))
+}
+
+/**
  * 读取网格收起/展开高度（不改写当前 max-height，避免打断过渡）。
- * 展开高度封顶为 maxExpandedRows 行：按整行高度对齐，避免最后一行被
- * 窗口高度上限从标签中间切断；超出部分交给网格自身滚动。
+ * 展开高度按整行封顶：既不超过 maxExpandedLauncherRows，也不超过主窗口
+ * 高度上限允许的行数，避免最后一行被窗口裁剪从标签中间切断；
+ * 超出部分交给网格自身滚动。
  */
 function measureLauncherGridHeights(gridElement: HTMLElement): { collapsed: number; expanded: number; scrollable: boolean } {
   const firstTile = gridElement.querySelector<HTMLElement>('.launcher-tile')
@@ -435,8 +475,10 @@ function measureLauncherGridHeights(gridElement: HTMLElement): { collapsed: numb
   const fullHeight = Math.ceil(clone.scrollHeight)
   // 完整内容高度。
   clone.remove()
-  // 三行整高：行高 ×3 + 行间距 ×2，保证展开后不出现半行。
-  const maxExpanded = collapsed * maxExpandedLauncherRows + rowGap * (maxExpandedLauncherRows - 1)
+  const rowLimit = resolveExpandedRowLimit(gridElement, collapsed, rowGap)
+  // 受窗口高度上限约束后的行数上限。
+  // 整行高：行高 ×N + 行间距 ×(N-1)，保证展开后不出现半行。
+  const maxExpanded = collapsed * rowLimit + rowGap * (rowLimit - 1)
   // 展开高度上限。
   const expanded = Math.min(Math.max(collapsed, fullHeight), maxExpanded)
   // 实际展开高度。
