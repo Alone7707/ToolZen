@@ -137,7 +137,8 @@ async function run() {
           assert(!status.rendererSmoke.recentInitiallyExpanded, 'recent list is expanded by default')
           assert(status.rendererSmoke.recentFirstRowHeight > 0, 'recent first row height was not measured')
           assert(status.rendererSmoke.recentFirstRowHeight <= 104, 'launcher tiles exceed the compact reference size')
-          assert(Math.abs(status.rendererSmoke.recentTileWidth - 104) <= 1, 'launcher tile width does not match the compact reference size')
+          // 网格改为 8 列按 1fr 均分（824px / 8 ≈ 103px），不再是固定 104px。
+          assert(status.rendererSmoke.recentTileWidth > 0 && status.rendererSmoke.recentTileWidth <= 104, 'launcher tile width does not match the fluid 8-column reference size')
           assert(Math.abs(status.rendererSmoke.recentIconWidth - 40) <= 1, 'launcher icon width does not match the compact reference size')
           assert(status.rendererSmoke.recentColumnGap <= 1, 'launcher columns still have excessive horizontal spacing')
           assert(status.rendererSmoke.recentCollapsedHeight <= status.rendererSmoke.recentFirstRowHeight + 1, 'recent list does not default to one row')
@@ -145,7 +146,10 @@ async function run() {
           assert(status.rendererSmoke.recentHeightTransitionSmooth, 'recent list does not use a smooth height transition')
           assert(status.rendererSmoke.recentExpanded, 'recent list did not expand after clicking the toggle')
           assert(status.rendererSmoke.recentExpandedHeight > status.rendererSmoke.recentCollapsedHeight, 'expanded recent list height did not increase')
-          assert(Math.abs(status.rendererSmoke.recentExpandedHeight - status.rendererSmoke.recentExpandedScrollHeight) <= 1, 'expanded recent list does not show all items')
+          // 展开高度封顶三行：内容不超过三行时应完整显示，超过时按整行裁剪并在网格内滚动。
+          // 12 条记录在 8 列下正好两行，故此处仍应完整显示。
+          assert(Math.abs(status.rendererSmoke.recentExpandedHeight - status.rendererSmoke.recentExpandedScrollHeight) <= 1, 'expanded recent list does not show all items within the three-row cap')
+          assert(status.rendererSmoke.recentExpandedHeight <= status.rendererSmoke.recentFirstRowHeight * 3 + 20 + 1, 'expanded recent list exceeds the three-row cap')
           assert(status.rendererSmoke.recentCollapseText === '收起', 'recent toggle did not change to collapse state')
           assert(status.rendererSmoke.recentCollapsedAfterToggle, 'recent list did not collapse after the second toggle')
           assert(status.localDataSmoke === true, 'local data smoke did not pass')

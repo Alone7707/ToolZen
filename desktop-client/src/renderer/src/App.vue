@@ -398,19 +398,26 @@ async function runLauncherTile(tile: LauncherTile): Promise<void> {
   await tile.action()
 }
 
+/** 最近使用/已固定网格展开后最多显示的行数，超出则在网格内滚动。 */
+const maxExpandedLauncherRows = 3
+
 /**
  * 读取网格收起/展开高度（不改写当前 max-height，避免打断过渡）。
+ * 展开高度封顶为 maxExpandedRows 行：按整行高度对齐，避免最后一行被
+ * 窗口高度上限从标签中间切断；超出部分交给网格自身滚动。
  */
-function measureLauncherGridHeights(gridElement: HTMLElement): { collapsed: number; expanded: number } {
+function measureLauncherGridHeights(gridElement: HTMLElement): { collapsed: number; expanded: number; scrollable: boolean } {
   const firstTile = gridElement.querySelector<HTMLElement>('.launcher-tile')
   // 第一项图标。
   const styles = window.getComputedStyle(gridElement)
   // 网格样式。
   const collapsedFallback = Number.parseFloat(styles.maxHeight) || 104
   // 收起高度回退值。
-  if (!firstTile) return { collapsed: collapsedFallback, expanded: collapsedFallback }
+  if (!firstTile) return { collapsed: collapsedFallback, expanded: collapsedFallback, scrollable: false }
   const collapsed = Math.ceil(firstTile.getBoundingClientRect().height)
   // 单行高度。
+  const rowGap = Number.parseFloat(styles.rowGap) || 0
+  // 行间距。
   const clone = gridElement.cloneNode(true) as HTMLElement
   // 离屏克隆用于测量完整高度。
   clone.style.cssText = [
@@ -425,10 +432,15 @@ function measureLauncherGridHeights(gridElement: HTMLElement): { collapsed: numb
     'overflow:visible'
   ].join(';')
   document.body.appendChild(clone)
-  const expanded = Math.ceil(clone.scrollHeight)
+  const fullHeight = Math.ceil(clone.scrollHeight)
   // 完整内容高度。
   clone.remove()
-  return { collapsed: Math.max(1, collapsed), expanded: Math.max(collapsed, expanded) }
+  // 三行整高：行高 ×3 + 行间距 ×2，保证展开后不出现半行。
+  const maxExpanded = collapsed * maxExpandedLauncherRows + rowGap * (maxExpandedLauncherRows - 1)
+  // 展开高度上限。
+  const expanded = Math.min(Math.max(collapsed, fullHeight), maxExpanded)
+  // 实际展开高度。
+  return { collapsed: Math.max(1, collapsed), expanded, scrollable: fullHeight > maxExpanded + 1 }
 }
 
 /**
@@ -459,6 +471,8 @@ function syncLauncherGridHeight(gridElement: HTMLElement | null, expanded: boole
   // 动画起点：当前可见高度。
   const toHeight = expanded && hasOverflow ? heights.expanded : heights.collapsed
   // 动画终点。
+  // 展开且内容超过三行时才允许滚动；收起态始终裁剪，避免滚动条一闪而过。
+  gridElement.classList.toggle('scrollable', expanded && heights.scrollable)
   if (!animate || Math.abs(fromHeight - toHeight) < 2) {
     gridElement.style.maxHeight = `${toHeight}px`
     return hasOverflow

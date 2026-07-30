@@ -1810,6 +1810,14 @@ body {
   overflow: hidden;
 }
 
+/* 展开且内容超过三行：网格内滚动，不再拉高窗口。
+   过渡期间保持 hidden，等高度动画结束由 JS 切到可滚动，避免动画中出现滚动条。 */
+.recent-grid.scrollable,
+.pinned-grid.scrollable {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
 /* 空状态时隐藏空的 tile 网格，避免与虚线框叠占 */
 .recent-section:has(.recent-empty) > .recent-grid {
   display: none;
@@ -1820,11 +1828,13 @@ body {
   min-height: 180px;
 }
 
+/* 固定 8 列并按剩余宽度均分：104px 固定宽时 8 列需 832px > 824px 可用宽，
+   会回落成 7 列并在右侧留约 96px 空白，故改用 1fr 让 8 列刚好铺满。 */
 .tile-grid,
 .tile-grid.compact,
 .icon-result-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, 104px);
+  grid-template-columns: repeat(8, minmax(0, 1fr));
   gap: 10px 0;
   align-content: start;
   justify-content: start;
@@ -1837,7 +1847,7 @@ body {
   justify-items: center;
   align-content: center;
   min-width: 0;
-  width: 104px;
+  width: 100%;
   min-height: 104px;
   padding: 8px 4px;
   color: #25282d;
@@ -2233,16 +2243,17 @@ body {
     font-size: 22px;
   }
 
+  /* 窄屏收敛为 6 列，仍按 1fr 铺满，避免右侧留白。 */
   .tile-grid,
   .tile-grid.compact,
   .icon-result-grid {
-    grid-template-columns: repeat(auto-fill, 88px);
+    grid-template-columns: repeat(6, minmax(0, 1fr));
     gap: 8px 0;
   }
 
   .launcher-tile,
   .icon-result-tile {
-    width: 88px;
+    width: 100%;
     min-height: 96px;
   }
 
