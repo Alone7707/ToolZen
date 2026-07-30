@@ -1,4 +1,4 @@
-import { existsSync, unlinkSync } from 'node:fs'
+import { existsSync, unlinkSync, readFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
@@ -90,8 +90,11 @@ function run() {
   assert(after.some((p) => p.includes(probeName)), '运行期新增的快捷方式未被扫描到（扫描逻辑存在缓存）')
   assert(after.length === before.length + 1, `扫描数量异常：before=${before.length} after=${after.length}`)
 
-  // 500 上限检查：真实机器超过上限时新装软件会被截断丢弃。
-  assert(after.length <= 500, `快捷方式总数 ${after.length} 已超过主进程 500 条上限，新装软件可能被截断`)
+  // 路径不再截断：历史实现对快捷方式路径 slice(0, 500)，超限时新装软件会按遍历顺序被静默丢弃。
+  const mainSource = readFileSync(join(process.cwd(), 'desktop-client', 'src', 'main', 'index.ts'), 'utf8')
+  const scanLoopLine = mainSource.split(/\r?\n/).find((line) => line.includes('for (const filePath of shortcutPaths'))
+  assert(scanLoopLine, '未找到快捷方式扫描循环，冒烟需同步更新')
+  assert(!/slice\(\s*0\s*,\s*\d+\s*\)/.test(scanLoopLine), '快捷方式扫描仍存在路径截断，超限时新装软件会被丢弃：' + scanLoopLine.trim())
 
   console.log(`smoke-app-rescan: ok (before=${before.length}, after=${after.length}, probe=${probeName})`)
 }

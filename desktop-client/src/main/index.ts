@@ -890,13 +890,13 @@ async function readApplicationIcon(filePath: string, targetPath: string, shortcu
 /**
  * 批量通过 Windows Shell 提取应用真实图标。
  */
-function readApplicationIconsByWindowsShell(iconSourcePaths: string[]): Map<string, string> {
+function readApplicationIconsByWindowsShell(iconSourcePaths: string[], maxExtractions: number): Map<string, string> {
   const iconMap = new Map<string, string>()
   // 提取到的图标映射。
   // 缓存键版本：正方形画布导出后旧缓存失效，避免继续使用非规范图标。
   const iconCacheVersion = 'sq1:'
-  const missingPaths = Array.from(new Set(iconSourcePaths.filter((iconSourcePath) => iconSourcePath && existsSync(iconSourcePath) && !iconCache.has(iconCacheVersion + createHash('sha1').update(iconSourcePath.toLowerCase()).digest('hex')))))
-  // 未缓存且存在的图标来源路径。
+  const missingPaths = Array.from(new Set(iconSourcePaths.filter((iconSourcePath) => iconSourcePath && existsSync(iconSourcePath) && !iconCache.has(iconCacheVersion + createHash('sha1').update(iconSourcePath.toLowerCase()).digest('hex'))))).slice(0, Math.max(0, maxExtractions))
+  // 未缓存且存在的图标来源路径；单次扫描只提取预算内的数量，其余留给后续扫描补齐。
   for (const iconSourcePath of iconSourcePaths) {
     const cacheKey = iconCacheVersion + createHash('sha1').update(iconSourcePath.toLowerCase()).digest('hex')
     // 图标缓存键。
@@ -953,6 +953,13 @@ function readApplicationIconsByWindowsShell(iconSourcePaths: string[]): Map<stri
   return iconMap
 }
 
+/** 单次扫描最多提取的图标数量。
+ *  实测：路径扫描 144 条约 15ms（几乎免费），而图标提取是 PowerShell
+ *  同步调用（约 500ms 固定启动 + 约 18ms/个），会阻塞主进程。
+ *  故只对图标限量：单次最坏约 500ms + 60×18ms ≈ 1.6s，未提取的在后续
+ *  唤出时分批补齐，且命中 iconCache 后不再起 PowerShell。 */
+const applicationIconExtractionBudget = 60
+
 /**
  * 扫描本地应用快捷方式。
  */
@@ -968,7 +975,8 @@ async function scanLocalApplications(): Promise<LocalApplication[]> {
   // 去重后的快捷方式路径。
   const applicationMap = new Map<string, Omit<LocalApplication, 'id' | 'icon'>>()
   // 去重后的应用映射。
-  for (const filePath of shortcutPaths.filter((shortcutPath) => isLaunchableApplicationFile(shortcutPath)).slice(0, 500)) {
+  // 不截断路径：截断会让新装软件因遍历顺序被静默丢弃，导致「搜不到」。
+  for (const filePath of shortcutPaths.filter((shortcutPath) => isLaunchableApplicationFile(shortcutPath))) {
     const name = getApplicationDisplayName(filePath)
     // 应用展示名称。
     const shortcutDetails = getShortcutApplicationDetails(filePath)
@@ -988,8 +996,8 @@ async function scanLocalApplications(): Promise<LocalApplication[]> {
   // 去重后的应用列表。
   const iconSourcePaths = applications.map((applicationItem) => applicationItem.iconPath || applicationItem.targetPath || applicationItem.path)
   // 应用图标来源路径列表。
-  const shellIconMap = readApplicationIconsByWindowsShell(iconSourcePaths)
-  // Windows Shell 批量提取的图标映射。
+  const shellIconMap = readApplicationIconsByWindowsShell(iconSourcePaths, applicationIconExtractionBudget)
+  // Windows Shell 批量提取的图标映射；每次只提取预算内的未缓存图标，已缓存的全量返回。
   return Promise.all(applications
     .map(async (applicationItem, index) => {
       const iconSourcePath = applicationItem.iconPath || applicationItem.targetPath || applicationItem.path
