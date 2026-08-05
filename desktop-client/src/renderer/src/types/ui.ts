@@ -91,7 +91,7 @@ export type AuthFormState = {
   password: string
   nickname: string
   email: string
-  avatar: string
+  emailCode: string
 }
 
 /** 个人资料表单。 */

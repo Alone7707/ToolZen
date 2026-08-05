@@ -1147,6 +1147,7 @@ pre {
 .launcher-toolbar button,
 .section-title button {
   color: #6f767d;
+  font-size: 13px;
   background: transparent;
 }
 
@@ -1258,7 +1259,11 @@ pre {
 .tile-icon.lime { background: linear-gradient(135deg, #667085, #46566f); }
 .tile-icon.rose { background: linear-gradient(135deg, #ff5e87, #f43f5e); }
 
+/* 结果区与主页 .launcher-board 同构：标题栏在上、图标网格在下，间距保持一致 */
 .search-results-panel {
+  display: grid;
+  gap: 14px;
+  align-content: start;
   padding-top: 8px;
 }
 
@@ -1797,12 +1802,14 @@ body {
   gap: 8px;
 }
 
+/* 只保留静态收起高度，展开/收起的过渡完全由 App.vue 用内联 transition 驱动。
+   这里若也留一条同名过渡，任何一次「不该动画」的高度回写（内容变化、初始化、
+   隐藏页恢复）都会偷偷播 300ms，窗口高度同步随之量到中间帧，
+   高度就变成先跳到一个中间值再落到位的两段式。 */
 .recent-grid,
 .pinned-grid {
-  max-height: 104px;
+  max-height: 88px;
   overflow: hidden;
-  transition: max-height 0.3s cubic-bezier(0.22, 1, 0.36, 1);
-  will-change: max-height;
 }
 
 .recent-grid.expanded,
@@ -1810,12 +1817,33 @@ body {
   overflow: hidden;
 }
 
-/* 展开且内容超过三行：网格内滚动，不再拉高窗口。
-   过渡期间保持 hidden，等高度动画结束由 JS 切到可滚动，避免动画中出现滚动条。 */
+/* 展开且内容超过行数上限：网格内滚动，不再拉高窗口。
+   滚动条已隐藏且不占宽度，因此过渡一开始就可以切到可滚动，
+   不必等动画结束（等到结束反而会在收尾帧多一次重排）。 */
 .recent-grid.scrollable,
 .pinned-grid.scrollable {
   overflow-y: auto;
   overscroll-behavior: contain;
+}
+
+/* 主窗体纵向滚动条不占宽度。
+   窗口高度本就跟着内容自适应，工作区滚动条只会在高度过渡的中间帧一闪而过；
+   网格滚动条则会吃掉 6px 让 8 列 1fr 在「是否可滚动」切换时整体重排。
+   隐藏后滚轮/触摸板滚动照常可用。 */
+.panel,
+.grid-page,
+.recent-grid.scrollable,
+.pinned-grid.scrollable {
+  scrollbar-width: none;
+}
+
+.panel::-webkit-scrollbar,
+.grid-page::-webkit-scrollbar,
+.recent-grid.scrollable::-webkit-scrollbar,
+.pinned-grid.scrollable::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
 }
 
 /* 空状态时隐藏空的 tile 网格，避免与虚线框叠占 */
@@ -1835,7 +1863,7 @@ body {
 .icon-result-grid {
   display: grid;
   grid-template-columns: repeat(8, minmax(0, 1fr));
-  gap: 10px 0;
+  gap: 8px 0;
   align-content: start;
   justify-content: start;
 }
@@ -1843,13 +1871,13 @@ body {
 .launcher-tile,
 .icon-result-tile {
   display: grid;
-  gap: 9px;
+  gap: 7px;
   justify-items: center;
   align-content: center;
   min-width: 0;
   width: 100%;
-  min-height: 104px;
-  padding: 8px 4px;
+  min-height: 88px;
+  padding: 6px 4px;
   color: #25282d;
   text-align: center;
   background: transparent;
@@ -1896,10 +1924,10 @@ body {
 .icon-result-tile strong {
   display: -webkit-box;
   width: 100%;
-  min-height: 36px;
+  min-height: 32px;
   overflow: hidden;
   color: inherit;
-  font-size: 16px;
+  font-size: 14px;
   font-weight: 400;
   line-height: 1.15;
   text-overflow: clip;
@@ -1911,8 +1939,8 @@ body {
 
 .tile-icon,
 .tile-image {
-  width: 40px;
-  height: 40px;
+  width: 32px;
+  height: 32px;
   aspect-ratio: 1 / 1;
 }
 
@@ -1920,17 +1948,17 @@ body {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 18px;
-  border-radius: 10px;
-  box-shadow: 0 6px 16px rgba(31, 38, 44, 0.1);
+  font-size: 15px;
+  border-radius: 8px;
+  box-shadow: 0 5px 13px rgba(31, 38, 44, 0.1);
 }
 
 .tile-image {
   display: block;
   object-fit: contain;
   object-position: center;
-  border-radius: 9px;
-  filter: drop-shadow(0 6px 10px rgba(35, 39, 44, 0.1));
+  border-radius: 7px;
+  filter: drop-shadow(0 5px 8px rgba(35, 39, 44, 0.1));
 }
 
 .search-results-panel {
@@ -2045,6 +2073,7 @@ body {
 }
 
 .app-shell.dark .search-box input::placeholder,
+.app-shell.dark .launcher-toolbar span,
 .app-shell.dark .search-mark {
   color: #8c98a4;
 }
@@ -2248,18 +2277,18 @@ body {
   .tile-grid.compact,
   .icon-result-grid {
     grid-template-columns: repeat(6, minmax(0, 1fr));
-    gap: 8px 0;
+    gap: 7px 0;
   }
 
   .launcher-tile,
   .icon-result-tile {
     width: 100%;
-    min-height: 96px;
+    min-height: 82px;
   }
 
   .recent-grid,
   .pinned-grid {
-    max-height: 96px;
+    max-height: 82px;
   }
 
   .recent-empty {
@@ -2436,6 +2465,95 @@ body {
   gap: 10px;
 }
 
+/* 滑块与提示气泡的定位容器 */
+.settings-opacity-control {
+  position: relative;
+}
+
+/* 松开滑块后弹出的确认气泡，带一个指向滑块的小三角 */
+.settings-opacity-tip {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 30;
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 8px 10px;
+  color: var(--ps-on-surface);
+  font-size: 12px;
+  background: var(--ps-surface-lowest);
+  border: 1px solid color-mix(in srgb, var(--ps-outline-variant) 60%, transparent);
+  border-radius: 10px;
+  box-shadow: var(--ps-shadow-md, 0 8px 24px rgb(0 0 0 / 14%));
+  animation: settings-opacity-tip-in 0.14s ease-out;
+}
+
+.settings-opacity-tip::before {
+  position: absolute;
+  top: -5px;
+  right: 18px;
+  width: 8px;
+  height: 8px;
+  background: inherit;
+  border-top: inherit;
+  border-left: inherit;
+  border-radius: 2px 0 0;
+  transform: rotate(45deg);
+  content: '';
+}
+
+@keyframes settings-opacity-tip-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.settings-opacity-tip-text {
+  white-space: nowrap;
+}
+
+.settings-opacity-tip-actions {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 6px;
+}
+
+.settings-opacity-tip-actions button {
+  padding: 3px 12px;
+  font-size: 12px;
+  border-radius: 7px;
+  cursor: pointer;
+}
+
+.settings-opacity-tip-cancel {
+  color: var(--ps-on-surface-variant);
+  background: transparent;
+  border: 1px solid color-mix(in srgb, var(--ps-outline-variant) 60%, transparent);
+}
+
+.settings-opacity-tip-cancel:hover {
+  color: var(--ps-on-surface);
+  background: color-mix(in srgb, var(--ps-on-surface) 8%, transparent);
+}
+
+.settings-opacity-tip-confirm {
+  color: var(--ps-on-primary);
+  font-weight: 600;
+  background: var(--ps-primary);
+  border: 1px solid var(--ps-primary);
+}
+
+.settings-opacity-tip-confirm:hover {
+  background: color-mix(in srgb, var(--ps-primary) 88%, #000);
+}
+
 .settings-opacity-label {
   display: flex;
   gap: 12px;
@@ -2586,6 +2704,25 @@ body {
   border: 1px solid color-mix(in srgb, var(--ps-outline-variant) 45%, transparent);
   border-radius: 12px;
   box-shadow: var(--ps-shadow-sm);
+}
+
+/* 验证码输入框与发码按钮同行：按钮宽度固定，文案在「获取验证码 / 58s / 发送中」之间切换时不抖 */
+.auth-code-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  min-width: 0;
+}
+
+.settings-modal .auth-code-row input {
+  flex: 1 1 auto;
+}
+
+.settings-modal .auth-code-button {
+  flex: 0 0 auto;
+  height: 34px;
+  min-width: 92px;
+  padding: 0 12px;
 }
 
 .settings-auth-hint {
@@ -3039,6 +3176,33 @@ body {
 .settings-card-title svg {
   flex: 0 0 auto;
   color: var(--ps-primary);
+}
+
+/* 恢复默认设置：靠 margin-left:auto 顶到标题栏最右侧 */
+.settings-card-title .settings-reset-button {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  margin-left: auto;
+  padding: 4px 10px;
+  color: var(--ps-on-surface-variant);
+  font-size: 12px;
+  font-weight: 500;
+  background: transparent;
+  border: 1px solid color-mix(in srgb, var(--ps-outline-variant) 60%, transparent);
+  border-radius: 8px;
+  cursor: pointer;
+  transition: color 0.15s ease, background 0.15s ease, border-color 0.15s ease;
+}
+
+.settings-card-title .settings-reset-button svg {
+  color: inherit;
+}
+
+.settings-card-title .settings-reset-button:hover {
+  color: var(--ps-primary);
+  background: color-mix(in srgb, var(--ps-primary) 10%, transparent);
+  border-color: color-mix(in srgb, var(--ps-primary) 45%, transparent);
 }
 
 .settings-card-desc {
@@ -3561,17 +3725,6 @@ button.search-profile-button {
   display: none;
 }
 
-.avatar-inline-field {
-  display: grid;
-  gap: 8px;
-  justify-items: start;
-}
-
-.avatar-inline-field > span {
-  color: var(--ps-on-surface-variant);
-  font-size: 12px;
-}
-
 .avatar-crop-overlay {
   position: absolute;
   inset: 0;
@@ -3933,6 +4086,46 @@ button.search-profile-button {
 .app-shell.dark .auth-card button {
   color: #ffffff;
   background: #586fd2;
+}
+
+.app-shell.dark .settings-card-title .settings-reset-button {
+  color: rgba(255, 255, 255, 0.65);
+  background: transparent;
+  border-color: rgba(255, 255, 255, 0.15);
+}
+
+.app-shell.dark .settings-card-title .settings-reset-button:hover {
+  color: #b8c5ff;
+  background: rgba(111, 140, 255, 0.12);
+  border-color: rgba(111, 140, 255, 0.35);
+}
+
+.app-shell.dark .settings-opacity-tip {
+  color: rgba(255, 255, 255, 0.9);
+  background: #2a2f3d;
+  border-color: rgba(255, 255, 255, 0.18);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 40%);
+}
+
+.app-shell.dark .settings-opacity-tip-cancel {
+  color: rgba(255, 255, 255, 0.65);
+  background: transparent;
+  border-color: rgba(255, 255, 255, 0.15);
+}
+
+.app-shell.dark .settings-opacity-tip-cancel:hover {
+  color: rgba(255, 255, 255, 0.9);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.app-shell.dark .settings-opacity-tip-confirm {
+  color: #ffffff;
+  background: #586fd2;
+  border-color: #586fd2;
+}
+
+.app-shell.dark .settings-opacity-tip-confirm:hover {
+  background: #4d5fb8;
 }
 
 .app-shell.dark .auth-switch button.active {
@@ -4506,6 +4699,10 @@ button.search-profile-button {
 /* 排版级差：按原型的 display / headline / body / label 四档，密度按桌面端收紧一档。 */
 .plugin-store-page {
   --ps-display: 700 19px/26px inherit;
+  --ps-topbar-height: 56px;
+  /* 顶栏那一行的高度：左侧品牌区与右侧搜索栏共用。 */
+  --ps-detail-top: var(--ps-topbar-height);
+  /* 详情层的上边界。宽屏下品牌区与搜索栏并排，让出一行即可。 */
   position: absolute;
   inset: 0;
   z-index: 2;
@@ -4546,7 +4743,7 @@ button.search-profile-button {
   flex: 0 0 auto;
   gap: 10px;
   align-items: center;
-  min-height: 56px;
+  min-height: var(--ps-topbar-height);
   padding: 0 8px;
   margin-bottom: 12px;
   -webkit-app-region: drag;
@@ -4669,7 +4866,7 @@ button.search-profile-button {
   gap: 16px;
   align-items: center;
   box-sizing: border-box;
-  min-height: 56px;
+  min-height: var(--ps-topbar-height);
   padding: 0 18px;
   background: color-mix(in srgb, var(--ps-surface) 90%, transparent);
   border-bottom: 1px solid var(--ps-outline-variant);
@@ -5553,14 +5750,28 @@ button.search-profile-button {
   overflow-wrap: anywhere;
 }
 
-/* ---------------------------- 详情整页 ----------------------------
- * 覆盖整个商店页（含左侧栏与顶栏）；返回按钮在插件 logo 左侧，
- * 右侧保留关闭按钮；自上而下展开。
+/* ---------------------------- 详情页 ----------------------------
+ * 只让出顶栏那一行（品牌标题 + 搜索框），宽度铺满盖住左侧菜单栏；自上而下展开。
+ * 外层 layer 定位到顶栏下沿并裁剪入场动画，详情不会从顶栏上方掠过。
  */
+.plugin-store-detail-layer {
+  position: absolute;
+  top: var(--ps-detail-top);
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 20;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.plugin-store-detail-layer > * {
+  pointer-events: auto;
+}
+
 .plugin-store-detail-shell {
   position: absolute;
   inset: 0;
-  z-index: 20;
   display: grid;
   grid-template-rows: minmax(0, 1fr) auto;
   box-sizing: border-box;
@@ -5572,29 +5783,6 @@ button.search-profile-button {
   min-height: 0;
   overflow: hidden;
   background: var(--ps-surface);
-}
-
-/* 详情整页顶部承担窗口拖拽，其中按钮与链接恢复可点击。 */
-.plugin-store-detail-summary {
-  -webkit-app-region: drag;
-}
-
-.plugin-store-detail-summary button,
-.plugin-store-detail-summary a,
-.plugin-store-detail-summary input {
-  -webkit-app-region: no-drag;
-}
-
-/* 详情页右上角关闭按钮：与顶栏关闭按钮同一视觉。 */
-.plugin-store-detail-close {
-  flex: 0 0 auto;
-  align-self: start;
-  justify-self: end;
-  width: 34px;
-  height: 34px;
-  min-width: 34px;
-  min-height: 34px;
-  padding: 0;
 }
 
 .plugin-store-detail-body {
@@ -5699,7 +5887,7 @@ button.search-profile-button {
 
 .plugin-store-detail-summary-main {
   display: grid;
-  grid-template-columns: 34px 60px minmax(0, 1fr) 34px;
+  grid-template-columns: 34px 60px minmax(0, 1fr);
   gap: 14px;
   align-items: center;
   width: 100%;
@@ -6002,6 +6190,9 @@ button.search-profile-button {
   .plugin-store-page {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr);
+    /* 窄屏下侧栏变成顶部横排，搜索栏另起一行，详情层要让出两行：
+       品牌行 48 + 侧栏下边框 1 + 顶栏 + 顶栏下边框 1。 */
+    --ps-detail-top: calc(48px + 1px + var(--ps-topbar-height) + 1px);
   }
 
   .plugin-store-sidebar {
@@ -6023,6 +6214,7 @@ button.search-profile-button {
 
   .plugin-store-brand {
     min-height: 48px;
+    /* 高度变化时同步上面的 --ps-detail-top。 */
     margin-bottom: 0;
   }
 
@@ -6078,18 +6270,11 @@ button.search-profile-button {
   }
 
   .plugin-store-detail-summary-main {
-    grid-template-columns: 32px 52px minmax(0, 1fr) 32px;
+    grid-template-columns: 32px 52px minmax(0, 1fr);
     gap: 10px;
   }
 
   .plugin-store-detail-back {
-    width: 32px;
-    height: 32px;
-    min-width: 32px;
-    min-height: 32px;
-  }
-
-  .plugin-store-detail-close {
     width: 32px;
     height: 32px;
     min-width: 32px;
@@ -6113,108 +6298,65 @@ button.search-profile-button {
   }
 }
 
-/* 剪贴板 / 粘贴图片候选栏 */
-.image-candidate-bar {
-  display: flex;
-  gap: 12px;
-  align-items: center;
-  margin: 0 0 12px;
-  padding: 10px 12px;
-  background: rgba(255, 255, 255, 0.05);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  border-radius: 12px;
-}
-
-.image-candidate-thumb {
-  flex: 0 0 auto;
-  max-width: 96px;
-  max-height: 56px;
-  object-fit: contain;
-  border-radius: 8px;
-  background: rgba(0, 0, 0, 0.35);
-}
-
-.image-candidate-meta {
-  display: flex;
-  flex: 1 1 auto;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.image-candidate-meta strong {
-  font-size: 14px;
-}
-
-.image-candidate-meta span {
-  color: #9aa3ad;
-  font-size: 12px;
-}
-
-.image-candidate-action {
+/* 剪贴板 / 粘贴图片候选：作为缩略图挂件嵌在搜索框内 */
+.search-image-chip {
+  position: relative;
   display: inline-flex;
   flex: 0 0 auto;
-  gap: 8px;
   align-items: center;
-  padding: 8px 14px;
-  color: #fff;
-  font-size: 13px;
-  background: #4f86ef;
-  border: 0;
-  border-radius: 8px;
-  cursor: pointer;
+  margin-right: 2px;
+  -webkit-app-region: no-drag;
 }
 
-.image-candidate-action:hover {
-  background: #3f74dd;
+.search-image-chip-thumb {
+  display: block;
+  width: 40px;
+  height: 40px;
+  object-fit: cover;
+  background: rgba(0, 0, 0, 0.35);
+  border-radius: 10px;
+  box-shadow: 0 0 0 1px rgba(25, 32, 40, 0.12), 0 4px 12px rgba(25, 32, 40, 0.14);
 }
 
-.image-candidate-action.is-primary {
-  box-shadow: 0 0 0 2px rgba(79, 134, 239, 0.4);
-}
-
-.image-candidate-key {
-  padding: 0 6px;
-  color: rgba(255, 255, 255, 0.88);
-  font-size: 11px;
-  line-height: 17px;
-  background: rgba(255, 255, 255, 0.24);
-  border-radius: 4px;
-}
-
-.image-candidate-dismiss {
-  flex: 0 0 auto;
-  width: 28px;
-  height: 28px;
+/* 移除按钮压在缩略图右上角，避免再占一格宽度 */
+.search-image-chip-dismiss {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 17px;
+  height: 17px;
+  min-width: 17px;
+  min-height: 17px;
   padding: 0;
-  color: #9aa3ad;
-  font-size: 13px;
-  line-height: 28px;
-  background: transparent;
-  border: 0;
-  border-radius: 8px;
-  cursor: pointer;
-}
-
-.image-candidate-dismiss:hover {
   color: #fff;
-  background: rgba(255, 255, 255, 0.1);
+  font-size: 9px;
+  line-height: 1;
+  background: #5b6470;
+  border: 0;
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px #f4f4f3;
+  cursor: pointer;
+  transition: background 140ms ease, transform 140ms ease;
 }
 
-.app-shell.light .image-candidate-bar {
-  background: rgba(0, 0, 0, 0.04);
-  border-color: rgba(0, 0, 0, 0.08);
+.search-image-chip-dismiss:hover {
+  background: #e05252;
+  transform: scale(1.1);
 }
 
-.app-shell.light .image-candidate-meta span {
-  color: #6b7280;
+/* 有图片候选时占位符要写下操作说明，缩一档字号免得被截断 */
+.search-box.has-image-candidate input::placeholder {
+  font-size: 17px;
 }
 
-.app-shell.light .image-candidate-dismiss {
-  color: #6b7280;
+.app-shell.dark .search-image-chip-thumb {
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.12), 0 4px 12px rgba(0, 0, 0, 0.35);
 }
 
-.app-shell.light .image-candidate-dismiss:hover {
-  color: #202327;
-  background: rgba(0, 0, 0, 0.06);
+.app-shell.dark .search-image-chip-dismiss {
+  background: #6b7684;
+  box-shadow: 0 0 0 2px #111417;
 }

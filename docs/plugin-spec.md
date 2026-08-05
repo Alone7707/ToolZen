@@ -83,7 +83,6 @@ entryUrl = /store-packages/<code>/<version>/<entry>   （目录输出时补全�
 | `homepage` | string | http(s) 地址，≤ 300 字符（商店详情“主页”链接） |
 | `screenshots` | string[] | ≤ 6 张；每项为包内相对图片路径 / 站内 `/` 路径 / 外链 http(s)，≤ 500 字符（详情截图轮播） |
 | `changelog` | `{ version, date?, notes }[]` | ≤ 30 条；version 为 semver、notes ≤ 500 字符（更新记录，新→旧） |
-| `platform` | string[] | 取值 `win32` / `darwin` / `linux`；空表示全平台 |
 
 > 商店展示元数据（`rating`、`ratingCount`、`downloadCount`、`updatedAt`、`publishedAt`）由服务端/商店维护，**不在 manifest 声明**。`screenshots` 的包内相对路径会在上传后自动补全为站内地址（`/store-packages/<code>/<version>/...`）。
 
@@ -133,7 +132,6 @@ entryUrl = /store-packages/<code>/<version>/<entry>   （目录输出时补全�
   "clipboardRules": [],
   "config": { "trimWhitespace": true },
   "homepage": "https://github.com/example/word-counter",
-  "platform": ["win32", "darwin", "linux"],
   "screenshots": ["assets/shot-1.png"],
   "changelog": [{ "version": "1.0.0", "date": "2025-07-01", "notes": "首个版本" }]
 }

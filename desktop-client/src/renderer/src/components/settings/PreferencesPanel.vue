@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ref } from 'vue'
 import {
   Keyboard,
   Link2,
@@ -9,7 +10,8 @@ import {
   Upload,
   CircleAlert,
   Settings2,
-  HardDrive
+  HardDrive,
+  RotateCcw
 } from 'lucide-vue-next'
 
 defineProps<{
@@ -36,7 +38,12 @@ const emit = defineEmits<{
   'check-update': []
   'preview-opacity': [value: number]
   'end-opacity-preview': []
+  'apply-opacity': []
+  'reset-preferences': []
 }>()
+
+const showOpacityTip = ref(false)
+// 透明度应用提示是否显示。
 
 /**
  * 规范化透明度百分比。
@@ -54,9 +61,25 @@ function handleOpacityInput(event: Event): void {
 }
 
 /**
- * 松开滑块：结束预览，窗口回到上次保存值。
+ * 松开滑块：显示应用提示，让用户决定是否持久化。
  */
 function handleOpacityPreviewEnd(): void {
+  showOpacityTip.value = true
+}
+
+/**
+ * 应用透明度：持久化当前透明度值。
+ */
+function applyOpacity(): void {
+  showOpacityTip.value = false
+  emit('apply-opacity')
+}
+
+/**
+ * 取消透明度：恢复窗口到已保存值，关闭提示。
+ */
+function cancelOpacity(): void {
+  showOpacityTip.value = false
   emit('end-opacity-preview')
 }
 </script>
@@ -72,6 +95,14 @@ function handleOpacityPreviewEnd(): void {
       <section class="settings-card settings-section">
         <h2 class="settings-card-title">
           <Settings2 :size="18" /><span>偏好设置</span>
+          <button
+            type="button"
+            class="settings-reset-button"
+            title="恢复默认设置"
+            @click="emit('reset-preferences')"
+          >
+            <RotateCcw :size="15" /><span>恢复默认</span>
+          </button>
         </h2>
 
         <div class="settings-row">
@@ -105,18 +136,30 @@ function handleOpacityPreviewEnd(): void {
             <span class="settings-row-label">窗口透明度</span>
             <em class="settings-opacity-badge">{{ normalizeOpacity(settings.opacity) }}%</em>
           </div>
-          <input
-            v-model.number="settings.opacity"
-            class="settings-opacity-range"
-            type="range"
-            min="30"
-            max="100"
-            step="1"
-            @input="handleOpacityInput"
-            @change="handleOpacityPreviewEnd"
-            @pointerup="handleOpacityPreviewEnd"
-            @keyup="handleOpacityPreviewEnd"
-          />
+          <!-- 滑块与提示气泡同一个定位容器，气泡贴着滑块下方弹出 -->
+          <div class="settings-opacity-control">
+            <input
+              v-model.number="settings.opacity"
+              class="settings-opacity-range"
+              type="range"
+              min="30"
+              max="100"
+              step="1"
+              @input="handleOpacityInput"
+              @change="handleOpacityPreviewEnd"
+              @pointerup="handleOpacityPreviewEnd"
+              @keyup="handleOpacityPreviewEnd"
+            />
+            <div v-if="showOpacityTip" class="settings-opacity-tip" role="dialog">
+              <span class="settings-opacity-tip-text">
+                是否应用 {{ normalizeOpacity(settings.opacity) }}% 的窗口透明度？
+              </span>
+              <div class="settings-opacity-tip-actions">
+                <button type="button" class="settings-opacity-tip-cancel" @click="cancelOpacity">取消</button>
+                <button type="button" class="settings-opacity-tip-confirm" @click="applyOpacity">应用</button>
+              </div>
+            </div>
+          </div>
         </div>
 
         <div class="settings-row-divider" aria-hidden="true"></div>

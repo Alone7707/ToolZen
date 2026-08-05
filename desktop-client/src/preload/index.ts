@@ -39,6 +39,8 @@ function invoke(channel: string, ...args: unknown[]): Promise<unknown> {
 const api = {
   getData: () => invoke('app:data'),
   registerUser: (payload: unknown) => invoke('auth:register', payload),
+  /** 注册前请求邮箱验证码。 */
+  sendRegisterEmailCode: (payload: unknown) => invoke('auth:send-email-code', payload),
   loginUser: (payload: unknown) => invoke('auth:login', payload),
   logoutUser: () => invoke('auth:logout'),
   updateUserProfile: (payload: unknown) => invoke('auth:update-profile', payload),
@@ -163,13 +165,20 @@ const api = {
     ipcRenderer.on('window:shown', listener)
     return () => ipcRenderer.removeListener('window:shown', listener)
   },
+  onWindowSessionReset: (callback: () => void) => {
+    const listener = () => callback()
+    // 主进程要求在窗口显示前完成会话重置的事件监听器。
+    ipcRenderer.on('window:session-reset', listener)
+    return () => ipcRenderer.removeListener('window:session-reset', listener)
+  },
+  notifyWindowSessionResetDone: () => ipcRenderer.send('window:session-reset-done'),
   onWindowFocusSearch: (callback: () => void) => {
     const listener = () => callback()
     // 快捷键唤出后请求聚焦搜索框事件监听器。
     ipcRenderer.on('window:focus-search', listener)
     return () => ipcRenderer.removeListener('window:focus-search', listener)
   },
-  resizeWindowHeight: (payload: { height: number; minimumHeight?: number; animate?: boolean }) => invoke('window:resize-height', payload),
+  resizeWindowHeight: (payload: { height: number; minimumHeight?: number; animate?: boolean; durationMs?: number }) => invoke('window:resize-height', payload),
   holdWindowVisible: () => invoke('window:hold-visible'),
   releaseWindowVisible: () => invoke('window:release-visible'),
   minimizeWindow: () => invoke('window:minimize'),

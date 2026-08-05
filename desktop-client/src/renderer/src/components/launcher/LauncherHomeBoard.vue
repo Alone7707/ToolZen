@@ -59,7 +59,7 @@ const emit = defineEmits<{
           type="button"
           @click="emit('toggle-pinned')"
         >
-          {{ isPinnedExpanded ? '收起' : '全部（' + pinnedCount + '）' }}
+          {{ isPinnedExpanded ? '收起' : '展开（' + pinnedCount + '）' }}
         </button>
       </div>
       <div

@@ -15,7 +15,6 @@
     { "name": "示例面板", "description": "展示 initialText 与 config", "code": "main", "cmds": ["__CODE__"] }
   ],
   "clipboardRules": [],
-  "platform": ["win32", "darwin", "linux"],
   "changelog": [
     { "version": "1.0.0", "notes": "首个版本" }
   ]

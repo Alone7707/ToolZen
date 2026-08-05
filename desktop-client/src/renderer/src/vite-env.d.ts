@@ -146,8 +146,6 @@ type StoreCatalogItem = {
   screenshots?: string[]
   /** 版本更新记录（新→旧）。 */
   changelog?: StoreChangelogEntry[]
-  /** 支持平台：win32 / darwin / linux。 */
-  platform?: string[]
   /** 平均评分（0-5）。 */
   rating?: number
   /** 评分人数。 */
@@ -304,7 +302,9 @@ type AppData = {
 
 type AToolBoxApi = {
   getData: () => Promise<AppData>
-  registerUser: (payload: { username: string; password: string; nickname?: string; email?: string; avatar?: string }) => Promise<UserProfile>
+  registerUser: (payload: { username: string; password: string; nickname?: string; email: string; emailCode: string }) => Promise<UserProfile>
+  /** 注册前请求邮箱验证码，返回有效期与重发冷却（秒）。 */
+  sendRegisterEmailCode: (payload: { email: string }) => Promise<{ ttlSeconds: number; resendSeconds: number; devCodeLogged: boolean }>
   loginUser: (payload: { username: string; password: string }) => Promise<UserProfile>
   logoutUser: () => Promise<boolean>
   updateUserProfile: (payload: { nickname: string; email?: string; avatar?: string }) => Promise<UserProfile>
@@ -383,6 +383,8 @@ type AToolBoxApi = {
   onSystemThemeChanged: (callback: (theme: 'light' | 'dark') => void) => () => void
   onWindowHidden: (callback: () => void) => () => void
   onWindowShown: (callback: () => void) => () => void
+  onWindowSessionReset: (callback: () => void) => () => void
+  notifyWindowSessionResetDone: () => void
   onWindowFocusSearch: (callback: () => void) => () => void
   checkUpdate: () => Promise<UpdateCheckResult>
   exportData: () => Promise<boolean>
@@ -414,7 +416,7 @@ type AToolBoxApi = {
   resumeGlobalShortcut: () => Promise<boolean>
   onShortcutRecordingCaptured: (callback: (shortcut: string) => void) => () => void
   onShortcutClipboardCandidate: (callback: (text: string) => void) => () => void
-  resizeWindowHeight: (payload: { height: number; minimumHeight?: number; animate?: boolean }) => Promise<number>
+  resizeWindowHeight: (payload: { height: number; minimumHeight?: number; animate?: boolean; durationMs?: number }) => Promise<number>
   holdWindowVisible: () => Promise<boolean>
   releaseWindowVisible: () => Promise<boolean>
   minimizeWindow: () => Promise<void>

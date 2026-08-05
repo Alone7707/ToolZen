@@ -1,10 +1,7 @@
 import { computed, nextTick, reactive, ref, type Ref } from 'vue'
 import type { AuthFormState, ProfileFormState } from '../types/ui'
 
-type AvatarUploadTarget = 'profile' | 'register'
-
 type UseAvatarUploadOptions = {
-  authForm: AuthFormState
   profileForm: ProfileFormState
   currentUser: Ref<UserProfile | null>
   setStatus: (message: string, durationMs?: number) => void
@@ -12,10 +9,9 @@ type UseAvatarUploadOptions = {
 
 /**
  * 头像选择、裁剪与上传。
+ * 只服务个人中心：注册阶段不再设置头像，新账号一律用默认占位头像。
  */
 export function useAvatarUpload(options: UseAvatarUploadOptions) {
-  const avatarUploadTarget = ref<AvatarUploadTarget>('profile')
-  // 当前头像上传目标表单。
   const avatarFileInput = ref<HTMLInputElement | null>(null)
   // 头像文件选择器。
   const isAvatarUploading = ref(false)
@@ -74,11 +70,10 @@ export function useAvatarUpload(options: UseAvatarUploadOptions) {
   /**
    * 打开头像文件选择器，期间保持窗口不因失焦隐藏。
    */
-  async function openAvatarPicker(target: AvatarUploadTarget): Promise<void> {
+  async function openAvatarPicker(): Promise<void> {
     if (isAvatarUploading.value || avatarCropOpen.value || avatarPickerOpening) return
     avatarPickerOpening = true
     try {
-      avatarUploadTarget.value = target
       await holdAvatarWindowVisible()
       await nextTick()
       avatarFileInput.value?.click()
@@ -302,12 +297,6 @@ export function useAvatarUpload(options: UseAvatarUploadOptions) {
       // 优先使用本地缓存 data URL，避免每次进入个人中心重新加载网络图。
       const avatarUrl = cachedUrl || remoteUrl
       // 最终展示地址。
-      if (avatarUploadTarget.value === 'register') {
-        options.authForm.avatar = remoteUrl
-        closeAvatarCrop()
-        options.setStatus('头像已上传，注册后将使用该头像')
-        return
-      }
       options.profileForm.avatar = avatarUrl
       if (options.currentUser.value) {
         options.currentUser.value = await window.atoolbox.updateUserProfile({
@@ -355,7 +344,7 @@ export function useAvatarUpload(options: UseAvatarUploadOptions) {
  * 创建默认登录注册表单。
  */
 export function createAuthForm(): AuthFormState {
-  return reactive({ username: '', password: '', nickname: '', email: '', avatar: '' })
+  return reactive({ username: '', password: '', nickname: '', email: '', emailCode: '' })
 }
 
 /**

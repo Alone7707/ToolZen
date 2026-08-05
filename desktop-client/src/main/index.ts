@@ -35,7 +35,7 @@ type PluginManifest = { name: string; code: string; description?: string; keywor
 type RendererSmokeStatus = { applicationImageCount: number; applicationLetterIconCount: number; qqImageCount: number; qqLetterIconCount: number; iconTitleWhiteSpace: string; launcherTitleWhiteSpace: string; navigationControlCount: number; profileButtonCount: number; profileButtonIsCircular: boolean; profileOpensSettings: boolean; shortcutRerecordCtrlSpace: boolean; shortcutRecordingResetAfterViewChange: boolean; webDavUrlInputPresent: boolean; webDavRemotePathDefault: boolean; webDavTestButtonPresent: boolean; webDavBackupButtonPresent: boolean; webDavBackupSelectPresent: boolean; webDavRefreshButtonPresent: boolean; webDavRestoreButtonPresent: boolean; legacySyncButtonsAbsent: boolean; bodyFontSize: number; searchInputFontSize: number; searchBoxHeight: number; recentTileCount: number; recentTitles: string[]; recentToggleVisible: boolean; recentToggleText: string; recentInitiallyExpanded: boolean; recentCollapsedHeight: number; recentScrollHeight: number; recentFirstRowHeight: number; recentTileWidth: number; recentIconWidth: number; recentColumnGap: number; recentHeightTransitionSmooth: boolean; recentExpanded: boolean; recentExpandedHeight: number; recentExpandedScrollHeight: number; recentCollapseText: string; recentCollapsedAfterToggle: boolean } & PersonalCenterSmokeStatus
 
 type PersonalCenterSmokeStatus = { personalCenterFillsWorkspace: boolean; personalCenterHasNoModalOverlay: boolean; personalCenterScrollable: boolean; personalCenterHeightTransitionSmooth: boolean; personalCenterOffsetLeft: number; personalCenterOffsetTop: number; personalCenterWidthDelta: number; personalCenterHeightDelta: number; settingsAccountDefaultVisible: boolean; accountPanelSingleColumn: boolean; accountSectionCount: number; accountSectionsDoNotOverlap: boolean; settingsSidebarNavigationWorks: boolean; settingsControlTypesGrouped: boolean; settingsToggleHeightsUniform: boolean; settingsSystemThemeFollowsOs: boolean; settingsWindowHeight: number; adaptiveWindowHeight: number }
-type WindowHeightPayload = { height: number; minimumHeight?: number; animate?: boolean }
+type WindowHeightPayload = { height: number; minimumHeight?: number; animate?: boolean; durationMs?: number }
 
 let mainWindow: BrowserWindow | null = null
 // 主窗口实例。
@@ -55,6 +55,14 @@ let windowVisibilityLockCount = 0
 // 需要保持主窗口显示的活动锁数量。
 let windowVisibilityGuardUntil = 0
 // 可见性锁释放后继续忽略失焦隐藏的截止时间。
+let mainWindowHiddenAt = 0
+// 主窗口最近一次隐藏的时间戳（0 表示当前可见或尚未隐藏过）。
+let mainWindowSessionClean = true
+// 渲染层是否已确认界面处于初始态（隐藏期间完成重置后由渲染层回执置真）。
+let pendingShowOptions: { followCursorDisplay?: boolean } | null = null
+// 等待渲染层完成会话重置后再执行的显示动作参数。
+let pendingShowTimer: NodeJS.Timeout | null = null
+// 会话重置回执超时兜底定时器。
 let shortcutRegistered = false
 // 全局快捷键注册状态。
 let shortcutSuspendedForRecording = false
@@ -78,9 +86,14 @@ const mainWindowMaximumHeight = 720
 const mainWindowVerticalOffset = 100
 // 主窗口相对当前显示器工作区中心向上的偏移距离。
 const mainWindowHeightAnimationDuration = 120
-// 主窗口高度过渡动画时长（略短以降低卡顿感）。
-const mainWindowHeightAnimationFrameMs = 32
-// 高度动画帧间隔（约 30fps，减少 setBounds 调用）。
+// 主窗口高度过渡动画默认时长（内容增删等轻微变化）。
+const mainWindowHeightAnimationMaxDuration = 600
+// 渲染层可请求的最长动画时长，防止异常值把窗口卡在动画里。
+const mainWindowSessionResetTimeout = 400
+// 等待渲染层完成隐藏态会话重置的最长毫秒数，超时直接显示窗口。
+// 正常路径只需一次 nextTick + 高度同步（数毫秒），此值仅用于渲染层卡死时不阻塞唤出。
+const mainWindowHeightAnimationFrameMs = 16
+// 高度动画帧间隔（约 60fps，与渲染层 CSS 过渡同频，避免窗口边框比内容明显跳帧）。
 const mainWindowHeightAnimationMinDelta = 4
 // 小于该像素差时跳过动画，直接落地。
 
@@ -1080,7 +1093,8 @@ async function openLocalApplicationAsAdmin(applicationPath: string): Promise<boo
 async function launchApplicationAndHideWindow(action: () => Promise<boolean>): Promise<boolean> {
   const opened = await action()
   // 应用是否成功启动。
-  if (opened) mainWindow?.hide()
+  // 走 hideMainWindow 而非裸 hide：否则渲染层收不到隐藏通知，会话重置计时不会启动。
+  if (opened) hideMainWindow()
   return opened
 }
 
@@ -1089,10 +1103,13 @@ async function launchApplicationAndHideWindow(action: () => Promise<boolean>): P
  */
 function hideMainWindow(): void {
   stopWindowHeightAnimation()
+  clearPendingShow()
   if (!mainWindow || !mainWindow.isVisible()) {
     mainWindow?.hide()
     return
   }
+  mainWindowHiddenAt = Date.now()
+  mainWindowSessionClean = false
   mainWindow.hide()
   mainWindow.webContents.send('window:hidden')
 }
@@ -1118,18 +1135,72 @@ function positionMainWindowOnCursorDisplay(): void {
 }
 
 /**
- * 显示并聚焦主窗口；快捷键/托盘唤出时可跟随鼠标所在屏幕。
+ * 判断显示前是否仍需等待渲染层重置。
+ * 渲染层隐藏期间已按时重置并回执时无需再等，直接显示，唤出零延迟。
  */
-function showMainWindow(options: { followCursorDisplay?: boolean } = {}): void {
+function isSessionResetDue(): boolean {
+  if (mainWindowHiddenAt === 0 || mainWindowSessionClean) return false
+  // 可见性锁期间（原生对话框等）必须立即显示，不能为重置而延迟。
+  if (windowVisibilityLockCount > 0) return false
+  const resetSeconds = normalizeSessionResetSeconds(readData().settings.sessionResetSeconds)
+  // 当前设置的隐藏后重置秒数。
+  return Date.now() - mainWindowHiddenAt >= resetSeconds * 1000
+}
+
+/**
+ * 取消等待渲染层重置回执的显示流程。
+ */
+function clearPendingShow(): void {
+  if (pendingShowTimer !== null) {
+    clearTimeout(pendingShowTimer)
+    pendingShowTimer = null
+  }
+  pendingShowOptions = null
+}
+
+/**
+ * 渲染层完成会话重置（或等待超时）后真正显示窗口。
+ */
+function flushPendingShow(): void {
+  if (!pendingShowOptions) return
+  const options = pendingShowOptions
+  // 待执行的显示动作参数。
+  clearPendingShow()
+  applyMainWindowShow(options)
+}
+
+/**
+ * 执行窗口显示与聚焦。
+ */
+function applyMainWindowShow(options: { followCursorDisplay?: boolean }): void {
   if (!mainWindow) return
   if (options.followCursorDisplay) positionMainWindowOnCursorDisplay()
   const wasVisible = mainWindow.isVisible()
   // 显示前窗口是否已经可见。
+  mainWindowHiddenAt = 0
   mainWindow.show()
   mainWindow.focus()
   if (!wasVisible) mainWindow.webContents.send('window:shown')
   // 快捷键/托盘唤出时始终请求搜索框聚焦（含窗口已显示但未聚焦的情况）。
   if (options.followCursorDisplay) mainWindow.webContents.send('window:focus-search')
+}
+
+/**
+ * 显示并聚焦主窗口；快捷键/托盘唤出时可跟随鼠标所在屏幕。
+ * 若本次隐藏已超过会话重置时长，先让渲染层在隐藏状态下重置界面并回执，再显示窗口，
+ * 避免用户看到上次的界面闪一下再跳回初始态。
+ */
+function showMainWindow(options: { followCursorDisplay?: boolean } = {}): void {
+  if (!mainWindow) return
+  if (mainWindow.isVisible() || !isSessionResetDue()) {
+    clearPendingShow()
+    applyMainWindowShow(options)
+    return
+  }
+  pendingShowOptions = options
+  mainWindow.webContents.send('window:session-reset')
+  // 渲染层无响应时的兜底：最多等待一帧余量就照常显示，绝不因重置卡住唤出。
+  pendingShowTimer = setTimeout(flushPendingShow, mainWindowSessionResetTimeout)
 }
 
 /**
@@ -1727,8 +1798,9 @@ function invalidateMainWindow(): void {
 /**
  * 将主窗口高度平滑过渡到目标值。
  * 仅动画 height（必要时微调 y），避免每帧改 x 造成卡顿。
+ * durationMs 由渲染层给出，用于和内容自身的 CSS 过渡同时长收尾。
  */
-function animateMainWindowBounds(targetBounds: { x: number; y: number; width: number; height: number }, finalMinimumHeight: number): void {
+function animateMainWindowBounds(targetBounds: { x: number; y: number; width: number; height: number }, finalMinimumHeight: number, durationMs = mainWindowHeightAnimationDuration): void {
   if (!mainWindow) return
   stopWindowHeightAnimation()
   const startBounds = mainWindow.getBounds()
@@ -1745,6 +1817,10 @@ function animateMainWindowBounds(targetBounds: { x: number; y: number; width: nu
     }
     return
   }
+  const effectiveDuration = Math.max(1, Math.min(mainWindowHeightAnimationMaxDuration, Math.round(durationMs) || mainWindowHeightAnimationDuration))
+  // 本次动画实际时长。
+  // 展开时先把窗口最小高度放开，否则中间帧会被旧的 minimumSize 夹住，动画看起来是瞬跳。
+  if (targetBounds.height > startBounds.height) mainWindow.setMinimumSize(mainWindowMinimumWidth, Math.min(finalMinimumHeight, startBounds.height))
   const startedAt = Date.now()
   // 高度动画开始时间。
   const animateY = yDelta >= mainWindowHeightAnimationMinDelta
@@ -1754,10 +1830,10 @@ function animateMainWindowBounds(targetBounds: { x: number; y: number; width: nu
       stopWindowHeightAnimation()
       return
     }
-    const progress = Math.min(1, (Date.now() - startedAt) / mainWindowHeightAnimationDuration)
+    const progress = Math.min(1, (Date.now() - startedAt) / effectiveDuration)
     // 高度动画线性进度。
-    const easedProgress = 1 - (1 - progress) * (1 - progress)
-    // 二次缓出，比三次幂更轻量。
+    const easedProgress = 1 - Math.pow(1 - progress, 3)
+    // 三次缓出，与渲染层网格的 cubic-bezier(0.22, 1, 0.36, 1) 观感一致。
     const nextHeight = Math.round(startBounds.height + (targetBounds.height - startBounds.height) * easedProgress)
     // 当前帧高度。
     const nextY = animateY
@@ -1765,6 +1841,8 @@ function animateMainWindowBounds(targetBounds: { x: number; y: number; width: nu
       : startBounds.y
     // 当前帧 y；水平位置保持不动。
     mainWindow.setBounds({ x: startBounds.x, y: nextY, width: startBounds.width, height: nextHeight }, false)
+    // 分层窗口每帧都要重绘，否则 Windows DWM 会把陈旧内容合成进新暴露的区域（鬼影条带）。
+    if (process.platform === 'win32') invalidateMainWindow()
     if (progress < 1) return
     stopWindowHeightAnimation()
     mainWindow.setBounds({ x: startBounds.x, y: targetBounds.y, width: startBounds.width, height: targetBounds.height }, false)
@@ -1805,9 +1883,9 @@ function resizeMainWindowHeight(payload: WindowHeightPayload): number {
   const currentMinimumHeight = mainWindow.getMinimumSize()[1]
   // 当前主窗口最小高度限制。
   if (effectiveMinimumHeight < currentMinimumHeight) mainWindow.setMinimumSize(mainWindowMinimumWidth, effectiveMinimumHeight)
-  // Windows 上 setOpacity 分层窗口 + 逐帧 setBounds 会产生 DWM 鬼影条带，
-  // 因此 win32 一律单次落地并整帧重绘；其余平台保留过渡动画。
-  if (payload.animate && process.platform !== 'win32') animateMainWindowBounds(targetBounds, effectiveMinimumHeight)
+  // 分层窗口（setOpacity）逐帧改边界需要每帧整帧重绘，否则 Windows DWM 会留下鬼影条带，
+  // 该重绘已放进动画循环内，因此 win32 同样播放过渡，不再单次跳变落地。
+  if (payload.animate) animateMainWindowBounds(targetBounds, effectiveMinimumHeight, payload.durationMs)
   else {
     stopWindowHeightAnimation()
     mainWindow.setMinimumSize(mainWindowMinimumWidth, effectiveMinimumHeight)
@@ -1898,7 +1976,9 @@ function disableWindowReloadShortcuts(window: BrowserWindow): void {
  * 创建主窗口。
  */
 function createWindow(): void {
-  mainWindow = new BrowserWindow({ width: 860, height: 580, minWidth: mainWindowMinimumWidth, minHeight: mainWindowMinimumHeight, resizable: false, maximizable: false, show: false, skipTaskbar: mainWindowSkipsTaskbar, frame: false, title: 'AToolBox', backgroundColor: '#11181c', webPreferences: { preload: join(__dirname, '../preload/index.js'), contextIsolation: true, nodeIntegration: false } })
+  // backgroundThrottling 必须关闭：主窗口长期处于隐藏态，默认节流会挂起渲染层的定时器与动画帧，
+  // 隐藏后的会话重置就不会按时执行，等到再次唤出才补跑，用户会先看到上次的界面再突然跳回初始态。
+  mainWindow = new BrowserWindow({ width: 860, height: 580, minWidth: mainWindowMinimumWidth, minHeight: mainWindowMinimumHeight, resizable: false, maximizable: false, show: false, skipTaskbar: mainWindowSkipsTaskbar, frame: false, title: 'AToolBox', backgroundColor: '#11181c', webPreferences: { preload: join(__dirname, '../preload/index.js'), contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } })
   const data = readData()
   // 当前窗口设置数据。
   mainWindow.setOpacity(data.settings.opacity / 100)
@@ -1978,10 +2058,13 @@ function resumeShortcutAfterRecording(): boolean {
 function runWindowToggleSmoke(): boolean {
   if (!mainWindow) return false
   showMainWindow()
+  // 显示可能在等待渲染层重置回执，烟测同步断言前先落地。
+  flushPendingShow()
   toggleWindow()
   const hidden = !mainWindow.isVisible()
   // 首次切换后是否隐藏。
   toggleWindow()
+  flushPendingShow()
   return hidden && mainWindow.isVisible()
 }
 
@@ -2046,10 +2129,12 @@ async function runPluginFixedHeightSmoke(): Promise<{ passed: boolean; opened: b
 async function runApplicationLaunchHideSmoke(): Promise<boolean> {
   if (!mainWindow) return false
   showMainWindow()
+  flushPendingShow()
   await launchApplicationAndHideWindow(async () => true)
   const hidden = !mainWindow.isVisible()
   // 模拟应用启动后主窗口是否隐藏。
   showMainWindow()
+  flushPendingShow()
   return hidden
 }
 
@@ -2059,10 +2144,12 @@ async function runApplicationLaunchHideSmoke(): Promise<boolean> {
 async function runWindowRecallAfterBlurSmoke(): Promise<boolean> {
   if (!mainWindow) return false
   showMainWindow()
+  flushPendingShow()
   handleMainWindowBlur()
   const hiddenAfterBlur = !mainWindow.isVisible()
   // 主窗口失焦后是否隐藏。
   toggleWindow()
+  flushPendingShow()
   return hiddenAfterBlur && mainWindow.isVisible()
 }
 
@@ -2905,14 +2992,25 @@ function registerIpc(): void {
     writeData(data)
     return result
   })
-  ipcMain.handle('auth:register', async (_event, payload: { username: string; password: string; nickname?: string; email?: string; avatar?: string }) => {
+  ipcMain.handle('auth:send-email-code', async (_event, payload: { email: string }) => {
     const data = readData()
     // 当前应用数据。
-    // 注册与查重都交给服务端：本地没有账号表，重名/重邮箱只有服务端能判定。
+    // 发码不需要登录态，显式清空 token 避免带上过期凭据被服务端 401。
+    return await requestServer<{ ttlSeconds: number; resendSeconds: number; devCodeLogged: boolean }>(
+      { ...data.settings, serverToken: '' },
+      '/api/auth/email-code',
+      { method: 'POST', body: JSON.stringify({ email: payload.email }) }
+    )
+  })
+  ipcMain.handle('auth:register', async (_event, payload: { username: string; password: string; nickname?: string; email: string; emailCode: string }) => {
+    const data = readData()
+    // 当前应用数据。
+    // 注册与查重都交给服务端：本地没有账号表，重名/重邮箱与验证码只有服务端能判定。
+    // 头像不在注册阶段提交，新账号用客户端默认占位头像，登录后可在个人中心上传。
     await requestServer<ServerUserProfile>(
       { ...data.settings, serverToken: '' },
       '/api/auth/register',
-      { method: 'POST', body: JSON.stringify({ username: payload.username, password: payload.password, nickname: payload.nickname, email: payload.email, avatar: payload.avatar }) }
+      { method: 'POST', body: JSON.stringify({ username: payload.username, password: payload.password, nickname: payload.nickname, email: payload.email, emailCode: payload.emailCode }) }
     )
     // 注册接口只回资料不回令牌，紧接着登录换取 token。
     const user = await loginAgainstServer(data, payload)
@@ -3105,7 +3203,7 @@ function registerIpc(): void {
       const message = error instanceof Error ? error.message : '商店目录加载失败'
       // 错误文案。
       if (/fetch failed|ECONNREFUSED|ENOTFOUND|network/i.test(message)) {
-        throw new Error('无法连接后端商店接口，请先运行 pnpm dev:server')
+        throw new Error('无法连接商店，请检查网络后重试')
       }
       throw new Error(message)
     }
@@ -3284,6 +3382,11 @@ function registerIpc(): void {
   ipcMain.handle('search-history:clear', () => { const data = readData(); data.searchHistory = []; writeData(data); return data.searchHistory })
   ipcMain.handle('shortcut:suspend-recording', () => suspendShortcutForRecording())
   ipcMain.handle('shortcut:resume-recording', () => resumeShortcutAfterRecording())
+  // 渲染层完成隐藏态会话重置后回执：标记界面已是初始态，并显示等待中的窗口。
+  ipcMain.on('window:session-reset-done', () => {
+    mainWindowSessionClean = true
+    flushPendingShow()
+  })
   ipcMain.handle('theme:system', () => nativeTheme.shouldUseDarkColors ? 'dark' : 'light')
   ipcMain.handle('screen:pick-color', () => pickScreenColorFromScreen())
   ipcMain.handle('screen-pick:image', (event) => screenPickImages.get(event.sender.id) || '')

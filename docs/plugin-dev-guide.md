@@ -149,8 +149,6 @@ entryUrl: /store-packages/<code>/<version>/<entry>
   "config": { "trimWhitespace": true },
   // 【可选】插件主页 / 仓库地址（商店详情页"主页"链接）
   "homepage": "https://github.com/example/word-counter",
-  // 【可选】支持平台：win32 / darwin / linux；省略表示全平台
-  "platform": ["win32", "darwin", "linux"],
   // 【可选】商店详情截图，≤6 张；可写包内相对路径（上传后自动补全为托管地址）或外链 http(s)
   "screenshots": ["assets/shot-1.png"],
   // 【可选】更新记录（新→旧，≤30 条），商店详情页"更新记录"展示

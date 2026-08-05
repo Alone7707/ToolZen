@@ -1,6 +1,7 @@
 import express, { Express, Request, RequestHandler, Response } from 'express'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, extname, join, normalize, sep } from 'node:path'
+import { Pool } from 'mysql2/promise'
 
 /**
  * 插件商店模块：
@@ -67,8 +68,6 @@ export type StoreCatalogItem = {
   screenshots?: string[]
   /** 版本更新记录（新→旧）。 */
   changelog?: StoreChangelogEntry[]
-  /** 支持的平台：win32 / darwin / linux（空表示全平台）。 */
-  platform?: string[]
   /** 平均评分（0-5，一位小数）。 */
   rating?: number
   /** 评分人数。 */
@@ -114,6 +113,8 @@ export type StoreModuleOptions = {
   requireAuthenticatedRequest: RequestHandler
   /** 服务端口（构造默认 origin 用）。 */
   port: number
+  /** MySQL 连接池（用于商店插件数据库操作）。 */
+  mysqlPool: Pool | null
 }
 
 /** 商店类目（客户端侧栏保持一致）。 */
@@ -121,9 +122,6 @@ export const STORE_CATEGORIES = ['开发工具', '效率办公', '媒体处理',
 
 /** 允许声明的权限。 */
 export const STORE_PERMISSIONS = ['clipboard:read', 'clipboard:write', 'network:fetch'] as const
-
-/** 支持声明的平台。 */
-export const STORE_PLATFORMS = ['win32', 'darwin', 'linux'] as const
 
 /** 商店排序方式。 */
 export const STORE_SORTS = ['recommended', 'newest', 'hottest'] as const
@@ -148,8 +146,6 @@ const PACKAGE_MAX_FILES = 20
 /** 包内路径深度上限。 */
 const PACKAGE_MAX_DEPTH = 3
 
-const storePluginsPath = join(process.cwd(), 'data', 'store-plugins.json')
-// 开发者商店插件目录（draft / submitted / published / rejected）。
 const storePackagesDir = join(process.cwd(), 'data', 'store-packages')
 // 上传插件包落盘目录：<code>/<version>/**。
 const storeAdminUserIds = String(process.env.STORE_ADMIN_USER_IDS || '')
@@ -160,32 +156,166 @@ const storeAdminUserIds = String(process.env.STORE_ADMIN_USER_IDS || '')
 const isProductionEnvironment = process.env.NODE_ENV === 'production'
 // 生产环境标记：决定未配置管理员时是拒绝（生产）还是放开（开发）。
 
+/** 全局 MySQL 连接池（registerStoreRoutes 时注入）。 */
+let mysqlPool: Pool | null = null
+
+
 if (isProductionEnvironment && !storeAdminUserIds.length) {
   console.warn('[store] 未配置 STORE_ADMIN_USER_IDS，生产环境下商店发布/审核接口将全部拒绝。')
 }
 
 /**
- * 读取开发者商店目录文件。
+ * 从数据库读取开发者商店插件列表。
  */
-function readDevStorePlugins(): DevStorePluginRecord[] {
+async function readDevStorePlugins(): Promise<DevStorePluginRecord[]> {
+  if (!mysqlPool) {
+    throw new Error('MySQL 连接池未初始化')
+  }
   try {
-    if (!existsSync(storePluginsPath)) return []
-    const parsed = JSON.parse(readFileSync(storePluginsPath, 'utf8')) as { plugins?: DevStorePluginRecord[] } | DevStorePluginRecord[]
-    // 原始文件内容。
-    const list = Array.isArray(parsed) ? parsed : (parsed.plugins || [])
-    // 插件列表。
-    return list.filter((item) => item && typeof item === 'object' && item.code)
-  } catch {
+    const [rows] = await mysqlPool.query('SELECT * FROM store_plugins ORDER BY created_at DESC')
+    return (rows as any[]).map((row) => ({
+      id: row.id,
+      name: row.name,
+      code: row.code,
+      description: row.description || '',
+      author: row.author || '',
+      version: row.version,
+      category: row.category,
+      downloads: row.downloads || '0',
+      icon: row.icon || '◆',
+      tone: row.tone || 'slate',
+      tags: parseJsonValue<string[]>(row.tags, []),
+      builtin: Boolean(row.builtin),
+      official: Boolean(row.official),
+      runtime: row.runtime as 'vue' | 'builtin',
+      features: parseJsonValue<StoreFeatureItem[]>(row.features, []),
+      clipboardRules: parseJsonValue<StoreClipboardRule[]>(row.clipboard_rules, []),
+      packageHint: row.package_hint || '',
+      entryUrl: row.entry_url || undefined,
+      keywords: parseJsonValue<string[]>(row.keywords, []),
+      permissions: parseJsonValue<string[]>(row.permissions, []),
+      config: parseJsonValue<Record<string, string | number | boolean>>(row.config, {}),
+      homepage: row.homepage || undefined,
+      screenshots: parseJsonValue<string[]>(row.screenshots, []),
+      changelog: parseJsonValue<StoreChangelogEntry[]>(row.changelog, []),
+      rating: row.rating ? Number(row.rating) : undefined,
+      ratingCount: row.rating_count || 0,
+      downloadCount: row.download_count || 0,
+      updatedAt: toIsoString(row.updated_at),
+      publishedAt: row.published_at ? toIsoString(row.published_at) : undefined,
+      status: row.status as 'draft' | 'submitted' | 'published' | 'rejected',
+      authorUserId: row.author_user_id ? Number(row.author_user_id) : 0,
+      createdAt: toIsoString(row.created_at),
+      publishedVersion: row.published_version || undefined,
+      publishedEntryUrl: row.published_entry_url || undefined,
+      reviewNote: row.review_note || undefined
+    }))
+  } catch (error) {
+    console.error('[store] 读取商店插件失败:', error)
     return []
   }
 }
 
 /**
- * 写入开发者商店目录文件。
+ * 写入单个开发者商店插件到数据库。
  */
-function writeDevStorePlugins(plugins: DevStorePluginRecord[]): void {
-  mkdirSync(dirname(storePluginsPath), { recursive: true })
-  writeFileSync(storePluginsPath, JSON.stringify({ plugins }, null, 2), 'utf8')
+async function writeDevStorePlugin(plugin: DevStorePluginRecord): Promise<void> {
+  if (!mysqlPool) {
+    throw new Error('MySQL 连接池未初始化')
+  }
+  const data = {
+    id: plugin.id,
+    name: plugin.name,
+    code: plugin.code,
+    description: plugin.description,
+    author: plugin.author,
+    author_user_id: plugin.authorUserId || null,
+    version: plugin.version,
+    published_version: plugin.publishedVersion || null,
+    category: plugin.category,
+    downloads: plugin.downloads,
+    download_count: plugin.downloadCount || 0,
+    icon: plugin.icon,
+    tone: plugin.tone,
+    tags: JSON.stringify(plugin.tags),
+    keywords: JSON.stringify(plugin.keywords),
+    builtin: plugin.builtin ? 1 : 0,
+    official: plugin.official ? 1 : 0,
+    runtime: plugin.runtime,
+    package_hint: plugin.packageHint,
+    entry_url: plugin.entryUrl || null,
+    published_entry_url: plugin.publishedEntryUrl || null,
+    homepage: plugin.homepage || null,
+    screenshots: JSON.stringify(plugin.screenshots || []),
+    features: JSON.stringify(plugin.features),
+    clipboard_rules: JSON.stringify(plugin.clipboardRules),
+    permissions: JSON.stringify(plugin.permissions || []),
+    config: JSON.stringify(plugin.config || {}),
+    changelog: JSON.stringify(plugin.changelog || []),
+    rating: plugin.rating || null,
+    rating_count: plugin.ratingCount || 0,
+    status: plugin.status,
+    review_note: plugin.reviewNote || null,
+    published_at: toMysqlDateTime(plugin.publishedAt),
+    created_at: toMysqlDateTime(plugin.createdAt) || new Date(),
+    updated_at: toMysqlDateTime(plugin.updatedAt) || new Date()
+  }
+  await mysqlPool.query(
+    `INSERT INTO store_plugins SET ?
+     ON DUPLICATE KEY UPDATE
+       name=VALUES(name), description=VALUES(description), author=VALUES(author),
+       author_user_id=VALUES(author_user_id), version=VALUES(version),
+       published_version=VALUES(published_version), category=VALUES(category),
+       downloads=VALUES(downloads), download_count=VALUES(download_count),
+       icon=VALUES(icon), tone=VALUES(tone), tags=VALUES(tags), keywords=VALUES(keywords),
+       builtin=VALUES(builtin), official=VALUES(official), runtime=VALUES(runtime),
+       package_hint=VALUES(package_hint), entry_url=VALUES(entry_url),
+       published_entry_url=VALUES(published_entry_url), homepage=VALUES(homepage),
+       screenshots=VALUES(screenshots), features=VALUES(features),
+       clipboard_rules=VALUES(clipboard_rules), permissions=VALUES(permissions),
+       config=VALUES(config), changelog=VALUES(changelog),
+       rating=VALUES(rating), rating_count=VALUES(rating_count), status=VALUES(status),
+       review_note=VALUES(review_note), published_at=VALUES(published_at)`,
+    [data]
+  )
+}
+
+/**
+ * 删除开发者商店插件。
+ */
+async function deleteDevStorePlugin(code: string): Promise<void> {
+  if (!mysqlPool) {
+    throw new Error('MySQL 连接池未初始化')
+  }
+  await mysqlPool.query('DELETE FROM store_plugins WHERE code = ?', [code])
+}
+
+/** 辅助函数：解析 JSON 字段，解析失败返回默认值。 */
+function parseJsonValue<T>(value: string | null | undefined, defaultValue: T): T {
+  if (!value) return defaultValue
+  try {
+    return JSON.parse(value) as T
+  } catch {
+    return defaultValue
+  }
+}
+
+/** 辅助函数：将 Date 或 datetime 字符串转为 ISO 字符串。 */
+function toIsoString(value: Date | string | null | undefined): string {
+  if (!value) return new Date().toISOString()
+  if (typeof value === 'string') return new Date(value).toISOString()
+  return value.toISOString()
+}
+
+/**
+ * 辅助函数：将 ISO 字符串转为可写入 MySQL DATETIME 的 Date。
+ * MySQL DATETIME 不接受 ISO-8601 的 T 分隔符与 Z 后缀，必须交给驱动转换。
+ * 空值与非法日期一律返回 null，避免写入 Invalid Date。
+ */
+function toMysqlDateTime(value: Date | string | null | undefined): Date | null {
+  if (!value) return null
+  const date = value instanceof Date ? value : new Date(value)
+  return Number.isNaN(date.getTime()) ? null : date
 }
 
 /**
@@ -241,27 +371,7 @@ function resolveMediaList(list: string[] | undefined, origin: string): string[] 
   return (list || []).map((url) => resolveMediaUrl(url, origin)).filter(Boolean) as string[]
 }
 
-/** tone → 主色（截图占位图与卡片一致）。 */
-const TONE_HEX: Record<string, string> = {
-  sky: '#38bdf8',
-  violet: '#8b5cf6',
-  rose: '#fb7185',
-  amber: '#f59e0b',
-  emerald: '#10b981',
-  cyan: '#22d3ee',
-  slate: '#64748b'
-}
 
-/**
- * 生成插件截图占位图（内联 SVG data URL），官方种子用；第三方可在 manifest 提供真实截图 URL。
- */
-function shot(tone: string, title: string, caption: string): string {
-  const accent = TONE_HEX[tone] || TONE_HEX.slate
-  // 截图主色。
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="480" height="300" viewBox="0 0 480 300"><rect width="480" height="300" fill="#0f172a"/><rect x="24" y="24" width="432" height="252" rx="14" fill="#f8fafc"/><rect x="24" y="24" width="432" height="46" rx="14" fill="${accent}"/><rect x="24" y="56" width="432" height="14" fill="${accent}"/><circle cx="48" cy="47" r="6" fill="#ffffff" opacity="0.85"/><circle cx="70" cy="47" r="6" fill="#ffffff" opacity="0.6"/><circle cx="92" cy="47" r="6" fill="#ffffff" opacity="0.4"/><text x="240" y="53" font-family="Segoe UI,Arial" font-size="18" font-weight="700" fill="#ffffff" text-anchor="middle">${title}</text><rect x="48" y="98" width="384" height="20" rx="6" fill="#e2e8f0"/><rect x="48" y="132" width="300" height="16" rx="6" fill="#eef2f7"/><rect x="48" y="160" width="340" height="16" rx="6" fill="#eef2f7"/><rect x="48" y="188" width="220" height="16" rx="6" fill="#eef2f7"/><rect x="48" y="230" width="128" height="30" rx="8" fill="${accent}"/><text x="240" y="285" font-family="Segoe UI,Arial" font-size="13" fill="#94a3b8" text-anchor="middle">${caption}</text></svg>`
-  // 占位截图 SVG。
-  return 'data:image/svg+xml,' + encodeURIComponent(svg)
-}
 
 /** 校验错误（聚合多条信息，返回 400）。 */
 export class StoreValidationError extends Error {
@@ -301,7 +411,6 @@ export function validateStoreManifest(raw: unknown): {
   homepage: string
   screenshots: string[]
   changelog: StoreChangelogEntry[]
-  platform: string[]
 } {
   const issues: string[] = []
   // 校验问题列表。
@@ -507,13 +616,6 @@ export function validateStoreManifest(raw: unknown): {
     issues.push('homepage 须为 http(s) 地址且不超过 300 字符')
   }
 
-  const platform = readStringList(manifest.platform, 'platform', STORE_PLATFORMS.length, 10)
-  for (const item of platform) {
-    if (!(STORE_PLATFORMS as readonly string[]).includes(item)) {
-      issues.push(`未知平台 "${item}"，可选：${STORE_PLATFORMS.join(' / ')}`)
-    }
-  }
-
   const screenshotsRaw = manifest.screenshots
   const screenshots: string[] = []
   if (screenshotsRaw != null) {
@@ -566,7 +668,7 @@ export function validateStoreManifest(raw: unknown): {
   }
 
   if (issues.length) throw new StoreValidationError(issues)
-  return { code, name, version, description, author, entry, runtime: 'vue', category, keywords, tags, icon, permissions, features, clipboardRules, config, homepage, screenshots, changelog, platform }
+  return { code, name, version, description, author, entry, runtime: 'vue', category, keywords, tags, icon, permissions, features, clipboardRules, config, homepage, screenshots, changelog }
 }
 
 /**
@@ -631,15 +733,6 @@ function getStoreCatalogSeed(): StoreCatalogItem[] {
   return [
     {
       id: 'store-encoding',
-      homepage: 'https://github.com/atoolbox/plugins',
-      platform: ['win32', 'darwin', 'linux'],
-      rating: 4.8,
-      ratingCount: 326,
-      downloadCount: 0,
-      publishedAt: '2024-11-01T08:00:00.000Z',
-      updatedAt: '2025-05-12T08:00:00.000Z',
-      screenshots: [shot('sky', '编码助手', 'Base64 / URL / Unicode / Hash'), shot('sky', '进制转换', '二进制 / 八进制 / 十六进制')],
-      changelog: [{ version: '1.0.0', date: '2024-11-01', notes: '首个版本：编解码与转换工具合集。' }],
       name: '编码助手',
       code: 'encoding_assistant',
       description: 'Base64 / URL / Unicode / Hash 等常用编解码与转换工具合集。唤出时可按剪贴板内容自动匹配解码类操作。',
@@ -674,18 +767,6 @@ function getStoreCatalogSeed(): StoreCatalogItem[] {
     },
     {
       id: 'store-json',
-      homepage: 'https://github.com/atoolbox/plugins',
-      platform: ['win32', 'darwin', 'linux'],
-      rating: 4.9,
-      ratingCount: 512,
-      downloadCount: 1840,
-      publishedAt: '2024-12-05T08:00:00.000Z',
-      updatedAt: '2025-06-20T08:00:00.000Z',
-      screenshots: [shot('violet', 'JSON 美化', '缩进格式化 / 压缩'), shot('violet', 'URL Params', '参数串转 JSON')],
-      changelog: [
-        { version: '1.1.0', date: '2025-06-20', notes: '新增 URL Params 转 JSON，支持重复参数数组。' },
-        { version: '1.0.0', date: '2024-12-05', notes: '首个版本：JSON 美化 / 压缩 / 校验。' }
-      ],
       name: 'JSON',
       code: 'json_toolbox',
       description: '官方远程 Vue 插件：支持 JSON 美化、压缩、校验及 URL Params 转换。',
@@ -730,18 +811,6 @@ function getStoreCatalogSeed(): StoreCatalogItem[] {
     },
     {
       id: 'store-color-picker',
-      homepage: 'https://github.com/atoolbox/plugins',
-      platform: ['win32', 'darwin', 'linux'],
-      rating: 4.7,
-      ratingCount: 288,
-      downloadCount: 1520,
-      publishedAt: '2025-01-10T08:00:00.000Z',
-      updatedAt: '2025-06-01T08:00:00.000Z',
-      screenshots: [shot('rose', '全屏取色', '可取任意窗口颜色'), shot('rose', '自动复制', '取色完成复制 HEX')],
-      changelog: [
-        { version: '1.1.0', date: '2025-06-01', notes: '取色完成自动复制 HEX 到剪贴板。' },
-        { version: '1.0.0', date: '2025-01-10', notes: '首个版本：打开即全屏取色。' }
-      ],
       name: '取色器',
       code: 'color_picker',
       description: '官方远程 Vue 插件：打开即全屏取色，取色完成自动复制 HEX 色值。',
@@ -766,15 +835,6 @@ function getStoreCatalogSeed(): StoreCatalogItem[] {
     },
     {
       id: 'store-float-image',
-      homepage: 'https://github.com/atoolbox/plugins',
-      platform: ['win32', 'darwin'],
-      rating: 4.6,
-      ratingCount: 174,
-      downloadCount: 980,
-      publishedAt: '2025-02-14T08:00:00.000Z',
-      updatedAt: '2025-04-18T08:00:00.000Z',
-      screenshots: [shot('amber', '悬浮贴图', '图片置顶显示'), shot('amber', '拖动缩放', '滚轮缩放 / Esc 关闭')],
-      changelog: [{ version: '1.0.0', date: '2025-02-14', notes: '首个版本：剪贴板图片悬浮贴图。' }],
       name: '悬浮图片',
       code: 'float_image',
       description: '官方远程 Vue 插件：把剪贴板或粘贴的图片悬浮在屏幕最上层，可拖动、滚轮缩放，Esc 关闭。',
@@ -811,40 +871,127 @@ function getStoreCatalogSeed(): StoreCatalogItem[] {
 }
 
 /**
+ * 官方种子入库：以代码内的种子为准，缺失则新增、已存在则回写元数据。
+ * 官方插件直接以 published 落库，使其在公开目录可见。
+ * 保留库内真实数据：下载量计数与首次入库/发布时间不被种子覆盖。
+ * updatedAt 仅在元数据真正变化时才推进，避免每次重启都把插件顶到“最新”。
+ * 单个插件写入失败只跳过自己并告警，不影响其余插件与服务启动。
+ */
+export async function seedOfficialStorePlugins(pool: Pool): Promise<void> {
+  mysqlPool = pool
+  // 供 writeDevStorePlugin 使用。
+  const [rows] = await pool.query('SELECT * FROM store_plugins')
+  // 库内已有记录（整行：用于比对元数据是否变化）。
+  const existing = new Map((rows as { code: string }[]).map((row) => [row.code, row as Record<string, unknown>]))
+  const now = new Date().toISOString()
+  // 当前时间。
+  let inserted = 0
+  // 本次新增数量。
+  let refreshed = 0
+  // 本次回写数量。
+  let failed = 0
+  // 本次失败数量。
+  for (const item of getStoreCatalogSeed()) {
+    const previous = existing.get(item.code)
+    // 库内旧记录（不存在表示首次入库）。
+    const downloadCount = Number(previous?.download_count || 0)
+    // 已累积的真实下载量。
+    const changed = !previous || isOfficialSeedChanged(item, previous)
+    // 元数据是否与库内不同。
+    if (!changed) continue
+    try {
+      await writeDevStorePlugin({
+        ...item,
+        downloadCount,
+        downloads: downloadCount > 0 ? String(downloadCount) : item.downloads,
+        status: 'published',
+        authorUserId: 0,
+        createdAt: previous ? toIsoString(previous.created_at as Date) : now,
+        updatedAt: now,
+        publishedAt: previous?.published_at ? toIsoString(previous.published_at as Date) : now,
+        publishedVersion: item.version,
+        publishedEntryUrl: item.entryUrl
+      })
+      if (previous) refreshed += 1
+      else inserted += 1
+    } catch (error) {
+      failed += 1
+      console.error(`[store] 官方插件 ${item.code} 写入失败：`, error)
+    }
+  }
+  if (inserted || refreshed || failed) {
+    console.log(`[store] 官方插件种子：新增 ${inserted} 个，回写 ${refreshed} 个` + (failed ? `，失败 ${failed} 个` : ''))
+  }
+}
+
+/**
+ * 官方种子与库内记录是否存在元数据差异（只比对种子负责的字段，忽略下载量等运行时数据）。
+ */
+function isOfficialSeedChanged(item: StoreCatalogItem, row: Record<string, unknown>): boolean {
+  const sameList = (value: unknown[], raw: unknown): boolean =>
+    JSON.stringify(value) === JSON.stringify(parseJsonValue<unknown[]>(raw as string, []))
+  // JSON 数组列比对（tags / features / 截图等结构化字段）。
+  return !(
+    row.name === item.name &&
+    row.description === item.description &&
+    row.author === item.author &&
+    row.version === item.version &&
+    row.published_version === item.version &&
+    row.category === item.category &&
+    row.icon === item.icon &&
+    row.tone === item.tone &&
+    row.runtime === item.runtime &&
+    row.package_hint === item.packageHint &&
+    (row.entry_url || undefined) === item.entryUrl &&
+    (row.homepage || undefined) === item.homepage &&
+    Number(row.official || 0) === (item.official ? 1 : 0) &&
+    Number(row.builtin || 0) === (item.builtin ? 1 : 0) &&
+    row.status === 'published' &&
+    row.rating === null &&
+    Number(row.rating_count || 0) === 0 &&
+    sameList(item.tags, row.tags) &&
+    sameList(item.keywords || [], row.keywords) &&
+    sameList(item.permissions || [], row.permissions) &&
+    sameList(item.features, row.features) &&
+    sameList(item.clipboardRules, row.clipboard_rules) &&
+    sameList(item.screenshots || [], row.screenshots) &&
+    sameList(item.changelog || [], row.changelog)
+  )
+}
+
+
+/**
  * 开发者记录转公开目录项：仅暴露已发布版本；未发布返回 null。
  */
 function toPublicCatalogItem(record: DevStorePluginRecord, origin: string): StoreCatalogItem | null {
   if (!record.publishedVersion) return null
   const { status: _s, authorUserId: _a, createdAt: _c, reviewNote: _r, publishedVersion, publishedEntryUrl, ...catalog } = record
   // 去除内部字段后的目录项。
+  const downloadCount = record.downloadCount || 0
+  // 数值下载量。
   return {
     ...catalog,
     version: publishedVersion,
     entryUrl: resolveEntryUrl(publishedEntryUrl || record.entryUrl, origin),
     screenshots: resolveMediaList(record.screenshots, origin),
-    downloads: String(record.downloadCount || 0),
-    downloadCount: record.downloadCount || 0,
+    // 下载量为 0 时保留展示文案（官方 / 内置），避免官方插件显示成 "0"。
+    downloads: downloadCount > 0 ? String(downloadCount) : record.downloads || '0',
+    downloadCount,
     updatedAt: record.updatedAt,
     publishedAt: record.publishedAt || record.updatedAt
   }
 }
 
 /**
- * 合并官方种子与已发布开发者插件（同 code 以 published 覆盖种子），entryUrl 已补全 origin。
+ * 公开目录：全部来自 store_plugins 表（官方插件由 seedOfficialStorePlugins 落库），entryUrl 已补全 origin。
  */
-function getMergedStoreCatalog(request: Request, port: number): StoreCatalogItem[] {
+async function getMergedStoreCatalog(request: Request, port: number): Promise<StoreCatalogItem[]> {
   const origin = requestOrigin(request, port)
   // 请求源。
   const map = new Map<string, StoreCatalogItem>()
   // code → 目录项。
-  for (const item of getStoreCatalogSeed()) {
-    map.set(item.code, {
-      ...item,
-      entryUrl: resolveEntryUrl(item.entryUrl, origin),
-      screenshots: resolveMediaList(item.screenshots, origin)
-    })
-  }
-  for (const record of readDevStorePlugins()) {
+  const devPlugins = await readDevStorePlugins()
+  for (const record of devPlugins) {
     const item = toPublicCatalogItem(record, origin)
     // 公开目录项。
     if (item) map.set(item.code, item)
@@ -895,8 +1042,7 @@ function normalizeDevStorePayload(body: Record<string, unknown>, existing?: DevS
     config: body.config ?? existing?.config,
     homepage: body.homepage ?? existing?.homepage,
     screenshots: body.screenshots ?? existing?.screenshots,
-    changelog: body.changelog ?? existing?.changelog,
-    platform: body.platform ?? existing?.platform
+    changelog: body.changelog ?? existing?.changelog
   })
   // 复用 manifest 校验的公共字段。
   let entryUrl = readString(body.entryUrl ?? existing?.entryUrl)
@@ -927,7 +1073,6 @@ function normalizeDevStorePayload(body: Record<string, unknown>, existing?: DevS
     homepage: manifest.homepage || existing?.homepage,
     screenshots: manifest.screenshots.length ? manifest.screenshots : existing?.screenshots,
     changelog: manifest.changelog.length ? manifest.changelog : existing?.changelog,
-    platform: manifest.platform.length ? manifest.platform : existing?.platform,
     rating: existing?.rating,
     ratingCount: existing?.ratingCount,
     publishedAt: existing?.publishedAt,
@@ -950,8 +1095,8 @@ function sendStoreError(response: Response, error: unknown, fallback: string): v
 /**
  * 查找记录并校验操作权限（作者本人或管理员）。
  */
-function findOwnedRecord(code: string, user: AuthUser): { all: DevStorePluginRecord[]; record: DevStorePluginRecord } {
-  const all = readDevStorePlugins()
+async function findOwnedRecord(code: string, user: AuthUser): Promise<{ all: DevStorePluginRecord[]; record: DevStorePluginRecord }> {
+  const all = await readDevStorePlugins()
   // 全部记录。
   const record = all.find((item) => item.code === code)
   // 目标记录。
@@ -964,8 +1109,10 @@ function findOwnedRecord(code: string, user: AuthUser): { all: DevStorePluginRec
  * 注册插件商店相关路由与静态资源。
  */
 export function registerStoreRoutes(app: Express, options: StoreModuleOptions): void {
-  const { ok, requireAuthenticatedRequest, port } = options
+  const { ok, requireAuthenticatedRequest, port, mysqlPool: pool } = options
   // 宿主依赖。
+  mysqlPool = pool
+  // 注入全局 MySQL 连接池。
 
   /** 上传插件包静态托管（.js/.mjs 显式按 ES 模块 MIME 下发）。 */
   app.use('/store-packages', express.static(storePackagesDir, {
@@ -979,70 +1126,88 @@ export function registerStoreRoutes(app: Express, options: StoreModuleOptions): 
   }))
 
   /** 商店目录列表（公开，无需登录）：官方种子 ∪ 已发布第三方插件。 */
-  app.get('/api/store/plugins', (request, response) => {
-    const keyword = String(request.query.keyword || '').trim().toLowerCase()
-    // 搜索词。
-    const category = String(request.query.category || '').trim()
-    // 分类过滤。
-    const sort = String(request.query.sort || 'recommended').trim()
-    // 排序方式。
-    let items = getMergedStoreCatalog(request, port)
-    // 合并后的目录。
-    if (category && category !== '全部' && category !== '已安装') {
-      items = items.filter((item) => item.category === category)
+  app.get('/api/store/plugins', async (request, response) => {
+    try {
+      const keyword = String(request.query.keyword || '').trim().toLowerCase()
+      // 搜索词。
+      const category = String(request.query.category || '').trim()
+      // 分类过滤。
+      const sort = String(request.query.sort || 'recommended').trim()
+      // 排序方式。
+      let items = await getMergedStoreCatalog(request, port)
+      // 合并后的目录。
+      if (category && category !== '全部' && category !== '已安装') {
+        items = items.filter((item) => item.category === category)
+      }
+      if (keyword) {
+        items = items.filter((item) => [item.name, item.description, item.author, item.code, item.packageHint, ...(item.tags || []), ...(item.keywords || [])].join(' ').toLowerCase().includes(keyword))
+      }
+      response.json(ok(sortStoreCatalog(items, sort)))
+    } catch (error) {
+      sendStoreError(response, error, '获取商店目录失败')
     }
-    if (keyword) {
-      items = items.filter((item) => [item.name, item.description, item.author, item.code, item.packageHint, ...(item.tags || []), ...(item.keywords || [])].join(' ').toLowerCase().includes(keyword))
-    }
-    response.json(ok(sortStoreCatalog(items, sort)))
   })
 
   /** 商店插件详情（公开）。 */
-  app.get('/api/store/plugins/:code', (request, response) => {
-    const code = String(request.params.code || '').trim()
-    // 插件编码。
-    const item = getMergedStoreCatalog(request, port).find((entry) => entry.code === code)
-    // 目录项。
-    if (!item) {
-      response.status(404).json({ code: 404, message: 'Store plugin not found', data: null })
-      return
+  app.get('/api/store/plugins/:code', async (request, response) => {
+    try {
+      const code = String(request.params.code || '').trim()
+      // 插件编码。
+      const items = await getMergedStoreCatalog(request, port)
+      const item = items.find((entry) => entry.code === code)
+      // 目录项。
+      if (!item) {
+        response.status(404).json({ code: 404, message: 'Store plugin not found', data: null })
+        return
+      }
+      response.json(ok(item))
+    } catch (error) {
+      sendStoreError(response, error, '获取插件详情失败')
     }
-    response.json(ok(item))
   })
 
   /** 下载计数上报（公开；种子插件为 no-op）。 */
-  app.post('/api/store/plugins/:code/download', (request, response) => {
-    const code = String(request.params.code || '').trim()
-    // 插件编码。
-    const all = readDevStorePlugins()
-    // 全部记录。
-    const record = all.find((item) => item.code === code)
-    // 目标记录。
-    if (record) {
-      record.downloadCount = (record.downloadCount || 0) + 1
-      record.downloads = String(record.downloadCount)
-      writeDevStorePlugins(all)
-      response.json(ok({ code, downloadCount: record.downloadCount }))
-      return
+  app.post('/api/store/plugins/:code/download', async (request, response) => {
+    try {
+      const code = String(request.params.code || '').trim()
+      // 插件编码。
+      const all = await readDevStorePlugins()
+      // 全部记录。
+      const record = all.find((item) => item.code === code)
+      // 目标记录。
+      if (record) {
+        record.downloadCount = (record.downloadCount || 0) + 1
+        record.downloads = String(record.downloadCount)
+        await writeDevStorePlugin(record)
+        response.json(ok({ code, downloadCount: record.downloadCount }))
+        return
+      }
+      response.json(ok({ code, downloadCount: null }))
+    } catch (error) {
+      sendStoreError(response, error, '更新下载计数失败')
     }
-    response.json(ok({ code, downloadCount: null }))
   })
 
   /** 开发者：列出自己提交的插件（管理员可见全部）。 */
-  app.get('/api/dev/plugins', requireAuthenticatedRequest, (request, response) => {
-    const user = getAuthUser(request)
-    // 当前用户。
-    if (!user) {
-      response.status(401).json({ code: 401, message: 'Unauthorized', data: null })
-      return
+  app.get('/api/dev/plugins', requireAuthenticatedRequest, async (request, response) => {
+    try {
+      const user = getAuthUser(request)
+      // 当前用户。
+      if (!user) {
+        response.status(401).json({ code: 401, message: 'Unauthorized', data: null })
+        return
+      }
+      const all = await readDevStorePlugins()
+      const plugins = all.filter((item) => item.authorUserId === user.id || isStoreAdmin(user))
+      // 本人或管理员可见列表。
+      response.json(ok(plugins))
+    } catch (error) {
+      sendStoreError(response, error, '获取开发者插件列表失败')
     }
-    const plugins = readDevStorePlugins().filter((item) => item.authorUserId === user.id || isStoreAdmin(user))
-    // 本人或管理员可见列表。
-    response.json(ok(plugins))
   })
 
   /** 开发者：创建或更新插件元数据（draft）。 */
-  app.post('/api/dev/plugins', requireAuthenticatedRequest, (request, response) => {
+  app.post('/api/dev/plugins', requireAuthenticatedRequest, async (request, response) => {
     try {
       const user = getAuthUser(request)
       // 当前用户。
@@ -1052,7 +1217,7 @@ export function registerStoreRoutes(app: Express, options: StoreModuleOptions): 
       }
       const body = (request.body && typeof request.body === 'object' ? request.body : {}) as Record<string, unknown>
       // 请求体。
-      const all = readDevStorePlugins()
+      const all = await readDevStorePlugins()
       // 全部开发者插件。
       const codeHint = readString(body.code)
       // 待写入 code。
@@ -1074,7 +1239,7 @@ export function registerStoreRoutes(app: Express, options: StoreModuleOptions): 
         updatedAt: now
       }
       // 写入记录。
-      writeDevStorePlugins([...all.filter((item) => item.code !== next.code), next])
+      await writeDevStorePlugin(next)
       response.json(ok(next, owned ? '插件已更新' : '插件已创建为 draft'))
     } catch (error) {
       sendStoreError(response, error, '提交失败')
@@ -1082,7 +1247,7 @@ export function registerStoreRoutes(app: Express, options: StoreModuleOptions): 
   })
 
   /** 开发者：上传插件包（manifest + 文件），写盘并回填 entryUrl；新版本回到 draft 待审。 */
-  app.post('/api/dev/plugins/:code/package', requireAuthenticatedRequest, (request, response) => {
+  app.post('/api/dev/plugins/:code/package', requireAuthenticatedRequest, async (request, response) => {
     try {
       const user = getAuthUser(request)
       // 当前用户。
@@ -1111,7 +1276,7 @@ export function registerStoreRoutes(app: Express, options: StoreModuleOptions): 
       if (!files.some((file) => file.path === manifest.entry)) {
         throw new StoreValidationError([`包内缺少入口文件 ${manifest.entry}`])
       }
-      const all = readDevStorePlugins()
+      const all = await readDevStorePlugins()
       // 全部记录。
       const existing = all.find((item) => item.code === code)
       // 已有记录。
@@ -1157,7 +1322,7 @@ export function registerStoreRoutes(app: Express, options: StoreModuleOptions): 
         reviewNote: undefined
       }
       // 新版本回到 draft；已发布版本(publishedVersion)继续在目录可见。
-      writeDevStorePlugins([...all.filter((item) => item.code !== code), next])
+      await writeDevStorePlugin(next)
       response.json(ok(next, `已上传 ${code}@${manifest.version}（${files.length} 个文件），当前为 draft，提交审核后由管理员发布`))
     } catch (error) {
       sendStoreError(response, error, '上传插件包失败')
@@ -1165,7 +1330,7 @@ export function registerStoreRoutes(app: Express, options: StoreModuleOptions): 
   })
 
   /** 开发者：提交审核（draft → submitted）。 */
-  app.post('/api/dev/plugins/:code/submit', requireAuthenticatedRequest, (request, response) => {
+  app.post('/api/dev/plugins/:code/submit', requireAuthenticatedRequest, async (request, response) => {
     try {
       const user = getAuthUser(request)
       // 当前用户。
@@ -1173,12 +1338,12 @@ export function registerStoreRoutes(app: Express, options: StoreModuleOptions): 
         response.status(401).json({ code: 401, message: 'Unauthorized', data: null })
         return
       }
-      const { all, record } = findOwnedRecord(String(request.params.code || '').trim(), user)
+      const { record } = await findOwnedRecord(String(request.params.code || '').trim(), user)
       // 目标记录。
       if (!record.entryUrl) throw new StoreValidationError(['尚未上传插件包或登记 entryUrl，无法提交审核'])
       const next: DevStorePluginRecord = { ...record, status: 'submitted', reviewNote: undefined, updatedAt: new Date().toISOString() }
       // 送审后的记录。
-      writeDevStorePlugins(all.map((item) => (item.code === record.code ? next : item)))
+      await writeDevStorePlugin(next)
       response.json(ok(next, '已提交审核，等待管理员发布'))
     } catch (error) {
       sendStoreError(response, error, '提交审核失败')
@@ -1186,7 +1351,7 @@ export function registerStoreRoutes(app: Express, options: StoreModuleOptions): 
   })
 
   /** 管理员：发布当前版本（→ published，写入 publishedVersion/publishedEntryUrl）。 */
-  app.post('/api/dev/plugins/:code/publish', requireAuthenticatedRequest, (request, response) => {
+  app.post('/api/dev/plugins/:code/publish', requireAuthenticatedRequest, async (request, response) => {
     try {
       const user = getAuthUser(request)
       // 当前用户。
@@ -1200,7 +1365,7 @@ export function registerStoreRoutes(app: Express, options: StoreModuleOptions): 
       }
       const code = String(request.params.code || '').trim()
       // 插件编码。
-      const all = readDevStorePlugins()
+      const all = await readDevStorePlugins()
       // 全部记录。
       const record = all.find((item) => item.code === code)
       // 目标记录。
@@ -1219,7 +1384,7 @@ export function registerStoreRoutes(app: Express, options: StoreModuleOptions): 
         updatedAt: new Date().toISOString()
       }
       // 发布后记录。
-      writeDevStorePlugins(all.map((item) => (item.code === code ? next : item)))
+      await writeDevStorePlugin(next)
       response.json(ok(next, `已发布 ${code}@${record.version} 到商店`))
     } catch (error) {
       sendStoreError(response, error, '发布失败')
@@ -1227,37 +1392,41 @@ export function registerStoreRoutes(app: Express, options: StoreModuleOptions): 
   })
 
   /** 管理员：驳回（→ rejected，附原因；已发布的旧版本继续在目录可见）。 */
-  app.post('/api/dev/plugins/:code/reject', requireAuthenticatedRequest, (request, response) => {
-    const user = getAuthUser(request)
-    // 当前用户。
-    if (!user) {
-      response.status(401).json({ code: 401, message: 'Unauthorized', data: null })
-      return
+  app.post('/api/dev/plugins/:code/reject', requireAuthenticatedRequest, async (request, response) => {
+    try {
+      const user = getAuthUser(request)
+      // 当前用户。
+      if (!user) {
+        response.status(401).json({ code: 401, message: 'Unauthorized', data: null })
+        return
+      }
+      if (!isStoreAdmin(user)) {
+        response.status(403).json({ code: 403, message: '需要商店管理员权限（配置 STORE_ADMIN_USER_IDS）', data: null })
+        return
+      }
+      const code = String(request.params.code || '').trim()
+      // 插件编码。
+      const all = await readDevStorePlugins()
+      // 全部记录。
+      const record = all.find((item) => item.code === code)
+      // 目标记录。
+      if (!record) {
+        response.status(404).json({ code: 404, message: '未找到该开发者插件', data: null })
+        return
+      }
+      const reason = readString((request.body as Record<string, unknown> | undefined)?.reason).slice(0, 300)
+      // 驳回原因。
+      const next: DevStorePluginRecord = { ...record, status: 'rejected', reviewNote: reason || '未通过审核', updatedAt: new Date().toISOString() }
+      // 驳回后记录。
+      await writeDevStorePlugin(next)
+      response.json(ok(next, '已驳回'))
+    } catch (error) {
+      sendStoreError(response, error, '驳回失败')
     }
-    if (!isStoreAdmin(user)) {
-      response.status(403).json({ code: 403, message: '需要商店管理员权限（配置 STORE_ADMIN_USER_IDS）', data: null })
-      return
-    }
-    const code = String(request.params.code || '').trim()
-    // 插件编码。
-    const all = readDevStorePlugins()
-    // 全部记录。
-    const record = all.find((item) => item.code === code)
-    // 目标记录。
-    if (!record) {
-      response.status(404).json({ code: 404, message: '未找到该开发者插件', data: null })
-      return
-    }
-    const reason = readString((request.body as Record<string, unknown> | undefined)?.reason).slice(0, 300)
-    // 驳回原因。
-    const next: DevStorePluginRecord = { ...record, status: 'rejected', reviewNote: reason || '未通过审核', updatedAt: new Date().toISOString() }
-    // 驳回后记录。
-    writeDevStorePlugins(all.map((item) => (item.code === code ? next : item)))
-    response.json(ok(next, '已驳回'))
   })
 
   /** 开发者/管理员：删除插件记录与已上传包（同时从目录移除）。 */
-  app.delete('/api/dev/plugins/:code', requireAuthenticatedRequest, (request, response) => {
+  app.delete('/api/dev/plugins/:code', requireAuthenticatedRequest, async (request, response) => {
     try {
       const user = getAuthUser(request)
       // 当前用户。
@@ -1267,9 +1436,9 @@ export function registerStoreRoutes(app: Express, options: StoreModuleOptions): 
       }
       const code = String(request.params.code || '').trim()
       // 插件编码。
-      const { all, record } = findOwnedRecord(code, user)
+      const { record } = await findOwnedRecord(code, user)
       // 目标记录。
-      writeDevStorePlugins(all.filter((item) => item.code !== code))
+      await deleteDevStorePlugin(code)
       rmSync(join(storePackagesDir, code), { recursive: true, force: true })
       response.json(ok(record, '已删除插件及其包文件'))
     } catch (error) {

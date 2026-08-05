@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { ArrowLeft, ArrowRight, ClipboardList, Clock, Compass, Download, ExternalLink, History, Images, ListChecks, Monitor, Package, Search, ShieldCheck, Sparkles, Star, Store, TrendingUp, UploadCloud, X } from 'lucide-vue-next'
+import { ArrowLeft, ArrowRight, ClipboardList, Clock, Compass, Download, ExternalLink, History, Images, ListChecks, Package, Search, ShieldCheck, Sparkles, Star, Store, TrendingUp, UploadCloud, X } from 'lucide-vue-next'
 import { resolvePluginIconSource } from '../../utils/pluginIcon'
 
 /** 商店展示用插件条目（接口 + 本地安装态）。 */
@@ -62,16 +62,6 @@ const sortTabs = [
   { key: 'newest', label: '最新', icon: Clock },
   { key: 'hottest', label: '热门', icon: TrendingUp }
 ] as const
-
-/** 平台编码 → 展示名。 */
-const platformNames: Record<string, string> = { win32: 'Windows', darwin: 'macOS', linux: 'Linux' }
-
-/**
- * 平台展示名（未知平台原样返回）。
- */
-function platformLabel(platform: string): string {
-  return platformNames[platform] || platform
-}
 
 /**
  * 分类 pill 展示名（'全部' 对齐原型文案）。
@@ -221,6 +211,11 @@ watch(
   },
   { immediate: true }
 )
+
+// 详情只覆盖列表区，顶栏搜索框始终可用：一旦改搜索词就退回列表，否则筛选结果被详情盖住看不见。
+watch(keyword, () => {
+  selectedCode.value = null
+})
 
 /**
  * 切换侧栏导航；离开“发现”时不再保留精选区。
@@ -594,17 +589,20 @@ function featureCmdLabels(feature: PluginFeatureItem): string[] {
       </div>
     </div>
 
-    <!-- 详情：整页覆盖（含侧栏与顶栏）；返回在 logo 左侧，右上角保留关闭 -->
-    <Transition name="plugin-store-drawer">
-      <div
-        v-if="selectedPlugin"
-        :key="selectedPlugin.code"
-        class="plugin-store-detail-shell"
-        role="dialog"
-        aria-modal="true"
-        :aria-label="selectedPlugin.name + ' 详情'"
-      >
-        <div class="plugin-store-detail-body">
+    <!--
+      详情层：只让出顶栏那一行（品牌标题 + 搜索框），宽度铺满盖住左侧菜单栏。
+      本层负责裁剪抽屉的下滑入场，否则详情会从顶栏上方掠过。
+    -->
+    <div class="plugin-store-detail-layer">
+      <Transition name="plugin-store-drawer">
+        <div
+          v-if="selectedPlugin"
+          :key="selectedPlugin.code"
+          class="plugin-store-detail-shell"
+          role="dialog"
+          :aria-label="selectedPlugin.name + ' 详情'"
+        >
+          <div class="plugin-store-detail-body">
               <section class="plugin-store-detail-summary">
                 <div class="plugin-store-detail-summary-main">
                   <button type="button" class="plugin-store-detail-back" title="返回列表" @click="backToList">
@@ -622,9 +620,6 @@ function featureCmdLabels(feature: PluginFeatureItem): string[] {
                       {{ selectedPlugin.author }} · v{{ selectedPlugin.version }} · {{ selectedPlugin.category }}
                     </p>
                   </div>
-                  <button type="button" class="plugin-store-close plugin-store-detail-close" title="关闭商店" @click="emit('close')">
-                    <X :size="18" />
-                  </button>
                 </div>
 
                 <div class="plugin-store-detail-stats">
@@ -638,11 +633,8 @@ function featureCmdLabels(feature: PluginFeatureItem): string[] {
                   <span v-if="selectedPlugin.updatedAt" class="plugin-store-stat">
                     <Clock :size="14" />{{ formatDate(selectedPlugin.updatedAt) }}
                   </span>
-                  <span v-for="p in selectedPlugin.platform || []" :key="p" class="plugin-store-stat plugin-store-platform">
-                    <Monitor :size="14" />{{ platformLabel(p) }}
-                  </span>
                   <a
-                    v-if="selectedPlugin.homepage"
+                    v-if="selectedPlugin.homepage && !selectedPlugin.isOfficial"
                     class="plugin-store-stat plugin-store-homepage"
                     href="#"
                     @click.prevent="openHomepage(selectedPlugin.homepage)"
@@ -753,27 +745,28 @@ function featureCmdLabels(feature: PluginFeatureItem): string[] {
               </section>
 
               <p v-if="selectedPlugin.packageHint" class="plugin-store-package-hint">{{ selectedPlugin.packageHint }}</p>
-        </div>
+          </div>
 
-        <footer class="plugin-store-detail-footer">
-          <button type="button" class="plugin-store-secondary" @click="backToList">返回</button>
-          <button
-            v-if="canUninstall(selectedPlugin)"
-            type="button"
-            class="plugin-store-ghost plugin-store-uninstall"
-            @click="handleUninstall(selectedPlugin)"
-          >
-            卸载
-          </button>
-          <button
-            type="button"
-            :class="selectedPlugin.installed ? 'plugin-store-secondary' : 'plugin-store-primary'"
-            @click="handlePrimaryAction(selectedPlugin)"
-          >
-            {{ primaryLabel(selectedPlugin) }}
-          </button>
-        </footer>
-      </div>
-    </Transition>
+          <footer class="plugin-store-detail-footer">
+            <button type="button" class="plugin-store-secondary" @click="backToList">返回</button>
+            <button
+              v-if="canUninstall(selectedPlugin)"
+              type="button"
+              class="plugin-store-ghost plugin-store-uninstall"
+              @click="handleUninstall(selectedPlugin)"
+            >
+              卸载
+            </button>
+            <button
+              type="button"
+              :class="selectedPlugin.installed ? 'plugin-store-secondary' : 'plugin-store-primary'"
+              @click="handlePrimaryAction(selectedPlugin)"
+            >
+              {{ primaryLabel(selectedPlugin) }}
+            </button>
+          </footer>
+        </div>
+      </Transition>
+    </div>
   </section>
 </template>

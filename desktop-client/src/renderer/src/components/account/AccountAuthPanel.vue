@@ -2,24 +2,24 @@
 import { computed } from 'vue'
 import { Loader2 } from 'lucide-vue-next'
 import type { AuthFormState } from '../../types/ui'
-import AvatarCircleButton from '../common/AvatarCircleButton.vue'
 
 const props = defineProps<{
   authMode: 'login' | 'register'
   authForm: AuthFormState
-  isAvatarUploading: boolean
   isSubmitting: boolean
+  isSendingEmailCode: boolean
+  emailCodeCountdown: number
 }>()
 
 const emit = defineEmits<{
   'set-login': []
   'set-register': []
   submit: []
-  'pick-avatar': []
+  'send-email-code': []
 }>()
 
-const isBusy = computed(() => props.isSubmitting || props.isAvatarUploading)
-// 提交或头像上传期间锁定整个表单。
+const isBusy = computed(() => props.isSubmitting || props.isSendingEmailCode)
+// 提交或发码期间锁定整个表单。
 
 /**
  * 输入框回车直接提交登录 / 注册。
@@ -37,6 +37,13 @@ const submitLabel = computed(() => {
   return props.authMode === 'login' ? '登录账号' : '注册账号'
 })
 // 提交按钮文案。
+
+const emailCodeLabel = computed(() => {
+  if (props.isSendingEmailCode) return '发送中'
+  if (props.emailCodeCountdown > 0) return `${props.emailCodeCountdown}s`
+  return '获取验证码'
+})
+// 验证码按钮文案：冷却期内显示剩余秒数。
 </script>
 
 <template>
@@ -95,20 +102,34 @@ const submitLabel = computed(() => {
           <input
             v-model="authForm.email"
             placeholder="邮箱"
+            type="email"
             :disabled="isSubmitting"
             @keydown.enter="submitOnEnter"
           />
         </label>
-        <div v-if="authMode === 'register'" class="settings-grid-wide avatar-inline-field">
-          <span>头像</span>
-          <AvatarCircleButton
-            :avatar-url="authForm.avatar"
-            size="md"
-            :uploading="isAvatarUploading"
-            :disabled="isSubmitting"
-            @click="emit('pick-avatar')"
-          />
-        </div>
+        <!-- 验证码与发送按钮同行：发码有冷却，按钮上直接显示剩余秒数 -->
+        <label v-if="authMode === 'register'" class="settings-field-block settings-grid-wide">
+          <span>邮箱验证码</span>
+          <div class="auth-code-row">
+            <input
+              v-model="authForm.emailCode"
+              placeholder="6 位验证码"
+              inputmode="numeric"
+              maxlength="6"
+              :disabled="isSubmitting"
+              @keydown.enter="submitOnEnter"
+            />
+            <button
+              type="button"
+              class="auth-code-button"
+              :disabled="isBusy || emailCodeCountdown > 0 || !authForm.email"
+              @click="emit('send-email-code')"
+            >
+              <Loader2 v-if="isSendingEmailCode" :size="14" class="action-spinner" />
+              <span>{{ emailCodeLabel }}</span>
+            </button>
+          </div>
+        </label>
       </div>
 
       <div class="settings-inline-actions">
@@ -120,7 +141,7 @@ const submitLabel = computed(() => {
     </div>
 
     <p class="settings-auth-hint">
-      游客模式可使用搜索、网页、内置插件、剪贴板、命令和本地设置。登录后可导入插件并同步账号数据。
+      游客模式可使用搜索、网页、内置插件、剪贴板、命令和本地设置。登录后可导入插件并同步账号数据。<template v-if="authMode === 'register'">注册需通过邮箱验证码验证，头像可在注册成功后到个人中心上传。</template>
     </p>
   </div>
 </template>

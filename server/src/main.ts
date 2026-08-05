@@ -7,7 +7,16 @@ import dotenv from 'dotenv'
 import mysql, { Pool, PoolConnection } from 'mysql2/promise'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { join } from 'node:path'
-import { registerStoreRoutes } from './store'
+import { registerStoreRoutes, seedOfficialStorePlugins } from './store'
+import {
+  consumeEmailVerificationCode,
+  ensureEmailVerificationTable,
+  getEmailCodePolicy,
+  isEmailSendingConfigured,
+  issueEmailVerificationCode,
+  normalizeEmail,
+  validateEmail
+} from './email'
 
 dotenv.config({ path: join(process.cwd(), 'server/.env') })
 dotenv.config()
@@ -671,6 +680,22 @@ async function ensureMysqlColumn(tableName: string, columnName: string, columnDe
   await mysqlPool.query(`ALTER TABLE \`${tableName}\` ADD COLUMN ${columnDefinition}`)
 }
 
+/** 删除已废弃字段（字段不存在时静默跳过，保证幂等）。 */
+async function dropMysqlColumn(tableName: string, columnName: string): Promise<void> {
+  if (!mysqlPool) {
+    return
+  }
+
+  const [rows] = await mysqlPool.query(`SHOW COLUMNS FROM \`${tableName}\` LIKE ?`, [columnName])
+  // 字段查询结果。
+  if ((rows as any[]).length === 0) {
+    return
+  }
+
+  await mysqlPool.query(`ALTER TABLE \`${tableName}\` DROP COLUMN \`${columnName}\``)
+  console.log(`[db] 已删除废弃字段 ${tableName}.${columnName}`)
+}
+
 /** 确保用户头像字段能够兼容历史 Base64 数据，并为后续头像 URL 留出足够空间。 */
 async function ensureMysqlAvatarColumn(): Promise<void> {
   if (!mysqlPool) {
@@ -890,6 +915,60 @@ async function ensureMysqlTables(): Promise<void> {
   await ensureMysqlColumn('plugins', 'icon', "icon VARCHAR(500) DEFAULT NULL COMMENT '图标地址' AFTER entry")
   await ensureMysqlColumn('plugins', 'permissions_json', "permissions_json TEXT DEFAULT NULL COMMENT '权限声明JSON' AFTER author")
   await ensureMysqlIndex('plugins', 'idx_user_id', ['user_id'])
+
+  await mysqlPool.query(`
+    CREATE TABLE IF NOT EXISTS store_plugins (
+      id VARCHAR(100) NOT NULL COMMENT '插件唯一标识',
+      name VARCHAR(100) NOT NULL COMMENT '插件名称',
+      code VARCHAR(100) NOT NULL COMMENT '插件编码',
+      description VARCHAR(500) DEFAULT NULL COMMENT '插件描述',
+      author VARCHAR(100) DEFAULT NULL COMMENT '作者',
+      author_user_id BIGINT UNSIGNED DEFAULT NULL COMMENT '作者用户ID',
+      version VARCHAR(20) NOT NULL DEFAULT '1.0.0' COMMENT '当前版本',
+      published_version VARCHAR(20) DEFAULT NULL COMMENT '已发布版本',
+      category VARCHAR(50) NOT NULL DEFAULT '系统工具' COMMENT '分类',
+      downloads VARCHAR(50) DEFAULT '0' COMMENT '下载量展示文本',
+      download_count INT NOT NULL DEFAULT 0 COMMENT '数值下载量',
+      icon VARCHAR(500) DEFAULT '◆' COMMENT '图标（字符或URL）',
+      tone VARCHAR(20) DEFAULT 'slate' COMMENT '主题色调',
+      tags TEXT COMMENT '标签JSON数组',
+      keywords TEXT COMMENT '关键词JSON数组',
+      builtin TINYINT NOT NULL DEFAULT 0 COMMENT '是否内置',
+      official TINYINT NOT NULL DEFAULT 0 COMMENT '是否官方',
+      runtime VARCHAR(20) NOT NULL DEFAULT 'vue' COMMENT '运行时类型',
+      package_hint VARCHAR(100) DEFAULT NULL COMMENT '包类型提示',
+      entry_url VARCHAR(500) DEFAULT NULL COMMENT '远程ESM入口',
+      published_entry_url VARCHAR(500) DEFAULT NULL COMMENT '已发布版本入口',
+      homepage VARCHAR(500) DEFAULT NULL COMMENT '插件主页',
+      screenshots TEXT COMMENT '截图URL列表JSON数组',
+      features TEXT COMMENT '功能列表JSON数组',
+      clipboard_rules TEXT COMMENT '剪贴板规则JSON数组',
+      permissions TEXT COMMENT '权限列表JSON数组',
+      config TEXT COMMENT '配置JSON对象',
+      changelog TEXT COMMENT '更新日志JSON数组',
+      rating DECIMAL(2,1) DEFAULT NULL COMMENT '平均评分0-5',
+      rating_count INT DEFAULT 0 COMMENT '评分人数',
+      status VARCHAR(20) NOT NULL DEFAULT 'draft' COMMENT '状态：draft/submitted/published/rejected',
+      review_note VARCHAR(500) DEFAULT NULL COMMENT '审核备注',
+      published_at DATETIME DEFAULT NULL COMMENT '首次发布时间',
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+      PRIMARY KEY (id),
+      UNIQUE KEY uk_code (code),
+      KEY idx_status (status),
+      KEY idx_author_user_id (author_user_id),
+      KEY idx_category (category)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='商店插件表'
+  `)
+
+  await dropMysqlColumn('store_plugins', 'platform')
+  // platform 字段已废弃：插件不再声明支持平台，商店也不再展示。
+
+  await ensureEmailVerificationTable(mysqlPool)
+  // 注册邮箱验证码表：验证通过前不写 users，避免未验证账号占用用户名与邮箱唯一键。
+
+  await seedOfficialStorePlugins(mysqlPool)
+  // 官方插件种子入库：元数据以代码内种子为准，保留库内下载量等运行时数据。
 }
 
 /** 从 MySQL 读取完整数据快照。 */
@@ -1269,6 +1348,35 @@ function wait(milliseconds: number): Promise<void> {
   })
 }
 
+/** MySQL 连接类错误码：只有这些才代表"连不上数据库"。 */
+const DB_CONNECTION_ERROR_CODES = new Set([
+  'ECONNREFUSED',
+  'ETIMEDOUT',
+  'ENOTFOUND',
+  'EHOSTUNREACH',
+  'ECONNRESET',
+  'EPIPE',
+  'ER_ACCESS_DENIED_ERROR',
+  'ER_BAD_DB_ERROR',
+  'ER_DBACCESS_DENIED_ERROR',
+  'ER_CON_COUNT_ERROR',
+  'ER_HOST_IS_BLOCKED',
+  'ER_NOT_SUPPORTED_AUTH_MODE',
+  'PROTOCOL_CONNECTION_LOST',
+  'PROTOCOL_SEQUENCE_TIMEOUT'
+])
+
+/** 判断错误是否属于连接失败（而非建连之后的 SQL / 数据错误）。 */
+function isDatabaseConnectionError(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code
+  if (typeof code === 'string' && DB_CONNECTION_ERROR_CODES.has(code)) {
+    return true
+  }
+  // 错误被上层包装后 code 会丢失，退回按 message 匹配。
+  const message = error instanceof Error ? error.message : String(error ?? '')
+  return Array.from(DB_CONNECTION_ERROR_CODES).some((item) => message.includes(item))
+}
+
 /** 初始化存储层：连接 MySQL，失败则终止进程。 */
 async function initializeStorage(): Promise<void> {
   let lastError: unknown = null
@@ -1283,6 +1391,12 @@ async function initializeStorage(): Promise<void> {
     } catch (error) {
       lastError = error
       mysqlPool = null
+
+      // 建连之后的错误（SQL 语法、字段类型、约束冲突等）重试也不会变好，
+      // 且与"数据库不可达"是两类问题，必须原样抛出，避免误报成连接失败。
+      if (!isDatabaseConnectionError(error)) {
+        throw error
+      }
 
       if (attempt < retries) {
         console.warn(`MySQL unavailable, retry ${attempt}/${retries}:`, error instanceof Error ? error.message : error)
@@ -1519,6 +1633,47 @@ function assertAuthCredentials(body: { username?: unknown; password?: unknown })
   if (!password || password.length < 6 || password.length > 128) return '密码长度需在 6-128 之间'
   return { username, password }
 }
+/**
+ * 取得 MySQL 连接池；本服务只使用 MySQL，缺池说明启动流程有问题。
+ */
+function requireMysqlPool(): Pool {
+  if (!mysqlPool) throw new Error('MySQL 连接池不可用')
+  return mysqlPool
+}
+
+app.post('/api/auth/email-code', async (request, response) => {
+  const email = normalizeEmail((request.body || {}).email)
+  // 待验证邮箱。
+  const emailError = validateEmail(email)
+  // 邮箱格式校验结果。
+  if (emailError) {
+    response.status(400).json({ code: 400, message: emailError, data: null })
+    return
+  }
+
+  const database = readDatabase()
+  // 当前数据库。
+  // 邮箱已注册就别再发码了：既省一封信，也避免拿这个接口探测某邮箱是否已注册之外的更多信息。
+  if (database.users.some((item) => normalizeEmail(item.email) === email)) {
+    response.status(409).json({ code: 409, message: '该邮箱已注册，请直接登录', data: null })
+    return
+  }
+
+  const result = await issueEmailVerificationCode(requireMysqlPool(), email)
+  // 验证码下发结果。
+  if (!result.ok) {
+    response.status(result.status).json({ code: result.status, message: result.message, data: null })
+    return
+  }
+
+  const policy = getEmailCodePolicy()
+  // 验证码有效期与重发冷却。
+  response.json(ok(
+    { ttlSeconds: policy.ttlSeconds, resendSeconds: policy.resendSeconds, devCodeLogged: result.devCodeLogged },
+    result.devCodeLogged ? '服务端未配置 SMTP，验证码已打印到后端控制台' : '验证码已发送，请查收邮件'
+  ))
+})
+
 app.post('/api/auth/register', async (request, response) => {
   const credentials = assertAuthCredentials(request.body || {})
   // 注册凭据校验结果。
@@ -1526,20 +1681,36 @@ app.post('/api/auth/register', async (request, response) => {
     response.status(400).json({ code: 400, message: credentials, data: null })
     return
   }
+  const email = normalizeEmail((request.body || {}).email)
+  // 注册邮箱：验证码的归属键，注册后不可为空。
+  const emailError = validateEmail(email)
+  // 邮箱格式校验结果。
+  if (emailError) {
+    response.status(400).json({ code: 400, message: emailError, data: null })
+    return
+  }
   const database = readDatabase()
   // 当前数据库。
   const existsUser = database.users.some((item) => item.username === credentials.username)
   if (existsUser) {
-    response.status(409).json({ code: 409, message: 'Username already exists', data: null })
+    response.status(409).json({ code: 409, message: '用户名已被占用', data: null })
     return
   }
   // 用户名是否已存在。
-  
-  const existsEmail = request.body.email ? database.users.some((item) => item.email === request.body.email) : false
+
+  const existsEmail = database.users.some((item) => normalizeEmail(item.email) === email)
   // 邮箱是否已存在。
 
   if (existsEmail) {
-    response.status(409).json({ code: 409, message: 'Email already exists', data: null })
+    response.status(409).json({ code: 409, message: '该邮箱已注册，请直接登录', data: null })
+    return
+  }
+
+  // 校验放在建号之前：验证码不通过就不该在库里留下任何痕迹。
+  const codeError = await consumeEmailVerificationCode(requireMysqlPool(), email, (request.body || {}).emailCode)
+  // 邮箱验证码校验结果。
+  if (codeError) {
+    response.status(codeError.status).json({ code: codeError.status, message: codeError.message, data: null })
     return
   }
 
@@ -1550,8 +1721,8 @@ app.post('/api/auth/register', async (request, response) => {
     username: credentials.username,
     password,
     nickname: request.body.nickname || credentials.username,
-    avatar: request.body.avatar,
-    email: request.body.email,
+    // 头像不在注册阶段设置：留空由客户端渲染默认占位头像，用户可在个人中心自行上传。
+    email,
     status: 1
   }
   // 新注册用户。
@@ -2361,7 +2532,7 @@ app.get('/api/health/db', async (_request, response) => {
 })
 
 /** 插件商店：目录 / 第三方上传 / 审核发布（见 server/src/store.ts 与 docs/plugin-spec.md）。 */
-registerStoreRoutes(app, { ok, requireAuthenticatedRequest, port })
+registerStoreRoutes(app, { ok, requireAuthenticatedRequest, port, mysqlPool })
 
 // Unauthorized error handler for getRequestUserId failures.
 app.use((error: unknown, _request: Request, response: Response, next: NextFunction) => {
@@ -2379,7 +2550,7 @@ app.use((error: unknown, _request: Request, response: Response, _next: NextFunct
   const detail = error && typeof error === 'object' ? (error as { code?: string; sqlMessage?: string }) : {}
   // SQL 错误附带的结构化信息，便于定位。
   console.error('[error] ' + message + (detail.code ? ` (code=${detail.code})` : ''))
-  const databaseDown = /ECONNREFUSED|ETIMEDOUT|ECONNRESET|PROTOCOL_CONNECTION_LOST|ER_CON_COUNT_ERROR|连接池不可用|快照未加载/.test(message)
+  const databaseDown = isDatabaseConnectionError(error) || /连接池不可用|快照未加载/.test(message)
   // 是否为数据库不可用导致。
   response
     .status(databaseDown ? 503 : 500)
@@ -2391,10 +2562,25 @@ initializeStorage()
     app.listen(port, () => {
       console.log('AToolBox server running at http://localhost:' + port)
       console.log('已连接 ' + describeDatabaseTarget())
+      if (isEmailSendingConfigured()) {
+        console.log('[email] SMTP 已配置，注册邮箱验证码将真实发信')
+      } else if (isProduction) {
+        console.error('[email] 未配置 SMTP，注册接口会因发不出验证码而失败：请在 server/.env 补齐 SMTP_HOST / SMTP_USERNAME / SMTP_PASSWORD')
+      } else {
+        console.warn('[email] 未配置 SMTP，开发模式下注册验证码会打印到本控制台')
+      }
     })
   })
   .catch((error) => {
     console.error('[fatal] 服务启动失败：' + (error instanceof Error ? error.message : String(error)))
+    // SQL 类错误的 code / sqlState / 出错字段是定位关键，不能只留 message。
+    const detail = error as { code?: unknown; sqlState?: unknown; sql?: unknown } | null
+    if (detail?.code) {
+      console.error('[fatal] 错误码：' + String(detail.code) + (detail.sqlState ? ' (SQLSTATE ' + String(detail.sqlState) + ')' : ''))
+    }
+    if (typeof detail?.sql === 'string') {
+      console.error('[fatal] 相关 SQL：' + detail.sql.slice(0, 300))
+    }
     process.exit(1)
   })
 

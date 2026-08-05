@@ -1,5 +1,6 @@
 <script setup lang='ts'>
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import type { Ref } from 'vue'
 import { CodeXml, MoreVertical, Search, Settings as SettingsIcon, Store, UserRound, X } from 'lucide-vue-next'
 import StatusToast from './components/common/StatusToast.vue'
 import AvatarCircleButton from './components/common/AvatarCircleButton.vue'
@@ -85,7 +86,6 @@ const {
   handleAvatarCropZoomChange,
   confirmAvatarCropUpload
 } = useAvatarUpload({
-  authForm,
   profileForm,
   currentUser,
   setStatus
@@ -171,6 +171,8 @@ let removeWindowHiddenListener: (() => void) | null = null
 // 主窗口隐藏事件清理方法。
 let removeWindowShownListener: (() => void) | null = null
 // 主窗口显示事件清理方法。
+let removeWindowSessionResetListener: (() => void) | null = null
+// 显示前会话重置事件清理方法。
 let removeWindowFocusSearchListener: (() => void) | null = null
 // 主窗口请求聚焦搜索框事件清理方法。
 let adaptiveHeightTimer: number | null = null
@@ -179,8 +181,6 @@ let adaptiveHeightInitialized = false
 // 主窗口是否已完成首次无动画高度同步。
 let workspaceMutationObserver: MutationObserver | null = null
 // 工作区内容变化监听器。
-let windowHiddenAt = 0
-// 主窗口最近一次隐藏的时间戳。
 let windowSessionResetTimer: number | null = null
 // 隐藏后延迟重置界面状态的定时器。
 const adaptiveWindowMinimumHeight = 140
@@ -247,6 +247,10 @@ const contextMenuStyle = computed(() => ({ left: contextMenu.x + 'px', top: cont
 // 右键菜单定位样式。
 const hasSearchKeyword = computed(() => keyword.value.trim().length > 0)
 // 是否正在搜索。
+const shouldShowSearchResults = computed(() => hasSearchKeyword.value || hasImageCandidate.value)
+// 是否应该显示搜索结果网格：输入了关键词或有图片候选。
+const searchResultsTitle = computed(() => hasSearchKeyword.value ? '搜索结果' : '剪贴板图片')
+// 结果网格标题栏文案：无关键词时结果只来自剪贴板图片候选。
 
 /**
  * 获取当前系统主题。
@@ -403,14 +407,32 @@ async function runLauncherTile(tile: LauncherTile): Promise<void> {
 
 /** 最近使用/已固定网格展开后最多显示的行数，超出则在网格内滚动。 */
 const maxExpandedLauncherRows = 3
+/** 网格高度过渡时长（毫秒），与 style.css 中的 transition 保持同一来源。 */
+const launcherGridTransitionMs = 300
+/** 网格高度过渡曲线。 */
+const launcherGridTransitionEasing = 'cubic-bezier(0.22, 1, 0.36, 1)'
+/** 收起态单行高度回退值，与 style.css 中 .recent-grid/.pinned-grid 的 max-height 对应。 */
+const collapsedLauncherRowFallback = 88
+
+/**
+ * 主窗口当前实际可用的高度上限。
+ * 主进程会再按屏幕工作区收一次口（min(mainWindowMaximumHeight, workArea - 32)），
+ * 这里必须用同一个值算行数：只按 720 估算，在低分辨率/高缩放屏上会多放一行，
+ * 窗口被主进程截到工作区高度，末行就从标签中间切断。
+ */
+function getAvailableWindowMaximumHeight(): number {
+  const workAreaHeight = window.screen?.availHeight || 0
+  // 当前屏幕工作区高度（DIP，与主进程 workArea.height 同一坐标系）。
+  if (workAreaHeight <= 0) return mainWindowMaximumHeight
+  return Math.max(adaptiveWindowMinimumHeight, Math.min(mainWindowMaximumHeight, workAreaHeight - 32))
+}
 
 /**
  * 计算网格展开时可用的行数上限。
  * 除了 maxExpandedLauncherRows，还要受主窗口高度上限约束：窗口高度是内容
- * 自适应的，但主进程有 mainWindowMaximumHeight 硬上限，超出会被直接裁掉，
- * 末行就会从标签中间被切断。因此这里把「网格之外的固定开销」（标题栏、
- * section 标题行、板块间距、padding，以及另一个同时展开的网格）先扣掉，
- * 再换算成还能放下几整行。
+ * 自适应的，但主进程有硬上限，超出会被直接裁掉，末行就会从标签中间被切断。
+ * 因此这里把「网格之外的固定开销」（标题栏、section 标题行、板块间距、
+ * padding，以及另一个同时展开的网格）先扣掉，再换算成还能放下几整行。
  */
 function resolveExpandedRowLimit(gridElement: HTMLElement, rowHeight: number, rowGap: number): number {
   if (rowHeight <= 0) return maxExpandedLauncherRows
@@ -431,9 +453,10 @@ function resolveExpandedRowLimit(gridElement: HTMLElement, rowHeight: number, ro
   // 当前内容高度（含本网格当前可见高度）。
   const currentGridHeight = Math.round(gridElement.getBoundingClientRect().height)
   // 本网格当前占用高度。
-  const overheadHeight = titlebarHeight + currentContentHeight - currentGridHeight
-  // 除本网格外的固定开销。
-  const availableForGrid = mainWindowMaximumHeight - overheadHeight
+  const overheadHeight = titlebarHeight + currentContentHeight - currentGridHeight + Math.round(getPendingLauncherGridDelta(gridElement))
+  // 除本网格外的固定开销（另一个网格若正在过渡，按它的终点高度折算，
+  // 否则会把中间帧当成开销，行数上限跟着抖）。
+  const availableForGrid = getAvailableWindowMaximumHeight() - overheadHeight
   // 留给本网格的可用高度。
   const fittableRows = Math.floor((availableForGrid + rowGap) / (rowHeight + rowGap))
   // 可用高度能容纳的整行数。
@@ -451,30 +474,21 @@ function measureLauncherGridHeights(gridElement: HTMLElement): { collapsed: numb
   // 第一项图标。
   const styles = window.getComputedStyle(gridElement)
   // 网格样式。
-  const collapsedFallback = Number.parseFloat(styles.maxHeight) || 104
+  const collapsedFallback = Number.parseFloat(styles.maxHeight) || collapsedLauncherRowFallback
   // 收起高度回退值。
   if (!firstTile) return { collapsed: collapsedFallback, expanded: collapsedFallback, scrollable: false }
   const collapsed = Math.ceil(firstTile.getBoundingClientRect().height)
   // 单行高度。
   const rowGap = Number.parseFloat(styles.rowGap) || 0
   // 行间距。
-  const clone = gridElement.cloneNode(true) as HTMLElement
-  // 离屏克隆用于测量完整高度。
-  clone.style.cssText = [
-    'position:absolute',
-    'visibility:hidden',
-    'pointer-events:none',
-    'left:-9999px',
-    'top:0',
-    `width:${gridElement.getBoundingClientRect().width}px`,
-    'max-height:none',
-    'height:auto',
-    'overflow:visible'
-  ].join(';')
-  document.body.appendChild(clone)
-  const fullHeight = Math.ceil(clone.scrollHeight)
+  // 完整高度按「行数 × 行高」算：网格是等宽等高的固定列，行数可由列数与项目数推出，
+  // 不必再离屏克隆整个网格（克隆会重建所有 <img>，每次测量都要走一遍布局）。
+  const columnCount = Math.max(1, styles.gridTemplateColumns.split(' ').filter((column) => column.trim().length > 0).length)
+  // 网格列数（computed 值已解析为具体像素列表）。
+  const rowCount = Math.max(1, Math.ceil(gridElement.children.length / columnCount))
+  // 内容实际占用行数。
+  const fullHeight = collapsed * rowCount + rowGap * (rowCount - 1)
   // 完整内容高度。
-  clone.remove()
   const rowLimit = resolveExpandedRowLimit(gridElement, collapsed, rowGap)
   // 受窗口高度上限约束后的行数上限。
   // 整行高：行高 ×N + 行间距 ×(N-1)，保证展开后不出现半行。
@@ -486,101 +500,205 @@ function measureLauncherGridHeights(gridElement: HTMLElement): { collapsed: numb
 }
 
 /**
- * 正在播放高度过渡的网格，避免外部同步冲掉动画。
+ * 网格高度过渡的运行时状态。
+ * 过去用三个 WeakMap 分别记「动画中集合 / 收尾定时器 / 目标高度」，三份状态要靠
+ * 手工保持一致，任一处漏删都会让后续同步按旧目标写高度。这里合成一份，
+ * 建立与结束各只有一个入口。
  */
-const animatingLauncherGrids = new WeakSet<HTMLElement>()
-// 动画中的网格集合。
+interface LauncherGridMotion {
+  /** 过渡终点高度。 */
+  target: number
+  /** 兜底收尾定时器，用于 transitionend 丢事件（元素被隐藏/移除）时收场。 */
+  timer: number
+  /** 解绑 transitionend 监听。 */
+  detach: () => void
+}
+
+/** 正在播放高度过渡的网格及其终点，避免外部同步冲掉动画。 */
+const launcherGridMotions = new WeakMap<HTMLElement, LauncherGridMotion>()
 
 /**
- * 同步网格当前 max-height，并判断是否溢出。
- * 返回 null 表示网格当前不可见（如个人中心/商店页把主页 display:none），
- * 此时不写样式不改状态——隐藏时测量到的高度全是 0，写入会把网格压成 1px。
+ * 网格是否正在播放高度过渡。
  */
-function syncLauncherGridHeight(gridElement: HTMLElement | null, expanded: boolean, animate = false): boolean | null {
-  if (!gridElement) return false
-  if (gridElement.getBoundingClientRect().width < 1) return null
-  if (animatingLauncherGrids.has(gridElement) && !animate) {
-    const firstTile = gridElement.querySelector<HTMLElement>('.launcher-tile')
-    // 动画中仅做溢出判断，不改高度。
-    if (!firstTile) return false
-    return gridElement.scrollHeight > firstTile.getBoundingClientRect().height + 1
+function isLauncherGridAnimating(gridElement: HTMLElement | null): boolean {
+  return gridElement !== null && launcherGridMotions.has(gridElement)
+}
+
+/**
+ * 结束网格高度过渡：解绑监听、清定时器、把高度落到终点。
+ * settle 为 true 表示过渡自然播完，此时再校一次窗口高度——动画期间的被动同步
+ * 是跳过的，期间若有内容变化需要在这里补上；正常情况下算出的高度与过渡开始时
+ * 已经下发的那次相同，主进程会直接判定无需改动，不会出现第二段伸缩。
+ */
+function endLauncherGridMotion(gridElement: HTMLElement, settle: boolean): void {
+  const motion = launcherGridMotions.get(gridElement)
+  // 当前过渡状态。
+  if (!motion) return
+  launcherGridMotions.delete(gridElement)
+  window.clearTimeout(motion.timer)
+  motion.detach()
+  gridElement.style.maxHeight = `${motion.target}px`
+  if (settle) scheduleAdaptiveWindowHeight()
+}
+
+/**
+ * 播放一次网格高度过渡。
+ * 起点先用 transition:none 落地并强制回流，确保浏览器拿到的是真实起点：
+ * 否则连续点击展开/收起时，新过渡会从上一段动画的中间值起跳，观感上时长被截短。
+ */
+function startLauncherGridMotion(gridElement: HTMLElement, fromHeight: number, toHeight: number): void {
+  gridElement.style.transition = 'none'
+  gridElement.style.maxHeight = `${fromHeight}px`
+  void gridElement.offsetHeight
+  // 读一次布局强制回流，让起点高度先提交。
+  gridElement.style.transition = `max-height ${launcherGridTransitionMs}ms ${launcherGridTransitionEasing}`
+  gridElement.style.maxHeight = `${toHeight}px`
+  const handleTransitionEnd = (event: TransitionEvent): void => {
+    if (event.target !== gridElement || event.propertyName !== 'max-height') return
+    endLauncherGridMotion(gridElement, true)
   }
+  gridElement.addEventListener('transitionend', handleTransitionEnd)
+  launcherGridMotions.set(gridElement, {
+    target: toHeight,
+    timer: window.setTimeout(() => endLauncherGridMotion(gridElement, true), launcherGridTransitionMs + 60),
+    detach: () => gridElement.removeEventListener('transitionend', handleTransitionEnd)
+  })
+}
+
+/**
+ * 计算网格此刻应有的高度与滚动状态。
+ * 返回 null 表示网格当前不可见（如个人中心/商店页把主页 display:none），
+ * 此时测量到的高度全是 0，写入会把网格压成 1px。
+ */
+function resolveLauncherGridState(gridElement: HTMLElement, expanded: boolean): { height: number; hasOverflow: boolean; scrollable: boolean } | null {
+  if (gridElement.getBoundingClientRect().width < 1) return null
   const heights = measureLauncherGridHeights(gridElement)
   // 收起/展开高度。
   const hasOverflow = heights.expanded > heights.collapsed + 1
   // 是否超过一行。
-  const fromHeight = Math.max(1, Math.round(gridElement.getBoundingClientRect().height) || heights.collapsed)
-  // 动画起点：当前可见高度。
-  const toHeight = expanded && hasOverflow ? heights.expanded : heights.collapsed
-  // 动画终点。
-  // 展开且内容超过三行时才允许滚动；收起态始终裁剪，避免滚动条一闪而过。
-  gridElement.classList.toggle('scrollable', expanded && heights.scrollable)
-  if (!animate || Math.abs(fromHeight - toHeight) < 2) {
-    gridElement.style.maxHeight = `${toHeight}px`
-    return hasOverflow
+  const shouldExpand = expanded && hasOverflow
+  // 是否真的需要展开。
+  return { height: shouldExpand ? heights.expanded : heights.collapsed, hasOverflow, scrollable: shouldExpand && heights.scrollable }
+}
+
+/**
+ * 同步网格 max-height，并汇报是否溢出。
+ * animate=false 直接落地（内容变化、初始化、隐藏页恢复），必须显式关掉过渡，
+ * 否则会连带播一段没人等待的动画；animate=true 播放一次过渡，
+ * 窗口高度由调用方在同一帧按终点一次调到位。
+ */
+function syncLauncherGridHeight(gridElement: HTMLElement | null, expanded: boolean, animate = false): boolean | null {
+  if (!gridElement) return false
+  const state = resolveLauncherGridState(gridElement, expanded)
+  // 目标高度与滚动状态。
+  if (!state) return null
+  if (!animate && isLauncherGridAnimating(gridElement)) return state.hasOverflow
+  // 过渡中的被动同步只汇报溢出状态，不打断正在播放的动画。
+  const fromHeight = Math.max(1, Math.round(gridElement.getBoundingClientRect().height) || state.height)
+  // 过渡起点：当前可见高度。必须在结束上一段过渡之前量——endLauncherGridMotion
+  // 会把 max-height 落到上一段的终点，量晚了起点就变成上一段终点，
+  // 连续点击展开/收起时会先瞬跳到完整高度再往回收。
+  endLauncherGridMotion(gridElement, false)
+  // 展开且内容超过行数上限时才允许滚动；收起态始终裁剪。
+  gridElement.classList.toggle('scrollable', state.scrollable)
+  if (!state.scrollable) gridElement.scrollTop = 0
+  // 收起前把滚动位置归零，否则裁剪后露出的是中间某行而不是第一行。
+  if (!animate || Math.abs(fromHeight - state.height) < 2) {
+    gridElement.style.transition = 'none'
+    gridElement.style.maxHeight = `${state.height}px`
+    return state.hasOverflow
   }
-  animatingLauncherGrids.add(gridElement)
-  gridElement.style.transition = 'max-height 0.3s cubic-bezier(0.22, 1, 0.36, 1)'
-  gridElement.style.maxHeight = `${fromHeight}px`
-  requestAnimationFrame(() => {
-    requestAnimationFrame(() => {
-      gridElement.style.maxHeight = `${toHeight}px`
-    })
+  startLauncherGridMotion(gridElement, fromHeight, state.height)
+  return state.hasOverflow
+}
+
+/**
+ * 最近使用/已固定两个网格的展开状态描述，用于共用同一套同步逻辑。
+ */
+interface LauncherGridSection {
+  /** 网格 DOM 引用。 */
+  element: Ref<HTMLElement | null>
+  /** 是否展开。 */
+  expanded: Ref<boolean>
+  /** 是否超过一行（决定展开按钮是否可用）。 */
+  hasOverflow: Ref<boolean>
+  /** 下一次展开状态变化是否跳过动画，由会话重置等非交互场景置位。 */
+  skipNextAnimation: boolean
+}
+
+/** 最近使用网格。 */
+const recentGridSection: LauncherGridSection = { element: recentGridElement, expanded: isRecentExpanded, hasOverflow: hasRecentOverflow, skipNextAnimation: false }
+/** 已固定网格。 */
+const pinnedGridSection: LauncherGridSection = { element: pinnedGridElement, expanded: isPinnedExpanded, hasOverflow: hasPinnedOverflow, skipNextAnimation: false }
+/** 全部需要跟随内容/窗口变化同步高度的网格。 */
+const launcherGridSections: LauncherGridSection[] = [recentGridSection, pinnedGridSection]
+
+/**
+ * 根据实际网格高度更新溢出状态并回写当前高度（不播放动画）。
+ */
+function updateLauncherOverflow(section: LauncherGridSection): void {
+  const grid = section.element.value
+  // 目标网格。
+  if (isLauncherGridAnimating(grid)) return
+  const hasOverflow = syncLauncherGridHeight(grid, section.expanded.value, false)
+  // 是否超过一行（null 表示网格不可见，保持现状）。
+  if (hasOverflow === null) return
+  section.hasOverflow.value = hasOverflow
+  if (!hasOverflow && section.expanded.value) {
+    section.skipNextAnimation = true
+    // 内容缩到一行以内导致的自动收起：高度已经落地，不需要再补一段动画。
+    section.expanded.value = false
+  }
+}
+
+/**
+ * 切换网格展开状态。只翻转状态，动画交给 expanded 的 watch 统一播放，
+ * 避免这里和 watch 各触发一次过渡导致动画被重启。
+ */
+function toggleLauncherExpanded(section: LauncherGridSection): void {
+  if (!section.hasOverflow.value) return
+  section.expanded.value = !section.expanded.value
+}
+
+/**
+ * 同步全部网格溢出状态（内容变化、窗口尺寸变化时调用）。
+ */
+function updateAllLauncherOverflow(): void {
+  launcherGridSections.forEach(updateLauncherOverflow)
+}
+
+/**
+ * 收起全部网格（会话重置、启动应用后回到搜索态）。
+ * 这些场景窗口正要隐藏或刚切过视图，播动画没有意义，
+ * 只会让紧随其后的窗口高度同步量到中间帧。
+ */
+function collapseAllLauncherGrids(): void {
+  launcherGridSections.forEach((section) => {
+    if (!section.expanded.value) return
+    section.skipNextAnimation = true
+    section.expanded.value = false
   })
-  window.setTimeout(() => {
-    animatingLauncherGrids.delete(gridElement)
-    gridElement.style.maxHeight = `${toHeight}px`
-  }, 320)
-  return hasOverflow
 }
 
 /**
- * 根据实际网格高度更新最近列表溢出状态。
+ * 过渡中的网格「终点高度 − 当前高度」之和（带符号，可为负）。
+ * 网格过渡 300ms，而窗口高度同步在过渡刚起步时执行，直接量到的必然是中间帧：
+ * 展开时窗口偏矮会切掉末行；收起时窗口偏高，于是先缩到一个比一行高二十来像素的
+ * 高度、等动画结束再缩一次。两个方向都按终点折算，窗口高度才会一次到位。
+ * excludedGrid 用于排除调用方自身（算行数上限时只关心别的网格造成的开销）。
  */
-function updateRecentOverflow(): void {
-  const grid = recentGridElement.value
-  // 最近使用网格。
-  if (grid && animatingLauncherGrids.has(grid)) return
-  const hasOverflow = syncLauncherGridHeight(grid, isRecentExpanded.value, false)
-  // 最近使用是否超过一行（null 表示网格不可见，保持现状）。
-  if (hasOverflow === null) return
-  hasRecentOverflow.value = hasOverflow
-  if (!hasOverflow) isRecentExpanded.value = false
+function getPendingLauncherGridDelta(excludedGrid?: HTMLElement): number {
+  return launcherGridSections.reduce((delta, section) => {
+    const grid = section.element.value
+    // 目标网格。
+    if (!grid || grid === excludedGrid) return delta
+    const motion = launcherGridMotions.get(grid)
+    // 过渡状态（未在过渡中则为 undefined）。
+    if (!motion) return delta
+    return delta + (motion.target - grid.getBoundingClientRect().height)
+  }, 0)
 }
 
-/**
- * 切换最近列表展开状态。
- */
-function toggleRecentExpanded(): void {
-  if (!hasRecentOverflow.value) return
-  isRecentExpanded.value = !isRecentExpanded.value
-  syncLauncherGridHeight(recentGridElement.value, isRecentExpanded.value, true)
-  scheduleAdaptiveWindowHeight()
-}
-
-/**
- * 根据实际网格高度更新已固定列表溢出状态。
- */
-function updatePinnedOverflow(): void {
-  const grid = pinnedGridElement.value
-  // 已固定网格。
-  if (grid && animatingLauncherGrids.has(grid)) return
-  const hasOverflow = syncLauncherGridHeight(grid, isPinnedExpanded.value, false)
-  // 已固定是否超过一行（null 表示网格不可见，保持现状）。
-  if (hasOverflow === null) return
-  hasPinnedOverflow.value = hasOverflow
-  if (!hasOverflow) isPinnedExpanded.value = false
-}
-
-/**
- * 切换已固定列表展开状态（仍在主页，不跳转插件页）。
- */
-function togglePinnedExpanded(): void {
-  if (!hasPinnedOverflow.value) return
-  isPinnedExpanded.value = !isPinnedExpanded.value
-  syncLauncherGridHeight(pinnedGridElement.value, isPinnedExpanded.value, true)
-  scheduleAdaptiveWindowHeight()
-}
 /**
  * 隐藏启动项右键菜单。
  */
@@ -844,7 +962,7 @@ function canNavigateLaunchers(): boolean {
  */
 function getNavigableLauncherItems(): LauncherNavItem[] {
   if (!canNavigateLaunchers()) return []
-  if (hasSearchKeyword.value) {
+  if (shouldShowSearchResults.value) {
     return searchResults.value.map((result) => ({
       id: result.id,
       activate: () => runSearchResult(result)
@@ -866,7 +984,7 @@ function getNavigableLauncherItems(): LauncherNavItem[] {
  * 获取当前导航列表对应的 DOM 卡片节点。
  */
 function getNavigableLauncherTileElements(): HTMLElement[] {
-  if (hasSearchKeyword.value) {
+  if (shouldShowSearchResults.value) {
     return Array.from(document.querySelectorAll<HTMLElement>('.search-results-panel .icon-result-tile'))
   }
   return Array.from(document.querySelectorAll<HTMLElement>('.launcher-board .launcher-tile'))
@@ -1011,13 +1129,6 @@ function handleGlobalKeydown(event: KeyboardEvent): void {
     void recordShortcutFromEvent(event)
     return
   }
-  // 图片候选栏出现时优先响应回车：直接执行默认图片插件，无需鼠标点击。
-  if (hasImageCandidate.value && !contextMenu.visible && canNavigateLaunchers() && event.key === 'Enter' && !event.isComposing) {
-    event.preventDefault()
-    event.stopPropagation()
-    activateImageCandidate()
-    return
-  }
   if (canNavigateLaunchers() && getNavigableLauncherItems().length > 0) {
     if (event.key === 'ArrowUp' || event.key === 'ArrowDown' || event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
       event.preventDefault()
@@ -1123,7 +1234,7 @@ function rankSearchItems<T>(items: T[], word: string, pick: (item: T) => Array<s
  * 构建插件功能指令（features[].cmds，对齐 uTools）搜索结果：
  * - 字符串关键字：与输入词双向前缀匹配（输入 cmd 即出现该功能）
  * - regex / over：输入整体命中时以"快捷指令"形式建议
- * - img 指令由图片候选栏处理，此处跳过
+ * - img 指令由搜索框内的图片候选处理，此处跳过
  */
 function buildFeatureCmdMatches(word: string): SearchResult[] {
   const trimmed = word.trim()
@@ -1193,11 +1304,33 @@ function buildFeatureCmdMatches(word: string): SearchResult[] {
 }
 
 /**
+ * 构建剪贴板图片候选对应的插件结果。
+ * 与文本命中剪贴板规则一样以「快捷识别」形式出现在结果网格里，点选即把图片交给该插件。
+ */
+function buildImageCandidateResults(): SearchResult[] {
+  if (!hasImageCandidate.value) return []
+  return imageCandidatePlugins.value.map((plugin) => ({
+    id: 'plugin-image-' + plugin.code,
+    itemKey: 'plugin:' + plugin.code,
+    itemType: 'plugin' as const,
+    type: '快捷识别',
+    title: plugin.name,
+    description: '处理剪贴板图片',
+    icon: pluginTileIcon(plugin),
+    action: () => openImageCandidatePlugin(plugin)
+  }))
+}
+
+/**
  * 构建全局搜索结果。
  */
 function buildSearchResults(word: string): SearchResult[] {
   const results: SearchResult[] = []
   // 搜索结果集合。
+  const imageCandidateMatches = buildImageCandidateResults()
+  // 图片候选插件结果，始终排在最前。
+  // 没输关键词时空词会命中全部条目，此时只展示图片插件，避免整个列表被倒出来。
+  if (imageCandidateMatches.length && !word.trim()) return imageCandidateMatches
   const pluginMatches = rankSearchItems(enabledPlugins.value, word, (plugin) => [plugin.name, plugin.code, plugin.description, plugin.keywords.join(',')]).map((plugin) => ({ id: 'plugin-' + plugin.code, itemKey: 'plugin:' + plugin.code, itemType: 'plugin' as const, type: '插件', title: plugin.name, description: plugin.description, icon: plugin.code === 'encoding_assistant' ? encodingTileIcon() : pluginTileIcon(plugin), action: () => openPlugin(plugin.code) }))
   // 插件匹配结果。
   const encodingOperationMatches = rankSearchItems(encodingOperations, word, (operation) => [operation.label, operation.code, operation.keywords.join(',')]).map((operation) => ({ id: 'encoding-operation-' + operation.code, itemKey: 'encoding:' + operation.code, itemType: 'plugin' as const, type: '编码助手', title: operation.label, description: '编码助手独立功能', icon: encodingTileIcon(), action: () => openEncodingAssistant(operation.code, '') }))
@@ -1234,7 +1367,9 @@ function buildSearchResults(word: string): SearchResult[] {
   const featureCmdMatches = buildFeatureCmdMatches(word)
   // 插件功能指令命中结果。
   results.push(...featureCmdMatches, ...encodingOperationMatches, ...pluginMatches, ...linkMatches, ...commandMatches, ...historyMatches, ...appMatches)
-  return dedupeSearchResults(results).slice(0, 50)
+  const rankedResults = dedupeSearchResults(results).filter((result) => !imageCandidateMatches.some((item) => item.itemKey === result.itemKey))
+  // 常规结果，剔除与图片插件重复的条目，避免同一插件出现两张卡片。
+  return [...imageCandidateMatches, ...rankedResults].slice(0, 50)
 }
 
 /**
@@ -1377,13 +1512,15 @@ const imageCandidatePlugins = computed<PluginRecord[]>(() =>
 // 声明了图片识别规则或 img 指令的已启用插件（如悬浮图片）。
 
 const hasImageCandidate = computed(() => Boolean(imageCandidate.value) && imageCandidatePlugins.value.length > 0)
-// 图片候选栏是否真正可用（有图片且有可处理它的插件）。
+// 图片候选是否真正可用（有图片且有可处理它的插件）。
 
-const primaryImageCandidatePlugin = computed<PluginRecord | null>(() => imageCandidatePlugins.value[0] || null)
-// 回车执行的默认图片插件（列表首项）。
+const searchPlaceholder = computed(() =>
+  hasImageCandidate.value ? '已取到剪贴板图片，选择下方插件处理' : '搜索功能 / 粘贴文件、图片'
+)
+// 搜索框占位提示：图片候选期间说明操作，可处理图片的插件以普通结果形式排在下方网格。
 
 /**
- * 快捷键唤出时：剪贴板为图片且有插件声明 image 规则，则展示图片候选栏。
+ * 快捷键唤出时：剪贴板为图片且有插件声明 image 规则，则在搜索框内挂出图片候选。
  */
 function handleShortcutClipboardImageCandidate(dataUrl: string): void {
   if (!/^data:image\//i.test(dataUrl)) return
@@ -1395,7 +1532,7 @@ function handleShortcutClipboardImageCandidate(dataUrl: string): void {
 }
 
 /**
- * 搜索框粘贴图片：读取为 data URL 并展示图片候选栏。
+ * 搜索框粘贴图片：读取为 data URL 并在搜索框内挂出图片候选。
  */
 function handleSearchPaste(event: ClipboardEvent): void {
   const imageFile = Array.from(event.clipboardData?.files || []).find((file) => file.type.startsWith('image/'))
@@ -1413,7 +1550,7 @@ function handleSearchPaste(event: ClipboardEvent): void {
 }
 
 /**
- * 用图片候选打开目标插件，并清除候选栏。
+ * 用图片候选打开目标插件，并清除搜索框内的候选。
  */
 function openImageCandidatePlugin(plugin: PluginRecord): void {
   const seed = imageCandidate.value
@@ -1425,17 +1562,7 @@ function openImageCandidatePlugin(plugin: PluginRecord): void {
 }
 
 /**
- * 回车触发图片候选栏：执行默认图片插件。
- */
-function activateImageCandidate(): void {
-  const targetPlugin = primaryImageCandidatePlugin.value
-  // 本次回车要执行的图片插件。
-  if (!targetPlugin) return
-  openImageCandidatePlugin(targetPlugin)
-}
-
-/**
- * Esc 忽略图片候选栏，并把焦点交回搜索输入框继续输入。
+ * Esc 移除搜索框内的图片候选，并把焦点交回输入框继续输入。
  */
 function dismissImageCandidate(): void {
   imageCandidate.value = ''
@@ -1475,7 +1602,6 @@ function clearWindowSessionResetTimer(): void {
  */
 function resetWindowSessionState(): void {
   clearWindowSessionResetTimer()
-  windowHiddenAt = 0
   if (isRecordingShortcut.value) void stopShortcutRecording()
   hideContextMenu()
   if (pluginStoreOpen.value) pluginStoreOpen.value = false
@@ -1504,8 +1630,7 @@ function resetWindowSessionState(): void {
   pluginInput.value = ''
   pluginOutput.value = ''
   pluginConfigText.value = '{}'
-  isRecentExpanded.value = false
-  isPinnedExpanded.value = false
+  collapseAllLauncherGrids()
   resetLinkForm()
   resetCommandForm()
   scheduleAdaptiveWindowHeight()
@@ -1515,17 +1640,16 @@ function resetWindowSessionState(): void {
  * 主窗口隐藏后启动会话重置计时。
  */
 function handleWindowHidden(): void {
-  windowHiddenAt = Date.now()
   clearWindowSessionResetTimer()
   const resetDelayMs = getSessionResetDelayMs()
   // 当前设置对应的重置等待毫秒数。
   if (resetDelayMs <= 0) {
-    resetWindowSessionState()
+    resetSessionWhileHidden()
     return
   }
   windowSessionResetTimer = window.setTimeout(() => {
     windowSessionResetTimer = null
-    resetWindowSessionState()
+    resetSessionWhileHidden()
   }, resetDelayMs)
 }
 
@@ -1549,21 +1673,44 @@ function focusSearchInput(): void {
 }
 
 /**
- * 主窗口重新显示时：若已超时则重置，否则取消待执行重置。
+ * 在窗口隐藏期间重置界面：重置后把窗口高度一并改到初始态，再向主进程回执。
+ * 主进程据此确认界面已是初始态：按时重置过的场景下次唤出零延迟直接显示；
+ * 若是显示前补重置（window:session-reset），主进程收到回执才显示窗口。
+ * 高度不走 80ms 防抖与过渡动画，避免窗口显示后再伸缩。
+ */
+function resetSessionWhileHidden(): void {
+  resetWindowSessionState()
+  void nextTick().then(async () => {
+    if (adaptiveHeightTimer !== null) {
+      window.clearTimeout(adaptiveHeightTimer)
+      adaptiveHeightTimer = null
+    }
+    // 置 false 让本次高度同步跳过过渡动画（隐藏态动画既看不见又拖慢回执）；
+    // syncAdaptiveWindowHeight 内部会把它重新置真，后续交互仍有动画。
+    adaptiveHeightInitialized = false
+    try {
+      await syncAdaptiveWindowHeight()
+    } finally {
+      window.atoolbox.notifyWindowSessionResetDone()
+    }
+  })
+}
+
+/**
+ * 主进程要求在窗口显示前补做会话重置（隐藏期间定时器被系统挂起等场景）。
+ */
+function handleWindowSessionReset(): void {
+  clearWindowSessionResetTimer()
+  resetSessionWhileHidden()
+}
+
+/**
+ * 主窗口重新显示时：取消待执行重置并聚焦搜索框。
+ * 超时重置已由主进程在显示前驱动（window:session-reset），此处不再补跑，避免界面闪一下再跳变。
  */
 function handleWindowShown(): void {
-  const hiddenDuration = windowHiddenAt > 0 ? Date.now() - windowHiddenAt : 0
-  // 本次隐藏持续时长。
-  const resetDelayMs = getSessionResetDelayMs()
-  // 当前设置对应的重置等待毫秒数。
   clearWindowSessionResetTimer()
-  if (hiddenDuration >= resetDelayMs) {
-    resetWindowSessionState()
-    focusSearchInput()
-  } else {
-    windowHiddenAt = 0
-    focusSearchInput()
-  }
+  focusSearchInput()
   // 后台静默刷新应用列表，确保新安装的软件能被搜到。
   window.atoolbox.listApplications().then((list) => { applications.value = list }).catch(() => {})
 }
@@ -1598,29 +1745,32 @@ function getAdaptiveContentHeight(): number {
 
 /**
  * 根据当前内容同步主窗口高度。
+ * durationMs 用于让窗口边框与内容自身的过渡同时长收尾（如网格展开/收起的 300ms）。
  */
-async function syncAdaptiveWindowHeight(): Promise<void> {
-  const shouldAnimate = adaptiveHeightInitialized
-  // 本次高度同步是否使用过渡动画。
+async function syncAdaptiveWindowHeight(durationMs?: number): Promise<void> {
+  const shouldAnimate = adaptiveHeightInitialized && durationMs !== 0
+  // 本次高度同步是否使用过渡动画（durationMs 显式传 0 表示直接落地）。
   adaptiveHeightInitialized = true
   if (personalCenterOpen.value || pluginStoreOpen.value) {
-    await window.atoolbox.resizeWindowHeight({ height: settingsWindowMinimumHeight, minimumHeight: settingsWindowMinimumHeight, animate: shouldAnimate })
+    await window.atoolbox.resizeWindowHeight({ height: settingsWindowMinimumHeight, minimumHeight: settingsWindowMinimumHeight, animate: shouldAnimate, durationMs })
     return
   }
   if (activeView.value === 'plugins') {
-    await window.atoolbox.resizeWindowHeight({ height: pluginWindowHeight, minimumHeight: pluginWindowHeight, animate: shouldAnimate })
+    await window.atoolbox.resizeWindowHeight({ height: pluginWindowHeight, minimumHeight: pluginWindowHeight, animate: shouldAnimate, durationMs })
     return
   }
   const titlebarElement = document.querySelector<HTMLElement>('.titlebar')
   // 主窗口标题与搜索区域。
   const titlebarHeight = titlebarElement?.getBoundingClientRect().height || 76
   // 主窗口标题与搜索区域高度。
-  updateRecentOverflow()
-  updatePinnedOverflow()
+  updateAllLauncherOverflow()
   // 测量前先按当前可见状态恢复网格 max-height（个人中心/商店期间的隐藏测量可能留下脏值）。
-  const requestedHeight = Math.max(adaptiveWindowMinimumHeight, Math.ceil(titlebarHeight + getAdaptiveContentHeight()))
+  const contentHeight = getAdaptiveContentHeight() + Math.round(getPendingLauncherGridDelta())
+  // 内容高度：网格过渡未结束时按终点折算（展开为正、收起为负），
+  // 窗口高度一次到位，不再出现「先到中间值再落位」的两段式伸缩。
+  const requestedHeight = Math.max(adaptiveWindowMinimumHeight, Math.ceil(titlebarHeight + contentHeight))
   // 当前工作区请求的窗口高度。
-  await window.atoolbox.resizeWindowHeight({ height: requestedHeight, minimumHeight: adaptiveWindowMinimumHeight, animate: shouldAnimate })
+  await window.atoolbox.resizeWindowHeight({ height: requestedHeight, minimumHeight: adaptiveWindowMinimumHeight, animate: shouldAnimate, durationMs })
 }
 
 /**
@@ -1641,6 +1791,23 @@ function scheduleAdaptiveWindowHeight(): void {
       })
     })
   }, 80)
+}
+
+/**
+ * 立即同步主窗口高度（跳过防抖与等帧）。
+ * 展开/收起必须和网格过渡同帧发起：走 80ms 防抖会先量到过渡的中间帧下发一次，
+ * 动画收尾再下发一次，用户看到的就是高度分两段变化。这里只等 Vue 把 DOM 补完，
+ * 高度按过渡终点折算，一次下发到位。
+ * durationMs 透传给主进程，让窗口边框与网格过渡同时长、同曲线收尾。
+ */
+function flushAdaptiveWindowHeight(durationMs?: number): void {
+  if (adaptiveHeightTimer !== null) {
+    window.clearTimeout(adaptiveHeightTimer)
+    adaptiveHeightTimer = null
+  }
+  void nextTick().then(() => {
+    void syncAdaptiveWindowHeight(durationMs)
+  })
 }
 
 /**
@@ -1667,6 +1834,9 @@ const hasUnsavedProfileChanges = computed(() => {
 
 /** 放弃修改确认框是否打开。 */
 const discardProfileConfirmOpen = ref(false)
+
+/** 恢复默认设置确认框是否打开。 */
+const resetPreferencesConfirmOpen = ref(false)
 
 /** 确认放弃后要继续执行的动作。 */
 let pendingPersonalCenterAction: { type: 'close' } | { type: 'view'; view: PersonalCenterView } | null = null
@@ -1940,7 +2110,13 @@ async function performAuthSubmit(): Promise<void> {
   // 本次提交是否为注册。
   try {
     currentUser.value = isRegister
-      ? await window.atoolbox.registerUser({ ...authForm })
+      ? await window.atoolbox.registerUser({
+        username: authForm.username,
+        password: authForm.password,
+        nickname: authForm.nickname,
+        email: authForm.email.trim(),
+        emailCode: authForm.emailCode.trim()
+      })
       : await window.atoolbox.loginUser({ username: authForm.username, password: authForm.password })
     await loadData()
     await loadAuxiliaryData()
@@ -1956,11 +2132,71 @@ async function performAuthSubmit(): Promise<void> {
 const { pending: isAuthSubmitting, run: submitAuth } = useAsyncAction(performAuthSubmit)
 // 登录/注册提交：请求期间禁用按钮，并拦截连点重复提交。
 
+const emailCodeCountdown = ref(0)
+// 验证码重发冷却剩余秒数，0 表示可再次发送。
+let emailCodeCountdownTimer: number | null = null
+// 冷却倒计时定时器。
+
+/**
+ * 停止验证码重发倒计时。
+ */
+function clearEmailCodeCountdown(): void {
+  if (emailCodeCountdownTimer !== null) {
+    window.clearInterval(emailCodeCountdownTimer)
+    emailCodeCountdownTimer = null
+  }
+  emailCodeCountdown.value = 0
+}
+
+/**
+ * 启动验证码重发倒计时。
+ */
+function startEmailCodeCountdown(seconds: number): void {
+  clearEmailCodeCountdown()
+  emailCodeCountdown.value = Math.max(0, Math.floor(seconds))
+  if (!emailCodeCountdown.value) return
+  emailCodeCountdownTimer = window.setInterval(() => {
+    emailCodeCountdown.value -= 1
+    if (emailCodeCountdown.value <= 0) clearEmailCodeCountdown()
+  }, 1000)
+}
+
+/**
+ * 请求注册邮箱验证码。
+ */
+async function performSendEmailCode(): Promise<void> {
+  const email = authForm.email.trim()
+  // 待验证邮箱。
+  if (!email) {
+    setStatus('请先填写邮箱')
+    return
+  }
+  try {
+    const result = await window.atoolbox.sendRegisterEmailCode({ email })
+    // 验证码下发结果。
+    startEmailCodeCountdown(result.resendSeconds)
+    setStatus(
+      result.devCodeLogged
+        ? '服务端未配置 SMTP，验证码已打印到后端控制台'
+        : `验证码已发送至 ${email}，${Math.round(result.ttlSeconds / 60)} 分钟内有效`,
+      6000
+    )
+  } catch (error) {
+    // 发信要连服务端与 SMTP，失败信息可能较长，给足阅读时间。
+    setStatus(error instanceof Error ? error.message : '验证码发送失败', 6000)
+  }
+}
+
+const { pending: isSendingEmailCode, run: sendEmailCode } = useAsyncAction(performSendEmailCode)
+// 验证码发送：请求期间禁用按钮，并拦截连点重复发送。
+
 /**
  * 清空登录 / 注册表单，避免用户名密码在切换或退出后残留。
  */
 function resetAuthForm(): void {
-  Object.assign(authForm, { username: '', password: '', nickname: '', email: '', avatar: '' })
+  Object.assign(authForm, { username: '', password: '', nickname: '', email: '', emailCode: '' })
+  clearEmailCodeCountdown()
+  // 表单清空等同于放弃这次注册，冷却也一并归零，换个邮箱可以立刻重发。
 }
 
 /**
@@ -2595,8 +2831,7 @@ async function recordApplicationLaunch(applicationPath: string): Promise<void> {
 function resetSearchAfterApplicationLaunch(): void {
   keyword.value = ''
   activeView.value = 'search'
-  isRecentExpanded.value = false
-  isPinnedExpanded.value = false
+  collapseAllLauncherGrids()
   hideContextMenu()
   scheduleAdaptiveWindowHeight()
 }
@@ -2675,10 +2910,65 @@ async function previewWindowOpacity(value: number): Promise<void> {
 }
 
 /**
- * 松开滑块：窗口恢复为已保存透明度；表单草稿 settings.opacity 保持用户所选值。
+ * 松开滑块后取消透明度：窗口恢复为已保存透明度；表单草稿也回到已保存值。
  */
 async function endWindowOpacityPreview(): Promise<void> {
+  settings.opacity = committedWindowOpacity.value
   await window.atoolbox.previewWindowOpacity(committedWindowOpacity.value)
+}
+
+/**
+ * 应用透明度：持久化当前草稿值，更新已提交透明度基准。
+ */
+async function applyWindowOpacity(): Promise<void> {
+  try {
+    const nextValue = normalizeWindowOpacity(settings.opacity)
+    settings.opacity = nextValue
+    Object.assign(settings, await window.atoolbox.saveSettings({ ...settings }))
+    committedWindowOpacity.value = nextValue
+    setStatus('透明度已应用')
+  } catch (error) {
+    setStatus(error instanceof Error ? error.message : '透明度应用失败')
+  }
+}
+
+/** 偏好设置的出厂默认值，恢复默认时只覆盖这几项，WebDAV 与账号配置保持不动。 */
+const defaultPreferences = {
+  shortcut: 'CommandOrControl+Space',
+  theme: 'system' as const,
+  opacity: 96,
+  sessionResetSeconds: 30,
+  autoLaunch: false,
+  autoUpdate: false
+}
+
+/**
+ * 打开恢复默认设置确认框。
+ */
+function openResetPreferencesConfirm(): void {
+  resetPreferencesConfirmOpen.value = true
+}
+
+/**
+ * 取消恢复默认设置。
+ */
+function cancelResetPreferences(): void {
+  resetPreferencesConfirmOpen.value = false
+}
+
+/**
+ * 确认恢复默认：偏好项回到出厂值并立即落盘生效（透明度、快捷键、开机自启都由保存触发）。
+ */
+async function confirmResetPreferences(): Promise<void> {
+  resetPreferencesConfirmOpen.value = false
+  Object.assign(settings, defaultPreferences)
+  try {
+    Object.assign(settings, await window.atoolbox.saveSettings({ ...settings }))
+    committedWindowOpacity.value = normalizeWindowOpacity(settings.opacity)
+    setStatus('已恢复默认设置')
+  } catch (error) {
+    setStatus(error instanceof Error ? error.message : '恢复默认设置失败')
+  }
 }
 
 async function saveSettings(): Promise<void> {
@@ -2850,33 +3140,28 @@ async function clearSearchHistory(): Promise<void> {
   searchHistory.value = await window.atoolbox.clearSearchHistory()
 }
 
-watch([() => recentLauncherTiles.value.length, activeView, hasSearchKeyword], async () => {
+watch([() => recentLauncherTiles.value.length, activeView, shouldShowSearchResults], async () => {
   await nextTick()
-  updateRecentOverflow()
+  updateLauncherOverflow(recentGridSection)
   scheduleAdaptiveWindowHeight()
 })
-watch([() => pinnedLauncherTiles.value.length, activeView, hasSearchKeyword, showPinnedSection], async () => {
+watch([() => pinnedLauncherTiles.value.length, activeView, shouldShowSearchResults, showPinnedSection], async () => {
   await nextTick()
-  updatePinnedOverflow()
+  updateLauncherOverflow(pinnedGridSection)
   scheduleAdaptiveWindowHeight()
 })
-watch(isRecentExpanded, () => {
-  const grid = recentGridElement.value
-  // 最近使用网格。
-  if (grid && !animatingLauncherGrids.has(grid)) {
-    syncLauncherGridHeight(grid, isRecentExpanded.value, true)
-  }
-  scheduleAdaptiveWindowHeight()
+// 展开状态是过渡的唯一触发点：按钮只翻状态，网格动画与窗口高度都由这里同帧发起。
+launcherGridSections.forEach((section) => {
+  watch(section.expanded, () => {
+    const animate = !section.skipNextAnimation
+    // 本次是否播放过渡（会话重置等非交互场景直接落地）。
+    section.skipNextAnimation = false
+    syncLauncherGridHeight(section.element.value, section.expanded.value, animate)
+    // 窗口高度与网格用同一时长，边框和内容一起伸缩，不再出现边框瞬跳、内容后到。
+    flushAdaptiveWindowHeight(animate ? launcherGridTransitionMs : 0)
+  })
 })
-watch(isPinnedExpanded, () => {
-  const grid = pinnedGridElement.value
-  // 已固定网格。
-  if (grid && !animatingLauncherGrids.has(grid)) {
-    syncLauncherGridHeight(grid, isPinnedExpanded.value, true)
-  }
-  scheduleAdaptiveWindowHeight()
-})
-watch([keyword, () => searchResults.value.length, () => recentLauncherTiles.value.length, () => pinnedLauncherTiles.value.length, activeView, personalCenterOpen], () => {
+watch([keyword, hasImageCandidate, () => searchResults.value.length, () => recentLauncherTiles.value.length, () => pinnedLauncherTiles.value.length, activeView, personalCenterOpen], () => {
   if (!canNavigateLaunchers()) {
     selectedLauncherIndex.value = -1
     return
@@ -2895,13 +3180,14 @@ onMounted(async () => {
   })
   window.addEventListener('click', hideContextMenu)
   window.addEventListener('keydown', handleGlobalKeydown)
-  window.addEventListener('resize', updateRecentOverflow)
+  window.addEventListener('resize', updateAllLauncherOverflow)
   window.addEventListener(PLUGIN_REDIRECT_EVENT, handlePluginRedirect)
   removeShortcutRecordingCapturedListener = window.atoolbox.onShortcutRecordingCaptured(handleShortcutRecordingCaptured)
   removeShortcutClipboardCandidateListener = window.atoolbox.onShortcutClipboardCandidate(handleShortcutClipboardCandidate)
   removeShortcutClipboardImageCandidateListener = window.atoolbox.onShortcutClipboardImageCandidate(handleShortcutClipboardImageCandidate)
   removeWindowHiddenListener = window.atoolbox.onWindowHidden(handleWindowHidden)
   removeWindowShownListener = window.atoolbox.onWindowShown(handleWindowShown)
+  removeWindowSessionResetListener = window.atoolbox.onWindowSessionReset(handleWindowSessionReset)
   removeWindowFocusSearchListener = window.atoolbox.onWindowFocusSearch(handleWindowFocusSearch)
   await loadData()
   await loadAuxiliaryData()
@@ -2913,7 +3199,7 @@ onMounted(async () => {
     workspaceMutationObserver = new MutationObserver(scheduleAdaptiveWindowHeight)
     workspaceMutationObserver.observe(workspaceElement, { childList: true, subtree: true, characterData: false })
   }
-  updateRecentOverflow()
+  updateAllLauncherOverflow()
   scheduleAdaptiveWindowHeight()
   window.atoolbox.onClipboardChanged((items) => {
     clipboardItems.value = items
@@ -2924,6 +3210,7 @@ onUnmounted(() => {
   if (isRecordingShortcut.value) void stopShortcutRecording()
   closeAvatarCrop()
   clearWindowSessionResetTimer()
+  clearEmailCodeCountdown()
   removeShortcutRecordingCapturedListener?.()
   removeShortcutRecordingCapturedListener = null
   removeShortcutClipboardCandidateListener?.()
@@ -2934,6 +3221,8 @@ onUnmounted(() => {
   removeWindowHiddenListener = null
   removeWindowShownListener?.()
   removeWindowShownListener = null
+  removeWindowSessionResetListener?.()
+  removeWindowSessionResetListener = null
   removeWindowFocusSearchListener?.()
   removeWindowFocusSearchListener = null
   removeSystemThemeChangedListener?.()
@@ -2945,7 +3234,7 @@ onUnmounted(() => {
   if (themeMediaQuery) themeMediaQuery.removeEventListener('change', syncSystemTheme)
   window.removeEventListener('click', hideContextMenu)
   window.removeEventListener('keydown', handleGlobalKeydown)
-  window.removeEventListener('resize', updateRecentOverflow)
+  window.removeEventListener('resize', updateAllLauncherOverflow)
   window.removeEventListener(PLUGIN_REDIRECT_EVENT, handlePluginRedirect)
 })
 </script>
@@ -2956,9 +3245,14 @@ onUnmounted(() => {
     <section class='workspace'
       :class='{ "personal-center-active": personalCenterOpen, "plugin-store-active": pluginStoreOpen, "plugin-active": isPluginsView() }'>
       <header v-if='!isPluginsView() && !pluginStoreOpen' class='titlebar'>
-        <div class='search-box'>
+        <div class='search-box' :class='{ "has-image-candidate": hasImageCandidate && isSearchView() }'>
           <Search :size='28' class='search-mark' />
-          <input v-model='keyword' placeholder='搜索功能 / 粘贴文件、图片' @focus='openSearchView' @paste='handleSearchPaste' />
+          <!-- 剪贴板图片以缩略图挂件的形式停在输入框内，不再单独占一条提示栏 -->
+          <span v-if='hasImageCandidate && isSearchView()' class='search-image-chip'>
+            <img class='search-image-chip-thumb' :src='imageCandidate' alt='' draggable='false' />
+            <button type='button' class='search-image-chip-dismiss' title='移除图片（Esc）' aria-label='移除图片' @click='dismissImageCandidate'>✕</button>
+          </span>
+          <input v-model='keyword' :placeholder='searchPlaceholder' @focus='openSearchView' @paste='handleSearchPaste' />
           <span v-if='statusMessage' class='search-status'>{{ statusMessage }}</span>
           <button
             type='button'
@@ -2980,37 +3274,20 @@ onUnmounted(() => {
       </header>
 
       <section v-if='isSearchView()' class='panel'>
-        <div v-if='hasImageCandidate' class='image-candidate-bar'>
-          <img class='image-candidate-thumb' :src='imageCandidate' alt='' draggable='false' />
-          <div class='image-candidate-meta'>
-            <strong>识别到图片</strong>
-            <span>回车执行「{{ primaryImageCandidatePlugin?.name }}」 · Esc 忽略并回到输入</span>
-          </div>
-          <button
-            v-for='(plugin, index) in imageCandidatePlugins'
-            :key='plugin.code'
-            type='button'
-            class='image-candidate-action'
-            :class='{ "is-primary": index === 0 }'
-            @click='openImageCandidatePlugin(plugin)'
-          ><span>{{ plugin.icon && plugin.icon.length <= 4 ? plugin.icon + ' ' : '' }}{{ plugin.name }}</span><span
-              v-if='index === 0' class='image-candidate-key'>⏎</span></button>
-          <button type='button' class='image-candidate-dismiss' title='忽略（Esc）' @click='dismissImageCandidate'>✕</button>
-        </div>
         <LauncherHomeBoard
-          v-if='!hasSearchKeyword'
+          v-if='!shouldShowSearchResults'
           :recent-tiles='recentLauncherTiles'
           :pinned-tiles='pinnedLauncherTiles'
           :show-pinned='showPinnedSection'
           :has-recent-overflow='hasRecentOverflow'
           :is-recent-expanded='isRecentExpanded'
-          :recent-count='recentLaunchers.length'
+          :recent-count='recentLauncherTiles.length'
           :has-pinned-overflow='hasPinnedOverflow'
           :is-pinned-expanded='isPinnedExpanded'
           :pinned-count='pinnedLauncherTiles.length'
           :selected-index='selectedLauncherIndex'
-          @toggle-recent='toggleRecentExpanded'
-          @toggle-pinned='togglePinnedExpanded'
+          @toggle-recent='toggleLauncherExpanded(recentGridSection)'
+          @toggle-pinned='toggleLauncherExpanded(pinnedGridSection)'
           @run-tile='runLauncherTile'
           @context-menu='(event, tile) => showLauncherContextMenu(event, tile)'
           @set-recent-grid='(el) => { recentGridElement = el }'
@@ -3020,6 +3297,7 @@ onUnmounted(() => {
           v-else
           :results='searchResults'
           :selected-index='selectedLauncherIndex'
+          :title='searchResultsTitle'
           @run='runSearchResult'
           @contextmenu='(event, result) => showLauncherContextMenu(event, result)'
         />
@@ -3226,12 +3504,13 @@ onUnmounted(() => {
                 v-if='!currentUser'
                 :auth-mode='authMode'
                 :auth-form='authForm'
-                :is-avatar-uploading='isAvatarUploading'
                 :is-submitting='isAuthSubmitting'
+                :is-sending-email-code='isSendingEmailCode'
+                :email-code-countdown='emailCodeCountdown'
                 @set-login='setLoginMode'
                 @set-register='setRegisterMode'
                 @submit='submitAuth'
-                @pick-avatar='openAvatarPicker("register")'
+                @send-email-code='sendEmailCode'
               />
               <AccountProfilePanel
                 v-else
@@ -3241,7 +3520,7 @@ onUnmounted(() => {
                 :is-profile-saving='isProfileSaving'
                 :is-password-saving='isPasswordSaving'
                 :is-logging-out='isLoggingOut'
-                @pick-avatar='openAvatarPicker("profile")'
+                @pick-avatar='openAvatarPicker()'
                 @save-profile='saveProfile'
                 @save-password='savePassword'
                 @logout='logout'
@@ -3263,6 +3542,8 @@ onUnmounted(() => {
               @save-settings='saveSettings'
               @preview-opacity='previewWindowOpacity'
               @end-opacity-preview='endWindowOpacityPreview'
+              @apply-opacity='applyWindowOpacity'
+              @reset-preferences='openResetPreferencesConfirm'
               @test-webdav='testWebDav'
               @backup-webdav='backupToWebDav'
               @refresh-webdav='loadWebDavBackups'
@@ -3282,6 +3563,16 @@ onUnmounted(() => {
           cancel-label='取消'
           @confirm='confirmDiscardProfileChanges'
           @cancel='cancelDiscardProfileChanges'
+        />
+
+        <ConfirmDialog
+          :open='resetPreferencesConfirmOpen'
+          title='恢复默认设置？'
+          description='快捷键、主题、窗口透明度、隐藏重置、开机自启和自动更新都会回到默认值并立即生效，WebDAV 与账号配置不受影响。'
+          confirm-label='恢复默认'
+          cancel-label='取消'
+          @confirm='confirmResetPreferences'
+          @cancel='cancelResetPreferences'
         />
       </section>
 
