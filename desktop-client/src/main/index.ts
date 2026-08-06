@@ -3037,7 +3037,7 @@ function registerIpc(): void {
     const requestedAvatar = payload.avatar === undefined ? undefined : (normalizeAvatarSourceUrl(payload.avatar || '') || payload.avatar)
     // 界面提交的头像地址，可能是仅用于展示的本地缓存 data URL。
     const stableAvatar = requestedAvatar && /^(data|file|blob):/i.test(requestedAvatar) ? currentUser.avatar : requestedAvatar
-    // 写入资料时保留服务端远程头像地址，避免把本地 Base64 缓存同步到 MySQL。
+    // 写入资料时保留服务端远程头像地址，避免把本地 Base64 缓存同步到服务端。
     // 邮箱查重与落库都在服务端完成，本地只同步结果。
     const profile = await requestServer<ServerUserProfile>(data.settings, '/api/user/profile', {
       method: 'PUT',

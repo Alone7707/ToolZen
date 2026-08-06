@@ -4,13 +4,16 @@ import cors from 'cors'
 import bcrypt from 'bcryptjs'
 import jwt from 'jsonwebtoken'
 import dotenv from 'dotenv'
-import mysql, { Pool, PoolConnection } from 'mysql2/promise'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { join } from 'node:path'
+import { getDb, initDb, isDbReady } from './db'
+import type { DbClient, DbConnection } from './db'
+import { buildInClause, quoteIdentifier, upsert } from './db/sql'
+import { ensureSchema } from './db/schema'
+import { dropColumn, listTables } from './db/introspect'
 import { registerStoreRoutes, seedOfficialStorePlugins } from './store'
 import {
   consumeEmailVerificationCode,
-  ensureEmailVerificationTable,
   getEmailCodePolicy,
   isEmailSendingConfigured,
   issueEmailVerificationCode,
@@ -188,22 +191,11 @@ const imageBedUrl = String(process.env.IMAGE_BED_URL || 'https://img.770733914.x
 // K-Vault 图床根地址（仅服务端使用）。
 const imageBedToken = String(process.env.IMAGE_BED_TOKEN || '').trim()
 // K-Vault API Token（仅服务端使用，禁止下发到客户端）。
-const dbHost = process.env.DB_HOST || '10.0.0.1'
-// MySQL 主机地址。
-const dbPort = Number(process.env.DB_PORT || 3306)
-// MySQL 端口。
-const dbUsername = process.env.DB_USERNAME || 'root'
-// MySQL 用户名。
-const dbPassword = process.env.DB_PASSWORD || ''
-// MySQL 密码。
-const dbDatabase = process.env.DB_DATABASE || 'personal_tools'
-// MySQL 数据库名。
 const dbConnectRetries = Number(process.env.DB_CONNECT_RETRIES || 1)
-// MySQL 初始化重试次数。
+// 数据库初始化重试次数。
 const dbConnectRetryDelay = Number(process.env.DB_CONNECT_RETRY_DELAY_MS || 2000)
-// MySQL 初始化重试间隔毫秒数。
-let mysqlPool: Pool | null = null
-// MySQL 连接池。
+// 数据库初始化重试间隔毫秒数。
+// 连接参数（DB_CLIENT / DB_HOST / DB_SQLITE_FILE 等）统一由 src/db/index.ts 解析。
 const snapshotStore = new AsyncLocalStorage<RequestScope>()
 // 请求作用域的数据快照。多个请求并发时各自持有独立快照，互不覆盖。
 const defaultDatabase: Database = {
@@ -502,11 +494,11 @@ app.use('/plugins', express.static(join(process.cwd(), 'server/public/plugins'))
 app.use('/plugins', express.static(join(__dirname, '../public/plugins')))
 
 /**
- * 每个 API 请求前从 MySQL 重新加载数据快照，并绑定到该请求的异步作用域。
+ * 每个 API 请求前从数据库重新加载数据快照，并绑定到该请求的异步作用域。
  * 数据库是唯一数据源，进程内不保留跨请求的陈旧状态——否则外部改动（如清库）在重启前不会生效。
  */
 app.use('/api', (request: Request, _response: Response, next: NextFunction) => {
-  if (request.path.startsWith('/health') || request.path.startsWith('/base-features')) {
+  if (request.path.startsWith('/health') || request.path.startsWith('/base-features') || request.path.startsWith('/admin')) {
     next()
     return
   }
@@ -517,9 +509,9 @@ app.use('/api', (request: Request, _response: Response, next: NextFunction) => {
       return await loadRequestScope()
     } catch (error) {
       // 表缺失时自愈一次：外部清库、并发建库竞态都可能导致，重建后重试。
-      if (allowRepair && error && typeof error === 'object' && (error as { code?: string }).code === 'ER_NO_SUCH_TABLE') {
+      if (allowRepair && isMissingTableError(error)) {
         console.warn('[db] 检测到表缺失，重新建表后重试：' + (error as Error).message)
-        await ensureMysqlTables()
+        await ensureSchema(getDb())
         return await load(false)
       }
       throw error
@@ -598,7 +590,7 @@ function readDatabase(): Database {
   return requireRequestScope().database
 }
 
-/** 写入快照并增量持久化到 MySQL。 */
+/** 写入快照并增量持久化到数据库。 */
 async function writeDatabase(database: Database): Promise<void> {
   const scope = requireRequestScope()
   // 当前请求作用域。
@@ -606,7 +598,7 @@ async function writeDatabase(database: Database): Promise<void> {
   database.userPlugins = normalizeUserPlugins(database.plugins, database.userPlugins, database.users)
   database.plugins = applyUserPluginStates(database.plugins, database.userPlugins)
   scope.database = database
-  await persistDatabaseToMysql(scope)
+  await persistDatabase(scope)
 }
 
 /** 将 JSON 字符串安全解析为对象。*/
@@ -635,359 +627,36 @@ function toIsoString(value: unknown): string {
   return new Date().toISOString()
 }
 
-/** 初始匂MySQL 数据库和表结构。*/
-async function initializeMysql(): Promise<void> {
-  const bootstrapConnection = await mysql.createConnection({
-    host: dbHost,
-    port: dbPort,
-    user: dbUsername,
-    password: dbPassword,
-    multipleStatements: true
-  })
-  // 建库连接。
-  await bootstrapConnection.query(`CREATE DATABASE IF NOT EXISTS \`${dbDatabase}\` DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci`)
-  await bootstrapConnection.end()
-
-  mysqlPool = mysql.createPool({
-    host: dbHost,
-    port: dbPort,
-    user: dbUsername,
-    password: dbPassword,
-    database: dbDatabase,
-    waitForConnections: true,
-    connectionLimit: 10,
-    charset: 'utf8mb4'
-  })
-
-  await ensureMysqlTables()
-  const [createdTables] = await mysqlPool.query('SHOW TABLES')
-  // 建表结果，用于确认表确实落在目标库中。
-  console.log(`[db] ${dbDatabase} 建表完成，共 ${(createdTables as unknown[]).length} 张表`)
-}
-
-/** 确保 MySQL 表存在指定字段。*/
-async function ensureMysqlColumn(tableName: string, columnName: string, columnDefinition: string): Promise<void> {
-  if (!mysqlPool) {
-    return
-  }
-
-  const [rows] = await mysqlPool.query(`SHOW COLUMNS FROM \`${tableName}\` LIKE ?`, [columnName])
-  // 字段查询结果。
-  if ((rows as any[]).length > 0) {
-    return
-  }
-
-  await mysqlPool.query(`ALTER TABLE \`${tableName}\` ADD COLUMN ${columnDefinition}`)
-}
-
-/** 删除已废弃字段（字段不存在时静默跳过，保证幂等）。 */
-async function dropMysqlColumn(tableName: string, columnName: string): Promise<void> {
-  if (!mysqlPool) {
-    return
-  }
-
-  const [rows] = await mysqlPool.query(`SHOW COLUMNS FROM \`${tableName}\` LIKE ?`, [columnName])
-  // 字段查询结果。
-  if ((rows as any[]).length === 0) {
-    return
-  }
-
-  await mysqlPool.query(`ALTER TABLE \`${tableName}\` DROP COLUMN \`${columnName}\``)
-  console.log(`[db] 已删除废弃字段 ${tableName}.${columnName}`)
-}
-
-/** 确保用户头像字段能够兼容历史 Base64 数据，并为后续头像 URL 留出足够空间。 */
-async function ensureMysqlAvatarColumn(): Promise<void> {
-  if (!mysqlPool) {
-    return
-  }
-
-  const [rows] = await mysqlPool.query('SHOW COLUMNS FROM `users` LIKE ?', ['avatar'])
-  // 头像字段查询结果。
-  const columns = rows as Array<{ Type?: string }>
-  // 当前数据库中的头像字段定义。
-  if (!columns.length) {
-    await mysqlPool.query("ALTER TABLE `users` ADD COLUMN avatar MEDIUMTEXT NULL COMMENT '头像地址' AFTER nickname")
-    return
-  }
-
-  const columnType = String(columns[0].Type || '').toLowerCase()
-  // 现有头像字段类型。
-  if (!/^(mediumtext|longtext)(\s|$)/i.test(columnType)) {
-    await mysqlPool.query("ALTER TABLE `users` MODIFY COLUMN avatar MEDIUMTEXT NULL COMMENT '头像地址'")
-  }
-}
-
-/**
- * 确保 MySQL 表存在指定索引。
- */
-async function ensureMysqlIndex(tableName: string, indexName: string, columnNames: string[]): Promise<void> {
-  if (!mysqlPool) return
-  const [rows] = await mysqlPool.query(`SHOW INDEX FROM \`${tableName}\` WHERE Key_name = ?`, [indexName])
-  // 指定名称的现有索引记录。
-  const indexExists = Array.isArray(rows) && rows.length > 0
-  // 指定索引是否已经存在。
-  if (indexExists) return
-  const indexColumns = columnNames.map((columnName) => `\`${columnName}\``).join(', ')
-  // 索引包含的字段 SQL。
-  await mysqlPool.query(`ALTER TABLE \`${tableName}\` ADD INDEX \`${indexName}\` (${indexColumns})`)
-}
-
-/** 创建服务运行需要的 MySQL 表。*/
-async function ensureMysqlTables(): Promise<void> {
-  if (!mysqlPool) {
-    return
-  }
-
-  await mysqlPool.query(`
-    CREATE TABLE IF NOT EXISTS users (
-      id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '用户ID',
-      username VARCHAR(50) NOT NULL COMMENT '用户名',
-      password VARCHAR(255) NOT NULL COMMENT '密码哈希',
-      nickname VARCHAR(50) DEFAULT NULL COMMENT '昵称',
-      email VARCHAR(100) DEFAULT NULL COMMENT '邮箱',
-      avatar MEDIUMTEXT NULL COMMENT '头像地址',
-      status TINYINT NOT NULL DEFAULT 1 COMMENT '状态：1 正常，0 禁用',
-      last_login_time DATETIME DEFAULT NULL COMMENT '最后登录时间',
-      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
-      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
-      PRIMARY KEY (id),
-      UNIQUE KEY uk_username (username),
-      UNIQUE KEY uk_email (email)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='用户表'
-  `)
-
-  await mysqlPool.query(`
-    CREATE TABLE IF NOT EXISTS user_settings (
-      id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '设置ID',
-      user_id BIGINT UNSIGNED NOT NULL DEFAULT 1 COMMENT '用户ID',
-      settings_json TEXT DEFAULT NULL COMMENT '设置JSON',
-      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
-      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
-      PRIMARY KEY (id),
-      UNIQUE KEY uk_user_id (user_id)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='用户设置表'
-  `)
-
-  await mysqlPool.query(`
-    CREATE TABLE IF NOT EXISTS quick_links (
-      id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '链接ID',
-      user_id BIGINT UNSIGNED NOT NULL DEFAULT 1 COMMENT '用户ID',
-      title VARCHAR(100) NOT NULL COMMENT '站点标题',
-      url VARCHAR(500) NOT NULL COMMENT '站点地址',
-      icon VARCHAR(500) DEFAULT NULL COMMENT '图标地址',
-      keywords VARCHAR(255) DEFAULT NULL COMMENT '搜索关键词',
-      category VARCHAR(50) DEFAULT NULL COMMENT '分类',
-      sort_order INT NOT NULL DEFAULT 0 COMMENT '排序',
-      open_count INT NOT NULL DEFAULT 0 COMMENT '打开次数',
-      is_favorite TINYINT NOT NULL DEFAULT 0 COMMENT '是否收藏',
-      status TINYINT NOT NULL DEFAULT 1 COMMENT '状态：1 正常，0 禁用',
-      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
-      PRIMARY KEY (id),
-      KEY idx_user_id (user_id)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='快捷链接表'
-  `)
-
-  await mysqlPool.query(`
-    CREATE TABLE IF NOT EXISTS plugins (
-      id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '插件ID',
-      user_id BIGINT UNSIGNED DEFAULT NULL COMMENT '用户ID，为空表示内置插件',
-      name VARCHAR(100) NOT NULL COMMENT '插件名称',
-      code VARCHAR(100) NOT NULL COMMENT '插件编码',
-      description VARCHAR(500) DEFAULT NULL COMMENT '插件描述',
-      keywords TEXT DEFAULT NULL COMMENT '关键词JSON',
-      enabled TINYINT NOT NULL DEFAULT 1 COMMENT '是否启用',
-      plugin_type VARCHAR(50) DEFAULT 'builtin' COMMENT '插件类型：builtin 内置，local 本地，remote 远程',
-      entry VARCHAR(255) DEFAULT NULL COMMENT '入口地址',
-      icon VARCHAR(500) DEFAULT NULL COMMENT '图标地址',
-      version VARCHAR(20) DEFAULT '1.0.0' COMMENT '版本号',
-      author VARCHAR(100) DEFAULT NULL COMMENT '作者',
-      permissions_json TEXT DEFAULT NULL COMMENT '权限声明JSON',
-      config_json TEXT DEFAULT NULL COMMENT '配置JSON',
-      PRIMARY KEY (id),
-      UNIQUE KEY uk_code (code),
-      KEY idx_user_id (user_id)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='插件表'
-  `)
-
-  await mysqlPool.query(`
-    CREATE TABLE IF NOT EXISTS plugin_settings (
-      id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '配置ID',
-      user_id BIGINT UNSIGNED NOT NULL DEFAULT 1 COMMENT '用户ID',
-      plugin_id BIGINT UNSIGNED NOT NULL COMMENT '插件ID',
-      setting_key VARCHAR(100) NOT NULL COMMENT '配置键',
-      setting_value TEXT COMMENT '配置值',
-      value_type VARCHAR(20) DEFAULT 'string' COMMENT '值类型',
-      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
-      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
-      PRIMARY KEY (id),
-      UNIQUE KEY uk_plugin_setting (user_id, plugin_id, setting_key),
-      KEY idx_user_plugin (user_id, plugin_id)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='插件配置表'
-  `)
-
-  await mysqlPool.query(`
-    CREATE TABLE IF NOT EXISTS user_plugins (
-      id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '用户插件ID',
-      user_id BIGINT UNSIGNED NOT NULL DEFAULT 1 COMMENT '用户ID',
-      plugin_id BIGINT UNSIGNED NOT NULL COMMENT '插件ID',
-      is_enabled TINYINT NOT NULL DEFAULT 1 COMMENT '是否启用',
-      sort_order INT NOT NULL DEFAULT 0 COMMENT '排序',
-      install_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '安装时间',
-      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
-      PRIMARY KEY (id),
-      UNIQUE KEY uk_user_plugin (user_id, plugin_id),
-      KEY idx_user_id (user_id),
-      KEY idx_plugin_id (plugin_id)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='用户插件表'
-  `)
-
-  await mysqlPool.query(`
-    CREATE TABLE IF NOT EXISTS clipboard_histories (
-      id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '记录ID',
-      user_id BIGINT UNSIGNED NOT NULL DEFAULT 1 COMMENT '用户ID',
-      content_type VARCHAR(20) NOT NULL DEFAULT 'text' COMMENT '内容类型',
-      content TEXT NOT NULL COMMENT '内容',
-      source_app VARCHAR(100) DEFAULT NULL COMMENT '来源应用',
-      favorite TINYINT NOT NULL DEFAULT 0 COMMENT '是否收藏',
-      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
-      PRIMARY KEY (id),
-      KEY idx_user_id (user_id)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='剪贴板历史表'
-  `)
-
-  await mysqlPool.query(`
-    CREATE TABLE IF NOT EXISTS custom_commands (
-      id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '命令ID',
-      user_id BIGINT UNSIGNED NOT NULL DEFAULT 1 COMMENT '用户ID',
-      command_name VARCHAR(100) NOT NULL COMMENT '命令名称',
-      command_key VARCHAR(100) NOT NULL COMMENT '触发键',
-      command_type VARCHAR(50) NOT NULL COMMENT '命令类型',
-      command_value VARCHAR(500) NOT NULL COMMENT '命令内容',
-      run_count INT NOT NULL DEFAULT 0 COMMENT '执行次数',
-      PRIMARY KEY (id),
-      KEY idx_user_id (user_id)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='自定义命令表'
-  `)
-
-  await mysqlPool.query(`
-    CREATE TABLE IF NOT EXISTS operation_logs (
-      id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '日志ID',
-      user_id BIGINT UNSIGNED NOT NULL DEFAULT 1 COMMENT '用户ID',
-      log_type VARCHAR(50) NOT NULL COMMENT '日志类型',
-      target VARCHAR(255) NOT NULL COMMENT '操作对象',
-      detail VARCHAR(500) DEFAULT NULL COMMENT '操作详情',
-      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
-      PRIMARY KEY (id),
-      KEY idx_user_id (user_id)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='操作日志表'
-  `)
-
-  await mysqlPool.query(`
-    CREATE TABLE IF NOT EXISTS search_histories (
-      id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '记录ID',
-      user_id BIGINT UNSIGNED NOT NULL DEFAULT 1 COMMENT '用户ID',
-      keyword VARCHAR(255) NOT NULL COMMENT '关键词',
-      result_type VARCHAR(50) NOT NULL COMMENT '结果类型',
-      title VARCHAR(255) NOT NULL COMMENT '结果标题',
-      description VARCHAR(500) DEFAULT NULL COMMENT '结果描述',
-      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
-      PRIMARY KEY (id),
-      KEY idx_user_id (user_id),
-      KEY idx_keyword (keyword),
-      KEY idx_created_at (created_at)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='搜索历史表'
-  `)
-
-  await ensureMysqlColumn('quick_links', 'user_id', "user_id BIGINT UNSIGNED NOT NULL DEFAULT 1 COMMENT '用户ID' AFTER id")
-  await ensureMysqlColumn('quick_links', 'icon', "icon VARCHAR(500) DEFAULT NULL COMMENT '图标地址' AFTER url")
-  await ensureMysqlColumn('quick_links', 'sort_order', "sort_order INT NOT NULL DEFAULT 0 COMMENT '排序' AFTER category")
-  await ensureMysqlColumn('quick_links', 'is_favorite', "is_favorite TINYINT NOT NULL DEFAULT 0 COMMENT '是否收藏' AFTER open_count")
-  await ensureMysqlColumn("quick_links", "status", "status TINYINT NOT NULL DEFAULT 1 COMMENT '状态：1 正常，0 禁用' AFTER is_favorite")
-  await ensureMysqlColumn("users", "status", "status TINYINT NOT NULL DEFAULT 1 COMMENT '状态：1 正常，0 禁用' AFTER email")
-  await ensureMysqlAvatarColumn()
-  await ensureMysqlColumn("users", "last_login_time", "last_login_time DATETIME DEFAULT NULL COMMENT '最后登录时间' AFTER status")
-  await ensureMysqlColumn('clipboard_histories', 'user_id', "user_id BIGINT UNSIGNED NOT NULL DEFAULT 1 COMMENT '用户ID' AFTER id")
-  await ensureMysqlColumn('custom_commands', 'user_id', "user_id BIGINT UNSIGNED NOT NULL DEFAULT 1 COMMENT '用户ID' AFTER id")
-  await ensureMysqlColumn('operation_logs', 'user_id', "user_id BIGINT UNSIGNED NOT NULL DEFAULT 1 COMMENT '用户ID' AFTER id")
-  await ensureMysqlColumn('search_histories', 'user_id', "user_id BIGINT UNSIGNED NOT NULL DEFAULT 1 COMMENT '用户ID' AFTER id")
-  await ensureMysqlColumn('plugins', 'user_id', "user_id BIGINT UNSIGNED DEFAULT NULL COMMENT '用户ID，为空表示内置插件' AFTER id")
-  await ensureMysqlColumn('plugins', 'icon', "icon VARCHAR(500) DEFAULT NULL COMMENT '图标地址' AFTER entry")
-  await ensureMysqlColumn('plugins', 'permissions_json', "permissions_json TEXT DEFAULT NULL COMMENT '权限声明JSON' AFTER author")
-  await ensureMysqlIndex('plugins', 'idx_user_id', ['user_id'])
-
-  await mysqlPool.query(`
-    CREATE TABLE IF NOT EXISTS store_plugins (
-      id VARCHAR(100) NOT NULL COMMENT '插件唯一标识',
-      name VARCHAR(100) NOT NULL COMMENT '插件名称',
-      code VARCHAR(100) NOT NULL COMMENT '插件编码',
-      description VARCHAR(500) DEFAULT NULL COMMENT '插件描述',
-      author VARCHAR(100) DEFAULT NULL COMMENT '作者',
-      author_user_id BIGINT UNSIGNED DEFAULT NULL COMMENT '作者用户ID',
-      version VARCHAR(20) NOT NULL DEFAULT '1.0.0' COMMENT '当前版本',
-      published_version VARCHAR(20) DEFAULT NULL COMMENT '已发布版本',
-      category VARCHAR(50) NOT NULL DEFAULT '系统工具' COMMENT '分类',
-      downloads VARCHAR(50) DEFAULT '0' COMMENT '下载量展示文本',
-      download_count INT NOT NULL DEFAULT 0 COMMENT '数值下载量',
-      icon VARCHAR(500) DEFAULT '◆' COMMENT '图标（字符或URL）',
-      tone VARCHAR(20) DEFAULT 'slate' COMMENT '主题色调',
-      tags TEXT COMMENT '标签JSON数组',
-      keywords TEXT COMMENT '关键词JSON数组',
-      builtin TINYINT NOT NULL DEFAULT 0 COMMENT '是否内置',
-      official TINYINT NOT NULL DEFAULT 0 COMMENT '是否官方',
-      runtime VARCHAR(20) NOT NULL DEFAULT 'vue' COMMENT '运行时类型',
-      package_hint VARCHAR(100) DEFAULT NULL COMMENT '包类型提示',
-      entry_url VARCHAR(500) DEFAULT NULL COMMENT '远程ESM入口',
-      published_entry_url VARCHAR(500) DEFAULT NULL COMMENT '已发布版本入口',
-      homepage VARCHAR(500) DEFAULT NULL COMMENT '插件主页',
-      screenshots TEXT COMMENT '截图URL列表JSON数组',
-      features TEXT COMMENT '功能列表JSON数组',
-      clipboard_rules TEXT COMMENT '剪贴板规则JSON数组',
-      permissions TEXT COMMENT '权限列表JSON数组',
-      config TEXT COMMENT '配置JSON对象',
-      changelog TEXT COMMENT '更新日志JSON数组',
-      rating DECIMAL(2,1) DEFAULT NULL COMMENT '平均评分0-5',
-      rating_count INT DEFAULT 0 COMMENT '评分人数',
-      status VARCHAR(20) NOT NULL DEFAULT 'draft' COMMENT '状态：draft/submitted/published/rejected',
-      review_note VARCHAR(500) DEFAULT NULL COMMENT '审核备注',
-      published_at DATETIME DEFAULT NULL COMMENT '首次发布时间',
-      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
-      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
-      PRIMARY KEY (id),
-      UNIQUE KEY uk_code (code),
-      KEY idx_status (status),
-      KEY idx_author_user_id (author_user_id),
-      KEY idx_category (category)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='商店插件表'
-  `)
-
-  await dropMysqlColumn('store_plugins', 'platform')
+/** 初始化数据库连接并建表。*/
+async function initializeDatabase(): Promise<void> {
+  const db = await initDb()
+  // 数据库客户端。
+  await ensureSchema(db)
+  // 建表 + 增量迁移（幂等）。
+  await dropColumn(db, 'store_plugins', 'platform')
   // platform 字段已废弃：插件不再声明支持平台，商店也不再展示。
-
-  await ensureEmailVerificationTable(mysqlPool)
-  // 注册邮箱验证码表：验证通过前不写 users，避免未验证账号占用用户名与邮箱唯一键。
-
-  await seedOfficialStorePlugins(mysqlPool)
+  await seedOfficialStorePlugins(db)
   // 官方插件种子入库：元数据以代码内种子为准，保留库内下载量等运行时数据。
+  const tables = await listTables(db)
+  // 建表结果。
+  console.log(`[db] ${db.describe()} 建表完成，共 ${tables.length} 张表`)
 }
 
-/** 从 MySQL 读取完整数据快照。 */
-async function readDatabaseFromMysql(): Promise<Database> {
-  if (!mysqlPool) {
-    throw new Error('MySQL 连接池不可用')
-  }
-
-  const [userRows] = await mysqlPool.query('SELECT * FROM users ORDER BY id ASC')
-  const [userSettingRows] = await mysqlPool.query('SELECT * FROM user_settings ORDER BY id ASC')
-  const [quickLinkRows] = await mysqlPool.query('SELECT * FROM quick_links ORDER BY id ASC')
-  const [pluginRows] = await mysqlPool.query('SELECT * FROM plugins ORDER BY id ASC')
-  const [pluginSettingRows] = await mysqlPool.query('SELECT * FROM plugin_settings ORDER BY user_id ASC, plugin_id ASC, id ASC')
-  const [userPluginRows] = await mysqlPool.query('SELECT * FROM user_plugins ORDER BY sort_order ASC, id ASC')
-  const [clipboardRows] = await mysqlPool.query('SELECT * FROM clipboard_histories ORDER BY id DESC LIMIT 500')
-  const [commandRows] = await mysqlPool.query('SELECT * FROM custom_commands ORDER BY id ASC')
-  const [logRows] = await mysqlPool.query('SELECT * FROM operation_logs ORDER BY id DESC LIMIT 500')
-  const [searchHistoryRows] = await mysqlPool.query('SELECT * FROM search_histories ORDER BY id DESC LIMIT 500')
-  // MySQL 查询结果集合。
+/** 从数据库读取完整数据快照。 */
+async function readDatabaseSnapshot(): Promise<Database> {
+  const db = getDb()
+  // 当前数据库客户端。
+  const userRows = await db.query<any>('SELECT * FROM users ORDER BY id ASC')
+  const userSettingRows = await db.query<any>('SELECT * FROM user_settings ORDER BY id ASC')
+  const quickLinkRows = await db.query<any>('SELECT * FROM quick_links ORDER BY id ASC')
+  const pluginRows = await db.query<any>('SELECT * FROM plugins ORDER BY id ASC')
+  const pluginSettingRows = await db.query<any>('SELECT * FROM plugin_settings ORDER BY user_id ASC, plugin_id ASC, id ASC')
+  const userPluginRows = await db.query<any>('SELECT * FROM user_plugins ORDER BY sort_order ASC, id ASC')
+  const clipboardRows = await db.query<any>('SELECT * FROM clipboard_histories ORDER BY id DESC LIMIT 500')
+  const commandRows = await db.query<any>('SELECT * FROM custom_commands ORDER BY id ASC')
+  const logRows = await db.query<any>('SELECT * FROM operation_logs ORDER BY id DESC LIMIT 500')
+  const searchHistoryRows = await db.query<any>('SELECT * FROM search_histories ORDER BY id DESC LIMIT 500')
+  // 数据库查询结果集合。
   const users = (userRows as any[]).map((row) => ({
     id: Number(row.id),
     username: row.username,
@@ -1112,7 +781,7 @@ async function readDatabaseFromMysql(): Promise<Database> {
 }
 
 /**
- * 请求作用域快照：一次请求从 MySQL 读到的数据 + 读取时的主键基线。
+ * 请求作用域快照：一次请求从数据库读到的数据 + 读取时的主键基线。
  * 放在 AsyncLocalStorage 里而不是模块级变量，否则并发请求会互相覆盖对方的快照，
  * 导致 A 请求的写回把 B 请求读到的数据当成自己的状态一起持久化。
  */
@@ -1132,9 +801,9 @@ function requireRequestScope(): RequestScope {
   return scope
 }
 
-/** 从 MySQL 读一份新的请求作用域快照。 */
+/** 从数据库读一份新的请求作用域快照。 */
 async function loadRequestScope(): Promise<RequestScope> {
-  const database = await readDatabaseFromMysql()
+  const database = await readDatabaseSnapshot()
   // 最新数据快照。
   return { database, baseline: captureBaseline(database) }
 }
@@ -1188,7 +857,7 @@ function captureBaseline(database: Database): SnapshotBaseline {
  * 而非被删除，不应清理——否则历史会被永久压在 N 条以内。
  */
 async function deleteRemovedRows(
-  connection: PoolConnection,
+  connection: DbConnection,
   table: string,
   keyColumn: string,
   baseline: Set<number>,
@@ -1203,15 +872,17 @@ async function deleteRemovedRows(
     removed = removed.filter((id) => id > oldestKept)
   }
   if (!removed.length) return
-  await connection.query(`DELETE FROM \`${table}\` WHERE \`${keyColumn}\` IN (?)`, [removed])
+  const condition = buildInClause(keyColumn, removed)
+  // IN 条件，占位符按方言通用写法展开。
+  await connection.exec(`DELETE FROM ${quoteIdentifier(table)} WHERE ${condition.sql}`, condition.params)
 }
 
 /**
- * 将数据快照增量写回 MySQL：存在则更新、不存在则插入，并删除本次请求移除的行。
+ * 将数据快照增量写回数据库：存在则更新、不存在则插入，并删除本次请求移除的行。
  * 不再整表清空重灌——那会抹掉并发进程写入的数据，也会把超出快照条数上限的历史记录一并删除。
  */
-async function persistDatabaseToMysql(scope: RequestScope): Promise<void> {
-  if (!mysqlPool) {
+async function persistDatabase(scope: RequestScope): Promise<void> {
+  if (!isDbReady()) {
     return
   }
 
@@ -1219,125 +890,222 @@ async function persistDatabaseToMysql(scope: RequestScope): Promise<void> {
   // 待写回的数据快照。
   const baseline = scope.baseline
   // 读取快照时的主键基线，用于判断删除。
-  const connection = await mysqlPool.getConnection()
-  // MySQL 独占连接。
+  const db = getDb()
+  // 当前数据库客户端。
   try {
-    await connection.beginTransaction()
+    await db.transaction(async (connection) => {
+      for (const user of database.users) {
+        await upsert(
+          connection,
+          'users',
+          {
+            id: user.id,
+            username: user.username,
+            password: user.password,
+            nickname: user.nickname,
+            avatar: user.avatar || null,
+            email: user.email || null,
+            status: user.status ?? 1,
+            last_login_time: user.lastLoginTime ? new Date(user.lastLoginTime) : null
+          },
+          {
+            conflicts: [['id'], ['username'], ['email']],
+            update: ['username', 'password', 'nickname', 'avatar', 'email', 'status', 'last_login_time']
+          }
+        )
+      }
+      await deleteRemovedRows(connection, 'users', 'id', baseline.users, new Set(database.users.map((item) => item.id)))
 
-    for (const user of database.users) {
-      await connection.query(
-        `INSERT INTO users (id, username, password, nickname, avatar, email, status, last_login_time) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-         ON DUPLICATE KEY UPDATE username=VALUES(username), password=VALUES(password), nickname=VALUES(nickname), avatar=VALUES(avatar), email=VALUES(email), status=VALUES(status), last_login_time=VALUES(last_login_time)`,
-        [user.id, user.username, user.password, user.nickname, user.avatar || null, user.email || null, user.status ?? 1, user.lastLoginTime ? new Date(user.lastLoginTime) : null]
-      )
-    }
-    await deleteRemovedRows(connection, 'users', 'id', baseline.users, new Set(database.users.map((item) => item.id)))
+      const userSettingsByUser = database.userSettingsByUser || { '1': database.userSettings || {} }
+      // 按用户保存的设置快照。
+      for (const [userId, settings] of Object.entries(userSettingsByUser)) {
+        await upsert(
+          connection,
+          'user_settings',
+          { user_id: Number(userId), settings_json: JSON.stringify(settings || {}) },
+          { conflicts: [['user_id']], update: ['settings_json'] }
+        )
+      }
+      await deleteRemovedRows(connection, 'user_settings', 'user_id', baseline.userSettings, new Set(Object.keys(userSettingsByUser).map(Number)))
 
-    const userSettingsByUser = database.userSettingsByUser || { '1': database.userSettings || {} }
-    // 按用户保存的设置快照。
-    for (const [userId, settings] of Object.entries(userSettingsByUser)) {
-      await connection.query(
-        `INSERT INTO user_settings (user_id, settings_json) VALUES (?, ?)
-         ON DUPLICATE KEY UPDATE settings_json=VALUES(settings_json)`,
-        [Number(userId), JSON.stringify(settings || {})]
-      )
-    }
-    await deleteRemovedRows(connection, 'user_settings', 'user_id', baseline.userSettings, new Set(Object.keys(userSettingsByUser).map(Number)))
+      for (const link of database.quickLinks) {
+        await upsert(
+          connection,
+          'quick_links',
+          {
+            id: link.id,
+            user_id: link.userId,
+            title: link.title,
+            url: link.url,
+            icon: link.icon || null,
+            keywords: link.keywords,
+            category: link.category,
+            sort_order: link.sortOrder,
+            open_count: link.openCount,
+            is_favorite: link.favorite ? 1 : 0,
+            status: link.status,
+            created_at: new Date(link.createdAt)
+          },
+          {
+            conflicts: [['id']],
+            update: ['user_id', 'title', 'url', 'icon', 'keywords', 'category', 'sort_order', 'open_count', 'is_favorite', 'status']
+          }
+        )
+      }
+      await deleteRemovedRows(connection, 'quick_links', 'id', baseline.quickLinks, new Set(database.quickLinks.map((item) => item.id)))
 
-    for (const link of database.quickLinks) {
-      await connection.query(
-        `INSERT INTO quick_links (id, user_id, title, url, icon, keywords, category, sort_order, open_count, is_favorite, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON DUPLICATE KEY UPDATE user_id=VALUES(user_id), title=VALUES(title), url=VALUES(url), icon=VALUES(icon), keywords=VALUES(keywords), category=VALUES(category), sort_order=VALUES(sort_order), open_count=VALUES(open_count), is_favorite=VALUES(is_favorite), status=VALUES(status)`,
-        [link.id, link.userId, link.title, link.url, link.icon || null, link.keywords, link.category, link.sortOrder, link.openCount, link.favorite ? 1 : 0, link.status, new Date(link.createdAt)]
-      )
-    }
-    await deleteRemovedRows(connection, 'quick_links', 'id', baseline.quickLinks, new Set(database.quickLinks.map((item) => item.id)))
+      const userPlugins = normalizeUserPlugins(database.plugins, database.userPlugins, database.users)
+      // 标准化后的用户插件状态。
+      for (const plugin of database.plugins) {
+        await upsert(
+          connection,
+          'plugins',
+          {
+            id: plugin.id,
+            user_id: plugin.userId || null,
+            name: plugin.name,
+            code: plugin.code,
+            description: plugin.description,
+            keywords: JSON.stringify(plugin.keywords),
+            enabled: plugin.enabled ? 1 : 0,
+            plugin_type: plugin.pluginType || 'builtin',
+            entry: plugin.entry || null,
+            icon: plugin.icon || null,
+            version: plugin.version || '1.0.0',
+            author: plugin.author || null,
+            permissions_json: JSON.stringify(plugin.permissions || []),
+            config_json: JSON.stringify(plugin.config || {})
+          },
+          {
+            conflicts: [['id'], ['code']],
+            update: ['user_id', 'name', 'description', 'keywords', 'enabled', 'plugin_type', 'entry', 'icon', 'version', 'author', 'permissions_json', 'config_json']
+          }
+        )
+      }
+      await deleteRemovedRows(connection, 'plugins', 'id', baseline.plugins, new Set(database.plugins.map((item) => item.id)))
 
-    const userPlugins = normalizeUserPlugins(database.plugins, database.userPlugins, database.users)
-    // 标准化后的用户插件状态。
-    for (const plugin of database.plugins) {
-      await connection.query(
-        `INSERT INTO plugins (id, user_id, name, code, description, keywords, enabled, plugin_type, entry, icon, version, author, permissions_json, config_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON DUPLICATE KEY UPDATE user_id=VALUES(user_id), name=VALUES(name), description=VALUES(description), keywords=VALUES(keywords), enabled=VALUES(enabled), plugin_type=VALUES(plugin_type), entry=VALUES(entry), icon=VALUES(icon), version=VALUES(version), author=VALUES(author), permissions_json=VALUES(permissions_json), config_json=VALUES(config_json)`,
-        [plugin.id, plugin.userId || null, plugin.name, plugin.code, plugin.description, JSON.stringify(plugin.keywords), plugin.enabled ? 1 : 0, plugin.pluginType || 'builtin', plugin.entry || null, plugin.icon || null, plugin.version || '1.0.0', plugin.author || null, JSON.stringify(plugin.permissions || []), JSON.stringify(plugin.config || {})]
-      )
-    }
-    await deleteRemovedRows(connection, 'plugins', 'id', baseline.plugins, new Set(database.plugins.map((item) => item.id)))
-
-    for (const [userId, pluginConfigs] of Object.entries(database.userPluginConfigs || {})) {
-      for (const [pluginId, config] of Object.entries(pluginConfigs || {})) {
-        for (const [settingKey, settingValue] of Object.entries(config || {})) {
-          await connection.query(
-            `INSERT INTO plugin_settings (user_id, plugin_id, setting_key, setting_value, value_type) VALUES (?, ?, ?, ?, ?)
-             ON DUPLICATE KEY UPDATE setting_value=VALUES(setting_value), value_type=VALUES(value_type)`,
-            [Number(userId), Number(pluginId), settingKey, JSON.stringify(settingValue), typeof settingValue]
-          )
+      for (const [userId, pluginConfigs] of Object.entries(database.userPluginConfigs || {})) {
+        for (const [pluginId, config] of Object.entries(pluginConfigs || {})) {
+          for (const [settingKey, settingValue] of Object.entries(config || {})) {
+            await upsert(
+              connection,
+              'plugin_settings',
+              {
+                user_id: Number(userId),
+                plugin_id: Number(pluginId),
+                setting_key: settingKey,
+                setting_value: JSON.stringify(settingValue),
+                value_type: typeof settingValue
+              },
+              { conflicts: [['user_id', 'plugin_id', 'setting_key']], update: ['setting_value', 'value_type'] }
+            )
+          }
         }
       }
-    }
-    const currentPluginSettings = new Set(collectPluginSettingKeys(database))
-    // 当前快照中的插件配置复合主键。
-    for (const key of baseline.pluginSettings) {
-      if (currentPluginSettings.has(key)) continue
-      const [userId, pluginId, ...settingKeyParts] = key.split(':')
-      // 配置键本身可能含冒号，剩余部分需要拼回。
-      await connection.query('DELETE FROM plugin_settings WHERE user_id = ? AND plugin_id = ? AND setting_key = ?', [Number(userId), Number(pluginId), settingKeyParts.join(':')])
-    }
+      const currentPluginSettings = new Set(collectPluginSettingKeys(database))
+      // 当前快照中的插件配置复合主键。
+      for (const key of baseline.pluginSettings) {
+        if (currentPluginSettings.has(key)) continue
+        const [userId, pluginId, ...settingKeyParts] = key.split(':')
+        // 配置键本身可能含冒号，剩余部分需要拼回。
+        await connection.exec('DELETE FROM plugin_settings WHERE user_id = ? AND plugin_id = ? AND setting_key = ?', [Number(userId), Number(pluginId), settingKeyParts.join(':')])
+      }
 
-    for (const item of userPlugins) {
-      await connection.query(
-        `INSERT INTO user_plugins (id, user_id, plugin_id, is_enabled, sort_order, install_time, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)
-         ON DUPLICATE KEY UPDATE is_enabled=VALUES(is_enabled), sort_order=VALUES(sort_order), updated_at=VALUES(updated_at)`,
-        [item.id, item.userId, item.pluginId, item.isEnabled ? 1 : 0, item.sortOrder, new Date(item.installTime), new Date(item.updatedAt)]
-      )
-    }
-    await deleteRemovedRows(connection, 'user_plugins', 'id', baseline.userPlugins, new Set(userPlugins.map((item) => item.id)))
+      for (const item of userPlugins) {
+        await upsert(
+          connection,
+          'user_plugins',
+          {
+            id: item.id,
+            user_id: item.userId,
+            plugin_id: item.pluginId,
+            is_enabled: item.isEnabled ? 1 : 0,
+            sort_order: item.sortOrder,
+            install_time: new Date(item.installTime),
+            updated_at: new Date(item.updatedAt)
+          },
+          { conflicts: [['id'], ['user_id', 'plugin_id']], update: ['is_enabled', 'sort_order', 'updated_at'] }
+        )
+      }
+      await deleteRemovedRows(connection, 'user_plugins', 'id', baseline.userPlugins, new Set(userPlugins.map((item) => item.id)))
 
-    for (const item of database.clipboard) {
-      await connection.query(
-        `INSERT INTO clipboard_histories (id, user_id, content_type, content, source_app, favorite, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)
-         ON DUPLICATE KEY UPDATE content_type=VALUES(content_type), content=VALUES(content), source_app=VALUES(source_app), favorite=VALUES(favorite)`,
-        [item.id, item.userId, item.contentType, item.content, item.sourceApp, item.favorite ? 1 : 0, new Date(item.createdAt)]
-      )
-    }
-    await deleteRemovedRows(connection, 'clipboard_histories', 'id', baseline.clipboard, new Set(database.clipboard.map((item) => item.id)), { windowLimit: 500 })
+      for (const item of database.clipboard) {
+        await upsert(
+          connection,
+          'clipboard_histories',
+          {
+            id: item.id,
+            user_id: item.userId,
+            content_type: item.contentType,
+            content: item.content,
+            source_app: item.sourceApp,
+            favorite: item.favorite ? 1 : 0,
+            created_at: new Date(item.createdAt)
+          },
+          { conflicts: [['id']], update: ['content_type', 'content', 'source_app', 'favorite'] }
+        )
+      }
+      await deleteRemovedRows(connection, 'clipboard_histories', 'id', baseline.clipboard, new Set(database.clipboard.map((item) => item.id)), { windowLimit: 500 })
 
-    for (const command of database.commands) {
-      await connection.query(
-        `INSERT INTO custom_commands (id, user_id, command_name, command_key, command_type, command_value, run_count) VALUES (?, ?, ?, ?, ?, ?, ?)
-         ON DUPLICATE KEY UPDATE command_name=VALUES(command_name), command_key=VALUES(command_key), command_type=VALUES(command_type), command_value=VALUES(command_value), run_count=VALUES(run_count)`,
-        [command.id, command.userId, command.commandName, command.commandKey, command.commandType, command.commandValue, command.runCount]
-      )
-    }
-    await deleteRemovedRows(connection, 'custom_commands', 'id', baseline.commands, new Set(database.commands.map((item) => item.id)))
+      for (const command of database.commands) {
+        await upsert(
+          connection,
+          'custom_commands',
+          {
+            id: command.id,
+            user_id: command.userId,
+            command_name: command.commandName,
+            command_key: command.commandKey,
+            command_type: command.commandType,
+            command_value: command.commandValue,
+            run_count: command.runCount
+          },
+          { conflicts: [['id']], update: ['command_name', 'command_key', 'command_type', 'command_value', 'run_count'] }
+        )
+      }
+      await deleteRemovedRows(connection, 'custom_commands', 'id', baseline.commands, new Set(database.commands.map((item) => item.id)))
 
-    for (const log of database.logs) {
-      await connection.query(
-        `INSERT INTO operation_logs (id, user_id, log_type, target, detail, created_at) VALUES (?, ?, ?, ?, ?, ?)
-         ON DUPLICATE KEY UPDATE log_type=VALUES(log_type), target=VALUES(target), detail=VALUES(detail)`,
-        [log.id, log.userId, log.type, log.target, log.detail, new Date(log.createdAt)]
-      )
-    }
-    await deleteRemovedRows(connection, 'operation_logs', 'id', baseline.logs, new Set(database.logs.map((item) => item.id)), { windowLimit: 500 })
+      for (const log of database.logs) {
+        await upsert(
+          connection,
+          'operation_logs',
+          {
+            id: log.id,
+            user_id: log.userId,
+            log_type: log.type,
+            target: log.target,
+            detail: log.detail,
+            created_at: new Date(log.createdAt)
+          },
+          { conflicts: [['id']], update: ['log_type', 'target', 'detail'] }
+        )
+      }
+      await deleteRemovedRows(connection, 'operation_logs', 'id', baseline.logs, new Set(database.logs.map((item) => item.id)), { windowLimit: 500 })
 
-    for (const item of database.searchHistory) {
-      await connection.query(
-        `INSERT INTO search_histories (id, user_id, keyword, result_type, title, description, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)
-         ON DUPLICATE KEY UPDATE keyword=VALUES(keyword), result_type=VALUES(result_type), title=VALUES(title), description=VALUES(description)`,
-        [item.id, item.userId, item.keyword, item.resultType, item.title, item.description, new Date(item.createdAt)]
-      )
-    }
-    await deleteRemovedRows(connection, 'search_histories', 'id', baseline.searchHistory, new Set(database.searchHistory.map((item) => item.id)), { windowLimit: 500 })
+      for (const item of database.searchHistory) {
+        await upsert(
+          connection,
+          'search_histories',
+          {
+            id: item.id,
+            user_id: item.userId,
+            keyword: item.keyword,
+            result_type: item.resultType,
+            title: item.title,
+            description: item.description,
+            created_at: new Date(item.createdAt)
+          },
+          { conflicts: [['id']], update: ['keyword', 'result_type', 'title', 'description'] }
+        )
+      }
+      await deleteRemovedRows(connection, 'search_histories', 'id', baseline.searchHistory, new Set(database.searchHistory.map((item) => item.id)), { windowLimit: 500 })
+    })
 
-    await connection.commit()
     scope.baseline = captureBaseline(database)
     // 写入成功后基线前移，保证同一请求内的多次写入行为正确。
   } catch (error) {
-    await connection.rollback()
     console.error('[db] 写入失败已回滚：' + (error instanceof Error ? error.message : String(error)))
     throw error
-  } finally {
-    connection.release()
   }
 }
 
@@ -1348,49 +1116,62 @@ function wait(milliseconds: number): Promise<void> {
   })
 }
 
-/** MySQL 连接类错误码：只有这些才代表"连不上数据库"。 */
-const DB_CONNECTION_ERROR_CODES = new Set([
-  'ECONNREFUSED',
-  'ETIMEDOUT',
-  'ENOTFOUND',
-  'EHOSTUNREACH',
-  'ECONNRESET',
-  'EPIPE',
-  'ER_ACCESS_DENIED_ERROR',
-  'ER_BAD_DB_ERROR',
-  'ER_DBACCESS_DENIED_ERROR',
-  'ER_CON_COUNT_ERROR',
-  'ER_HOST_IS_BLOCKED',
-  'ER_NOT_SUPPORTED_AUTH_MODE',
-  'PROTOCOL_CONNECTION_LOST',
-  'PROTOCOL_SEQUENCE_TIMEOUT'
+/**
+ * SQLite 打不开库时的错误特征。
+ * 本地文件库没有网络层，失败集中在文件权限、磁盘、库被独占、原生模块缺失几类，
+ * 这些重试若干次后可能自行恢复（例如另一进程正持锁）。
+ */
+const DB_OPEN_ERROR_CODES = new Set([
+  'SQLITE_CANTOPEN',
+  'SQLITE_BUSY',
+  'SQLITE_LOCKED',
+  'SQLITE_PROTOCOL',
+  'SQLITE_IOERR',
+  'SQLITE_READONLY',
+  'SQLITE_NOTADB',
+  'SQLITE_CORRUPT',
+  'SQLITE_FULL',
+  'SQLITE_PERM',
+  'EACCES',
+  'EPERM',
+  'EBUSY',
+  'ENOENT',
+  'EROFS',
+  'ENOSPC'
 ])
 
-/** 判断错误是否属于连接失败（而非建连之后的 SQL / 数据错误）。 */
-function isDatabaseConnectionError(error: unknown): boolean {
-  const code = (error as { code?: unknown } | null)?.code
-  if (typeof code === 'string' && DB_CONNECTION_ERROR_CODES.has(code)) {
-    return true
-  }
-  // 错误被上层包装后 code 会丢失，退回按 message 匹配。
+/** 判断错误是否为「表不存在」。 */
+function isMissingTableError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error ?? '')
-  return Array.from(DB_CONNECTION_ERROR_CODES).some((item) => message.includes(item))
+  // 错误文案。
+  return /no such table/i.test(message)
 }
 
-/** 初始化存储层：连接 MySQL，失败则终止进程。 */
+/** 判断错误是否属于「库打不开」（而非打开之后的 SQL / 数据错误）。 */
+function isDatabaseConnectionError(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code
+  if (typeof code === 'string' && DB_OPEN_ERROR_CODES.has(code)) {
+    return true
+  }
+  // 原生模块加载失败与包装后丢失 code 的情况，退回按 message 匹配。
+  const message = error instanceof Error ? error.message : String(error ?? '')
+  if (/SQLite 驱动加载失败|better-sqlite3/i.test(message)) return true
+  return Array.from(DB_OPEN_ERROR_CODES).some((item) => message.includes(item))
+}
+
+/** 初始化存储层：连接数据库，失败则终止进程。 */
 async function initializeStorage(): Promise<void> {
   let lastError: unknown = null
-  // 最近一次 MySQL 初始化错误。
+  // 最近一次数据库初始化错误。
   const retries = Math.max(1, dbConnectRetries)
   // 标准化重试次数。
   for (let attempt = 1; attempt <= retries; attempt += 1) {
     try {
-      await initializeMysql()
-      await persistDatabaseToMysql(await loadRequestScope())
+      await initializeDatabase()
+      await persistDatabase(await loadRequestScope())
       return
     } catch (error) {
       lastError = error
-      mysqlPool = null
 
       // 建连之后的错误（SQL 语法、字段类型、约束冲突等）重试也不会变好，
       // 且与"数据库不可达"是两类问题，必须原样抛出，避免误报成连接失败。
@@ -1399,7 +1180,7 @@ async function initializeStorage(): Promise<void> {
       }
 
       if (attempt < retries) {
-        console.warn(`MySQL unavailable, retry ${attempt}/${retries}:`, error instanceof Error ? error.message : error)
+        console.warn(`数据库暂不可用，重试 ${attempt}/${retries}：`, error instanceof Error ? error.message : error)
         await wait(dbConnectRetryDelay)
       }
     }
@@ -1408,20 +1189,21 @@ async function initializeStorage(): Promise<void> {
   exitOnDatabaseFailure(lastError instanceof Error ? lastError.message : String(lastError))
 }
 
-/** 当前 MySQL 连接目标描述（不含密码）。 */
+/** 当前数据库连接目标描述（不含密码）。 */
 function describeDatabaseTarget(): string {
-  return `mysql://${dbUsername}@${dbHost}:${dbPort}/${dbDatabase}`
+  return isDbReady() ? getDb().describe() : '（数据库尚未初始化）'
 }
 
-/** 数据库不可用时终止启动：本服务只使用 MySQL，没有降级存储。 */
+/** 数据库不可用时终止启动：本服务没有降级存储。 */
 function exitOnDatabaseFailure(reason: string): never {
   console.error('')
   console.error('[fatal] ======================================================================')
-  console.error('[fatal] 无法连接数据库，服务终止。本服务只使用 MySQL，不提供降级存储。')
-  console.error('[fatal] 目标库：' + describeDatabaseTarget())
+  console.error('[fatal] 无法打开数据库，服务终止。本服务不提供降级存储。')
+  console.error('[fatal] 库文件：' + describeDatabaseTarget())
   console.error('[fatal] 原因：' + reason)
-  console.error('[fatal] 排查：确认数据库可达、账号密码正确、库已创建；')
-  console.error('[fatal]       连接慢可调大 DB_CONNECT_RETRIES / DB_CONNECT_RETRY_DELAY_MS。')
+  console.error('[fatal] 排查：确认库文件所在目录可写、磁盘未满、文件未被其他进程独占；')
+  console.error('[fatal]       自定义路径见 DB_SQLITE_FILE / DATA_DIR。')
+  console.error('[fatal]       原生模块报错时重装依赖：pnpm rebuild better-sqlite3。')
   console.error('[fatal] ======================================================================')
   console.error('')
   process.exit(1)
@@ -1634,11 +1416,10 @@ function assertAuthCredentials(body: { username?: unknown; password?: unknown })
   return { username, password }
 }
 /**
- * 取得 MySQL 连接池；本服务只使用 MySQL，缺池说明启动流程有问题。
+ * 取得数据库客户端；缺客户端说明启动流程有问题。
  */
-function requireMysqlPool(): Pool {
-  if (!mysqlPool) throw new Error('MySQL 连接池不可用')
-  return mysqlPool
+function requireDbClient(): DbClient {
+  return getDb()
 }
 
 app.post('/api/auth/email-code', async (request, response) => {
@@ -1659,7 +1440,7 @@ app.post('/api/auth/email-code', async (request, response) => {
     return
   }
 
-  const result = await issueEmailVerificationCode(requireMysqlPool(), email)
+  const result = await issueEmailVerificationCode(requireDbClient(), email)
   // 验证码下发结果。
   if (!result.ok) {
     response.status(result.status).json({ code: result.status, message: result.message, data: null })
@@ -1707,7 +1488,7 @@ app.post('/api/auth/register', async (request, response) => {
   }
 
   // 校验放在建号之前：验证码不通过就不该在库里留下任何痕迹。
-  const codeError = await consumeEmailVerificationCode(requireMysqlPool(), email, (request.body || {}).emailCode)
+  const codeError = await consumeEmailVerificationCode(requireDbClient(), email, (request.body || {}).emailCode)
   // 邮箱验证码校验结果。
   if (codeError) {
     response.status(codeError.status).json({ code: codeError.status, message: codeError.message, data: null })
@@ -2518,21 +2299,25 @@ app.get('/api/base-features', (_request, response) => {
 })
 
 app.get('/api/health/db', async (_request, response) => {
-  if (!mysqlPool) {
-    response.status(503).json({ code: 503, message: '数据库连接池不可用', data: { connected: false, host: dbHost, port: dbPort, database: dbDatabase } })
+  if (!isDbReady()) {
+    response.status(503).json({ code: 503, message: '数据库尚未初始化', data: { connected: false, driver: null, database: null } })
     return
   }
 
+  const db = getDb()
+  // 当前数据库客户端。
+  const target = { driver: 'sqlite', database: db.describe() }
+  // 连接目标描述，不含密码。
   try {
-    await mysqlPool.query('SELECT 1')
-    response.json(ok({ connected: true, host: dbHost, port: dbPort, database: dbDatabase }))
+    await db.ping()
+    response.json(ok({ connected: true, ...target }))
   } catch (error) {
-    response.status(503).json({ code: 503, message: error instanceof Error ? error.message : 'database error', data: { connected: false, host: dbHost, port: dbPort, database: dbDatabase } })
+    response.status(503).json({ code: 503, message: error instanceof Error ? error.message : 'database error', data: { connected: false, ...target } })
   }
 })
 
 /** 插件商店：目录 / 第三方上传 / 审核发布（见 server/src/store.ts 与 docs/plugin-spec.md）。 */
-registerStoreRoutes(app, { ok, requireAuthenticatedRequest, port, mysqlPool })
+registerStoreRoutes(app, { ok, requireAuthenticatedRequest, port })
 
 // Unauthorized error handler for getRequestUserId failures.
 app.use((error: unknown, _request: Request, response: Response, next: NextFunction) => {

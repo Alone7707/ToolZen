@@ -9,12 +9,12 @@ const composeFile = readFileSync('docker-compose.yml', 'utf8')
 const dockerfile = readFileSync('server/Dockerfile', 'utf8')
 // 后端 Dockerfile 文本。
 
-assert(composeFile.includes('image: mysql:5.7'), 'compose must use MySQL 5.7')
 assert(composeFile.includes('build: ./server'), 'compose must build server service')
-assert(composeFile.includes('DB_HOST: mysql'), 'server must connect to mysql service by name')
-assert(composeFile.includes('DB_CONNECT_RETRIES: 30'), 'server must wait for database readiness')
-assert(composeFile.includes('./scripts/init.sql:/docker-entrypoint-initdb.d/init.sql'), 'compose must mount init.sql')
-assert(composeFile.includes('depends_on:'), 'server must depend on mysql')
+// SQLite 单文件存储：库文件、插件包、备份都在 data 目录，必须挂出来，否则容器重建即丢数据。
+assert(composeFile.includes('./data:/app/data'), 'compose must mount the data volume so the SQLite file survives container rebuilds')
+assert(composeFile.includes('DATA_DIR: /app/data'), 'compose must point DATA_DIR at the mounted volume')
+// 回归护栏：SQLite 是唯一存储，compose 里不允许再出现独立数据库服务。
+assert(!/\bmysql\b/i.test(composeFile), 'compose must not reference MySQL')
 assert(composeFile.includes('STORE_ADMIN_USER_IDS:'), 'compose must pass STORE_ADMIN_USER_IDS so store publishing is not open to every user')
 assert(composeFile.includes('CORS_ORIGINS:'), 'compose must pass CORS_ORIGINS')
 assert(composeFile.includes('AUTH_RATE_LIMIT_MAX:'), 'compose must pass AUTH_RATE_LIMIT_MAX')
@@ -22,9 +22,11 @@ assert(composeFile.includes('NODE_ENV: ${NODE_ENV:-production}'), 'compose must 
 
 const envExample = readFileSync('server/.env.example', 'utf8')
 // 环境变量模板文本。
-for (const key of ['STORE_ADMIN_USER_IDS', 'CORS_ORIGINS', 'TRUST_PROXY_HOPS', 'AUTH_RATE_LIMIT_MAX', 'API_RATE_LIMIT_MAX']) {
+for (const key of ['DB_SQLITE_FILE', 'DATA_DIR', 'STORE_ADMIN_USER_IDS', 'CORS_ORIGINS', 'TRUST_PROXY_HOPS', 'AUTH_RATE_LIMIT_MAX', 'API_RATE_LIMIT_MAX']) {
   assert(envExample.includes(key + '='), '.env.example must document ' + key)
 }
+// 回归护栏：SQLite 只认库文件路径，不该再出现主机 / 端口 / 账号密码这类连接参数。
+assert(!/^DB_(HOST|PORT|USERNAME|PASSWORD|DATABASE|CLIENT)=/m.test(envExample), '.env.example must not carry remote database connection settings')
 
 const storeSource = readFileSync('server/src/store.ts', 'utf8')
 // 商店服务源码文本。
@@ -33,7 +35,10 @@ assert(
   'store admin fallback must be limited to non-production environments'
 )
 assert(dockerfile.includes('FROM node:18-alpine'), 'Dockerfile must use Node 18 Alpine base image')
-assert(dockerfile.includes('RUN npm install --omit=optional'), 'Dockerfile must install production dependencies')
+assert(dockerfile.includes('npm install --omit=optional'), 'Dockerfile must install production dependencies')
+// better-sqlite3 是原生模块，Alpine 的 musl 用不了官方 glibc 预编译包，缺工具链镜像直接构建失败。
+assert(/apk add[^\n]*python3[^\n]*make[^\n]*g\+\+/.test(dockerfile), 'Dockerfile must install the toolchain better-sqlite3 needs to compile on Alpine')
+assert(dockerfile.includes('libstdc++'), 'Dockerfile must keep libstdc++ for the compiled better-sqlite3 binary')
 assert(dockerfile.includes('RUN npm run build'), 'Dockerfile must build TypeScript server')
 assert(dockerfile.includes('CMD') && dockerfile.includes('npm') && dockerfile.includes('start'), 'Dockerfile must start server through npm start')
 

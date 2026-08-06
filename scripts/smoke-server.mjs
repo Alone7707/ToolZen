@@ -1,22 +1,23 @@
 ﻿import { spawn, spawnSync } from 'node:child_process'
 import { createServer } from 'node:net'
 import { createRequire } from 'node:module'
+import { rmSync } from 'node:fs'
 import { join } from 'node:path'
 
 const require = createRequire(join(process.cwd(), 'server/package.json'))
-// 从 server 的依赖树解析 mysql2 / dotenv（pnpm workspace 不会提升到仓库根）。
-const mysql = require('mysql2/promise')
+// 从 server 的依赖树解析 dotenv（pnpm workspace 不会提升到仓库根）。
 const dotenv = require('dotenv')
 
 dotenv.config({ path: join(process.cwd(), 'server/.env') })
 dotenv.config()
 
+const smokeSqliteFile = join(process.cwd(), 'data', 'atoolbox-smoke.db')
+// SQLite 冒烟库文件，与真实库隔离。
+
 let port = Number(process.env.SMOKE_PORT || 3911)
 // Smoke server port（Windows 上 WinNAT 会保留成片端口，运行时自动改选可用的）。
 let baseUrl = 'http://127.0.0.1:' + port
 // Smoke server base URL.
-const smokeDatabase = process.env.SMOKE_DB_DATABASE || 'personal_tools_smoke'
-// 冒烟测试专用库，与真实库隔离。
 const timeoutMs = 30000
 // Server startup timeout.
 const allowedOrigin = 'http://localhost:5173'
@@ -53,18 +54,8 @@ async function selectPort(preferred) {
 
 /** 丢弃冒烟库，让服务端重新建表，等价于过去删除 JSON 数据文件。 */
 async function resetSmokeDatabase() {
-  const connection = await mysql.createConnection({
-    host: process.env.DB_HOST || '10.0.0.1',
-    port: Number(process.env.DB_PORT || 3306),
-    user: process.env.DB_USERNAME || 'root',
-    password: process.env.DB_PASSWORD || '',
-    connectTimeout: 10000
-  })
-  try {
-    await connection.query('DROP DATABASE IF EXISTS ??', [smokeDatabase])
-  } finally {
-    await connection.end()
-  }
+  // 直接删库文件（含 WAL / SHM 副本）。
+  for (const suffix of ['', '-wal', '-shm']) rmSync(smokeSqliteFile + suffix, { force: true })
 }
 
 function assert(condition, message) {
@@ -140,6 +131,30 @@ async function verifyCorsAllowlist() {
   assert(native.ok, 'requests without Origin (desktop client) must still be served')
 }
 
+let serverOutput = ''
+// 服务端输出缓冲：未配置 SMTP 时，注册验证码只会打印在这里。
+
+/**
+ * 走完整注册流程：先要验证码，再带码注册。
+ * 冒烟环境刻意不配 SMTP，服务端会把验证码打到控制台，从子进程输出里捞即可。
+ */
+async function registerWithEmailCode(payload) {
+  const marker = payload.email + ' -> '
+  // 服务端日志里验证码前缀。
+  await request('POST', '/api/auth/email-code', { email: payload.email })
+  const deadline = Date.now() + 5000
+  // 等待日志落到管道里的截止时刻。
+  while (Date.now() < deadline) {
+    const index = serverOutput.lastIndexOf(marker)
+    // 该邮箱最后一次发码的日志位置。
+    const matched = index >= 0 ? serverOutput.slice(index + marker.length).match(/^\d{6}/) : null
+    // 捞到的 6 位验证码。
+    if (matched) return await request('POST', '/api/auth/register', { ...payload, emailCode: matched[0] })
+    await delay(100)
+  }
+  throw new Error('未能从服务端日志中取到 ' + payload.email + ' 的注册验证码')
+}
+
 /** 认证接口限流：打满单 IP 配额后必须出现 429，防撞库。 */
 async function verifyAuthRateLimit() {
   const maxProbes = authRateLimitMax + 1
@@ -178,9 +193,14 @@ async function run() {
       PORT: String(port),
       DB_CONNECT_RETRIES: '3',
       JWT_SECRET: 'smoke_secret',
-      DB_DATABASE: smokeDatabase,
+      DB_SQLITE_FILE: smokeSqliteFile,
       // 显式固定为开发模式，避免外部 shell 的 NODE_ENV 影响断言结果。
       NODE_ENV: 'development',
+      // 刻意清空 SMTP：开发模式下服务端会把注册验证码打到控制台，冒烟不给真实邮箱发信。
+      SMTP_HOST: '',
+      SMTP_USERNAME: '',
+      SMTP_USER: '',
+      SMTP_PASSWORD: '',
       CORS_ORIGINS: allowedOrigin,
       RATE_LIMIT_WINDOW_MS: String(rateLimitWindowMs),
       AUTH_RATE_LIMIT_MAX: String(authRateLimitMax),
@@ -190,8 +210,14 @@ async function run() {
   })
   // Server child process.
 
-  child.stdout.on('data', (chunk) => process.stdout.write('[server] ' + chunk.toString()))
-  child.stderr.on('data', (chunk) => process.stderr.write('[server] ' + chunk.toString()))
+  child.stdout.on('data', (chunk) => {
+    serverOutput += chunk.toString()
+    process.stdout.write('[server] ' + chunk.toString())
+  })
+  child.stderr.on('data', (chunk) => {
+    serverOutput += chunk.toString()
+    process.stderr.write('[server] ' + chunk.toString())
+  })
 
   try {
     await waitForServer()
@@ -206,8 +232,9 @@ async function run() {
     const emailB = userB + '@demo.local'
     // Second smoke email.
 
-    const registerA = await request('POST', '/api/auth/register', { username: userA, password: '123456', nickname: 'A', email: emailA, avatar: 'https://example.com/a.png' })
-    assert(registerA.payload.data.avatar === 'https://example.com/a.png', 'register A avatar missing')
+    const registerA = await registerWithEmailCode({ username: userA, password: '123456', nickname: 'A', email: emailA, avatar: 'https://example.com/a.png' })
+    // 注册阶段不接受自定义头像：留空由客户端渲染默认占位头像。
+    assert(!registerA.payload.data.avatar, 'register must not accept a client-supplied avatar')
     const loginTokenA = await request('POST', '/api/auth/login', { username: userA, password: '123456' })
     const tokenA = loginTokenA.payload.data.token
     assert(tokenA, 'login after register A did not return token')
@@ -216,7 +243,7 @@ async function run() {
     const duplicateEmail = await request('POST', '/api/auth/register', { username: userB + '_duplicate', password: '123456', email: emailA }, null, [409])
     assert(duplicateEmail.status === 409, 'duplicate email did not fail')
 
-    await request('POST', '/api/auth/register', { username: userB, password: '123456', nickname: 'B', email: emailB })
+    await registerWithEmailCode({ username: userB, password: '123456', nickname: 'B', email: emailB })
     const loginTokenB = await request('POST', '/api/auth/login', { username: userB, password: '123456' })
     const tokenB = loginTokenB.payload.data.token
     assert(tokenB, 'login after register B did not return token')

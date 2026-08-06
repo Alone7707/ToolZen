@@ -1,38 +1,26 @@
 /**
  * 测试商店插件数据库迁移
- * 运行方式：npx tsx server/migrations/test_store_migration.ts
+ * 运行方式（仓库根目录）：npx tsx server/migrations/test_store_migration.ts
  */
 
-import mysql from 'mysql2/promise'
 import dotenv from 'dotenv'
 import { join } from 'node:path'
+import { createClient, resolveSqliteFile } from '../src/db/index'
 
 dotenv.config({ path: join(process.cwd(), 'server/.env') })
 dotenv.config()
 
 async function testMigration() {
-  const dbHost = process.env.DB_HOST || 'localhost'
-  const dbPort = Number(process.env.DB_PORT) || 3306
-  const dbUser = process.env.DB_USER || 'root'
-  const dbPassword = process.env.DB_PASSWORD || ''
-  const dbDatabase = process.env.DB_NAME || 'personal_tools'
+  console.log(`打开数据库: ${resolveSqliteFile()}\n`)
 
-  console.log(`连接数据库: ${dbUser}@${dbHost}:${dbPort}/${dbDatabase}\n`)
-
-  const pool = mysql.createPool({
-    host: dbHost,
-    port: dbPort,
-    user: dbUser,
-    password: dbPassword,
-    database: dbDatabase,
-    waitForConnections: true,
-    connectionLimit: 10
-  })
+  const db = await createClient()
 
   try {
     // 检查表是否存在
-    const [tables] = await pool.query("SHOW TABLES LIKE 'store_plugins'")
-    if ((tables as any[]).length === 0) {
+    const tables = await db.query<{ name: string }>(
+      "SELECT name FROM sqlite_master WHERE type='table' AND name='store_plugins'"
+    )
+    if (tables.length === 0) {
       console.log('✗ 表 store_plugins 不存在')
       console.log('  请先启动服务器让它自动创建表结构')
       return
@@ -40,8 +28,7 @@ async function testMigration() {
     console.log('✓ 表 store_plugins 存在\n')
 
     // 查询所有插件
-    const [rows] = await pool.query('SELECT * FROM store_plugins')
-    const plugins = rows as any[]
+    const plugins = await db.query<any>('SELECT * FROM store_plugins')
 
     console.log(`✓ 数据库中有 ${plugins.length} 个插件\n`)
 
@@ -64,7 +51,7 @@ async function testMigration() {
   } catch (error) {
     console.error('✗ 测试失败:', error)
   } finally {
-    await pool.end()
+    await db.close()
   }
 }
 

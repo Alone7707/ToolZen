@@ -1,3 +1,0 @@
-◇ injected env (5) from server\.env // tip: ◈ encrypted .env [www.dotenvx.com]
-◇ injected env (0) from .env // tip: ⌘ suppress logs { quiet: true }
-AToolBox server running at http://localhost:3921, storage=mysql

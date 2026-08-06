@@ -1,12 +1,13 @@
 /**
- * 商店插件数据迁移脚本：将 data/store-plugins.json 迁移到数据库
- * 运行方式： npx tsx server/migrations/migrate_store_plugins_to_db.ts
+ * 商店插件数据迁移脚本：将 data/store-plugins.json 迁移到 SQLite 数据库
+ * 运行方式（仓库根目录）： npx tsx server/migrations/migrate_store_plugins_to_db.ts
  */
 
 import { readFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
-import mysql from 'mysql2/promise'
 import dotenv from 'dotenv'
+import { createClient, resolveSqliteFile } from '../src/db/index'
+import { upsert } from '../src/db/sql'
 
 // 加载环境变量
 dotenv.config({ path: join(process.cwd(), 'server/.env') })
@@ -51,11 +52,11 @@ type DevStorePluginRecord = {
 }
 
 /**
- * 辅助函数：将 ISO 字符串转为可写入 MySQL DATETIME 的 Date。
- * MySQL DATETIME 不接受 ISO-8601 的 T 分隔符与 Z 后缀，必须交给驱动转换。
+ * 辅助函数：把时间值归一成 Date 交给驱动写入。
+ * 驱动会统一序列化成 ISO-8601 字符串（见 src/db/sqlite-client.ts 的 toBindValue），
  * 空值与非法日期一律返回 null，避免写入 Invalid Date。
  */
-function toMysqlDateTime(value: string | null | undefined): Date | null {
+function toDbDateTime(value: string | null | undefined): Date | null {
   if (!value) return null
   const date = new Date(value)
   return Number.isNaN(date.getTime()) ? null : date
@@ -87,29 +88,16 @@ async function migrateStorePlugins() {
     return
   }
 
-  // 连接数据库
-  const dbHost = process.env.DB_HOST || '10.0.0.1'
-  const dbPort = Number(process.env.DB_PORT) || 3306
-  const dbUser = process.env.DB_USERNAME || 'root'
-  const dbPassword = process.env.DB_PASSWORD || ''
-  const dbDatabase = process.env.DB_DATABASE || 'personal_tools'
-
-  console.log(`✓ 连接数据库: ${dbUser}@${dbHost}:${dbPort}/${dbDatabase}`)
-
-  const pool = mysql.createPool({
-    host: dbHost,
-    port: dbPort,
-    user: dbUser,
-    password: dbPassword,
-    database: dbDatabase,
-    waitForConnections: true,
-    connectionLimit: 10
-  })
+  // 打开数据库
+  console.log(`✓ 打开数据库: ${resolveSqliteFile()}`)
+  const db = await createClient()
 
   try {
     // 检查表是否存在
-    const [tables] = await pool.query("SHOW TABLES LIKE 'store_plugins'")
-    if ((tables as any[]).length === 0) {
+    const tables = await db.query<{ name: string }>(
+      "SELECT name FROM sqlite_master WHERE type='table' AND name='store_plugins'"
+    )
+    if (tables.length === 0) {
       console.error('✗ 数据库表 store_plugins 不存在，请先运行服务器创建表结构')
       return
     }
@@ -152,43 +140,24 @@ async function migrateStorePlugins() {
         rating_count: plugin.ratingCount || 0,
         status: plugin.status || 'draft',
         review_note: plugin.reviewNote || null,
-        published_at: toMysqlDateTime(plugin.publishedAt),
-        created_at: toMysqlDateTime(plugin.createdAt) || new Date(),
-        updated_at: toMysqlDateTime(plugin.updatedAt) || new Date()
+        published_at: toDbDateTime(plugin.publishedAt),
+        created_at: toDbDateTime(plugin.createdAt) || new Date(),
+        updated_at: toDbDateTime(plugin.updatedAt) || new Date()
       }
 
-      // 检查是否已存在
-      const [existing] = await pool.query('SELECT id FROM store_plugins WHERE code = ?', [plugin.code])
+      // 先看存不存在，只为分类统计；实际写入统一走 upsert，避免 SELECT 与写入之间的竞态。
+      const existing = await db.query<{ id: string }>('SELECT id FROM store_plugins WHERE code = ?', [plugin.code])
 
-      if ((existing as any[]).length > 0) {
-        // 更新
-        await pool.query(
-          `UPDATE store_plugins SET
-            name=?, description=?, author=?, author_user_id=?, version=?,
-            published_version=?, category=?, downloads=?, download_count=?,
-            icon=?, tone=?, tags=?, keywords=?, builtin=?, official=?,
-            runtime=?, package_hint=?, entry_url=?, published_entry_url=?,
-            homepage=?, screenshots=?, features=?, clipboard_rules=?,
-            permissions=?, config=?, changelog=?, rating=?,
-            rating_count=?, status=?, review_note=?, published_at=?,
-            created_at=?, updated_at=?
-           WHERE code=?`,
-          [
-            data.name, data.description, data.author, data.author_user_id, data.version,
-            data.published_version, data.category, data.downloads, data.download_count,
-            data.icon, data.tone, data.tags, data.keywords, data.builtin, data.official,
-            data.runtime, data.package_hint, data.entry_url, data.published_entry_url,
-            data.homepage, data.screenshots, data.features, data.clipboard_rules,
-            data.permissions, data.config, data.changelog, data.rating,
-            data.rating_count, data.status, data.review_note, data.published_at,
-            data.created_at, data.updated_at, data.code
-          ]
-        )
+      // id 与 code 都是唯一键，SQLite 必须逐个点名冲突目标。
+      await upsert(db, 'store_plugins', data, {
+        conflicts: [['id'], ['code']],
+        update: Object.keys(data).filter((column) => column !== 'id' && column !== 'code')
+      })
+
+      if (existing.length > 0) {
         updatedCount++
         console.log(`  ✓ 更新: ${plugin.code}`)
       } else {
-        // 插入
-        await pool.query('INSERT INTO store_plugins SET ?', [data])
         insertedCount++
         console.log(`  ✓ 插入: ${plugin.code}`)
       }
@@ -202,7 +171,7 @@ async function migrateStorePlugins() {
   } catch (error) {
     console.error('✗ 迁移失败:', error)
   } finally {
-    await pool.end()
+    await db.close()
   }
 }
 

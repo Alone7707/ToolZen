@@ -1,7 +1,8 @@
 import bcrypt from 'bcryptjs'
 import { randomInt } from 'node:crypto'
-import type { Pool } from 'mysql2/promise'
 import nodemailer, { type Transporter } from 'nodemailer'
+import type { DbClient } from './db'
+import { fromDbDateTime, upsert } from './db/sql'
 
 /**
  * 注册邮箱验证码：发信、存储、校验。
@@ -125,35 +126,19 @@ async function sendVerificationMail(email: string, code: string): Promise<void> 
   })
 }
 
-/** 建表：注册邮箱验证码。独立于用户表，验证通过后才会真正创建账号。 */
-export async function ensureEmailVerificationTable(pool: Pool): Promise<void> {
-  await pool.query(`
-    CREATE TABLE IF NOT EXISTS email_verifications (
-      email VARCHAR(100) NOT NULL COMMENT '邮箱（小写）',
-      code_hash VARCHAR(255) NOT NULL COMMENT '验证码哈希',
-      expires_at DATETIME NOT NULL COMMENT '过期时间',
-      last_sent_at DATETIME NOT NULL COMMENT '最近发送时间',
-      attempts INT NOT NULL DEFAULT 0 COMMENT '已错误尝试次数',
-      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
-      PRIMARY KEY (email)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='注册邮箱验证码表'
-  `)
-}
-
 type VerificationRow = {
   email: string
   code_hash: string
-  expires_at: Date
-  last_sent_at: Date
+  expires_at: unknown
+  last_sent_at: unknown
   attempts: number
 }
 
 /** 读取指定邮箱的验证码记录。 */
-async function findVerification(pool: Pool, email: string): Promise<VerificationRow | null> {
-  const [rows] = await pool.query('SELECT * FROM email_verifications WHERE email = ?', [email])
+async function findVerification(db: DbClient, email: string): Promise<VerificationRow | null> {
+  const rows = await db.query<VerificationRow>('SELECT * FROM email_verifications WHERE email = ?', [email])
   // 该邮箱的验证码记录。
-  const list = rows as VerificationRow[]
-  return Array.isArray(list) && list.length ? list[0] : null
+  return rows.length ? rows[0] : null
 }
 
 /**
@@ -161,16 +146,18 @@ async function findVerification(pool: Pool, email: string): Promise<Verification
  * 冷却期内重复请求直接拒绝，避免被人拿接口刷别人的邮箱。
  */
 export async function issueEmailVerificationCode(
-  pool: Pool,
+  db: DbClient,
   email: string
 ): Promise<{ ok: true; devCodeLogged: boolean } | { ok: false; status: number; message: string }> {
-  await clearExpiredVerifications(pool)
+  await clearExpiredVerifications(db)
   const config = getEmailConfig()
   // 当前邮件配置。
-  const existing = await findVerification(pool, email)
+  const existing = await findVerification(db, email)
   // 该邮箱上一条验证码记录。
   if (existing) {
-    const waitSeconds = Math.ceil((existing.last_sent_at.getTime() + config.codeResendSeconds * 1000 - Date.now()) / 1000)
+    const lastSentAt = fromDbDateTime(existing.last_sent_at)
+    // 上次发送时间，库里存的是 ISO 字符串。
+    const waitSeconds = lastSentAt ? Math.ceil((lastSentAt.getTime() + config.codeResendSeconds * 1000 - Date.now()) / 1000) : 0
     // 距离可重发还需等待的秒数。
     if (waitSeconds > 0) {
       return { ok: false, status: 429, message: `验证码发送过于频繁，请 ${waitSeconds} 秒后再试` }
@@ -199,10 +186,11 @@ export async function issueEmailVerificationCode(
     console.warn(`[email] 未配置 SMTP，开发模式验证码直接输出：${email} -> ${code}`)
   }
 
-  await pool.query(
-    `INSERT INTO email_verifications (email, code_hash, expires_at, last_sent_at, attempts) VALUES (?, ?, ?, NOW(), 0)
-     ON DUPLICATE KEY UPDATE code_hash=VALUES(code_hash), expires_at=VALUES(expires_at), last_sent_at=NOW(), attempts=0`,
-    [email, codeHash, expiresAt]
+  await upsert(
+    db,
+    'email_verifications',
+    { email, code_hash: codeHash, expires_at: expiresAt, last_sent_at: new Date(), attempts: 0 },
+    { conflicts: [['email']], update: ['code_hash', 'expires_at', 'last_sent_at', 'attempts'] }
   )
   return { ok: true, devCodeLogged: !isEmailSendingConfigured() }
 }
@@ -211,35 +199,37 @@ export async function issueEmailVerificationCode(
  * 校验验证码；通过后立即销毁，保证一码一用。
  * 返回 null 表示通过，否则返回错误信息。
  */
-export async function consumeEmailVerificationCode(pool: Pool, email: string, code: string): Promise<{ status: number; message: string } | null> {
+export async function consumeEmailVerificationCode(db: DbClient, email: string, code: string): Promise<{ status: number; message: string } | null> {
   const trimmedCode = String(code || '').trim()
   // 用户提交的验证码。
   if (!/^\d{6}$/.test(trimmedCode)) return { status: 400, message: '请填写 6 位邮箱验证码' }
 
-  const record = await findVerification(pool, email)
+  const record = await findVerification(db, email)
   // 该邮箱的验证码记录。
   if (!record) return { status: 400, message: '请先获取邮箱验证码' }
-  if (record.expires_at.getTime() <= Date.now()) {
-    await pool.query('DELETE FROM email_verifications WHERE email = ?', [email])
+  const expiresAt = fromDbDateTime(record.expires_at)
+  // 过期时间。
+  if (!expiresAt || expiresAt.getTime() <= Date.now()) {
+    await db.exec('DELETE FROM email_verifications WHERE email = ?', [email])
     return { status: 400, message: '验证码已过期，请重新获取' }
   }
   if (record.attempts >= maxVerifyAttempts) {
-    await pool.query('DELETE FROM email_verifications WHERE email = ?', [email])
+    await db.exec('DELETE FROM email_verifications WHERE email = ?', [email])
     return { status: 400, message: '验证码错误次数过多，请重新获取' }
   }
 
   if (!(await bcrypt.compare(trimmedCode, record.code_hash))) {
-    await pool.query('UPDATE email_verifications SET attempts = attempts + 1 WHERE email = ?', [email])
+    await db.exec('UPDATE email_verifications SET attempts = attempts + 1 WHERE email = ?', [email])
     const remaining = maxVerifyAttempts - record.attempts - 1
     // 作废前还剩的尝试次数。
     return { status: 400, message: remaining > 0 ? `验证码错误，还可尝试 ${remaining} 次` : '验证码错误次数过多，请重新获取' }
   }
 
-  await pool.query('DELETE FROM email_verifications WHERE email = ?', [email])
+  await db.exec('DELETE FROM email_verifications WHERE email = ?', [email])
   return null
 }
 
 /** 清理过期验证码，顺带回收放弃注册留下的记录。 */
-async function clearExpiredVerifications(pool: Pool): Promise<void> {
-  await pool.query('DELETE FROM email_verifications WHERE expires_at < NOW()')
+async function clearExpiredVerifications(db: DbClient): Promise<void> {
+  await db.exec('DELETE FROM email_verifications WHERE expires_at < ?', [new Date()])
 }

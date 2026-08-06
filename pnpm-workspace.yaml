@@ -2,6 +2,7 @@ packages:
   - desktop-client
   - server
 allowBuilds:
+  better-sqlite3: true
   electron: true
   esbuild: true
   vue-demi: true

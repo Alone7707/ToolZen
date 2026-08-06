@@ -5,12 +5,14 @@ import { createRequire } from 'node:module'
 import { join } from 'node:path'
 
 const require = createRequire(join(process.cwd(), 'server/package.json'))
-// 从 server 的依赖树解析 mysql2 / dotenv（pnpm workspace 不会提升到仓库根）。
-const mysql = require('mysql2/promise')
+// 从 server 的依赖树解析 dotenv（pnpm workspace 不会提升到仓库根）。
 const dotenv = require('dotenv')
 
 dotenv.config({ path: join(process.cwd(), 'server/.env') })
 dotenv.config()
+
+const smokeSqliteFile = join(process.cwd(), 'data', 'atoolbox-store-smoke.db')
+// SQLite 冒烟库文件，与真实库隔离。
 
 /**
  * 插件商店全流程冒烟：
@@ -21,8 +23,6 @@ let port = Number(process.env.SMOKE_PORT || 3913)
 // Smoke server port（Windows 上 WinNAT 会保留成片端口，运行时自动改选可用的）。
 let baseUrl = 'http://127.0.0.1:' + port
 // Smoke server base URL.
-const smokeDatabase = process.env.SMOKE_DB_DATABASE || 'personal_tools_smoke'
-// 冒烟测试专用库，与真实库隔离。
 const storePluginsPath = join(process.cwd(), 'data', 'store-plugins.json')
 // Dev store records path.
 const storePackagesDir = join(process.cwd(), 'data', 'store-packages')
@@ -56,18 +56,8 @@ async function selectPort(preferred) {
 
 /** 丢弃冒烟库，让服务端重新建表，等价于过去删除 JSON 数据文件。 */
 async function resetSmokeDatabase() {
-  const connection = await mysql.createConnection({
-    host: process.env.DB_HOST || '10.0.0.1',
-    port: Number(process.env.DB_PORT || 3306),
-    user: process.env.DB_USERNAME || 'root',
-    password: process.env.DB_PASSWORD || '',
-    connectTimeout: 10000
-  })
-  try {
-    await connection.query('DROP DATABASE IF EXISTS ??', [smokeDatabase])
-  } finally {
-    await connection.end()
-  }
+  // 直接删库文件（含 WAL / SHM 副本）。
+  for (const suffix of ['', '-wal', '-shm']) rmSync(smokeSqliteFile + suffix, { force: true })
 }
 
 function assert(condition, message) {
@@ -150,6 +140,34 @@ function buildPackageFiles(code, version) {
   ]
 }
 
+const verificationCodes = new Map()
+// 邮箱 → 验证码明文，从服务端控制台输出里抓取。
+
+/** 从服务端输出里抓开发模式打印的注册验证码。 */
+function captureVerificationCode(text) {
+  const pattern = /开发模式验证码直接输出：(\S+?)\s*->\s*(\d+)/g
+  // 与 server/src/email.ts 的开发模式日志格式对应。
+  let matched = pattern.exec(text)
+  // 单次匹配结果。
+  while (matched) {
+    verificationCodes.set(matched[1], matched[2])
+    matched = pattern.exec(text)
+  }
+}
+
+/** 请求验证码并等它出现在控制台输出里。 */
+async function requestVerificationCode(email) {
+  verificationCodes.delete(email)
+  await request('POST', '/api/auth/email-code', { email })
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    const code = verificationCodes.get(email)
+    // 已抓到的验证码。
+    if (code) return code
+    await delay(100)
+  }
+  throw new Error(`未能从服务端输出里抓到 ${email} 的验证码`)
+}
+
 async function run() {
   await selectPort(port)
   await resetSmokeDatabase()
@@ -163,7 +181,14 @@ async function run() {
       PORT: String(port),
       DB_CONNECT_RETRIES: '3',
       JWT_SECRET: 'smoke_secret',
-      DB_DATABASE: smokeDatabase,
+      DB_SQLITE_FILE: smokeSqliteFile,
+      // 清空 SMTP：冒烟不能真的发信，逼服务端把验证码打到控制台，下面从 stdout 抓。
+      SMTP_HOST: '',
+      SMTP_PORT: '',
+      SMTP_USERNAME: '',
+      SMTP_PASSWORD: '',
+      SMTP_FROM: '',
+      SMTP_SECURE: '',
       // 未配置管理员 + 开发模式：走「任意登录用户可发布」的本地便利分支，本用例正是要覆盖它。
       // 必须显式写死 development，否则外部 shell 里的 NODE_ENV=production 会让发布接口全拒。
       STORE_ADMIN_USER_IDS: '',
@@ -175,8 +200,18 @@ async function run() {
   })
   // Server child process.
 
-  child.stdout.on('data', (chunk) => process.stdout.write('[server] ' + chunk.toString()))
-  child.stderr.on('data', (chunk) => process.stderr.write('[server] ' + chunk.toString()))
+  child.stdout.on('data', (chunk) => {
+    const text = chunk.toString()
+    // 服务端输出片段。
+    captureVerificationCode(text)
+    process.stdout.write('[server] ' + text)
+  })
+  child.stderr.on('data', (chunk) => {
+    const text = chunk.toString()
+    // 服务端错误输出：验证码走的是 console.warn，落在 stderr。
+    captureVerificationCode(text)
+    process.stderr.write('[server] ' + text)
+  })
 
   try {
     await waitForServer()
@@ -184,7 +219,11 @@ async function run() {
     // Unique test suffix.
     const username = 'smoke_dev_' + suffix
     // Developer account.
-    await request('POST', '/api/auth/register', { username, password: '123456', nickname: 'Dev' })
+    const email = `smoke_dev_${suffix}@example.com`
+    // 注册邮箱：验证码的归属键。
+    const emailCode = await requestVerificationCode(email)
+    // 开发模式下从服务端控制台抓到的验证码。
+    await request('POST', '/api/auth/register', { username, password: '123456', nickname: 'Dev', email, emailCode })
     const login = await request('POST', '/api/auth/login', { username, password: '123456' })
     const token = login.payload.data.token
     // Developer JWT.
@@ -220,7 +259,9 @@ async function run() {
     assert(Array.isArray(published.features) && published.features[0]?.cmds?.length === 2, 'features[].cmds lost through publish')
     assert(published.homepage === 'https://example.com/smoke-counter', 'homepage lost through publish')
     assert(Array.isArray(published.changelog) && published.changelog.length === 1, 'changelog lost through publish')
-    assert(Array.isArray(published.platform) && published.platform.length === 3, 'platform lost through publish')
+    // manifest 里的 platform 是历史字段，服务端已废弃并 dropColumn（见 main.ts 的 store_plugins 迁移），
+    // 这里只要求它被安静忽略：老插件包带着它上传不能报错，也不该再出现在目录里。
+    assert(published.platform === undefined, 'platform is a retired field and must not come back through publish')
 
     // 5. 入口与依赖模块可静态拉取，JS MIME 正确。
     const entryResponse = await fetch(published.entryUrl)

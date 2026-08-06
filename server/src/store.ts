@@ -1,7 +1,9 @@
 import express, { Express, Request, RequestHandler, Response } from 'express'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, extname, join, normalize, sep } from 'node:path'
-import { Pool } from 'mysql2/promise'
+import type { DbClient } from './db'
+import { getDb } from './db'
+import { upsert } from './db/sql'
 
 /**
  * 插件商店模块：
@@ -113,8 +115,6 @@ export type StoreModuleOptions = {
   requireAuthenticatedRequest: RequestHandler
   /** 服务端口（构造默认 origin 用）。 */
   port: number
-  /** MySQL 连接池（用于商店插件数据库操作）。 */
-  mysqlPool: Pool | null
 }
 
 /** 商店类目（客户端侧栏保持一致）。 */
@@ -156,10 +156,6 @@ const storeAdminUserIds = String(process.env.STORE_ADMIN_USER_IDS || '')
 const isProductionEnvironment = process.env.NODE_ENV === 'production'
 // 生产环境标记：决定未配置管理员时是拒绝（生产）还是放开（开发）。
 
-/** 全局 MySQL 连接池（registerStoreRoutes 时注入）。 */
-let mysqlPool: Pool | null = null
-
-
 if (isProductionEnvironment && !storeAdminUserIds.length) {
   console.warn('[store] 未配置 STORE_ADMIN_USER_IDS，生产环境下商店发布/审核接口将全部拒绝。')
 }
@@ -168,12 +164,9 @@ if (isProductionEnvironment && !storeAdminUserIds.length) {
  * 从数据库读取开发者商店插件列表。
  */
 async function readDevStorePlugins(): Promise<DevStorePluginRecord[]> {
-  if (!mysqlPool) {
-    throw new Error('MySQL 连接池未初始化')
-  }
   try {
-    const [rows] = await mysqlPool.query('SELECT * FROM store_plugins ORDER BY created_at DESC')
-    return (rows as any[]).map((row) => ({
+    const rows = await getDb().query<any>('SELECT * FROM store_plugins ORDER BY created_at DESC')
+    return rows.map((row) => ({
       id: row.id,
       name: row.name,
       code: row.code,
@@ -220,9 +213,8 @@ async function readDevStorePlugins(): Promise<DevStorePluginRecord[]> {
  * 写入单个开发者商店插件到数据库。
  */
 async function writeDevStorePlugin(plugin: DevStorePluginRecord): Promise<void> {
-  if (!mysqlPool) {
-    throw new Error('MySQL 连接池未初始化')
-  }
+  const db = getDb()
+  // 当前数据库客户端。
   const data = {
     id: plugin.id,
     name: plugin.name,
@@ -256,38 +248,53 @@ async function writeDevStorePlugin(plugin: DevStorePluginRecord): Promise<void> 
     rating_count: plugin.ratingCount || 0,
     status: plugin.status,
     review_note: plugin.reviewNote || null,
-    published_at: toMysqlDateTime(plugin.publishedAt),
-    created_at: toMysqlDateTime(plugin.createdAt) || new Date(),
-    updated_at: toMysqlDateTime(plugin.updatedAt) || new Date()
+    published_at: toDbDateTime(plugin.publishedAt),
+    created_at: toDbDateTime(plugin.createdAt) || new Date(),
+    updated_at: toDbDateTime(plugin.updatedAt) || new Date()
   }
-  await mysqlPool.query(
-    `INSERT INTO store_plugins SET ?
-     ON DUPLICATE KEY UPDATE
-       name=VALUES(name), description=VALUES(description), author=VALUES(author),
-       author_user_id=VALUES(author_user_id), version=VALUES(version),
-       published_version=VALUES(published_version), category=VALUES(category),
-       downloads=VALUES(downloads), download_count=VALUES(download_count),
-       icon=VALUES(icon), tone=VALUES(tone), tags=VALUES(tags), keywords=VALUES(keywords),
-       builtin=VALUES(builtin), official=VALUES(official), runtime=VALUES(runtime),
-       package_hint=VALUES(package_hint), entry_url=VALUES(entry_url),
-       published_entry_url=VALUES(published_entry_url), homepage=VALUES(homepage),
-       screenshots=VALUES(screenshots), features=VALUES(features),
-       clipboard_rules=VALUES(clipboard_rules), permissions=VALUES(permissions),
-       config=VALUES(config), changelog=VALUES(changelog),
-       rating=VALUES(rating), rating_count=VALUES(rating_count), status=VALUES(status),
-       review_note=VALUES(review_note), published_at=VALUES(published_at)`,
-    [data]
-  )
+  await upsert(db, 'store_plugins', data, {
+    conflicts: [['id'], ['code']],
+    update: [
+      'name',
+      'description',
+      'author',
+      'author_user_id',
+      'version',
+      'published_version',
+      'category',
+      'downloads',
+      'download_count',
+      'icon',
+      'tone',
+      'tags',
+      'keywords',
+      'builtin',
+      'official',
+      'runtime',
+      'package_hint',
+      'entry_url',
+      'published_entry_url',
+      'homepage',
+      'screenshots',
+      'features',
+      'clipboard_rules',
+      'permissions',
+      'config',
+      'changelog',
+      'rating',
+      'rating_count',
+      'status',
+      'review_note',
+      'published_at'
+    ]
+  })
 }
 
 /**
  * 删除开发者商店插件。
  */
 async function deleteDevStorePlugin(code: string): Promise<void> {
-  if (!mysqlPool) {
-    throw new Error('MySQL 连接池未初始化')
-  }
-  await mysqlPool.query('DELETE FROM store_plugins WHERE code = ?', [code])
+  await getDb().exec('DELETE FROM store_plugins WHERE code = ?', [code])
 }
 
 /** 辅助函数：解析 JSON 字段，解析失败返回默认值。 */
@@ -308,11 +315,11 @@ function toIsoString(value: Date | string | null | undefined): string {
 }
 
 /**
- * 辅助函数：将 ISO 字符串转为可写入 MySQL DATETIME 的 Date。
- * MySQL DATETIME 不接受 ISO-8601 的 T 分隔符与 Z 后缀，必须交给驱动转换。
+ * 辅助函数：把时间值归一成 Date 交给驱动写入。
+ * 驱动会统一序列化成 ISO-8601 字符串（见 db/sqlite-client.ts 的 toBindValue），
  * 空值与非法日期一律返回 null，避免写入 Invalid Date。
  */
-function toMysqlDateTime(value: Date | string | null | undefined): Date | null {
+function toDbDateTime(value: Date | string | null | undefined): Date | null {
   if (!value) return null
   const date = value instanceof Date ? value : new Date(value)
   return Number.isNaN(date.getTime()) ? null : date
@@ -877,12 +884,10 @@ function getStoreCatalogSeed(): StoreCatalogItem[] {
  * updatedAt 仅在元数据真正变化时才推进，避免每次重启都把插件顶到“最新”。
  * 单个插件写入失败只跳过自己并告警，不影响其余插件与服务启动。
  */
-export async function seedOfficialStorePlugins(pool: Pool): Promise<void> {
-  mysqlPool = pool
-  // 供 writeDevStorePlugin 使用。
-  const [rows] = await pool.query('SELECT * FROM store_plugins')
+export async function seedOfficialStorePlugins(db: DbClient): Promise<void> {
+  const rows = await db.query<{ code: string }>('SELECT * FROM store_plugins')
   // 库内已有记录（整行：用于比对元数据是否变化）。
-  const existing = new Map((rows as { code: string }[]).map((row) => [row.code, row as Record<string, unknown>]))
+  const existing = new Map(rows.map((row) => [row.code, row as Record<string, unknown>]))
   const now = new Date().toISOString()
   // 当前时间。
   let inserted = 0
@@ -1109,10 +1114,8 @@ async function findOwnedRecord(code: string, user: AuthUser): Promise<{ all: Dev
  * 注册插件商店相关路由与静态资源。
  */
 export function registerStoreRoutes(app: Express, options: StoreModuleOptions): void {
-  const { ok, requireAuthenticatedRequest, port, mysqlPool: pool } = options
-  // 宿主依赖。
-  mysqlPool = pool
-  // 注入全局 MySQL 连接池。
+  const { ok, requireAuthenticatedRequest, port } = options
+  // 宿主依赖。数据库连接统一走 getDb()，不再由宿主注入。
 
   /** 上传插件包静态托管（.js/.mjs 显式按 ES 模块 MIME 下发）。 */
   app.use('/store-packages', express.static(storePackagesDir, {

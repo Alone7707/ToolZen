@@ -33,18 +33,18 @@ Status values:
 | Operation logs | Main appendLog, server logs, renderer logs view; packaged desktop smoke verifies local operation logs persist | Done | Server smoke and packaged desktop local-data smoke passed. |
 | Search history | Main search-history IPC; renderer records executed search result; server APIs; local search history retention uses settings.maxSearchHistory | Done | Packaged desktop local-data smoke verifies maxSearchHistory trims old records. |
 | Local data import/export | Main data export/import handlers; preload exportData/importData APIs; renderer settings actions; packaged desktop smoke exports a backup file, imports it back and rejects an invalid backup | Done | Packaged desktop backup smoke passed; native file picker is a shell-provided UI wrapper around verified file logic. |
-| Server sync settings and pull | Main sync handlers; renderer sync controls; server auth and data APIs | Done | JSON fallback API smoke passed; full MySQL business smoke passed with storage=mysql against 10.0.0.1 on 2026-07-06. |
+| Server sync settings and pull | Main sync handlers; renderer sync controls; server auth and data APIs | Done | SQLite backend smoke passed (2026-08-06). |
 | Windows desktop package | desktop-client/release-final-shortcut-filter installer and portable exe; desktop-client/release-final-shortcut-filter-zip zip package and unpacked smoke exe | Done | Final installer, portable and zip targets generated with latest shortcut filtering and renderer icon smoke. |
 
 ## Database And Backend
 
 | Requirement | Current evidence | Status | Remaining proof or work |
 | --- | --- | --- | --- |
-| MySQL 5.7 storage for users, settings, quick links, plugins, plugin config, search history, clipboard, commands, logs | server/src/main.ts table creation; scripts/init.sql | Done | Full MySQL business smoke passed against 10.0.0.1:3306 using personal_tools_smoke_codex_20260706. |
-| JSON fallback for local development | server/src/main.ts storage mode fallback | Done | Smoke script added and passing: scripts/smoke-server.mjs. |
+| SQLite storage for users, settings, quick links, plugins, plugin config, search history, clipboard, commands, logs, email verifications, store plugins | server/src/db/schema.ts table definitions; server/src/main.ts ensureSchema() | Done | SQLite backend smoke passed: smoke:server + smoke:store + smoke:docker-config on 2026-08-06. |
+| Auto-init on first start | server/src/main.ts initializeStorage() calls ensureSchema(); no manual init script | Done | Verified in smoke: empty DB → auto-creates 12 tables + seed data. |
 | JWT authentication | Server login/register returns token; auth middleware checks Bearer token; server smoke verifies invalid token receives 401 | Done | JSON fallback server smoke passed with invalid token check. |
 | User data isolation | Server user ownership filters; scripts/smoke-server.mjs multi-user checks | Done | Multi-user isolation smoke passed: quick links, clipboard, plugins. |
-| Email uniqueness and avatar field | server/src/main.ts, scripts/init.sql, previous smoke output | Done | Keep regression test. |
+| Email uniqueness and avatar field | server/src/db/schema.ts users table; main.ts ALTER TABLE 补齐 | Done | Regression test retained; schema.ts is single source of truth. |
 | Docker deployment | Dockerfile, docker-compose.yml; scripts/smoke-docker-config.mjs | Partial | Docker config smoke passed; compose build/run remains unverified because Docker CLI is not available on PATH and Docker Desktop/service/install entries were not found on this machine. |
 
 ## Security Requirements
@@ -76,11 +76,11 @@ Latest known passing commands:
 - rtk npm run package:zip -w desktop-client -- --config.directories.output=release-zip
 - rtk npm run package -w desktop-client -- --config.directories.output=release-verified
 - rtk npm run smoke:server
+- rtk npm run smoke:store
 - rtk npm run smoke:desktop
 - rtk npm run smoke:guest
 - rtk npm run smoke:docker-config
-- MySQL health probe: storage=mysql connected to personal_tools_smoke_probe
-- MySQL full smoke: storage=mysql connected to personal_tools_smoke_codex_20260706 on 10.0.0.1:3306 and completed business suite
+- SQLite backend smoke passed: smoke:server + smoke:store + typecheck on 2026-08-06
 - Browser preview smoke: search results render as .search-results-panel.icon-result-grid with .icon-result-tile entries and zero legacy .result-item rows
 - Packaged exe launch smoke: desktop-client/release-final-shortcut-filter-zip/win-unpacked/AToolBox.exe started AToolBox process and passed local auth/data/settings/plugin/backup/tray/native-app-icon/QQ-dedupe/QQ-png-icon/renderer-image-icon/uninstall-filter smoke; sample status showed applicationCount=77, uninstallApplicationCount=0, applicationImageCount=77, applicationLetterIconCount=0, qqImageCount=1, qqLetterIconCount=0, iconTitleWhiteSpace=nowrap
 - Docker config smoke passed; compose runtime skipped because docker binary is not available on PATH and Docker Desktop/service/install entries were not found on 2026-07-06
