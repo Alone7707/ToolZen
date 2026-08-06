@@ -10,6 +10,119 @@ function isImageDataUrl(value) {
   return /^data:image\//i.test(String(value || ''))
 }
 
+/**
+ * 配色统一取宿主的 CSS 变量，跟着浅色 / 深色主题走；括号里的兜底值供插件在非宿主环境预览时使用。
+ */
+const palette = {
+  primary: 'var(--ps-primary, #4f86ef)',
+  onPrimary: 'var(--ps-on-primary, #ffffff)',
+  primaryContainer: 'var(--ps-primary-container, #e8efff)',
+  onPrimaryContainer: 'var(--ps-on-primary-container, #1a146b)',
+  surfaceLow: 'var(--ps-surface-low, #f7f8fd)',
+  surfaceContainer: 'var(--ps-surface-container, #e9edff)',
+  onSurface: 'var(--ps-on-surface, #141b2b)',
+  onSurfaceVariant: 'var(--ps-on-surface-variant, #474651)',
+  outlineVariant: 'var(--ps-outline-variant, #c8c5d3)',
+  error: 'var(--ps-error, #ba1a1a)'
+}
+
+const PIN_HINTS = ['拖动移动', '边角等比缩放', '滚轮缩放', '右键菜单', 'Esc 关闭']
+// 悬浮之后的操作说明，逐条渲染成小胶囊。
+
+const styles = {
+  root: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '16px',
+    padding: '4px'
+  },
+  title: {
+    margin: '0',
+    color: palette.onSurface,
+    fontSize: '15px',
+    fontWeight: '600'
+  },
+  subtitle: {
+    margin: '0',
+    color: palette.onSurfaceVariant,
+    fontSize: '12.5px'
+  },
+  button: {
+    marginTop: '4px',
+    padding: '8px 20px',
+    color: palette.onPrimary,
+    fontSize: '13px',
+    fontWeight: '500',
+    background: palette.primary,
+    border: '0',
+    borderRadius: '9px',
+    cursor: 'pointer'
+  },
+  error: {
+    margin: '0',
+    color: palette.error,
+    fontSize: '12px'
+  },
+  footer: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '10px',
+    alignItems: 'center'
+  },
+  footerNote: {
+    margin: '0',
+    color: palette.onSurfaceVariant,
+    fontSize: '12px',
+    textAlign: 'center'
+  },
+  hintRow: {
+    display: 'flex',
+    flexWrap: 'wrap',
+    gap: '6px',
+    justifyContent: 'center'
+  },
+  hintChip: {
+    padding: '3px 9px',
+    color: palette.onSurfaceVariant,
+    fontSize: '11.5px',
+    background: palette.surfaceContainer,
+    borderRadius: '6px'
+  }
+}
+
+/** 投放区：拖入时虚线转实色主色 + 淡主色底，给出明确的「可以松手了」信号。 */
+function dropZoneStyle(active) {
+  return {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '10px',
+    alignItems: 'center',
+    justifyContent: 'center',
+    minHeight: '208px',
+    padding: '28px 24px',
+    background: active ? 'color-mix(in srgb, ' + palette.primary + ' 8%, transparent)' : palette.surfaceLow,
+    border: '2px dashed ' + (active ? palette.primary : palette.outlineVariant),
+    borderRadius: '14px',
+    transition: 'background .15s ease, border-color .15s ease'
+  }
+}
+
+/** 图标底座，拖入时换成主色实底强化反馈。 */
+function badgeStyle(active) {
+  return {
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    width: '52px',
+    height: '52px',
+    marginBottom: '4px',
+    color: active ? palette.onPrimary : palette.onPrimaryContainer,
+    background: active ? palette.primary : palette.primaryContainer,
+    borderRadius: '14px',
+    transition: 'background .15s ease, color .15s ease'
+  }
+}
+
 const FloatImagePlugin = defineComponent({
   name: 'FloatImagePlugin',
   props: {
@@ -182,62 +295,69 @@ const FloatImagePlugin = defineComponent({
       alignItems: 'center',
       justifyContent: 'center',
       minHeight: '160px',
+      padding: '24px',
+      color: palette.onSurfaceVariant,
       fontSize: '13px',
-      opacity: '.85'
+      textAlign: 'center'
     }
-    // 简单提示布局。
+    // 环境不支持 / 悬浮失败时的整块提示布局。
+
+    /** 图片图标，拖入时跟随主色高亮。 */
+    const renderIcon = () =>
+      h('span', { style: badgeStyle(isDragOver.value), 'aria-hidden': 'true' }, [
+        h('svg', {
+          xmlns: 'http://www.w3.org/2000/svg',
+          width: '26',
+          height: '26',
+          viewBox: '0 0 24 24',
+          fill: 'none',
+          stroke: 'currentColor',
+          'stroke-width': '1.7',
+          'stroke-linecap': 'round',
+          'stroke-linejoin': 'round'
+        }, [
+          h('rect', { x: '3', y: '3', width: '18', height: '18', rx: '2.5' }),
+          h('circle', { cx: '8.8', cy: '9', r: '1.9' }),
+          h('path', { d: 'm21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21' })
+        ])
+      ])
+
+    /** 悬浮后的操作说明，拆成小胶囊比堆在一行长文本里易读。 */
+    const renderPinHints = () =>
+      h('div', { style: styles.hintRow }, PIN_HINTS.map((text) => h('span', { key: text, style: styles.hintChip }, text)))
 
     return () => {
       if (notice.value) return h('div', { style: hintStyle }, notice.value)
       if (seededImage) return h('div', { style: { minHeight: '120px' } })
-      return h('div', {
-        style: {
-          display: 'flex',
-          flexDirection: 'column',
-          gap: '14px',
-          alignItems: 'center',
-          justifyContent: 'center',
-          minHeight: '220px',
-          padding: '24px',
-          // 拖入时用虚线框 + 主色底把整块面板标成投放区
-          border: isDragOver.value ? '2px dashed #4f86ef' : '2px dashed transparent',
-          borderRadius: '12px',
-          background: isDragOver.value ? 'rgba(79, 134, 239, .08)' : 'transparent',
-          transition: 'background .15s ease, border-color .15s ease'
-        },
-        onDragenter: handleDragEnter,
-        onDragover: handleDragOver,
-        onDragleave: handleDragLeave,
-        onDrop: handleDrop
-      }, [
-        h('div', { style: { fontSize: '40px', lineHeight: '1' }, 'aria-hidden': 'true' }, '🖼️'),
-        h('p', { style: { margin: '0', fontSize: '14px', opacity: '.9' } },
-          isDragOver.value ? '松开鼠标即可悬浮这张图片' : '拖入图片，或按 Ctrl+V 粘贴，也可选择本地图片'),
-        h('p', { style: { margin: '0', fontSize: '12px', opacity: '.6' } }, '此面板期间窗口不会因失焦隐藏，可放心去别处拖图 · Esc 返回'),
-        h('p', { style: { margin: '0', fontSize: '12px', opacity: '.6' } }, '悬浮后：拖动移动 · 边角等比缩放 · 滚轮缩放 · 右键菜单 · Esc 关闭'),
-        dropError.value
-          ? h('p', { style: { margin: '0', color: '#e5484d', fontSize: '12px' } }, dropError.value)
-          : null,
-        h('button', {
-          type: 'button',
-          style: {
-            padding: '8px 18px',
-            color: '#fff',
-            fontSize: '13px',
-            background: '#4f86ef',
-            border: '0',
-            borderRadius: '8px',
-            cursor: 'pointer'
-          },
-          onClick: () => { if (fileInput.value) fileInput.value.click() }
-        }, '选择图片'),
-        h('input', {
-          ref: fileInput,
-          type: 'file',
-          accept: 'image/*',
-          style: { display: 'none' },
-          onChange: handleFileChange
-        })
+      return h('div', { style: styles.root }, [
+        h('div', {
+          style: dropZoneStyle(isDragOver.value),
+          onDragenter: handleDragEnter,
+          onDragover: handleDragOver,
+          onDragleave: handleDragLeave,
+          onDrop: handleDrop
+        }, [
+          renderIcon(),
+          h('p', { style: styles.title }, isDragOver.value ? '松开即可悬浮这张图片' : '把图片拖到这里'),
+          h('p', { style: styles.subtitle }, '也可以按 Ctrl+V 粘贴，或从本地选择一张'),
+          h('button', {
+            type: 'button',
+            style: styles.button,
+            onClick: () => { if (fileInput.value) fileInput.value.click() }
+          }, '选择图片'),
+          dropError.value ? h('p', { style: styles.error }, dropError.value) : null,
+          h('input', {
+            ref: fileInput,
+            type: 'file',
+            accept: 'image/*',
+            style: { display: 'none' },
+            onChange: handleFileChange
+          })
+        ]),
+        h('div', { style: styles.footer }, [
+          h('p', { style: styles.footerNote }, '面板打开期间窗口不会因失焦隐藏，可放心切到别处拖图 · Esc 返回'),
+          renderPinHints()
+        ])
       ])
     }
   }
