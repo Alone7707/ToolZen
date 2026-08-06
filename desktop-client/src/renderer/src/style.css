@@ -1962,7 +1962,7 @@ body {
 }
 
 .search-results-panel {
-  padding-top: 0;
+  padding-top: 2px;
 }
 
 .empty-state {
