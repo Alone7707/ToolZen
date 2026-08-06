@@ -33,7 +33,10 @@ const styles = {
   root: {
     display: 'flex',
     flexDirection: 'column',
-    gap: '16px',
+    gap: '14px',
+    // 宿主容器是定高的（min-height 510px），不填满下面会空掉一大块
+    height: '100%',
+    minHeight: '0',
     padding: '4px'
   },
   title: {
@@ -65,9 +68,11 @@ const styles = {
   },
   footer: {
     display: 'flex',
+    flex: '0 0 auto',
     flexDirection: 'column',
     gap: '10px',
-    alignItems: 'center'
+    alignItems: 'center',
+    paddingBottom: '2px'
   },
   footerNote: {
     margin: '0',
@@ -94,6 +99,8 @@ const styles = {
 function dropZoneStyle(active) {
   return {
     display: 'flex',
+    // 吃掉根节点的剩余高度，投放区越大越好放
+    flex: '1 1 auto',
     flexDirection: 'column',
     gap: '10px',
     alignItems: 'center',
@@ -294,6 +301,7 @@ const FloatImagePlugin = defineComponent({
       display: 'flex',
       alignItems: 'center',
       justifyContent: 'center',
+      height: '100%',
       minHeight: '160px',
       padding: '24px',
       color: palette.onSurfaceVariant,
