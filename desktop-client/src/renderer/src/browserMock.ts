@@ -13,12 +13,6 @@ const initialData: AppData = {
     { id: 1, title: 'GitHub', url: 'https://github.com', keywords: 'github,code,repo', category: 'Dev', openCount: 0, favorite: true, createdAt: new Date().toISOString() },
     { id: 2, title: 'ChatGPT', url: 'https://chat.openai.com', keywords: 'ai,chatgpt', category: 'AI', openCount: 0, favorite: true, createdAt: new Date().toISOString() }
   ],
-  clipboard: [
-    { id: 1, content: 'Browser preview clipboard record', favorite: false, sourceApp: 'Browser', createdAt: new Date().toISOString() }
-  ],
-  commands: [
-    { id: 1, name: 'Open GitHub', key: 'github', type: 'open_url', value: 'https://github.com', runCount: 0, createdAt: new Date().toISOString() }
-  ],
   plugins: [
     { id: 1, name: '编码助手', code: 'encoding_assistant', description: '编码、解码、哈希与常用格式转换', keywords: ['encode', 'decode', 'base64', 'url', 'unicode', 'hash', '编码', '解码'], enabled: true, pluginType: 'builtin', official: true, version: '1.0.0', author: 'system', icon: '<>', tone: 'sky' },
     { id: 2, name: 'JSON', code: 'json_toolbox', description: '官方远程 Vue 插件：支持 JSON 美化、压缩、校验及 URL Params 转换。', keywords: ['json', 'format', 'pretty', 'compress', 'url params', 'JSON', '参数转换'], enabled: true, pluginType: 'remote', official: true, entry: 'http://localhost:3000/plugins/demo-json-toolbox/index.js', version: '1.1.0', author: 'AToolBox Official', icon: '{}', tone: 'violet', permissions: ['clipboard:write'] },
@@ -32,12 +26,7 @@ const initialData: AppData = {
   settings: {
     shortcut: 'CommandOrControl+Space',
     theme: 'system',
-    clipboardEnabled: true,
-    clipboardAutoCleanup: true,
-    clipboardRetentionHours: 168,
-    clipboardFilterSensitive: true,
     searchHistoryEnabled: true,
-    maxClipboard: 100,
     maxSearchHistory: 100,
     opacity: 96,
     sessionResetSeconds: 30,
@@ -159,8 +148,6 @@ function readBrowserData(): AppData {
     ...parsedData,
     users: parsedData.users || [],
     quickLinks: parsedData.quickLinks || initialData.quickLinks,
-    clipboard: parsedData.clipboard || initialData.clipboard,
-    commands: parsedData.commands || initialData.commands,
     plugins,
     logs: parsedData.logs || [],
     searchHistory,
@@ -298,56 +285,9 @@ function createBrowserApi(): AToolBoxApi {
       writeBrowserData(data)
       return data.quickLinks
     },
-    saveCommand: async (payload) => {
-      const data = readBrowserData()
-      // Current preview data.
-      if (payload.id) data.commands = data.commands.map((item) => item.id === payload.id ? { ...item, ...payload } as CommandRecord : item)
-      else data.commands.unshift({ id: nextBrowserId(data.commands), name: payload.name || 'Untitled command', key: payload.key || 'new', type: payload.type || 'open_url', value: payload.value || 'https://example.com', runCount: 0, createdAt: new Date().toISOString() })
-      appendBrowserLog(data, 'command', payload.name || 'Command', payload.id ? 'Update command' : 'Create command')
-      writeBrowserData(data)
-      return data.commands
-    },
-    deleteCommand: async (id) => {
-      const data = readBrowserData()
-      // Current preview data.
-      data.commands = data.commands.filter((item) => item.id !== id)
-      appendBrowserLog(data, 'command', String(id), 'Delete command')
-      writeBrowserData(data)
-      return data.commands
-    },
-    runCommand: async (id) => {
-      const data = readBrowserData()
-      // Current preview data.
-      data.commands = data.commands.map((item) => item.id === id ? { ...item, runCount: item.runCount + 1 } : item)
-      appendBrowserLog(data, 'command', String(id), 'Run command')
-      writeBrowserData(data)
-      return data.commands
-    },
     copyClipboard: async (text) => {
       await navigator.clipboard?.writeText(text)
       return true
-    },
-    favoriteClipboard: async (id) => {
-      const data = readBrowserData()
-      // Current preview data.
-      data.clipboard = data.clipboard.map((item) => item.id === id ? { ...item, favorite: !item.favorite } : item)
-      writeBrowserData(data)
-      return data.clipboard
-    },
-    deleteClipboard: async (id) => {
-      const data = readBrowserData()
-      // Current preview data.
-      data.clipboard = data.clipboard.filter((item) => item.id !== id)
-      writeBrowserData(data)
-      return data.clipboard
-    },
-    clearClipboard: async () => {
-      const data = readBrowserData()
-      // Current preview data.
-      data.clipboard = []
-      appendBrowserLog(data, 'clipboard', 'all', 'Clear clipboard')
-      writeBrowserData(data)
-      return data.clipboard
     },
     togglePlugin: async (code) => {
       const data = readBrowserData()
@@ -794,8 +734,7 @@ function createBrowserApi(): AToolBoxApi {
     holdWindowVisible: async () => true,
     releaseWindowVisible: async () => true,
     minimizeWindow: async () => undefined,
-    closeWindow: async () => undefined,
-    onClipboardChanged: () => undefined
+    closeWindow: async () => undefined
   }
 }
 

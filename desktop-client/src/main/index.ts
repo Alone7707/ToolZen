@@ -12,8 +12,6 @@ type UserRecord = { id: number; username: string; nickname: string; email?: stri
 type ServerUserProfile = { id: number; username: string; nickname: string; email?: string | null; avatar?: string | null; lastLoginTime?: string | null }
 type UserProfile = { id: number; username: string; nickname: string; email?: string; avatar?: string }
 type QuickLink = { id: number; title: string; url: string; icon?: string; keywords: string; category: string; sortOrder?: number; openCount: number; favorite: boolean; status?: number; createdAt: string }
-type ClipboardRecord = { id: number; content: string; contentType?: string; favorite: boolean; sourceApp: string; createdAt: string }
-type CommandRecord = { id: number; name: string; key: string; type: 'open_url' | 'open_path' | 'open_app' | 'open_file' | 'script'; value: string; runCount: number; createdAt: string }
 type PluginClipboardRule = { name: string; pattern: string; example: string; action: string; matchType?: 'json' | 'regex' | 'url' | 'timestamp' | 'color' | 'image'; regex?: string; regexFlags?: string }
 type PluginFeatureCmd = string | { type: 'regex'; match: string; flags?: string } | { type: 'over'; minLength?: number; maxLength?: number } | { type: 'img' }
 type PluginFeatureItem = { name: string; description: string; code?: string; cmds?: PluginFeatureCmd[] }
@@ -22,14 +20,14 @@ type LocalApplication = { id: string; name: string; path: string; keywords: stri
 type ShortcutApplicationDetails = { targetPath: string; iconPath: string }
 type OperationLog = { id: number; type: string; target: string; detail: string; createdAt: string }
 type SearchHistoryRecord = { id: number; keyword: string; resultType: string; title: string; description: string; createdAt: string }
-type LauncherItemType = 'app' | 'plugin' | 'link' | 'command' | 'history'
+type LauncherItemType = 'app' | 'plugin' | 'link' | 'history'
 type RecentLauncherType = 'app' | 'plugin'
 type RecentLauncherRecord = { id: number; itemKey: string; itemType: RecentLauncherType; title: string; description: string; icon?: string; applicationPath?: string; targetPath?: string; pluginCode?: string; lastUsedAt: string }
 type RecentLauncherPayload = Omit<RecentLauncherRecord, 'id' | 'lastUsedAt'>
 type PinnedLauncherRecord = { id: number; userId: number; itemKey: string; itemType: LauncherItemType; title: string; description: string; icon?: string; keyword?: string; applicationPath?: string; targetPath?: string; createdAt: string }
 type PinnedLauncherPayload = Omit<PinnedLauncherRecord, 'id' | 'userId' | 'createdAt'>
-type Settings = { shortcut: string; theme: 'light' | 'dark' | 'system'; clipboardEnabled: boolean; clipboardAutoCleanup: boolean; clipboardRetentionHours: number; clipboardFilterSensitive: boolean; searchHistoryEnabled: boolean; maxClipboard: number; maxSearchHistory: number; opacity: number; sessionResetSeconds: number; autoLaunch: boolean; autoUpdate: boolean; apiBaseUrl: string; syncEnabled: boolean; serverToken: string; webdavUrl: string; webdavUsername: string; webdavPassword: string; webdavRemotePath: string }
-type AppData = { users: UserRecord[]; currentUserId: number | null; quickLinks: QuickLink[]; clipboard: ClipboardRecord[]; commands: CommandRecord[]; plugins: PluginRecord[]; logs: OperationLog[]; searchHistory: SearchHistoryRecord[]; recentLaunchers: RecentLauncherRecord[]; pinnedLaunchers: PinnedLauncherRecord[]; settings: Settings }
+type Settings = { shortcut: string; theme: 'light' | 'dark' | 'system'; searchHistoryEnabled: boolean; maxSearchHistory: number; opacity: number; sessionResetSeconds: number; autoLaunch: boolean; autoUpdate: boolean; apiBaseUrl: string; syncEnabled: boolean; serverToken: string; webdavUrl: string; webdavUsername: string; webdavPassword: string; webdavRemotePath: string }
+type AppData = { users: UserRecord[]; currentUserId: number | null; quickLinks: QuickLink[]; plugins: PluginRecord[]; logs: OperationLog[]; searchHistory: SearchHistoryRecord[]; recentLaunchers: RecentLauncherRecord[]; pinnedLaunchers: PinnedLauncherRecord[]; settings: Settings }
 type ServerResponse<T> = { code: number; message: string; data: T }
 type PluginManifest = { name: string; code: string; description?: string; keywords?: string[]; entry?: string; icon?: string; version?: string; author?: string; permissions?: string[]; config?: Record<string, string | number | boolean> }
 type RendererSmokeStatus = { applicationImageCount: number; applicationLetterIconCount: number; qqImageCount: number; qqLetterIconCount: number; iconTitleWhiteSpace: string; launcherTitleWhiteSpace: string; navigationControlCount: number; profileButtonCount: number; profileButtonIsCircular: boolean; profileOpensSettings: boolean; shortcutRerecordCtrlSpace: boolean; shortcutRecordingResetAfterViewChange: boolean; webDavUrlInputPresent: boolean; webDavRemotePathDefault: boolean; webDavTestButtonPresent: boolean; webDavBackupButtonPresent: boolean; webDavBackupSelectPresent: boolean; webDavRefreshButtonPresent: boolean; webDavRestoreButtonPresent: boolean; legacySyncButtonsAbsent: boolean; bodyFontSize: number; searchInputFontSize: number; searchBoxHeight: number; recentTileCount: number; recentTitles: string[]; recentToggleVisible: boolean; recentToggleText: string; recentInitiallyExpanded: boolean; recentCollapsedHeight: number; recentScrollHeight: number; recentFirstRowHeight: number; recentTileWidth: number; recentIconWidth: number; recentColumnGap: number; recentHeightTransitionSmooth: boolean; recentExpanded: boolean; recentExpandedHeight: number; recentExpandedScrollHeight: number; recentCollapseText: string; recentCollapsedAfterToggle: boolean } & PersonalCenterSmokeStatus
@@ -41,13 +39,11 @@ let mainWindow: BrowserWindow | null = null
 // 主窗口实例。
 let tray: Tray | null = null
 // 系统托盘实例。
-let lastClipboardText = ''
 // 最近一次采集的剪贴板文本。
 let lastShortcutClipboardCandidate = ''
 // 最近一次因快捷键唤出而推送给渲染层的剪贴板候选（相同内容只推一次）。
 let lastShortcutClipboardImageHash = ''
 // 最近一次推送的剪贴板图片指纹（相同图片只推一次）。
-let clipboardTimer: NodeJS.Timeout | null = null
 // 剪贴板轮询定时器。
 let windowHeightAnimationTimer: NodeJS.Timeout | null = null
 // 主窗口高度过渡动画定时器。
@@ -105,9 +101,9 @@ const builtinPluginCodes = new Set(['encoding_assistant'])
 // 当前允许保留的内置插件编码。
 const removedBuiltinPluginCodes = new Set(['json_formatter', 'base64_tool', 'url_codec', 'timestamp_converter', 'qrcode_generator', 'text_tool', 'calculator'])
 // 已删除的旧版内置插件编码。
-const defaultSettings: Settings = { shortcut: 'CommandOrControl+Space', theme: 'system', clipboardEnabled: true, clipboardAutoCleanup: true, clipboardRetentionHours: 168, clipboardFilterSensitive: true, searchHistoryEnabled: true, maxClipboard: 100, maxSearchHistory: 100, opacity: 96, sessionResetSeconds: 30, autoLaunch: false, autoUpdate: false, apiBaseUrl: process.env.ATOOLBOX_API_BASE_URL || 'http://localhost:3000', syncEnabled: false, serverToken: '', webdavUrl: '', webdavUsername: '', webdavPassword: '', webdavRemotePath: '/AToolBox/backups' }
+const defaultSettings: Settings = { shortcut: 'CommandOrControl+Space', theme: 'system', searchHistoryEnabled: true, maxSearchHistory: 100, opacity: 96, sessionResetSeconds: 30, autoLaunch: false, autoUpdate: false, apiBaseUrl: process.env.ATOOLBOX_API_BASE_URL || 'http://localhost:3000', syncEnabled: false, serverToken: '', webdavUrl: '', webdavUsername: '', webdavPassword: '', webdavRemotePath: '/AToolBox/backups' }
 // 默认设置。
-const defaultData: AppData = { users: [], currentUserId: null, quickLinks: [{ id: 1, title: 'GitHub', url: 'https://github.com', keywords: 'github,code', category: 'Dev', sortOrder: 0, openCount: 0, favorite: true, status: 1, createdAt: new Date().toISOString() }, { id: 2, title: 'ChatGPT', url: 'https://chat.openai.com', keywords: 'ai,chatgpt', category: 'AI', sortOrder: 1, openCount: 0, favorite: true, status: 1, createdAt: new Date().toISOString() }], clipboard: [], commands: [{ id: 1, name: 'Open GitHub', key: 'github', type: 'open_url', value: 'https://github.com', runCount: 0, createdAt: new Date().toISOString() }], plugins: defaultPlugins, logs: [], searchHistory: [], recentLaunchers: [], pinnedLaunchers: [], settings: defaultSettings }
+const defaultData: AppData = { users: [], currentUserId: null, quickLinks: [{ id: 1, title: 'GitHub', url: 'https://github.com', keywords: 'github,code', category: 'Dev', sortOrder: 0, openCount: 0, favorite: true, status: 1, createdAt: new Date().toISOString() }, { id: 2, title: 'ChatGPT', url: 'https://chat.openai.com', keywords: 'ai,chatgpt', category: 'AI', sortOrder: 1, openCount: 0, favorite: true, status: 1, createdAt: new Date().toISOString() }], plugins: defaultPlugins, logs: [], searchHistory: [], recentLaunchers: [], pinnedLaunchers: [], settings: defaultSettings }
 // 默认应用数据。
 
 /**
@@ -143,12 +139,7 @@ function normalizeSettings(settings?: Partial<Settings> & Record<string, unknown
   return {
     shortcut: merged.shortcut,
     theme: merged.theme,
-    clipboardEnabled: merged.clipboardEnabled,
-    clipboardAutoCleanup: merged.clipboardAutoCleanup,
-    clipboardRetentionHours: merged.clipboardRetentionHours,
-    clipboardFilterSensitive: merged.clipboardFilterSensitive,
     searchHistoryEnabled: merged.searchHistoryEnabled,
-    maxClipboard: merged.maxClipboard,
     maxSearchHistory: merged.maxSearchHistory,
     opacity: merged.opacity,
     sessionResetSeconds: merged.sessionResetSeconds,
@@ -655,8 +646,6 @@ function readData(): AppData {
     ...parsedData,
     users: parsedData.users || [],
     quickLinks: parsedData.quickLinks || defaultData.quickLinks,
-    clipboard: parsedData.clipboard || [],
-    commands: parsedData.commands || defaultData.commands,
     plugins,
     logs: parsedData.logs || [],
     searchHistory,
@@ -762,14 +751,6 @@ function deleteRecentLauncherRecord(data: AppData, id: number): RecentLauncherRe
   data.recentLaunchers = data.recentLaunchers.filter((item) => item.id !== id)
   return data.recentLaunchers
 }
-/**
- * 判断剪贴板内容是否疑似敏感信息。
- */
-function isSensitiveClipboard(text: string): boolean { return /(password|passwd|token|secret|authorization|bearer|api[_-]?key|bank|idcard|\b\d{16,19}\b|\b\d{17}[\dXx]\b)/i.test(text) }
-/**
- * 清理过期剪贴板数据。
- */
-function cleanupExpiredClipboard(data: AppData): boolean { if (!data.settings.clipboardAutoCleanup) return false; const expiresBefore = Date.now() - Math.max(1, data.settings.clipboardRetentionHours) * 60 * 60 * 1000; const originalLength = data.clipboard.length; data.clipboard = data.clipboard.filter((item) => item.favorite || new Date(item.createdAt).getTime() >= expiresBefore); return data.clipboard.length !== originalLength }
 /**
  * 追加搜索历史并按设置限制数量。
  */
@@ -2204,14 +2185,9 @@ async function runLocalDataSmoke(): Promise<boolean> {
     ...structuredClone(defaultData),
     users: [smokeUser],
     currentUserId: smokeUser.id,
-    clipboard: [
-      { id: 1, content: 'expired clipboard', favorite: false, sourceApp: 'Smoke', createdAt: oldDate },
-      { id: 2, content: 'favorite clipboard', favorite: true, sourceApp: 'Smoke', createdAt: oldDate },
-      { id: 3, content: 'fresh clipboard', favorite: false, sourceApp: 'Smoke', createdAt: new Date().toISOString() }
-    ],
     logs: [],
     recentLaunchers: existingRecentLaunchers,
-    settings: { ...defaultSettings, clipboardAutoCleanup: true, clipboardRetentionHours: 1, clipboardFilterSensitive: true, maxSearchHistory: 2 }
+    settings: { ...defaultSettings, maxSearchHistory: 2 }
   }
   // 本地烟测数据。
   nextData.users[0].nickname = 'Local Smoke Updated'
@@ -2229,8 +2205,6 @@ async function runLocalDataSmoke(): Promise<boolean> {
   addSearchHistoryRecord(nextData, { keyword: 'first', resultType: 'plugin', title: 'First', description: 'First history' })
   addSearchHistoryRecord(nextData, { keyword: 'second', resultType: 'plugin', title: 'Second', description: 'Second history' })
   addSearchHistoryRecord(nextData, { keyword: 'third', resultType: 'plugin', title: 'Third', description: 'Third history' })
-  if (isSensitiveClipboard('token=secret-token')) appendLog(nextData, 'clipboard', 'sensitive', 'Filter sensitive clipboard')
-  cleanupExpiredClipboard(nextData)
   writeData(nextData)
   const serializedData = readFileSync(getDataPath(), 'utf-8')
   // 已持久化数据文本。
@@ -2238,8 +2212,6 @@ async function runLocalDataSmoke(): Promise<boolean> {
   // 恢复后的本地数据。
   if (/"passwordHash"|"salt"/.test(serializedData)) throw new Error('local account credentials leaked into local data')
   if (restoredData.users[0]?.nickname !== 'Local Smoke Updated') throw new Error('local profile update was not persisted')
-  if (restoredData.clipboard.some((item) => item.content === 'expired clipboard')) throw new Error('expired clipboard was not cleaned')
-  if (!restoredData.clipboard.some((item) => item.content === 'favorite clipboard')) throw new Error('favorite clipboard was cleaned unexpectedly')
   if (restoredData.searchHistory.length !== 2) throw new Error('search history max setting was not respected')
   if (restoredData.searchHistory.some((item) => item.keyword === 'first')) throw new Error('old search history was not trimmed')
   const restoredPlugin = restoredData.plugins.find((plugin) => plugin.code === localPlugin.code)
@@ -2248,7 +2220,7 @@ async function runLocalDataSmoke(): Promise<boolean> {
   if (!restoredPlugin.permissions?.includes('clipboard:read') || !restoredPlugin.permissions.includes('file:open')) throw new Error('local plugin permissions were not persisted')
   if (restoredPlugin.config?.theme !== 'compact') throw new Error('local plugin config was not persisted')
   if (!restoredData.logs.some((item) => item.type === 'plugin' && item.target === localPlugin.code)) throw new Error('local plugin trust operation log was not persisted')
-  if (!restoredData.logs.some((item) => item.type === 'clipboard')) throw new Error('local operation log was not persisted')
+  if (!restoredData.logs.some((item) => item.type === 'auth')) throw new Error('local operation log was not persisted')
   exportDataToPath(backupPath)
   const backupData = JSON.parse(readFileSync(backupPath, 'utf-8')) as AppData
   // 导出的备份数据。
@@ -2336,7 +2308,7 @@ async function emitSmokeStatus(): Promise<void> {
   // 主窗口中心相对显示器工作区中心的垂直偏移。
   const configuredShortcut = readData().settings.shortcut
   // 当前配置的全局快捷键。
-  const status = { windowVisible: Boolean(mainWindow?.isVisible()), windowBounds, windowVerticalCenterOffset, taskbarHidden: mainWindowSkipsTaskbar, configuredShortcut, windowToggleSmoke, shortcutClipboardSearchSmoke, pluginFixedHeightSmoke, applicationLaunchHideSmoke, windowRecallAfterBlurSmoke, nativeDialogVisibilitySmoke, restoreVisibilitySmoke, trayReady: Boolean(tray), trayMenuLabels, shortcutRegistered, clipboardWatcherReady: Boolean(clipboardTimer), applicationCount: applications.length, applicationIconCount, qqApplicationCount, qqApplicationIconCount, qqApplicationPngIconCount, uninstallApplicationCount, rendererSmoke, localDataSmoke }
+  const status = { windowVisible: Boolean(mainWindow?.isVisible()), windowBounds, windowVerticalCenterOffset, taskbarHidden: mainWindowSkipsTaskbar, configuredShortcut, windowToggleSmoke, shortcutClipboardSearchSmoke, pluginFixedHeightSmoke, applicationLaunchHideSmoke, windowRecallAfterBlurSmoke, nativeDialogVisibilitySmoke, restoreVisibilitySmoke, trayReady: Boolean(tray), trayMenuLabels, shortcutRegistered, applicationCount: applications.length, applicationIconCount, qqApplicationCount, qqApplicationIconCount, qqApplicationPngIconCount, uninstallApplicationCount, rendererSmoke, localDataSmoke }
   // 桌面烟测状态。
   const serializedStatus = JSON.stringify(status)
   // 序列化后的烟测状态。
@@ -2825,14 +2797,6 @@ function createTray(): void {
  */
 async function checkApplicationUpdate(settings: Settings) { const currentVersion = app.getVersion(); if (!settings.autoUpdate) return { currentVersion, updateAvailable: false, message: 'Auto update disabled', checkedAt: new Date().toISOString() }; try { await requestServer(settings, '/api/health/db'); return { currentVersion, updateAvailable: false, message: 'Connected to server, no update available', checkedAt: new Date().toISOString() } } catch (error) { return { currentVersion, updateAvailable: false, message: error instanceof Error ? 'Update check failed: ' + error.message : 'Update check failed', checkedAt: new Date().toISOString() } } }
 /**
- * 启动剪贴板监听。
- */
-function startClipboardWatcher(): void { if (clipboardTimer) clearInterval(clipboardTimer); clipboardTimer = setInterval(() => { const data = readData(); const cleaned = cleanupExpiredClipboard(data); if (!data.settings.clipboardEnabled) { if (cleaned) { writeData(data); mainWindow?.webContents.send('clipboard:changed', data.clipboard) } return } const currentText = clipboard.readText().trim(); if (!currentText || currentText === lastClipboardText) return; lastClipboardText = currentText; if (data.settings.clipboardFilterSensitive && isSensitiveClipboard(currentText)) return; data.clipboard = [{ id: nextId(data.clipboard), content: currentText, contentType: 'text', favorite: false, sourceApp: 'System', createdAt: new Date().toISOString() }, ...data.clipboard].slice(0, data.settings.maxClipboard); writeData(data); mainWindow?.webContents.send('clipboard:changed', data.clipboard) }, 1000) }
-/**
- * 执行命令记录。
- */
-async function executeCommand(command: CommandRecord): Promise<void> { if (command.type === 'script') throw new Error('Script command is disabled by default'); if (command.type === 'open_url') await shell.openExternal(command.value); else await shell.openPath(command.value) }
-/**
  * 校验导入备份数据。
  */
 function assertBackupData(value: unknown): asserts value is AppData { const candidate = value as Partial<AppData>; if (!candidate || !Array.isArray(candidate.quickLinks) || !Array.isArray(candidate.plugins) || !candidate.settings) throw new Error('Invalid backup file') }
@@ -3073,13 +3037,7 @@ function registerIpc(): void {
   ipcMain.handle('quick-link:save', (_event, payload: Partial<QuickLink>) => { const data = readData(); if (payload.id) data.quickLinks = data.quickLinks.map((item) => item.id === payload.id ? { ...item, ...payload } as QuickLink : item); else data.quickLinks.unshift({ id: nextId(data.quickLinks), title: payload.title || 'Untitled link', url: payload.url || 'https://example.com', icon: payload.icon, keywords: payload.keywords || '', category: payload.category || 'Default', sortOrder: payload.sortOrder || 0, openCount: 0, favorite: Boolean(payload.favorite), status: 1, createdAt: new Date().toISOString() }); appendLog(data, 'quick_link', payload.title || 'Quick link', payload.id ? 'Update quick link' : 'Create quick link'); writeData(data); return data.quickLinks })
   ipcMain.handle('quick-link:delete', (_event, id: number) => { const data = readData(); data.quickLinks = data.quickLinks.filter((item) => item.id !== id); appendLog(data, 'quick_link', String(id), 'Delete quick link'); writeData(data); return data.quickLinks })
   ipcMain.handle('quick-link:open', async (_event, id: number) => { const data = readData(); const link = data.quickLinks.find((item) => item.id === id); if (link) { link.openCount += 1; appendLog(data, 'quick_link', link.title, 'Open ' + link.url); writeData(data); await shell.openExternal(link.url) } return data.quickLinks })
-  ipcMain.handle('command:save', (_event, payload: Partial<CommandRecord>) => { const data = readData(); if (payload.id) data.commands = data.commands.map((item) => item.id === payload.id ? { ...item, ...payload } as CommandRecord : item); else data.commands.unshift({ id: nextId(data.commands), name: payload.name || 'Untitled command', key: payload.key || '', type: payload.type || 'open_url', value: payload.value || '', runCount: 0, createdAt: new Date().toISOString() }); appendLog(data, 'command', payload.name || 'Command', payload.id ? 'Update command' : 'Create command'); writeData(data); return data.commands })
-  ipcMain.handle('command:delete', (_event, id: number) => { const data = readData(); data.commands = data.commands.filter((item) => item.id !== id); appendLog(data, 'command', String(id), 'Delete command'); writeData(data); return data.commands })
-  ipcMain.handle('command:run', async (_event, id: number) => { const data = readData(); const command = data.commands.find((item) => item.id === id); if (!command) return data.commands; await executeCommand(command); command.runCount += 1; appendLog(data, 'command', command.name, 'Run command'); writeData(data); return data.commands })
   ipcMain.handle('clipboard:copy', (_event, text: string) => { clipboard.writeText(text); return true })
-  ipcMain.handle('clipboard:favorite', (_event, id: number) => { const data = readData(); data.clipboard = data.clipboard.map((item) => item.id === id ? { ...item, favorite: !item.favorite } : item); writeData(data); return data.clipboard })
-  ipcMain.handle('clipboard:delete', (_event, id: number) => { const data = readData(); data.clipboard = data.clipboard.filter((item) => item.id !== id); writeData(data); return data.clipboard })
-  ipcMain.handle('clipboard:clear', () => { const data = readData(); data.clipboard = []; appendLog(data, 'clipboard', 'all', 'Clear clipboard'); writeData(data); return data.clipboard })
   ipcMain.handle('plugin:toggle', (_event, code: string) => { const data = readData(); const target = data.plugins.find((item) => item.code === code); if (!target || target.pluginType === 'builtin' || isOfficialPluginCode(code)) return data.plugins; data.plugins = data.plugins.map((item) => item.code === code ? { ...item, enabled: !item.enabled } : item); appendLog(data, 'plugin', code, 'Toggle plugin'); writeData(data); return data.plugins })
   ipcMain.handle('plugin:delete', (_event, code: string) => {
     const data = readData()
@@ -3417,7 +3375,6 @@ app.whenReady().then(() => {
   createTray()
   registerIpc()
   registerShortcut()
-  startClipboardWatcher()
   try {
     applyAutoLaunch(readData().settings.autoLaunch)
   } catch (error) {
@@ -3435,5 +3392,5 @@ app.whenReady().then(() => {
   }
 })
 app.on('window-all-closed', () => { hideMainWindow() })
-app.on('will-quit', () => { globalShortcut.unregisterAll(); stopWindowHeightAnimation(); if (clipboardTimer) clearInterval(clipboardTimer) })
+app.on('will-quit', () => { globalShortcut.unregisterAll(); stopWindowHeightAnimation() })
 

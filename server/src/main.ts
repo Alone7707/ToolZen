@@ -81,26 +81,6 @@ type UserPluginItem = {
   updatedAt: string
 }
 
-type ClipboardItem = {
-  id: number
-  userId: number
-  contentType: string
-  content: string
-  sourceApp: string
-  favorite: boolean
-  createdAt: string
-}
-
-type CommandItem = {
-  id: number
-  userId: number
-  commandName: string
-  commandKey: string
-  commandType: string
-  commandValue: string
-  runCount: number
-}
-
 type OperationLog = {
   id: number
   userId: number
@@ -147,8 +127,6 @@ type Database = {
   quickLinks: QuickLink[]
   plugins: Plugin[]
   userPlugins: UserPluginItem[]
-  clipboard: ClipboardItem[]
-  commands: CommandItem[]
   logs: OperationLog[]
   searchHistory: SearchHistoryItem[]
   userSettings: UserSettingsSnapshot
@@ -208,10 +186,6 @@ const defaultDatabase: Database = {
     { id: 1, name: '编码助手', code: 'encoding_assistant', description: '编码、解码、哈希与常用格式转换', keywords: ['encode', 'decode', 'base64', 'url', 'unicode', 'hash', '编码', '解码'], enabled: true, pluginType: 'builtin', version: '1.0.0', author: 'system' }
   ],
   userPlugins: [],
-  clipboard: [],
-  commands: [
-    { id: 1, userId: 1, commandName: '打开 GitHub', commandKey: 'github', commandType: 'open_url', commandValue: 'https://github.com', runCount: 0 }
-  ],
   logs: [],
   searchHistory: [],
   userSettings: {},
@@ -350,8 +324,6 @@ function normalizeOwnedData(database: Database): Database {
     status: item.status ?? 1,
     createdAt: item.createdAt || new Date().toISOString()
   }))
-  database.clipboard = database.clipboard.map((item) => ({ ...item, userId: item.userId || 1 }))
-  database.commands = database.commands.map((item) => ({ ...item, userId: item.userId || 1 }))
   database.logs = database.logs.map((item) => ({ ...item, userId: item.userId || 1 }))
   database.searchHistory = database.searchHistory.map((item) => ({ ...item, userId: item.userId || 1 }))
   database.userSettingsByUser = database.userSettingsByUser || {}
@@ -652,8 +624,6 @@ async function readDatabaseSnapshot(): Promise<Database> {
   const pluginRows = await db.query<any>('SELECT * FROM plugins ORDER BY id ASC')
   const pluginSettingRows = await db.query<any>('SELECT * FROM plugin_settings ORDER BY user_id ASC, plugin_id ASC, id ASC')
   const userPluginRows = await db.query<any>('SELECT * FROM user_plugins ORDER BY sort_order ASC, id ASC')
-  const clipboardRows = await db.query<any>('SELECT * FROM clipboard_histories ORDER BY id DESC LIMIT 500')
-  const commandRows = await db.query<any>('SELECT * FROM custom_commands ORDER BY id ASC')
   const logRows = await db.query<any>('SELECT * FROM operation_logs ORDER BY id DESC LIMIT 500')
   const searchHistoryRows = await db.query<any>('SELECT * FROM search_histories ORDER BY id DESC LIMIT 500')
   // 数据库查询结果集合。
@@ -730,26 +700,6 @@ async function readDatabaseSnapshot(): Promise<Database> {
     return configMap
   }, {})
   // 用户插件配置快照。
-  const clipboardItems = (clipboardRows as any[]).map((row) => ({
-    id: Number(row.id),
-    userId: Number(row.user_id || 1),
-    contentType: row.content_type || 'text',
-    content: row.content,
-    sourceApp: row.source_app || 'unknown',
-    favorite: Boolean(row.favorite),
-    createdAt: toIsoString(row.created_at)
-  }))
-  // 剪贴板数据。
-  const commands = (commandRows as any[]).map((row) => ({
-    id: Number(row.id),
-    userId: Number(row.user_id || 1),
-    commandName: row.command_name,
-    commandKey: row.command_key,
-    commandType: row.command_type,
-    commandValue: row.command_value,
-    runCount: Number(row.run_count || 0)
-  }))
-  // 命令数据。
   const logs = (logRows as any[]).map((row) => ({
     id: Number(row.id),
     userId: Number(row.user_id || 1),
@@ -769,14 +719,13 @@ async function readDatabaseSnapshot(): Promise<Database> {
     createdAt: toIsoString(row.created_at)
   }))
   // 搜索历史数据。
-  const mergedDatabase = normalizeOwnedData({ ...defaultDatabase, users, userSettings, userSettingsByUser, userPluginConfigs, quickLinks, plugins: applyUserPluginStates(mergedPlugins, userPlugins), userPlugins, clipboard: clipboardItems, commands, logs, searchHistory })
+  const mergedDatabase = normalizeOwnedData({ ...defaultDatabase, users, userSettings, userSettingsByUser, userPluginConfigs, quickLinks, plugins: applyUserPluginStates(mergedPlugins, userPlugins), userPlugins, logs, searchHistory })
   // 合并后的数据库快照。
   return {
     ...mergedDatabase,
     quickLinks: mergedDatabase.quickLinks.length ? mergedDatabase.quickLinks : defaultDatabase.quickLinks,
     plugins: mergedDatabase.plugins.length ? mergedDatabase.plugins : applyUserPluginStates(defaultDatabase.plugins, normalizeUserPlugins(defaultDatabase.plugins, [], users)),
-    userPlugins: mergedDatabase.userPlugins.length ? mergedDatabase.userPlugins : normalizeUserPlugins(defaultDatabase.plugins, [], users),
-    commands: mergedDatabase.commands.length ? mergedDatabase.commands : defaultDatabase.commands
+    userPlugins: mergedDatabase.userPlugins.length ? mergedDatabase.userPlugins : normalizeUserPlugins(defaultDatabase.plugins, [], users)
   }
 }
 
@@ -816,8 +765,6 @@ type SnapshotBaseline = {
   plugins: Set<number>
   pluginSettings: Set<string>
   userPlugins: Set<number>
-  clipboard: Set<number>
-  commands: Set<number>
   logs: Set<number>
   searchHistory: Set<number>
 }
@@ -843,8 +790,6 @@ function captureBaseline(database: Database): SnapshotBaseline {
     plugins: new Set(database.plugins.map((item) => item.id)),
     pluginSettings: new Set(collectPluginSettingKeys(database)),
     userPlugins: new Set(database.userPlugins.map((item) => item.id)),
-    clipboard: new Set(database.clipboard.map((item) => item.id)),
-    commands: new Set(database.commands.map((item) => item.id)),
     logs: new Set(database.logs.map((item) => item.id)),
     searchHistory: new Set(database.searchHistory.map((item) => item.id))
   }
@@ -1028,42 +973,6 @@ async function persistDatabase(scope: RequestScope): Promise<void> {
         )
       }
       await deleteRemovedRows(connection, 'user_plugins', 'id', baseline.userPlugins, new Set(userPlugins.map((item) => item.id)))
-
-      for (const item of database.clipboard) {
-        await upsert(
-          connection,
-          'clipboard_histories',
-          {
-            id: item.id,
-            user_id: item.userId,
-            content_type: item.contentType,
-            content: item.content,
-            source_app: item.sourceApp,
-            favorite: item.favorite ? 1 : 0,
-            created_at: new Date(item.createdAt)
-          },
-          { conflicts: [['id']], update: ['content_type', 'content', 'source_app', 'favorite'] }
-        )
-      }
-      await deleteRemovedRows(connection, 'clipboard_histories', 'id', baseline.clipboard, new Set(database.clipboard.map((item) => item.id)), { windowLimit: 500 })
-
-      for (const command of database.commands) {
-        await upsert(
-          connection,
-          'custom_commands',
-          {
-            id: command.id,
-            user_id: command.userId,
-            command_name: command.commandName,
-            command_key: command.commandKey,
-            command_type: command.commandType,
-            command_value: command.commandValue,
-            run_count: command.runCount
-          },
-          { conflicts: [['id']], update: ['command_name', 'command_key', 'command_type', 'command_value', 'run_count'] }
-        )
-      }
-      await deleteRemovedRows(connection, 'custom_commands', 'id', baseline.commands, new Set(database.commands.map((item) => item.id)))
 
       for (const log of database.logs) {
         await upsert(
@@ -1266,15 +1175,6 @@ function parsePluginConfig(body: any): Record<string, string | number | boolean>
   return body.config || body.settings || {}
 }
 
-/** 标准化自定义命令类型。*/
-function normalizeCommandType(commandType: unknown): string {
-  const normalizedType = String(commandType || 'open_url')
-  // 标准化命令类型。
-  const allowedTypes = new Set(['open_url', 'open_path', 'open_app', 'open_file', 'script'])
-  // 支持的命令类型。
-  return allowedTypes.has(normalizedType) ? normalizedType : 'open_url'
-}
-
 /** 判断字符串数组是否匹配关键词。*/
 function matchKeyword(fields: string[], keyword: string): boolean {
   const normalizedKeyword = keyword.trim().toLowerCase()
@@ -1284,20 +1184,6 @@ function matchKeyword(fields: string[], keyword: string): boolean {
   }
 
   return fields.some((field) => field.toLowerCase().includes(normalizedKeyword))
-}
-
-/** 判断剪贴板内容是否疑似敏感。*/
-function isSensitiveClipboardContent(text: string): boolean {
-  const sensitivePattern = /(password|passwd|token|secret|authorization|bearer|api[_-]?key|银行卡|身份证|密码|\b\d{16,19}\b|\b\d{17}[\dXx]\b)/i
-  // 敏感内容匹配规则。
-  return sensitivePattern.test(text)
-}
-
-/** 判断当前用户是否开启剪贴板敏感过滤。*/
-function isClipboardSensitiveFilterEnabled(database: Database, userId: number): boolean {
-  const settings = database.userSettingsByUser[String(userId)] || (userId === 1 ? database.userSettings : {})
-  // 当前用户设置。
-  return settings.clipboardFilterSensitive !== false
 }
 
 /** 生成分页响应或兼容数组响应。*/
@@ -1354,10 +1240,8 @@ function getSearchTypeRank(type: string): number {
   const rankMap: Record<string, number> = {
     plugin: 0,
     quick_link: 1,
-    command: 2,
-    history: 3,
-    application: 4,
-    clipboard: 5
+    history: 2,
+    application: 3
   }
   // 搜索类型优先级映射。
   return rankMap[type] ?? 99
@@ -1772,7 +1656,7 @@ app.post('/api/avatar/upload', async (request, response) => {
   }
 })
 
-app.use(['/api/user/plugins', '/api/quick-links', '/api/plugins', '/api/clipboard', '/api/commands', '/api/search', '/api/search-history', '/api/logs'], requireAuthenticatedRequest)
+app.use(['/api/user/plugins', '/api/quick-links', '/api/plugins', '/api/search', '/api/search-history', '/api/logs'], requireAuthenticatedRequest)
 
 app.get('/api/quick-links', async (request, response) => {
   const database = readDatabase()
@@ -2019,159 +1903,6 @@ app.delete('/api/plugins/:pluginId', async (request, response) => {
   await writeDatabase(database)
   response.json(ok(true))
 })
-app.get('/api/clipboard', async (request, response) => {
-  const database = readDatabase()
-  // 当前数据库。
-  const userId = getRequestUserId(request)
-  // 当前用户 ID。
-  const keyword = String(request.query.keyword || '')
-  // 查询关键词。
-  const items = database.clipboard.filter((item) => belongsToUser(item, userId) && matchKeyword([item.content, item.sourceApp], keyword))
-  // 查询结果。
-  response.json(ok(toPagedResponse(items, request.query.page, request.query.pageSize)))
-})
-
-app.post('/api/clipboard', async (request, response) => {
-  const database = readDatabase()
-  // 当前数据库。
-  const userId = getRequestUserId(request)
-  // 当前用户 ID。
-  const content = String(request.body.content || '')
-  // 剪贴板内容。
-  if (isClipboardSensitiveFilterEnabled(database, userId) && isSensitiveClipboardContent(content)) {
-    appendLog(database, 'clipboard', 'sensitive', 'Filtered sensitive clipboard content', userId)
-    await writeDatabase(database)
-    response.status(400).json({ code: 400, message: 'Sensitive clipboard content filtered', data: null })
-    return
-  }
-
-  const item: ClipboardItem = {
-    id: nextId(database.clipboard),
-    userId,
-    contentType: request.body.contentType || 'text',
-    content,
-    sourceApp: request.body.sourceApp || 'unknown',
-    favorite: false,
-    createdAt: new Date().toISOString()
-  }
-  // 新剪贴板记录。
-  database.clipboard.unshift(item)
-  appendLog(database, 'clipboard', String(item.id), 'Create clipboard record', userId)
-  await writeDatabase(database)
-  response.json(ok(item))
-})
-
-app.post('/api/clipboard/:id/favorite', async (request, response) => {
-  const database = readDatabase()
-  // 当前数据库。
-  const userId = getRequestUserId(request)
-  // 当前用户 ID。
-  const id = Number(request.params.id)
-  // 剪贴板记彂ID。
-  database.clipboard = database.clipboard.map((item) => item.id === id && belongsToUser(item, userId) ? { ...item, favorite: !item.favorite } : item)
-  appendLog(database, 'clipboard', String(id), 'Favorite clipboard record', userId)
-  await writeDatabase(database)
-  response.json(ok(true))
-})
-
-app.delete('/api/clipboard/:id', async (request, response) => {
-  const database = readDatabase()
-  // 当前数据库。
-  const userId = getRequestUserId(request)
-  // 当前用户 ID。
-  const id = Number(request.params.id)
-  // 剪贴板记彂ID。
-  database.clipboard = database.clipboard.filter((item) => item.id !== id || !belongsToUser(item, userId))
-  appendLog(database, 'clipboard', String(id), 'Delete clipboard record', userId)
-  await writeDatabase(database)
-  response.json(ok(true))
-})
-
-app.delete('/api/clipboard', async (request, response) => {
-  const database = readDatabase()
-  // 当前数据库。
-  const userId = getRequestUserId(request)
-  // 当前用户 ID。
-  database.clipboard = database.clipboard.filter((item) => !belongsToUser(item, userId))
-  appendLog(database, 'clipboard', 'all', 'Clear clipboard history', userId)
-  await writeDatabase(database)
-  response.json(ok(true))
-})
-
-app.get('/api/commands', async (request, response) => {
-  const userId = getRequestUserId(request)
-  // 当前用户 ID。
-  response.json(ok(readDatabase().commands.filter((item) => belongsToUser(item, userId))))
-})
-
-app.post('/api/commands', async (request, response) => {
-  const database = readDatabase()
-  // 当前数据库。
-  const userId = getRequestUserId(request)
-  // 当前用户 ID。
-  const item: CommandItem = {
-    id: nextId(database.commands),
-    userId,
-    commandName: request.body.commandName,
-    commandKey: request.body.commandKey,
-    commandType: normalizeCommandType(request.body.commandType),
-    commandValue: request.body.commandValue,
-    runCount: 0
-  }
-  // 新自定义命令。
-  database.commands.push(item)
-  appendLog(database, 'command', item.commandName, 'Create custom command', userId)
-  await writeDatabase(database)
-  response.json(ok(item))
-})
-
-app.put('/api/commands/:id', async (request, response) => {
-  const database = readDatabase()
-  // 当前数据库。
-  const userId = getRequestUserId(request)
-  // 当前用户 ID。
-  const id = Number(request.params.id)
-  // 命令 ID。
-  database.commands = database.commands.map((item) => item.id === id && belongsToUser(item, userId) ? { ...item, ...request.body, commandType: normalizeCommandType(request.body.commandType || item.commandType), userId } : item)
-  appendLog(database, 'command', String(id), 'Update custom command', userId)
-  await writeDatabase(database)
-  response.json(ok(database.commands.find((item) => item.id === id && belongsToUser(item, userId))))
-})
-
-app.delete('/api/commands/:id', async (request, response) => {
-  const database = readDatabase()
-  // 当前数据库。
-  const userId = getRequestUserId(request)
-  // 当前用户 ID。
-  const id = Number(request.params.id)
-  // 命令 ID。
-  database.commands = database.commands.filter((item) => item.id !== id || !belongsToUser(item, userId))
-  appendLog(database, 'command', String(id), 'Delete custom command', userId)
-  await writeDatabase(database)
-  response.json(ok(true))
-})
-
-app.post('/api/commands/:id/run', async (request, response) => {
-  const database = readDatabase()
-  // 当前数据库。
-  const userId = getRequestUserId(request)
-  // 当前用户 ID。
-  const id = Number(request.params.id)
-  // 命令 ID。
-  const command = database.commands.find((item) => item.id === id && belongsToUser(item, userId))
-  // 待执行命令。
-  if (command?.commandType === 'script') {
-    appendLog(database, 'command', String(id), 'Script command blocked', userId)
-    await writeDatabase(database)
-    response.status(403).json({ code: 403, message: '脚本命令需要显式安全授权，当前版本默认阻止执行', data: null })
-    return
-  }
-
-  database.commands = database.commands.map((item) => item.id === id && belongsToUser(item, userId) ? { ...item, runCount: item.runCount + 1 } : item)
-  appendLog(database, 'command', String(id), 'Run custom command', userId)
-  await writeDatabase(database)
-  response.json(ok(true))
-})
 
 app.get('/api/search', async (request, response) => {
   const database = readDatabase()
@@ -2208,20 +1939,6 @@ app.get('/api/search', async (request, response) => {
       recentAt: new Date(0).toISOString()
     }))
   // 插件搜索结果。
-  const commandResults = database.commands
-    .filter((item) => belongsToUser(item, userId) && matchKeyword([item.commandName, item.commandKey, item.commandValue], keyword))
-    .map<SearchResultItem>((item) => ({
-      type: 'command',
-      title: item.commandName,
-      description: item.commandValue,
-      action: item.commandType,
-      value: item.commandValue,
-      matchRank: getKeywordMatchRank([item.commandName, item.commandKey, item.commandValue], keyword),
-      typeRank: getSearchTypeRank('command'),
-      usage: item.runCount,
-      recentAt: new Date(0).toISOString()
-    }))
-  // 命令搜索结果。
   const historyResults = database.searchHistory
     .filter((item) => belongsToUser(item, userId) && matchKeyword([item.keyword, item.title, item.description], keyword))
     .map<SearchResultItem>((item) => ({
@@ -2236,7 +1953,7 @@ app.get('/api/search', async (request, response) => {
       recentAt: item.createdAt
     }))
   // 搜索历史结果。
-  const results = sortSearchResults([...pluginResults, ...linkResults, ...commandResults, ...historyResults]).map(toPublicSearchResult)
+  const results = sortSearchResults([...pluginResults, ...linkResults, ...historyResults]).map(toPublicSearchResult)
   // 全部搜索结果。
   const firstResult = results[0]
   // 第一条搜索结果。

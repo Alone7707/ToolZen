@@ -17,8 +17,6 @@ const KNOWN_TABLES = [
   'plugins',
   'plugin_settings',
   'user_plugins',
-  'clipboard_histories',
-  'custom_commands',
   'operation_logs',
   'search_histories',
   'store_plugins',

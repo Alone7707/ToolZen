@@ -1,5 +1,5 @@
 /** 主工作区视图键。 */
-export type ViewKey = 'search' | 'apps' | 'links' | 'plugins' | 'clipboard' | 'commands' | 'logs'
+export type ViewKey = 'search' | 'apps' | 'links' | 'plugins' | 'logs'
 
 /** 可切换的视图目标，含设置入口。 */
 export type ViewTarget = ViewKey | 'settings'
@@ -106,5 +106,3 @@ export type ProfileFormState = {
 /** 快捷网页编辑表单。 */
 export type LinkFormState = Partial<QuickLink>
 
-/** 自定义命令编辑表单。 */
-export type CommandFormState = Partial<CommandRecord>

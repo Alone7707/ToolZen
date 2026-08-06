@@ -96,7 +96,6 @@ async function run() {
           assert(status.trayMenuLabels.includes('重新启动'), 'tray menu is missing restart item')
           assert(status.trayMenuLabels.includes('退出'), 'tray menu is missing quit item')
           assert(status.shortcutRegistered, 'global shortcut is not registered')
-          assert(status.clipboardWatcherReady, 'clipboard watcher is not ready')
           assert(Number.isFinite(status.applicationCount), 'local application scan did not run')
           assert(Number.isFinite(status.applicationIconCount), 'local application icon scan did not run')
           assert(status.applicationCount === 0 || status.applicationIconCount > 0, 'local application icons were not extracted')

@@ -12,7 +12,7 @@ Status values:
 
 | Requirement | Current evidence | Status | Remaining proof or work |
 | --- | --- | --- | --- |
-| Guest mode local-first access | Renderer no longer blocks workspace behind login; guest can use search, links, builtin plugins, clipboard, commands and local settings; plugin import and sync require login | Done | Smoke passed: rtk npm run smoke:guest. |
+| Guest mode local-first access | Renderer no longer blocks workspace behind login; guest can use search, links, builtin plugins and local settings; plugin import and sync require login | Done | Smoke passed: rtk npm run smoke:guest. |
 | Launcher-style UI without uTools visual copy | Renderer uses AToolBox-specific light launcher layout with oversized search input, grouped icon grid, icon-style search results, real local application icons, hidden app type/path metadata, recent/pinned/featured sections and module sidebar | Done | Typecheck/build, guest smoke, browser preview and packaged desktop smoke passed after application icon refresh. |
 | User register and login | server/src/main.ts auth APIs are the only account authority; desktop-client/src/main/index.ts auth IPC calls POST /api/auth/register + /api/auth/login and only caches the returned profile plus token; desktop-client/src/renderer/src/App.vue auth form | Done | Endpoint smoke passed: rtk npm run smoke:server. |
 | Password hashing | server/src/main.ts uses bcrypt and is the only place passwords are stored or verified; the desktop client keeps no password hash at all, and packaged desktop smoke asserts the local data file contains no passwordHash/salt field | Done | Server endpoint smoke and packaged desktop local-data smoke passed. |
@@ -26,10 +26,8 @@ Status values:
 | Quick link CRUD, search, open count | Main IPC quick-link handlers; renderer links view; server quick-links APIs | Done | Endpoint smoke passed: rtk npm run smoke:server. |
 | Plugin list, enable/disable, config, delete, keyword search | Main IPC plugin handlers; renderer plugin center; server plugin APIs; packaged desktop smoke reads a local plugin manifest and persists permissions/config/logs | Done | Server smoke and packaged desktop plugin smoke passed. |
 | Builtin plugins: JSON, Base64, URL, timestamp, QR code, text, calculator, color picker | Renderer plugin runner implements all listed plugin codes; color picker uses EyeDropper with fallback output | Done | Static implementation verified in App.vue. |
-| Clipboard watcher and history | Main process clipboard polling; renderer clipboard view; server clipboard APIs; scripts/smoke-desktop.mjs asserts clipboardWatcherReady | Done | Server sensitive filtering smoke passed; desktop smoke confirms clipboard watcher initialized. |
-| Clipboard privacy switches | Settings include enable, filter, cleanup and max count; main watcher respects settings; packaged desktop smoke verifies sensitive filtering predicate and cleanup keeps favorites while removing expired records | Done | Packaged desktop local-data smoke passed. |
 | Custom command CRUD and execution statistics | Main IPC command handlers; renderer command view; server command APIs; renderer reports command execution failures in the status bar | Done | Script command block smoke passed: rtk npm run smoke:server; desktop-client typecheck/build passed after renderer error handling update. |
-| Settings page: shortcut, theme, auto launch, clipboard, search history, max history, opacity, auto update | Renderer settings view; main settings save handler; server user settings; system theme resolves to effective light/dark class; max search history is configurable | Done | Guest smoke checks theme/max history UI; packaged desktop local-data smoke verifies search history retention limit. |
+| Settings page: shortcut, theme, auto launch, search history, max history, opacity, auto update | Renderer settings view; main settings save handler; server user settings; system theme resolves to effective light/dark class; max search history is configurable | Done | Guest smoke checks theme/max history UI; packaged desktop local-data smoke verifies search history retention limit. |
 | Operation logs | Main appendLog, server logs, renderer logs view; packaged desktop smoke verifies local operation logs persist | Done | Server smoke and packaged desktop local-data smoke passed. |
 | Search history | Main search-history IPC; renderer records executed search result; server APIs; local search history retention uses settings.maxSearchHistory | Done | Packaged desktop local-data smoke verifies maxSearchHistory trims old records. |
 | Local data import/export | Main data export/import handlers; preload exportData/importData APIs; renderer settings actions; packaged desktop smoke exports a backup file, imports it back and rejects an invalid backup | Done | Packaged desktop backup smoke passed; native file picker is a shell-provided UI wrapper around verified file logic. |
@@ -40,10 +38,10 @@ Status values:
 
 | Requirement | Current evidence | Status | Remaining proof or work |
 | --- | --- | --- | --- |
-| SQLite storage for users, settings, quick links, plugins, plugin config, search history, clipboard, commands, logs, email verifications, store plugins | server/src/db/schema.ts table definitions; server/src/main.ts ensureSchema() | Done | SQLite backend smoke passed: smoke:server + smoke:store + smoke:docker-config on 2026-08-06. |
+| SQLite storage for users, settings, quick links, plugins, plugin config, search history, logs, email verifications, store plugins | server/src/db/schema.ts table definitions; server/src/main.ts ensureSchema() | Done | SQLite backend smoke passed: smoke:server + smoke:store + smoke:docker-config on 2026-08-06. |
 | Auto-init on first start | server/src/main.ts initializeStorage() calls ensureSchema(); no manual init script | Done | Verified in smoke: empty DB → auto-creates 12 tables + seed data. |
 | JWT authentication | Server login/register returns token; auth middleware checks Bearer token; server smoke verifies invalid token receives 401 | Done | JSON fallback server smoke passed with invalid token check. |
-| User data isolation | Server user ownership filters; scripts/smoke-server.mjs multi-user checks | Done | Multi-user isolation smoke passed: quick links, clipboard, plugins. |
+| User data isolation | Server user ownership filters; scripts/smoke-server.mjs multi-user checks | Done | Multi-user isolation smoke passed: quick links, plugins. |
 | Email uniqueness and avatar field | server/src/db/schema.ts users table; main.ts ALTER TABLE 补齐 | Done | Regression test retained; schema.ts is single source of truth. |
 | Docker deployment | Dockerfile, docker-compose.yml; scripts/smoke-docker-config.mjs | Partial | Docker config smoke passed; compose build/run remains unverified because Docker CLI is not available on PATH and Docker Desktop/service/install entries were not found on this machine. |
 
@@ -51,7 +49,6 @@ Status values:
 
 | Requirement | Current evidence | Status | Remaining proof or work |
 | --- | --- | --- | --- |
-| Sensitive clipboard filtering | Main isSensitiveClipboard; server clipboard filter | Done | Password-like clipboard payload smoke passed; broaden pattern corpus later if needed. |
 | Unknown plugin cannot execute system commands directly | Local plugin import only reads manifest; command script execution blocked; renderer shows local/remote plugin trust note | Done | Guest smoke checks trust note; server smoke verifies script command block. |
 | Plugin permissions declaration | Plugin model/import supports permissions; renderer displays permission list; packaged desktop smoke verifies local plugin permissions persist | Done | Guest smoke checks permission list; packaged desktop plugin smoke passed. |
 | Local plugin trust visibility | Renderer plugin center shows non-builtin trust note; packaged desktop smoke logs local plugin import/config operations | Done | Guest smoke and packaged desktop plugin smoke passed. |

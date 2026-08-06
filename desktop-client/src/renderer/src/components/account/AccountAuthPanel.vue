@@ -141,7 +141,7 @@ const emailCodeLabel = computed(() => {
     </div>
 
     <p class="settings-auth-hint">
-      游客模式可使用搜索、网页、内置插件、剪贴板、命令和本地设置。登录后可导入插件并同步账号数据。<template v-if="authMode === 'register'">注册需通过邮箱验证码验证，头像可在注册成功后到个人中心上传。</template>
+      游客模式可使用搜索、网页、内置插件和本地设置。登录后可导入插件并同步账号数据。<template v-if="authMode === 'register'">注册需通过邮箱验证码验证，头像可在注册成功后到个人中心上传。</template>
     </p>
   </div>
 </template>

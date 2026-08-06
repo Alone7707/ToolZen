@@ -56,13 +56,7 @@ const api = {
   saveQuickLink: (payload: unknown) => invoke('quick-link:save', payload),
   deleteQuickLink: (id: number) => invoke('quick-link:delete', id),
   openQuickLink: (id: number) => invoke('quick-link:open', id),
-  saveCommand: (payload: unknown) => invoke('command:save', payload),
-  deleteCommand: (id: number) => invoke('command:delete', id),
-  runCommand: (id: number) => invoke('command:run', id),
   copyClipboard: (text: string) => invoke('clipboard:copy', text),
-  favoriteClipboard: (id: number) => invoke('clipboard:favorite', id),
-  deleteClipboard: (id: number) => invoke('clipboard:delete', id),
-  clearClipboard: () => invoke('clipboard:clear'),
   togglePlugin: (code: string) => invoke('plugin:toggle', code),
   importPlugin: () => invoke('plugin:import'),
   installRemotePlugin: (payload: unknown) => invoke('plugin:install-remote', payload),
@@ -183,7 +177,6 @@ const api = {
   releaseWindowVisible: () => invoke('window:release-visible'),
   minimizeWindow: () => invoke('window:minimize'),
   closeWindow: () => invoke('window:close'),
-  onClipboardChanged: (callback: (items: unknown) => void) => ipcRenderer.on('clipboard:changed', (_event, items) => callback(items))
 }
 // 渲染进程可访问的安全 API。
 

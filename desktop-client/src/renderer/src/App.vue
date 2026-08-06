@@ -93,10 +93,6 @@ const {
 // 头像上传与裁剪。
 const quickLinks = ref<QuickLink[]>([])
 // 快捷网页列表。
-const clipboardItems = ref<ClipboardRecord[]>([])
-// 剪贴板历史。
-const commands = ref<CommandRecord[]>([])
-// 自定义命令列表。
 const plugins = ref<PluginRecord[]>([])
 // 插件列表。
 const logs = ref<OperationLog[]>([])
@@ -147,12 +143,10 @@ const selectedWebDavBackupPath = ref('')
 // 当前选择的 WebDAV 备份文件路径。
 const isRecordingShortcut = ref(false)
 // 快捷键录制状态。
-const settings = reactive<Settings>({ shortcut: 'CommandOrControl+Space', theme: 'system', clipboardEnabled: true, clipboardAutoCleanup: true, clipboardRetentionHours: 168, clipboardFilterSensitive: true, searchHistoryEnabled: true, maxClipboard: 100, maxSearchHistory: 100, opacity: 96, sessionResetSeconds: 30, autoLaunch: false, autoUpdate: false, apiBaseUrl: 'http://localhost:3000', syncEnabled: false, serverToken: '', webdavUrl: '', webdavUsername: '', webdavPassword: '', webdavRemotePath: '/AToolBox/backups' })
+const settings = reactive<Settings>({ shortcut: 'CommandOrControl+Space', theme: 'system', searchHistoryEnabled: true, maxSearchHistory: 100, opacity: 96, sessionResetSeconds: 30, autoLaunch: false, autoUpdate: false, apiBaseUrl: 'http://localhost:3000', syncEnabled: false, serverToken: '', webdavUrl: '', webdavUsername: '', webdavPassword: '', webdavRemotePath: '/AToolBox/backups' })
 // 应用设置。
 const linkForm = reactive<Partial<QuickLink>>({ title: '', url: '', keywords: '', category: 'Default', favorite: false })
 // 快捷网页编辑表单。
-const commandForm = reactive<Partial<CommandRecord>>({ name: '', key: '', type: 'open_url', value: '' })
-// 自定义命令编辑表单。
 const contextMenu = reactive<ContextMenuState>({ visible: false, x: 0, y: 0, item: null })
 // 启动项右键菜单状态。
 const systemTheme = ref<'light' | 'dark'>(getSystemTheme())
@@ -225,10 +219,6 @@ const selectedEncodingOperation = computed(() => encodingOperations.find((operat
 // 当前打开的编码助手独立功能。
 const filteredLinks = computed(() => filterByKeyword(quickLinks.value, [keyword.value], (item) => [item.title, item.url, item.keywords, item.category]))
 // 过滤后的快捷网页。
-const filteredClipboard = computed(() => filterByKeyword(clipboardItems.value, [keyword.value], (item) => [item.content, item.sourceApp]))
-// 过滤后的剪贴板记录。
-const filteredCommands = computed(() => filterByKeyword(commands.value, [keyword.value], (item) => [item.name, item.key, item.value, item.type]))
-// 过滤后的命令。
 const filteredApplications = computed(() => filterByKeyword(applications.value, [keyword.value], (item) => [item.name, item.path, item.keywords]))
 // 过滤后的本机应用。
 const filteredLogs = computed(() => filterByKeyword(logs.value, [keyword.value], (item) => [item.type, item.target, item.detail]))
@@ -311,10 +301,6 @@ async function runPinnedLauncher(item: PinnedLauncher): Promise<void> {
   }
   if (item.itemType === 'link') {
     await openQuickLink(getNumericIdFromItemKey(item.itemKey, 'link'))
-    return
-  }
-  if (item.itemType === 'command') {
-    await runCommand(getNumericIdFromItemKey(item.itemKey, 'command'))
     return
   }
   keyword.value = item.keyword || item.title
@@ -1337,8 +1323,6 @@ function buildSearchResults(word: string): SearchResult[] {
   // 编码助手独立功能匹配结果。
   const linkMatches = rankSearchItems(quickLinks.value, word, (item) => [item.title, item.url, item.keywords, item.category], (item) => item.openCount, (item) => item.createdAt).map((item) => ({ id: 'link-' + item.id, itemKey: 'link:' + item.id, itemType: 'link' as const, type: '网页', title: item.title, description: item.url, action: () => openQuickLink(item.id) }))
   // 网页匹配结果。
-  const commandMatches = rankSearchItems(commands.value, word, (item) => [item.name, item.key, item.value, item.type], (item) => item.runCount, (item) => item.createdAt).map((item) => ({ id: 'command-' + item.id, itemKey: 'command:' + item.id, itemType: 'command' as const, type: '命令', title: item.name, description: item.value, action: () => runCommand(item.id) }))
-  // 命令匹配结果。
   const historyMatches = rankSearchItems(searchHistory.value, word, (item) => [item.keyword, item.title, item.description, item.resultType], () => 0, (item) => item.createdAt).slice(0, 8).map((item) => ({ id: 'history-' + item.id, itemKey: 'history:' + item.id, itemType: 'history' as const, type: '历史', title: item.title, description: item.description, keyword: item.keyword, historyId: item.id, action: () => { keyword.value = item.keyword } }))
   // 历史匹配结果。
   const appMatches = rankSearchItems(applications.value, word, (item) => [item.name, item.path, item.keywords, item.targetPath]).slice(0, 12).map((item) => ({ ...buildApplicationContextItem(item), id: 'app-' + item.id, type: '应用', icon: item.icon }))
@@ -1366,7 +1350,7 @@ function buildSearchResults(word: string): SearchResult[] {
   }
   const featureCmdMatches = buildFeatureCmdMatches(word)
   // 插件功能指令命中结果。
-  results.push(...featureCmdMatches, ...encodingOperationMatches, ...pluginMatches, ...linkMatches, ...commandMatches, ...historyMatches, ...appMatches)
+  results.push(...featureCmdMatches, ...encodingOperationMatches, ...pluginMatches, ...linkMatches, ...historyMatches, ...appMatches)
   const rankedResults = dedupeSearchResults(results).filter((result) => !imageCandidateMatches.some((item) => item.itemKey === result.itemKey))
   // 常规结果，剔除与图片插件重复的条目，避免同一插件出现两张卡片。
   return [...imageCandidateMatches, ...rankedResults].slice(0, 50)
@@ -1632,7 +1616,6 @@ function resetWindowSessionState(): void {
   pluginConfigText.value = '{}'
   collapseAllLauncherGrids()
   resetLinkForm()
-  resetCommandForm()
   scheduleAdaptiveWindowHeight()
 }
 
@@ -2071,8 +2054,6 @@ async function loadData(): Promise<void> {
   // 应用持久化数据。
   currentUser.value = data.currentUser
   quickLinks.value = data.quickLinks
-  clipboardItems.value = data.clipboard
-  commands.value = data.commands
   plugins.value = data.plugins
   logs.value = data.logs
   searchHistory.value = data.searchHistory
@@ -2263,20 +2244,6 @@ function isLinksView(): boolean {
  */
 function isPluginsView(): boolean {
   return isView('plugins')
-}
-
-/**
- * 判断是否剪贴板视图。
- */
-function isClipboardView(): boolean {
-  return isView('clipboard')
-}
-
-/**
- * 判断是否命令视图。
- */
-function isCommandsView(): boolean {
-  return isView('commands')
 }
 
 /**
@@ -2743,79 +2710,6 @@ async function copyPluginOutput() {
 }
 
 /**
- * 复制剪贴板记录。
- */
-async function copyClipboardItem(content: string) {
-  await window.atoolbox.copyClipboard(content)
-  setStatus('内容已复制')
-}
-
-/**
- * 收藏剪贴板记录。
- */
-async function favoriteClipboard(id: number) {
-  clipboardItems.value = await window.atoolbox.favoriteClipboard(id)
-}
-
-/**
- * 删除剪贴板记录。
- */
-async function deleteClipboard(id: number) {
-  clipboardItems.value = await window.atoolbox.deleteClipboard(id)
-}
-
-/**
- * 清空剪贴板。
- */
-async function clearClipboard() {
-  clipboardItems.value = await window.atoolbox.clearClipboard()
-}
-
-/**
- * 重置命令表单。
- */
-function resetCommandForm(): void {
-  Object.assign(commandForm, { id: undefined, name: '', key: '', type: 'open_url', value: '' })
-}
-
-/**
- * 编辑命令。
- */
-function editCommand(item: CommandRecord): void {
-  Object.assign(commandForm, { ...item })
-  activeView.value = 'commands'
-}
-
-/**
- * 保存命令。
- */
-async function saveCommand() {
-  commands.value = await window.atoolbox.saveCommand({ ...commandForm })
-  resetCommandForm()
-  setStatus('命令已保存')
-}
-
-/**
- * 删除命令。
- */
-async function deleteCommand(id: number) {
-  commands.value = await window.atoolbox.deleteCommand(id)
-  setStatus('命令已删除')
-}
-
-/**
- * 运行命令。
- */
-async function runCommand(id: number) {
-  try {
-    commands.value = await window.atoolbox.runCommand(id)
-    setStatus('命令已执行')
-  } catch (error) {
-    setStatus(error instanceof Error ? error.message : '命令执行失败')
-  }
-}
-
-/**
  * 记录本程序启动的本地应用。
  */
 async function recordApplicationLaunch(applicationPath: string): Promise<void> {
@@ -3018,8 +2912,6 @@ async function importData(): Promise<void> {
   const data = await window.atoolbox.importData()
   // 导入后的数据。
   quickLinks.value = data.quickLinks
-  clipboardItems.value = data.clipboard
-  commands.value = data.commands
   plugins.value = data.plugins
   searchHistory.value = data.searchHistory
   recentLaunchers.value = data.recentLaunchers
@@ -3201,9 +3093,6 @@ onMounted(async () => {
   }
   updateAllLauncherOverflow()
   scheduleAdaptiveWindowHeight()
-  window.atoolbox.onClipboardChanged((items) => {
-    clipboardItems.value = items
-  })
 })
 
 onUnmounted(() => {
@@ -3420,44 +3309,6 @@ onUnmounted(() => {
             <pre>{{ pluginOutput }}</pre>
           </div>
         </template>
-      </section>
-
-      <section v-else-if='isClipboardView()' class='grid-page'>
-        <div class='section-actions'><button @click='clearClipboard'>清空剪贴板</button></div>
-        <div class='result-list'>
-          <article v-for='item in filteredClipboard' :key='item.id' class='list-card'>
-            <p>{{ item.content }}</p>
-            <small>{{ item.sourceApp }} · {{ item.createdAt }}</small>
-            <div class='row-actions'><button @click='copyClipboardItem(item.content)'>复制</button><button
-                @click='favoriteClipboard(item.id)'>{{ item.favorite ? '取消收藏' : '收藏' }}</button><button
-                @click='deleteClipboard(item.id)'>删除</button></div>
-          </article>
-        </div>
-      </section>
-
-      <section v-else-if='isCommandsView()' class='grid-page'>
-        <form class='editor' @submit.prevent='saveCommand'>
-          <input v-model='commandForm.name' placeholder='命令名' required />
-          <input v-model='commandForm.key' placeholder='触发词' required />
-          <select v-model='commandForm.type'>
-            <option value='open_url'>网页</option>
-            <option value='open_path'>路径</option>
-            <option value='open_app'>应用</option>
-            <option value='open_file'>文件</option>
-            <option value='script'>脚本</option>
-          </select>
-          <input v-model='commandForm.value' placeholder='动作值' required />
-          <button type='submit'>保存</button>
-        </form>
-        <div class='card-grid'>
-          <article v-for='item in filteredCommands' :key='item.id' class='item-card'>
-            <strong>{{ item.name }}</strong>
-            <small>{{ item.key }} · {{ item.type }} · {{ item.runCount }} 次</small>
-            <p>{{ item.value }}</p>
-            <div class='row-actions'><button @click='runCommand(item.id)'>执行</button><button
-                @click='editCommand(item)'>编辑</button><button @click='deleteCommand(item.id)'>删除</button></div>
-          </article>
-        </div>
       </section>
 
       <section v-else-if='isLogsView()' class='grid-page'>

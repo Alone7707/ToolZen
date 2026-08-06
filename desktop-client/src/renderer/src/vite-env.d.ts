@@ -21,24 +21,6 @@ type QuickLink = {
   createdAt: string
 }
 
-type ClipboardRecord = {
-  id: number
-  content: string
-  favorite: boolean
-  sourceApp: string
-  createdAt: string
-}
-
-type CommandRecord = {
-  id: number
-  name: string
-  key: string
-  type: 'open_url' | 'open_path' | 'open_app' | 'open_file' | 'script'
-  value: string
-  runCount: number
-  createdAt: string
-}
-
 /** 插件剪贴板自动识别规则（可执行匹配）。 */
 type PluginClipboardRule = {
   name: string
@@ -185,7 +167,7 @@ type SearchHistoryRecord = {
   createdAt: string
 }
 
-type LauncherItemType = 'app' | 'plugin' | 'link' | 'command' | 'history'
+type LauncherItemType = 'app' | 'plugin' | 'link' | 'history'
 
 type RecentLauncherType = 'app' | 'plugin'
 
@@ -223,12 +205,7 @@ type PinnedLauncherPayload = Omit<PinnedLauncher, 'id' | 'userId' | 'createdAt'>
 type Settings = {
   shortcut: string
   theme: 'light' | 'dark' | 'system'
-  clipboardEnabled: boolean
-  clipboardAutoCleanup: boolean
-  clipboardRetentionHours: number
-  clipboardFilterSensitive: boolean
   searchHistoryEnabled: boolean
-  maxClipboard: number
   maxSearchHistory: number
   opacity: number
   sessionResetSeconds: number
@@ -290,8 +267,6 @@ type AppData = {
   currentUserId: number | null
   currentUser: UserProfile | null
   quickLinks: QuickLink[]
-  clipboard: ClipboardRecord[]
-  commands: CommandRecord[]
   plugins: PluginRecord[]
   logs: OperationLog[]
   searchHistory: SearchHistoryRecord[]
@@ -315,13 +290,7 @@ type AToolBoxApi = {
   saveQuickLink: (payload: Partial<QuickLink>) => Promise<QuickLink[]>
   deleteQuickLink: (id: number) => Promise<QuickLink[]>
   openQuickLink: (id: number) => Promise<QuickLink[]>
-  saveCommand: (payload: Partial<CommandRecord>) => Promise<CommandRecord[]>
-  deleteCommand: (id: number) => Promise<CommandRecord[]>
-  runCommand: (id: number) => Promise<CommandRecord[]>
   copyClipboard: (text: string) => Promise<boolean>
-  favoriteClipboard: (id: number) => Promise<ClipboardRecord[]>
-  deleteClipboard: (id: number) => Promise<ClipboardRecord[]>
-  clearClipboard: () => Promise<ClipboardRecord[]>
   togglePlugin: (code: string) => Promise<PluginRecord[]>
   importPlugin: () => Promise<PluginRecord[]>
   /** 安装官方远程 Vue 插件（元数据 + entryUrl）。 */
@@ -421,7 +390,6 @@ type AToolBoxApi = {
   releaseWindowVisible: () => Promise<boolean>
   minimizeWindow: () => Promise<void>
   closeWindow: () => Promise<void>
-  onClipboardChanged: (callback: (items: ClipboardRecord[]) => void) => void
 }
 
 interface Window {

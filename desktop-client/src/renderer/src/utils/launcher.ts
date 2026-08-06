@@ -45,7 +45,6 @@ export function getSearchResultPriority(result: SearchResult): number {
   if (result.type === '编码助手') return 3
   if (result.type === '插件') return 4
   if (result.type === '网页') return 5
-  if (result.type === '命令') return 6
   return 7
 }
 

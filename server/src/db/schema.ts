@@ -244,38 +244,6 @@ const userPluginsTable: TableDefinition = {
   ]
 }
 
-/** 剪贴板历史表。 */
-const clipboardTable: TableDefinition = {
-  name: 'clipboard_histories',
-  comment: '剪贴板历史表',
-  columns: [
-    { name: 'id', kind: 'pk', comment: '记录ID' },
-    { name: 'user_id', kind: 'bigint', default: 1, comment: '用户ID' },
-    { name: 'content_type', kind: 'varchar', length: 20, default: 'text', comment: '内容类型' },
-    { name: 'content', kind: 'text', comment: '内容' },
-    { name: 'source_app', kind: 'varchar', length: 100, nullable: true, comment: '来源应用' },
-    { name: 'favorite', kind: 'tinyint', default: 0, comment: '是否收藏' },
-    { name: 'created_at', kind: 'datetime', defaultNow: true, comment: '创建时间' }
-  ],
-  indexes: [{ name: 'idx_user_id', columns: ['user_id'] }]
-}
-
-/** 自定义命令表。 */
-const commandsTable: TableDefinition = {
-  name: 'custom_commands',
-  comment: '自定义命令表',
-  columns: [
-    { name: 'id', kind: 'pk', comment: '命令ID' },
-    { name: 'user_id', kind: 'bigint', default: 1, comment: '用户ID' },
-    { name: 'command_name', kind: 'varchar', length: 100, comment: '命令名称' },
-    { name: 'command_key', kind: 'varchar', length: 100, comment: '触发键' },
-    { name: 'command_type', kind: 'varchar', length: 50, comment: '命令类型' },
-    { name: 'command_value', kind: 'varchar', length: 500, comment: '命令内容' },
-    { name: 'run_count', kind: 'int', default: 0, comment: '执行次数' }
-  ],
-  indexes: [{ name: 'idx_user_id', columns: ['user_id'] }]
-}
-
 /** 操作日志表。 */
 const operationLogsTable: TableDefinition = {
   name: 'operation_logs',
@@ -382,8 +350,6 @@ export const TABLES: TableDefinition[] = [
   pluginsTable,
   pluginSettingsTable,
   userPluginsTable,
-  clipboardTable,
-  commandsTable,
   operationLogsTable,
   searchHistoriesTable,
   storePluginsTable,

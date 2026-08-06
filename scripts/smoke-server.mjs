@@ -273,25 +273,6 @@ async function run() {
     const openedLinks = await request('GET', '/api/quick-links?keyword=smoke', null, tokenA)
     assert(openedLinks.payload.data.find((item) => item.id === linkId).openCount === 1, 'quick link open count failed')
 
-    const createdClipboard = await request('POST', '/api/clipboard', { contentType: 'text', content: 'smoke clipboard text', sourceApp: 'smoke' }, tokenA)
-    const clipboardId = createdClipboard.payload.data.id
-    // Created clipboard id.
-    await request('POST', '/api/clipboard', { contentType: 'text', content: 'password=secret-token', sourceApp: 'smoke' }, tokenA, [400])
-    await request('POST', '/api/clipboard/' + clipboardId + '/favorite', null, tokenA)
-    const clipboardA = await request('GET', '/api/clipboard?keyword=clipboard', null, tokenA)
-    assert(clipboardA.payload.data.some((item) => item.id === clipboardId), 'clipboard search missing item')
-    const clipboardB = await request('GET', '/api/clipboard?keyword=clipboard', null, tokenB)
-    assert(!clipboardB.payload.data.some((item) => item.id === clipboardId), 'clipboard leaked to user B')
-
-    const command = await request('POST', '/api/commands', { commandName: 'Smoke Command', commandKey: 'smoke', commandType: 'open_url', commandValue: 'https://example.com/cmd' }, tokenA)
-    const commandId = command.payload.data.id
-    // Created command id.
-    await request('POST', '/api/commands/' + commandId + '/run', null, tokenA)
-    const commandsA = await request('GET', '/api/commands', null, tokenA)
-    assert(commandsA.payload.data.find((item) => item.id === commandId).runCount === 1, 'command run count failed')
-    const scriptCommand = await request('POST', '/api/commands', { commandName: 'Script Command', commandKey: 'script', commandType: 'script', commandValue: 'echo unsafe' }, tokenA)
-    await request('POST', '/api/commands/' + scriptCommand.payload.data.id + '/run', null, tokenA, [403])
-
     const pluginsA = await request('GET', '/api/plugins?keyword=encode', null, tokenA)
     assert(pluginsA.payload.data.some((item) => item.code === 'encoding_assistant'), 'builtin plugin missing')
     const localPluginCode = 'smoke_plugin_' + suffix
