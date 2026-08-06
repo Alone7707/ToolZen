@@ -1,7 +1,7 @@
 /**
  * 官方远程 Vue 插件：悬浮图片
  * 带入图片（剪贴板识别 / 粘贴）时直接悬浮到屏幕最上层并关闭工作区；
- * 无图片打开时展示粘贴 / 选择图片面板。
+ * 无图片打开时展示粘贴 / 拖入 / 选择图片面板。
  * 悬浮窗口由宿主主进程创建：可拖动、边角等比缩放、滚轮缩放、右键菜单（复制 / 还原大小 / 关闭）、Esc 关闭。
  */
 const { defineComponent, ref, h, onMounted, onUnmounted } = window.Vue
@@ -23,6 +23,12 @@ const FloatImagePlugin = defineComponent({
     // 打开时是否已带入图片（此时不渲染面板，直接悬浮）。
     const fileInput = ref(null)
     // 隐藏的文件选择输入框。
+    const isDragOver = ref(false)
+    // 是否有文件正被拖到面板上方，用于高亮拖放区。
+    const dropError = ref('')
+    // 拖放失败提示。与 notice 分开：notice 会整块替换面板，拖错文件不该让用户失去重试入口。
+    let dragDepth = 0
+    // dragenter/dragleave 会在子元素间反复触发，用进出计数判断是否真的离开了面板。
 
     /** 关闭插件工作区（宿主监听 Escape）。 */
     const closeWorkspace = () => {
@@ -73,16 +79,67 @@ const FloatImagePlugin = defineComponent({
       if (event.target) event.target.value = ''
     }
 
+    /** 从拖放数据里挑出第一张图片文件。 */
+    const pickImageFile = (dataTransfer) => {
+      const files = Array.from((dataTransfer && dataTransfer.files) || [])
+      // 本次拖入的文件列表。
+      return files.find((item) => item.type.startsWith('image/')) || null
+    }
+
+    const handleDragEnter = (event) => {
+      event.preventDefault()
+      dragDepth += 1
+      isDragOver.value = true
+      dropError.value = ''
+    }
+
+    /** 必须持续 preventDefault，否则浏览器不会派发 drop。 */
+    const handleDragOver = (event) => {
+      event.preventDefault()
+      if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy'
+    }
+
+    const handleDragLeave = (event) => {
+      event.preventDefault()
+      dragDepth = Math.max(0, dragDepth - 1)
+      if (dragDepth === 0) isDragOver.value = false
+    }
+
+    const handleDrop = (event) => {
+      event.preventDefault()
+      dragDepth = 0
+      isDragOver.value = false
+      const file = pickImageFile(event.dataTransfer)
+      // 拖入的图片文件。
+      if (!file) {
+        dropError.value = '只支持图片文件，换一张再试'
+        return
+      }
+      pinFile(file)
+    }
+
+    /**
+     * 拖到面板之外时兜底吞掉事件。
+     * 不拦的话 Electron 默认会把窗口导航到被拖入的文件，整个应用就白屏了。
+     */
+    const swallowWindowDrag = (event) => {
+      event.preventDefault()
+    }
+
     onMounted(() => {
       if (seededImage) {
         void pinImage(props.initialText)
         return
       }
       window.addEventListener('paste', handlePaste)
+      window.addEventListener('dragover', swallowWindowDrag)
+      window.addEventListener('drop', swallowWindowDrag)
     })
 
     onUnmounted(() => {
       window.removeEventListener('paste', handlePaste)
+      window.removeEventListener('dragover', swallowWindowDrag)
+      window.removeEventListener('drop', swallowWindowDrag)
     })
 
     const hintStyle = {
@@ -106,12 +163,25 @@ const FloatImagePlugin = defineComponent({
           alignItems: 'center',
           justifyContent: 'center',
           minHeight: '220px',
-          padding: '24px'
-        }
+          padding: '24px',
+          // 拖入时用虚线框 + 主色底把整块面板标成投放区
+          border: isDragOver.value ? '2px dashed #4f86ef' : '2px dashed transparent',
+          borderRadius: '12px',
+          background: isDragOver.value ? 'rgba(79, 134, 239, .08)' : 'transparent',
+          transition: 'background .15s ease, border-color .15s ease'
+        },
+        onDragenter: handleDragEnter,
+        onDragover: handleDragOver,
+        onDragleave: handleDragLeave,
+        onDrop: handleDrop
       }, [
         h('div', { style: { fontSize: '40px', lineHeight: '1' }, 'aria-hidden': 'true' }, '🖼️'),
-        h('p', { style: { margin: '0', fontSize: '14px', opacity: '.9' } }, '按 Ctrl+V 粘贴图片，或选择本地图片'),
+        h('p', { style: { margin: '0', fontSize: '14px', opacity: '.9' } },
+          isDragOver.value ? '松开鼠标即可悬浮这张图片' : '拖入图片，或按 Ctrl+V 粘贴，也可选择本地图片'),
         h('p', { style: { margin: '0', fontSize: '12px', opacity: '.6' } }, '悬浮后：拖动移动 · 边角等比缩放 · 滚轮缩放 · 右键菜单 · Esc 关闭'),
+        dropError.value
+          ? h('p', { style: { margin: '0', color: '#e5484d', fontSize: '12px' } }, dropError.value)
+          : null,
         h('button', {
           type: 'button',
           style: {
