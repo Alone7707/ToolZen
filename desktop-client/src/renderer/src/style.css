@@ -1966,55 +1966,26 @@ body {
 }
 
 .empty-state {
+  height: 184px;
   color: #787f87;
   background: transparent;
   border-color: #d4d6d8;
 }
 
 /*
- * 空状态撑满主内容区剩余高度（仅 :has 空状态时生效，不影响有内容的主界面）。
- * 使用固定视口换算，避免给 .panel/.grid-page 套 flex 破坏正常布局。
+ * 空状态高度固定，不参与拉伸。
+ *
+ * 窗口高度是内容自适应的（syncAdaptiveWindowHeight 按内容底边请求高度），而
+ * .panel / .grid-page 是 .workspace 的 1fr 行，高度恒等于「当前窗口高度 − 标题栏」。
+ * 空状态一旦 flex:1 撑满它们，就形成「空状态高度 ← 窗口高度 ← 空状态高度」的自循环：
+ * 上一次结果越多、窗口越高，切到空状态后窗口就停在那个高度收不回来。
+ * 因此这里只给固定 min-height，让空状态高度与历史内容无关。
  */
-.panel:has(> .launcher-board .recent-empty),
-.panel:has(> .search-results-panel > .empty-state),
-.grid-page:has(> .icon-result-grid > .empty-state),
-.grid-page:has(> .result-list > .empty-state),
-.grid-page:has(> .card-grid > .empty-state) {
-  display: flex;
-  flex-direction: column;
-}
-
-.panel:has(> .launcher-board .recent-empty) > .launcher-board,
-.panel:has(> .search-results-panel > .empty-state) > .search-results-panel,
-.grid-page:has(> .icon-result-grid > .empty-state) > .icon-result-grid,
-.grid-page:has(> .result-list > .empty-state) > .result-list,
-.grid-page:has(> .card-grid > .empty-state) > .card-grid {
-  display: flex;
-  flex: 1 1 auto;
-  flex-direction: column;
-  min-height: 0;
-}
-
-.launcher-board:has(.recent-empty) {
-  display: flex;
-  flex-direction: column;
-  flex: 1 1 auto;
-  min-height: 0;
-}
-
-.launcher-board:has(.recent-empty) > .recent-section {
-  display: flex;
-  flex: 1 1 auto;
-  flex-direction: column;
-  min-height: 0;
-}
-
 .recent-empty,
 .panel > .search-results-panel > .empty-state,
 .grid-page > .icon-result-grid > .empty-state,
 .grid-page > .result-list > .empty-state,
 .grid-page > .card-grid > .empty-state {
-  flex: 1 1 auto;
   width: 100%;
   min-height: 180px;
 }
