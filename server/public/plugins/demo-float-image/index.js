@@ -29,6 +29,38 @@ const FloatImagePlugin = defineComponent({
     // 拖放失败提示。与 notice 分开：notice 会整块替换面板，拖错文件不该让用户失去重试入口。
     let dragDepth = 0
     // dragenter/dragleave 会在子元素间反复触发，用进出计数判断是否真的离开了面板。
+    let visibilityHeld = false
+    // 是否持有主窗口可见性锁，避免重复获取 / 重复释放导致计数错位。
+
+    /**
+     * 锁住主窗口，面板期间失焦不隐藏。
+     * 去资源管理器里挑图必然让主窗口失焦，不锁住的话窗口会直接消失，拖都没处拖。
+     */
+    const holdWindow = async () => {
+      if (visibilityHeld) return
+      if (!window.atoolbox || typeof window.atoolbox.holdWindowVisible !== 'function') return
+      visibilityHeld = true
+      try {
+        await window.atoolbox.holdWindowVisible()
+      } catch (err) {
+        visibilityHeld = false
+      }
+    }
+
+    /**
+     * 释放可见性锁。
+     * 宿主释放锁时会顺带把窗口再显示一次，所以贴图流程必须先释放再最小化，否则窗口会弹回来。
+     */
+    const releaseWindow = async () => {
+      if (!visibilityHeld) return
+      visibilityHeld = false
+      if (!window.atoolbox || typeof window.atoolbox.releaseWindowVisible !== 'function') return
+      try {
+        await window.atoolbox.releaseWindowVisible()
+      } catch (err) {
+        /* 释放失败不阻断贴图 */
+      }
+    }
 
     /** 关闭插件工作区（宿主监听 Escape）。 */
     const closeWorkspace = () => {
@@ -47,6 +79,7 @@ const FloatImagePlugin = defineComponent({
           notice.value = '悬浮图片失败'
           return
         }
+        await releaseWindow()
         if (typeof window.atoolbox.minimizeWindow === 'function') void window.atoolbox.minimizeWindow()
         closeWorkspace()
       } catch (err) {
@@ -131,12 +164,14 @@ const FloatImagePlugin = defineComponent({
         void pinImage(props.initialText)
         return
       }
+      void holdWindow()
       window.addEventListener('paste', handlePaste)
       window.addEventListener('dragover', swallowWindowDrag)
       window.addEventListener('drop', swallowWindowDrag)
     })
 
     onUnmounted(() => {
+      void releaseWindow()
       window.removeEventListener('paste', handlePaste)
       window.removeEventListener('dragover', swallowWindowDrag)
       window.removeEventListener('drop', swallowWindowDrag)
@@ -178,6 +213,7 @@ const FloatImagePlugin = defineComponent({
         h('div', { style: { fontSize: '40px', lineHeight: '1' }, 'aria-hidden': 'true' }, '🖼️'),
         h('p', { style: { margin: '0', fontSize: '14px', opacity: '.9' } },
           isDragOver.value ? '松开鼠标即可悬浮这张图片' : '拖入图片，或按 Ctrl+V 粘贴，也可选择本地图片'),
+        h('p', { style: { margin: '0', fontSize: '12px', opacity: '.6' } }, '此面板期间窗口不会因失焦隐藏，可放心去别处拖图 · Esc 返回'),
         h('p', { style: { margin: '0', fontSize: '12px', opacity: '.6' } }, '悬浮后：拖动移动 · 边角等比缩放 · 滚轮缩放 · 右键菜单 · Esc 关闭'),
         dropError.value
           ? h('p', { style: { margin: '0', color: '#e5484d', fontSize: '12px' } }, dropError.value)
