@@ -101,7 +101,7 @@ const builtinPluginCodes = new Set(['encoding_assistant'])
 // 当前允许保留的内置插件编码。
 const removedBuiltinPluginCodes = new Set(['json_formatter', 'base64_tool', 'url_codec', 'timestamp_converter', 'qrcode_generator', 'text_tool', 'calculator'])
 // 已删除的旧版内置插件编码。
-const defaultSettings: Settings = { shortcut: 'CommandOrControl+Space', theme: 'system', searchHistoryEnabled: true, maxSearchHistory: 100, opacity: 96, sessionResetSeconds: 30, autoLaunch: false, autoUpdate: false, apiBaseUrl: process.env.ATOOLBOX_API_BASE_URL || 'http://localhost:3000', syncEnabled: false, serverToken: '', webdavUrl: '', webdavUsername: '', webdavPassword: '', webdavRemotePath: '/AToolBox/backups' }
+const defaultSettings: Settings = { shortcut: 'CommandOrControl+Space', theme: 'system', searchHistoryEnabled: true, maxSearchHistory: 100, opacity: 96, sessionResetSeconds: 30, autoLaunch: false, autoUpdate: false, apiBaseUrl: process.env.ATOOLBOX_API_BASE_URL || 'http://192.3.90.246:3000', syncEnabled: false, serverToken: '', webdavUrl: '', webdavUsername: '', webdavPassword: '', webdavRemotePath: '/AToolBox/backups' }
 // 默认设置。
 const defaultData: AppData = { users: [], currentUserId: null, quickLinks: [{ id: 1, title: 'GitHub', url: 'https://github.com', keywords: 'github,code', category: 'Dev', sortOrder: 0, openCount: 0, favorite: true, status: 1, createdAt: new Date().toISOString() }, { id: 2, title: 'ChatGPT', url: 'https://chat.openai.com', keywords: 'ai,chatgpt', category: 'AI', sortOrder: 1, openCount: 0, favorite: true, status: 1, createdAt: new Date().toISOString() }], plugins: defaultPlugins, logs: [], searchHistory: [], recentLaunchers: [], pinnedLaunchers: [], settings: defaultSettings }
 // 默认应用数据。
@@ -3141,7 +3141,7 @@ function registerIpc(): void {
     try {
       const data = readData()
       // 当前设置（API 基址）。
-      const baseUrl = String(data.settings.apiBaseUrl || 'http://localhost:3000').replace(/\/$/, '')
+      const baseUrl = String(data.settings.apiBaseUrl || defaultSettings.apiBaseUrl).replace(/\/$/, '')
       // 后端地址。
       const params = new URLSearchParams()
       // 查询参数。
@@ -3175,7 +3175,7 @@ function registerIpc(): void {
     const pluginCode = String(code || '').trim()
     // 插件编码。
     if (!pluginCode) throw new Error('插件编码不能为空')
-    const baseUrl = String(data.settings.apiBaseUrl || 'http://localhost:3000').replace(/\/$/, '')
+    const baseUrl = String(data.settings.apiBaseUrl || defaultSettings.apiBaseUrl).replace(/\/$/, '')
     // 后端地址。
     const response = await fetch(`${baseUrl}/api/store/plugins/${encodeURIComponent(pluginCode)}`)
     // HTTP 响应。
@@ -3196,7 +3196,7 @@ function registerIpc(): void {
       const pluginCode = String(code || '').trim()
       // 插件编码。
       if (!pluginCode) return false
-      const baseUrl = String(data.settings.apiBaseUrl || 'http://localhost:3000').replace(/\/$/, '')
+      const baseUrl = String(data.settings.apiBaseUrl || defaultSettings.apiBaseUrl).replace(/\/$/, '')
       // 后端地址。
       const response = await fetch(`${baseUrl}/api/store/plugins/${encodeURIComponent(pluginCode)}/download`, { method: 'POST' })
       // HTTP 响应。
