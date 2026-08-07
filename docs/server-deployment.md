@@ -75,20 +75,22 @@ openssl rand -hex 32
 
 ### 3.2 补齐 SMTP（否则生产环境无法注册）
 
-当前 `docker-compose.yml` **未透传 SMTP 变量**。注册接口依赖邮箱验证码，`NODE_ENV=production` 且未配 SMTP 时注册会直接失败（开发环境才会把验证码打到控制台）。如果需要开放注册，在 `docker-compose.yml` 的 `environment:` 下补上：
+注册接口依赖邮箱验证码，`NODE_ENV=production` 且未配 SMTP 时注册直接返回 500（只有开发环境才会把验证码打到控制台）。`docker-compose.yml` 已透传 SMTP 变量，在根 `.env` 里填好即可：
 
-```yaml
-      SMTP_HOST: ${SMTP_HOST:-}
-      SMTP_PORT: ${SMTP_PORT:-465}
-      SMTP_SECURE: ${SMTP_SECURE:-}
-      SMTP_USERNAME: ${SMTP_USERNAME:-}
-      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
-      SMTP_FROM: ${SMTP_FROM:-}
-      EMAIL_CODE_TTL_SECONDS: ${EMAIL_CODE_TTL_SECONDS:-600}
-      EMAIL_CODE_RESEND_SECONDS: ${EMAIL_CODE_RESEND_SECONDS:-60}
+```bash
+SMTP_HOST=smtp.qq.com
+SMTP_PORT=465
+SMTP_USERNAME=you@qq.com
+SMTP_PASSWORD=邮箱授权码，不是登录密码
+SMTP_FROM=
 ```
 
-并在根 `.env` 里填好对应值（QQ 邮箱 / 163 / Gmail 的授权码均可，注意不是登录密码）。
+**两个容易踩的点：**
+
+- 根 `.env` 只被 Compose 用来给 `${VAR}` 插值，**不会自动注入容器**。容器里能拿到什么，完全由 `environment:` 白名单决定——往 `.env` 里加了新变量，compose 文件里没对应行，等于没加。
+- 镜像里**没有 `server/.env`**（`Dockerfile` 只拷 `package.json` / `tsconfig.json` / `src`）。`main.ts:24-25` 的 dotenv 在容器里找 `/app/server/.env` 与 `/app/.env`，两个都不存在。所以 Docker 部署改 `server/.env` 无效，必须改根 `.env`。
+
+判定条件是 `email.ts:64-67`：`SMTP_HOST`、`SMTP_USERNAME`、`SMTP_PASSWORD` 三项必须同时非空，缺一即视为未配置。改完 `.env` 后需要 `docker compose up -d`（环境变量在创建容器时固化，`restart` 不会重新读取）。
 
 ### 3.3 启动
 
@@ -221,7 +223,7 @@ sudo journalctl -u atoolbox -f
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `JWT_SECRET` | `personal_tools_secret` | **生产环境为空或等于 `change_me` / `personal_tools_secret` 时进程直接抛错退出** |
-| `STORE_ADMIN_USER_IDS` | 空 | 商店发布/审核管理员用户 ID，逗号分隔。生产环境未配置 → 相关接口全拒 |
+| `STORE_ADMIN_USER_IDS` | 空 | 商店管理员用户 ID，逗号分隔。**带外信任根**：不在库里，任何越权写库的 bug 都无法借它提权，也用来指定第一个管理员（引导）。生产环境未配置且库内无 `role='admin'` 用户 → 发布/审核接口全拒 |
 | `CORS_ORIGINS` | 空 | 浏览器跨域白名单，含协议与端口，逗号分隔。生产环境留空 → 拒绝所有带 Origin 的跨域请求（桌面客户端不带 Origin，不受影响） |
 | `TRUST_PROXY_HOPS` | `0` | 前置反代层数。反代后面不设为 ≥1，限流只会看到代理 IP |
 
@@ -254,15 +256,56 @@ sudo journalctl -u atoolbox -f
 | `IMAGE_BED_URL` | `https://img.770733914.xyz` | K-Vault 图床根地址 |
 | `IMAGE_BED_TOKEN` | 空 | K-Vault API Token，**仅服务端使用，禁止下发到客户端** |
 
+### 5.6 权限模型与第一个管理员
+
+权限有两个来源，`store.ts` 的 `isStoreAdmin` 两个都认：
+
+| 来源 | 位置 | 用途 |
+| --- | --- | --- |
+| `STORE_ADMIN_USER_IDS` | 环境变量 | 带外信任根。不在库里，越权写库也无法借它提权；后台把角色改错锁死时靠它破门 |
+| `users.role = 'admin'` | 数据库 | 日常管理员，由后台授予/回收 |
+
+`users.role` 三档，注册一律给最小权限（`user`），**不做「首个注册用户自动提升为管理员」**——公开注册的部署里那等于把后台送给最快的人：
+
+| 角色 | 能做什么 |
+| --- | --- |
+| `user` | 只能用插件 |
+| `developer` | 加上：建草稿 / 上传插件包 / 送审（`POST /api/dev/plugins`、`/package`、`/submit`） |
+| `admin` | 加上：发布与驳回（`/publish`、`/reject`）、进后台改别人角色 |
+
+**首次部署的引导顺序：**
+
+```bash
+# 1. 先注册你自己的账号（此时 role=user，还没有任何管理员）
+# 2. 查出用户 ID
+docker compose exec server sh -c "sqlite3 /app/data/atoolbox.db 'SELECT id,username FROM users'"
+# 3. 写进根 .env 并重建容器
+#    STORE_ADMIN_USER_IDS=1
+docker compose up -d
+# 4. 此后即可用该账号调后台接口给别人授权
+curl -X PUT http://<host>:3000/api/admin/users/2/role \
+  -H 'Content-Type: application/json' -H "Authorization: Bearer <token>" \
+  -d '{"role":"developer"}'
+```
+
+后台接口（管理界面尚未实现，先以接口形态可用）：
+
+| 接口 | 权限 | 说明 |
+| --- | --- | --- |
+| `GET /api/admin/users` | admin | 用户列表，不含密码哈希 |
+| `PUT /api/admin/users/:id/role` | admin | 授予 / 回收角色；**不允许改自己的角色**，避免手滑把自己降级导致整个后台没人能进 |
+
+开发环境（`NODE_ENV != production`）且未配 `STORE_ADMIN_USER_IDS` 时，任意登录用户拥有全部权限——这是本地调试便利分支，生产环境不会走到。回归护栏见 `pnpm smoke:store-roles`。
+
 ---
 
 ## 6. 上线前检查清单
 
 - [ ] `JWT_SECRET` 已换成 `openssl rand -hex 32` 的强随机值
 - [ ] `NODE_ENV=production`
-- [ ] `STORE_ADMIN_USER_IDS` 已指定（否则商店发布不可用）
+- [ ] `STORE_ADMIN_USER_IDS` 已指定（第一个管理员靠它引导，见 §5.6）
 - [ ] 反代后面 `TRUST_PROXY_HOPS=1`
-- [ ] 需要开放注册 → SMTP 已配置并透传进容器
+- [ ] 需要开放注册 → 根 `.env` 里 `SMTP_HOST` / `SMTP_USERNAME` / `SMTP_PASSWORD` 三项都已填（Docker 部署改 `server/.env` 无效，见 §8.3）
 - [ ] `data/` 目录已挂载/备份，且不在 Git 里（根 `.gitignore` 已忽略 `data/`、`backups/`、`.env`）
 - [ ] `server/.env` 未提交（`.gitignore` 已忽略 `.env`）
 - [ ] 已跑 `pnpm smoke:docker-config` 校验编排与 Dockerfile 未被改坏
@@ -337,9 +380,13 @@ COPY public ./public
 
 裸机部署建议：要么不改 `DATA_DIR` 只固定启动目录，要么两处路径一起确认。
 
-### 8.3 `docker-compose.yml` 未透传 SMTP 与 DB 重试变量
+### 8.3 容器里没有 `server/.env`，SMTP 只能从根 `.env` 走 compose 透传
 
-见 §3.2。生产环境不补齐 SMTP 则注册功能不可用。
+`server/Dockerfile` 不拷贝 `.env`，`main.ts:24-25` 的 dotenv 在容器里找不到任何配置文件。容器的环境变量**只有** `docker-compose.yml` 的 `environment:` 白名单那一份。
+
+后果：在云主机上改 `server/.env` 加 SMTP，重启后依旧报「未配置 SMTP」。正确做法见 §3.2——改根 `.env`，且 compose 里必须有对应的 `SMTP_*: ${SMTP_*:-}` 行（已补齐）。
+
+这条对所有变量都成立：以后新增任何环境变量，Docker 部署都要同时改根 `.env` 和 `docker-compose.yml` 两处。
 
 ---
 
@@ -406,11 +453,28 @@ docker compose up -d --build
 
 ## 11. 客户端接入
 
-桌面客户端默认连 `http://localhost:3000`，来自 `desktop-client/src/main/index.ts` 的 `defaultSettings.apiBaseUrl`，可用环境变量 `ATOOLBOX_API_BASE_URL` 覆盖。
+桌面客户端默认连 `http://192.3.90.246:3000`，来自 `desktop-client/src/main/index.ts:104` 的 `defaultSettings.apiBaseUrl`（可用环境变量 `ATOOLBOX_API_BASE_URL` 覆盖，见下）。
 
-用户侧修改路径：**设置 → 同步 → 服务器地址**，填部署好的 `https://atoolbox.example.com`，然后点"测试连接"（打的就是 `/api/health/db`）。
+> **当前没有修改后端地址的界面入口。** 设置页只有 WebDAV 的「服务器地址 URL」（绑定 `settings.webdavUrl`），与后端 API 无关；`apiBaseUrl` 没有任何输入框绑定。
 
-客户端为 Electron 主进程发起请求，**不带 `Origin` 头**，所以 `CORS_ORIGINS` 留空不影响桌面端；只有用浏览器直连 API 时才需要配。
+现有三种改法：
+
+**① 改本地数据文件（对已经跑过的客户端唯一可靠的方式）**
+
+```text
+打包版：%APPDATA%\AToolBox\atoolbox-data.json
+开发版：%APPDATA%\desktop-client\atoolbox-data.json
+```
+
+改 `settings.apiBaseUrl` 后重启客户端。路径也可用环境变量 `ATOOLBOX_DATA_PATH` 覆盖（`main/index.ts:325`）。
+
+**② 环境变量 `ATOOLBOX_API_BASE_URL`（仅首次运行有效）**
+
+`normalizeSettings()` 的合并顺序是 `{ ...defaultSettings, ...已存设置 }`（`main/index.ts:128-134`），已存值优先。而 `App.vue:146` 的 reactive 初值里硬编码了 `'http://localhost:3000'`，用户在设置页保存过一次后，这个值就被写进数据文件并永久压过环境变量。**所以这个变量只在本地还没有 `settings.apiBaseUrl` 时生效。**
+
+**③ 加设置项**（推荐，尚未实现）：在 `PreferencesPanel.vue` 补一个绑定 `settings.apiBaseUrl` 的输入框即可，主进程侧 `normalizeSettings` 已经透传该字段，`testSyncConnection` IPC（打 `/api/health/db`）也已就绪但渲染层从未调用。
+
+客户端由 Electron 主进程发起请求，**不带 `Origin` 头**，所以 `CORS_ORIGINS` 留空不影响桌面端；只有用浏览器直连 API 时才需要配。
 
 ---
 
@@ -422,7 +486,8 @@ docker compose up -d --build
 | 启动抛 `生产环境必须设置强随机 JWT_SECRET` | `NODE_ENV=production` 但 `JWT_SECRET` 为空/默认值 |
 | 接口一律 503，`message` 为"数据库不可用" | 库文件在运行期变得不可读（磁盘满、被删、权限变更）。看 `/api/health/db` 的 `database` 字段确认实际路径 |
 | 注册收不到验证码 | SMTP 未配置或未透传进容器（§3.2）。开发环境下验证码在服务端控制台 |
-| 商店发布返回 403 | `STORE_ADMIN_USER_IDS` 未包含当前用户 ID |
+| 商店发布返回 403 | 当前账号既不在 `STORE_ADMIN_USER_IDS` 里，`users.role` 也不是 `admin`（见 §5.6） |
+| 上传插件包返回 403 | 需要 `developer` 或 `admin` 角色，让管理员调 `PUT /api/admin/users/:id/role` 授予 |
 | 浏览器调 API 报 CORS | `CORS_ORIGINS` 未包含来源，注意要带协议和端口且结尾不加 `/` |
 | 限流误伤，所有人共用配额 | 反代后面没设 `TRUST_PROXY_HOPS` |
 | 官方插件加载 404 | Docker 镜像未含 `public/`（§8.1） |
@@ -450,3 +515,4 @@ docker compose exec server env | grep -E 'PORT|DATA_DIR|NODE_ENV|TRUST_PROXY|RAT
 | `server/src/email.ts` | SMTP 与验证码 |
 | `scripts/db-reset.mjs` | `pnpm db:check` / `pnpm db:reset` |
 | `scripts/smoke-docker-config.mjs` | `pnpm smoke:docker-config` |
+| `scripts/smoke-store-roles.mjs` | `pnpm smoke:store-roles`，权限闸门回归护栏 |

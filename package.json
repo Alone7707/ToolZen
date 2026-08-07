@@ -11,6 +11,7 @@
     "db:reset": "node scripts/db-reset.mjs --yes",
     "smoke:server": "pnpm --filter server build && node scripts/smoke-server.mjs",
     "smoke:store": "pnpm --filter server build && node scripts/smoke-store.mjs",
+    "smoke:store-roles": "pnpm --filter server build && node scripts/smoke-store-roles.mjs",
     "smoke:desktop": "node scripts/smoke-desktop.mjs",
     "smoke:app-rescan": "node scripts/smoke-app-rescan.mjs",
     "smoke:url-params": "node scripts/smoke-url-params.mjs",

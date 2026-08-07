@@ -11,7 +11,7 @@ import type { DbClient, DbConnection } from './db'
 import { buildInClause, quoteIdentifier, upsert } from './db/sql'
 import { ensureSchema } from './db/schema'
 import { dropColumn, listTables } from './db/introspect'
-import { registerStoreRoutes, seedOfficialStorePlugins } from './store'
+import { isStoreAdmin, registerStoreRoutes, seedOfficialStorePlugins } from './store'
 import {
   consumeEmailVerificationCode,
   getEmailCodePolicy,
@@ -24,6 +24,22 @@ import {
 dotenv.config({ path: join(process.cwd(), 'server/.env') })
 dotenv.config()
 
+/**
+ * 用户角色。
+ * - `user`：普通用户，只能用插件。
+ * - `developer`：可创建草稿 / 上传插件包 / 送审，但不能发布。
+ * - `admin`：可发布与驳回，并可增删他人角色。
+ *
+ * 注意这只是「日常」角色；带外信任根仍是环境变量 STORE_ADMIN_USER_IDS（见 store.ts 的 isStoreAdmin）。
+ */
+type UserRole = 'user' | 'developer' | 'admin'
+
+/** 把库里的任意值收敛到合法角色，未知值一律降级为最小权限。 */
+function normalizeUserRole(raw: unknown): UserRole {
+  const value = String(raw || '').trim().toLowerCase()
+  return value === 'admin' || value === 'developer' ? value : 'user'
+}
+
 type User = {
   id: number
   username: string
@@ -32,6 +48,7 @@ type User = {
   avatar?: string
   email?: string
   status: number
+  role: UserRole
   lastLoginTime?: string
 }
 type AuthPayload = {
@@ -470,7 +487,9 @@ app.use('/plugins', express.static(join(__dirname, '../public/plugins')))
  * 数据库是唯一数据源，进程内不保留跨请求的陈旧状态——否则外部改动（如清库）在重启前不会生效。
  */
 app.use('/api', (request: Request, _response: Response, next: NextFunction) => {
-  if (request.path.startsWith('/health') || request.path.startsWith('/base-features') || request.path.startsWith('/admin')) {
+  // 只放行不碰业务数据的探活与静态清单：前者要在库坏掉时仍能回答，后者是纯常量。
+  // 注意别在这里加宽前缀——漏进来的路由拿不到快照，readDatabase() 会抛错并被吞成 401。
+  if (request.path.startsWith('/health') || request.path.startsWith('/base-features')) {
     next()
     return
   }
@@ -553,6 +572,7 @@ function toUserProfile(user: User) {
     email: user.email || null,
     avatar: user.avatar || null,
     status: user.status ?? 1,
+    role: normalizeUserRole(user.role),
     lastLoginTime: user.lastLoginTime || null
   }
 }
@@ -635,6 +655,7 @@ async function readDatabaseSnapshot(): Promise<Database> {
     avatar: row.avatar || undefined,
     email: row.email || undefined,
     status: Number(row.status ?? 1),
+    role: normalizeUserRole(row.role),
     lastLoginTime: row.last_login_time ? toIsoString(row.last_login_time) : undefined
   }))
   // 用户数据。
@@ -851,11 +872,12 @@ async function persistDatabase(scope: RequestScope): Promise<void> {
             avatar: user.avatar || null,
             email: user.email || null,
             status: user.status ?? 1,
+            role: normalizeUserRole(user.role),
             last_login_time: user.lastLoginTime ? new Date(user.lastLoginTime) : null
           },
           {
             conflicts: [['id'], ['username'], ['email']],
-            update: ['username', 'password', 'nickname', 'avatar', 'email', 'status', 'last_login_time']
+            update: ['username', 'password', 'nickname', 'avatar', 'email', 'status', 'role', 'last_login_time']
           }
         )
       }
@@ -1388,7 +1410,10 @@ app.post('/api/auth/register', async (request, response) => {
     nickname: request.body.nickname || credentials.username,
     // 头像不在注册阶段设置：留空由客户端渲染默认占位头像，用户可在个人中心自行上传。
     email,
-    status: 1
+    status: 1,
+    // 注册一律给最小权限。第一个管理员靠 STORE_ADMIN_USER_IDS 带外指定，
+    // 不做「首个注册用户自动提升为管理员」——公开注册的部署里那等于把后台送给最快的人。
+    role: 'user'
   }
   // 新注册用户。
   database.users.push(user)
@@ -1488,6 +1513,79 @@ app.put('/api/user/password', async (request, response) => {
   appendLog(database, 'auth', user.username, '修改密码', user.id)
   await writeDatabase(database)
   response.json(ok(true, '修改成功'))
+})
+
+/**
+ * 管理员：用户列表（后台管理系统的数据源，先用接口把能力打通，界面后做）。
+ */
+app.get('/api/admin/users', async (request, response) => {
+  const user = getAuthenticatedUser(request.headers.authorization)
+  // 当前认证用户。
+  if (!user) {
+    response.status(401).json({ code: 401, message: 'Unauthorized', data: null })
+    return
+  }
+  if (!isStoreAdmin(user)) {
+    response.status(403).json({ code: 403, message: '需要管理员权限', data: null })
+    return
+  }
+
+  const database = readDatabase()
+  // 当前数据库。
+  response.json(ok(database.users.map(toUserProfile)))
+})
+
+/**
+ * 管理员：授予 / 回收角色。
+ *
+ * 不允许改自己的角色：管理员手滑把自己降级会导致整个后台没人能进，
+ * 只剩改 .env 重建容器一条路。要转让管理权，让另一个管理员来操作。
+ */
+app.put('/api/admin/users/:id/role', async (request, response) => {
+  const user = getAuthenticatedUser(request.headers.authorization)
+  // 当前认证用户。
+  if (!user) {
+    response.status(401).json({ code: 401, message: 'Unauthorized', data: null })
+    return
+  }
+  if (!isStoreAdmin(user)) {
+    response.status(403).json({ code: 403, message: '需要管理员权限', data: null })
+    return
+  }
+
+  const targetId = Number(request.params.id)
+  // 目标用户 ID。
+  if (!Number.isFinite(targetId) || targetId <= 0) {
+    response.status(400).json({ code: 400, message: '用户 ID 不合法', data: null })
+    return
+  }
+  if (targetId === user.id) {
+    response.status(400).json({ code: 400, message: '不能修改自己的角色，请让其他管理员操作', data: null })
+    return
+  }
+
+  const rawRole = String((request.body || {}).role || '').trim().toLowerCase()
+  // 请求指定的角色。
+  if (rawRole !== 'user' && rawRole !== 'developer' && rawRole !== 'admin') {
+    response.status(400).json({ code: 400, message: '角色必须是 user / developer / admin 之一', data: null })
+    return
+  }
+  const role = rawRole as UserRole
+  // 收敛后的角色。
+
+  const database = readDatabase()
+  // 当前数据库。
+  const target = database.users.find((item) => item.id === targetId)
+  // 目标用户。
+  if (!target) {
+    response.status(404).json({ code: 404, message: '用户不存在', data: null })
+    return
+  }
+
+  database.users = database.users.map((item) => item.id === targetId ? { ...item, role } : item)
+  appendLog(database, 'auth', target.username, `角色变更为 ${role}`, user.id)
+  await writeDatabase(database)
+  response.json(ok(toUserProfile({ ...target, role }), `已将 ${target.username} 设为 ${role}`))
 })
 
 app.get('/api/user/settings', async (request, response) => {
@@ -2067,7 +2165,7 @@ initializeStorage()
       if (isEmailSendingConfigured()) {
         console.log('[email] SMTP 已配置，注册邮箱验证码将真实发信')
       } else if (isProduction) {
-        console.error('[email] 未配置 SMTP，注册接口会因发不出验证码而失败：请在 server/.env 补齐 SMTP_HOST / SMTP_USERNAME / SMTP_PASSWORD')
+        console.error('[email] 未配置 SMTP，注册接口会因发不出验证码而失败：裸机部署在 server/.env 补齐 SMTP_HOST / SMTP_USERNAME / SMTP_PASSWORD；Docker 部署改仓库根目录 .env（镜像里没有 server/.env，容器只认 compose environment 白名单里的变量）')
       } else {
         console.warn('[email] 未配置 SMTP，开发模式下注册验证码会打印到本控制台')
       }

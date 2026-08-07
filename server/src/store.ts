@@ -105,7 +105,7 @@ type StorePackageFile = {
 }
 
 /** 认证用户的最小形态（由宿主的 auth 中间件挂到 request.authUser）。 */
-type AuthUser = { id: number }
+type AuthUser = { id: number; role?: string }
 
 /** 宿主注入的依赖。 */
 export type StoreModuleOptions = {
@@ -328,12 +328,31 @@ function toDbDateTime(value: Date | string | null | undefined): Date | null {
 /**
  * 是否为商店管理员。
  * 商店发布的插件会被其他用户的客户端当作远程 ESM 加载执行，等同于下发代码，
- * 因此生产环境必须显式配置 STORE_ADMIN_USER_IDS；未配置时一律拒绝，绝不放开给任意登录用户。
+ * 因此这道闸门必须 fail-closed：生产环境没有任何管理员来源时一律拒绝。
+ *
+ * 两个来源，缺一不可：
+ * - `STORE_ADMIN_USER_IDS`：带外信任根。不在库里，任何越权写库的 bug 都无法借它提权；
+ *   也解决引导问题——首次部署时库里还没有管理员可以授予第一个管理员。
+ * - `users.role === 'admin'`：日常管理员，由后台授予/回收。后台把角色改错锁死了，
+ *   还能靠环境变量那份破门进来。
  */
-function isStoreAdmin(user: AuthUser): boolean {
+export function isStoreAdmin(user: AuthUser): boolean {
   if (storeAdminUserIds.includes(user.id)) return true
+  // 库内角色：由后台授予/回收的日常管理员。
+  if (String(user.role || '') === 'admin') return true
   // 仅本地开发便利：未配置管理员且非生产环境时，允许任意已登录用户发布。
   return storeAdminUserIds.length === 0 && !isProductionEnvironment
+}
+
+/**
+ * 是否具备插件开发者权限（可创建草稿、上传包、送审）。
+ *
+ * 上传本身还不会下发给别人（要管理员 publish 才进公开目录），所以这道闸门比
+ * isStoreAdmin 松一档：管理员天然包含开发者权限，普通用户需要被显式授予 developer。
+ */
+export function isStoreDeveloper(user: AuthUser): boolean {
+  if (isStoreAdmin(user)) return true
+  return String(user.role || '') === 'developer'
 }
 
 /**
@@ -1218,6 +1237,10 @@ export function registerStoreRoutes(app: Express, options: StoreModuleOptions): 
         response.status(401).json({ code: 401, message: 'Unauthorized', data: null })
         return
       }
+      if (!isStoreDeveloper(user)) {
+        response.status(403).json({ code: 403, message: '需要插件开发者权限，请先向管理员申请', data: null })
+        return
+      }
       const body = (request.body && typeof request.body === 'object' ? request.body : {}) as Record<string, unknown>
       // 请求体。
       const all = await readDevStorePlugins()
@@ -1256,6 +1279,10 @@ export function registerStoreRoutes(app: Express, options: StoreModuleOptions): 
       // 当前用户。
       if (!user) {
         response.status(401).json({ code: 401, message: 'Unauthorized', data: null })
+        return
+      }
+      if (!isStoreDeveloper(user)) {
+        response.status(403).json({ code: 403, message: '需要插件开发者权限，请先向管理员申请', data: null })
         return
       }
       const code = String(request.params.code || '').trim()
@@ -1339,6 +1366,10 @@ export function registerStoreRoutes(app: Express, options: StoreModuleOptions): 
       // 当前用户。
       if (!user) {
         response.status(401).json({ code: 401, message: 'Unauthorized', data: null })
+        return
+      }
+      if (!isStoreDeveloper(user)) {
+        response.status(403).json({ code: 403, message: '需要插件开发者权限，请先向管理员申请', data: null })
         return
       }
       const { record } = await findOwnedRecord(String(request.params.code || '').trim(), user)
