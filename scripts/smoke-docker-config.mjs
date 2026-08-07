@@ -18,6 +18,10 @@ assert(!/\bmysql\b/i.test(composeFile), 'compose must not reference MySQL')
 assert(composeFile.includes('STORE_ADMIN_USER_IDS:'), 'compose must pass STORE_ADMIN_USER_IDS so store publishing is not open to every user')
 assert(composeFile.includes('CORS_ORIGINS:'), 'compose must pass CORS_ORIGINS')
 assert(composeFile.includes('AUTH_RATE_LIMIT_MAX:'), 'compose must pass AUTH_RATE_LIMIT_MAX')
+// 回归护栏：镜像里没有 server/.env，SMTP 只能靠 compose 透传，漏一行等于生产环境注册不可用。
+for (const key of ['SMTP_HOST', 'SMTP_PORT', 'SMTP_USERNAME', 'SMTP_PASSWORD', 'SMTP_FROM']) {
+  assert(composeFile.includes(key + ':'), 'compose must pass ' + key + ' (the image has no server/.env)')
+}
 assert(composeFile.includes('NODE_ENV: ${NODE_ENV:-production}'), 'compose must default NODE_ENV to production so security gates engage')
 
 const envExample = readFileSync('server/.env.example', 'utf8')

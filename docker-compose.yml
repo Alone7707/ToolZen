@@ -16,6 +16,16 @@ services:
       JWT_SECRET: ${JWT_SECRET:-change_me_in_production}
       IMAGE_BED_URL: ${IMAGE_BED_URL:-https://img.770733914.xyz}
       IMAGE_BED_TOKEN: ${IMAGE_BED_TOKEN:-}
+      # 注册验证码发信。镜像里没有 server/.env（Dockerfile 未拷贝），
+      # 容器只认这里列出的变量，漏一行就等于生产环境注册不可用。
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-465}
+      SMTP_SECURE: ${SMTP_SECURE:-}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+      EMAIL_CODE_TTL_SECONDS: ${EMAIL_CODE_TTL_SECONDS:-600}
+      EMAIL_CODE_RESEND_SECONDS: ${EMAIL_CODE_RESEND_SECONDS:-60}
       # 商店发布 = 向所有客户端下发可执行代码，生产环境必须显式指定管理员，否则接口全拒。
       STORE_ADMIN_USER_IDS: ${STORE_ADMIN_USER_IDS:-}
       # 浏览器跨域来源白名单；桌面客户端不带 Origin，留空不影响它。
