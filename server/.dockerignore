@@ -1,0 +1,16 @@
+# 构建上下文是 ./server。这里排除的是「镜像内应当重新生成、而非从宿主机搬运」的产物。
+# node_modules 尤其重要：宿主机是 pnpm 的符号链接结构，拷进镜像会变成一堆断链，
+# 而且 better-sqlite3 是按宿主机 ABI 编的，Alpine（musl）下根本加载不了。
+node_modules
+admin-frontend/node_modules
+
+# 服务端 tsc 产物与后台前端 Vite 产物，都在镜像内重新构建。
+dist
+public/admin
+
+# 运行期数据：SQLite 库、插件包、备份。挂载卷提供，不进镜像。
+data
+
+# 本地环境变量：容器只认 docker-compose 里显式列出的变量。
+.env
+*.log

@@ -21,14 +21,17 @@ AToolBox 服务端（`server/`）的部署说明。涵盖 Docker Compose 与裸�
 
 ```text
 data/
-├── atoolbox.db          # SQLite 主库（10 张表）
+├── atoolbox.db          # SQLite 主库（9 张表，含后台改过的配置 system_settings）
 ├── atoolbox.db-wal      # WAL 日志，运行期存在
 ├── atoolbox.db-shm      # 共享内存索引，运行期存在
 ├── runtime-config.json  # 运行时配置覆盖（可选）
+├── backups/             # 后台「系统设置 → 数据备份」生成的整库副本，只留最近 10 份
 └── store-packages/      # 商店插件包，按 <code>/<version>/ 分层
 ```
 
 备份时这一个目录就是全部状态。`-wal` / `-shm` 是 SQLite 的运行期文件，热备份需一并复制，或先停服再复制 `.db`。
+
+`backups/` 刻意放在同一个目录下，为的是 Docker 只挂一个卷就能把备份一并带到宿主机上；但也正因如此，它与主库同盘同卷，**挡不住磁盘损坏与卷被误删**——真正的异地副本要靠把整个 `data/` 同步出去（见 §9）。
 
 ---
 
@@ -90,7 +93,9 @@ SMTP_FROM=
 - 根 `.env` 只被 Compose 用来给 `${VAR}` 插值，**不会自动注入容器**。容器里能拿到什么，完全由 `environment:` 白名单决定——往 `.env` 里加了新变量，compose 文件里没对应行，等于没加。
 - 镜像里**没有 `server/.env`**（`Dockerfile` 只拷 `package.json` / `tsconfig.json` / `src`）。`main.ts:24-25` 的 dotenv 在容器里找 `/app/server/.env` 与 `/app/.env`，两个都不存在。所以 Docker 部署改 `server/.env` 无效，必须改根 `.env`。
 
-判定条件是 `email.ts:64-67`：`SMTP_HOST`、`SMTP_USERNAME`、`SMTP_PASSWORD` 三项必须同时非空，缺一即视为未配置。改完 `.env` 后需要 `docker compose up -d`（环境变量在创建容器时固化，`restart` 不会重新读取）。
+判定条件是 `email.ts` 的 `isEmailSendingConfigured()`：`SMTP_HOST`、`SMTP_USERNAME`、`SMTP_PASSWORD` 三项必须同时非空，缺一即视为未配置。改完 `.env` 后需要 `docker compose up -d`（环境变量在创建容器时固化，`restart` 不会重新读取）。
+
+**也可以不动 `.env`**：进后台 `/admin` → 系统设置 → 邮件发信，直接填这几项，保存即生效（配置存库，优先级高于环境变量，见 [5.0](#50-先看这一条哪些能在后台改哪些只认环境变量)）。已经跑起来的容器改 SMTP 走这条路更快，不用重建。
 
 ### 3.3 启动
 
@@ -207,6 +212,23 @@ sudo journalctl -u atoolbox -f
 
 ## 5. 环境变量清单
 
+### 5.0 先看这一条：哪些能在后台改，哪些只认环境变量
+
+后台「系统设置」页（`/admin` → 系统设置）可以直接改配置，优先级是 **后台配的 → 环境变量 → 兜底默认值**，每一项旁边都标出它当前从哪一层来。后台改完**立刻生效，不用重启也不用重建容器**——服务端在调用点实时读（`server/src/settings.ts`），不把配置固化成启动常量。
+
+| 能在后台改 | 只认环境变量 |
+| --- | --- |
+| 5.3 限流全部、5.4 邮件全部、5.5 图床全部、`CORS_ORIGINS`、`TRUST_PROXY_HOPS` | `JWT_SECRET`、`STORE_ADMIN_USER_IDS`、`PORT`、`NODE_ENV`、`DATA_DIR`、`DB_SQLITE_FILE`、`ADMIN_*` |
+
+后一列不是漏了，是刻意的：
+
+- `JWT_SECRET` / `STORE_ADMIN_USER_IDS` 是**信任根**。存进库就等于一并进了数据库备份和任何一次 SQL 注入的射程；`STORE_ADMIN_USER_IDS` 存在的全部意义更是「库里的角色被改坏时还能进后台」，做成库内可改就退化成了普通角色字段。
+- `PORT` / `DATA_DIR` / `DB_SQLITE_FILE` / `ADMIN_*` 在**进程启动时就绑定**了（后者只在播种时读一次），做成可改只会给人一种改了就生效的错觉。
+
+下面各表的「默认值」是**环境变量也没配**时的兜底值。后台改过的项以库里的 `system_settings` 表为准。
+
+**破门开关 `SYSTEM_SETTINGS_DISABLED`**：填 `true` 时库里那一套整体失效，一切按环境变量生效。万一在后台把限流或跨域配到自己都进不去，这是不动数据库就能恢复的唯一出路——与 `STORE_ADMIN_USER_IDS` 同一个思路，总要留一条不依赖库内状态的通道。
+
 ### 5.1 核心
 
 | 变量 | 默认值 | 说明 |
@@ -217,26 +239,27 @@ sudo journalctl -u atoolbox -f
 | `DB_SQLITE_FILE` | `<DATA_DIR>/atoolbox.db` | 库文件路径，相对路径按启动目录解析 |
 | `DB_CONNECT_RETRIES` | `1` | 库文件被独占时的重试次数 |
 | `DB_CONNECT_RETRY_DELAY_MS` | `2000` | 重试间隔 |
+| `SYSTEM_SETTINGS_DISABLED` | 空 | 填 `true` 时忽略后台配置，一切按环境变量生效（见 5.0） |
 
 ### 5.2 安全（生产必配）
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
-| `JWT_SECRET` | `personal_tools_secret` | **生产环境为空或等于 `change_me` / `personal_tools_secret` 时进程直接抛错退出** |
-| `STORE_ADMIN_USER_IDS` | 空 | 商店管理员用户 ID，逗号分隔。**带外信任根**：不在库里，任何越权写库的 bug 都无法借它提权，也用来指定第一个管理员（引导）。生产环境未配置且库内无 `role='admin'` 用户 → 发布/审核接口全拒 |
+| `JWT_SECRET` | `personal_tools_secret` | **生产环境为空或等于 `change_me` / `personal_tools_secret` 时进程直接抛错退出**。后台不可改 |
+| `STORE_ADMIN_USER_IDS` | 空 | 商店管理员用户 ID，逗号分隔。**带外信任根**：不在库里，任何越权写库的 bug 都无法借它提权，也用来指定第一个管理员（引导）。生产环境未配置且库内无 `role='admin'` 用户 → 发布/审核接口全拒。后台不可改 |
 | `CORS_ORIGINS` | 空 | 浏览器跨域白名单，含协议与端口，逗号分隔。生产环境留空 → 拒绝所有带 Origin 的跨域请求（桌面客户端不带 Origin，不受影响） |
 | `TRUST_PROXY_HOPS` | `0` | 前置反代层数。反代后面不设为 ≥1，限流只会看到代理 IP |
 
-### 5.3 限流
+### 5.3 限流（整节可在后台改）
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `RATE_LIMIT_WINDOW_MS` | `60000` | 窗口长度，下限 1000 |
-| `AUTH_RATE_LIMIT_MAX` | `30` | `/api/auth/*` 单 IP 配额（防撞库，单独更严） |
+| `AUTH_RATE_LIMIT_MAX` | `30` | `/api/auth/*` 单 IP 配额（防撞库，单独更严）。**下限 3**：一个窗口只许试一次登录等于把自己也关在门外 |
 | `API_RATE_LIMIT_MAX` | `600` | `/api/*` 单 IP 配额 |
 | `RATE_LIMIT_DISABLED` | 空 | 设为 `true` 关闭限流，**仅限本地调试** |
 
-### 5.4 邮件（注册验证码）
+### 5.4 邮件（注册验证码，整节可在后台改）
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
@@ -244,43 +267,51 @@ sudo journalctl -u atoolbox -f
 | `SMTP_PORT` | `465` | |
 | `SMTP_SECURE` | 按端口推断 | 465 填 `true`；25 / 587 填 `false` |
 | `SMTP_USERNAME` | 空 | 也接受旧名 `SMTP_USER` |
-| `SMTP_PASSWORD` | 空 | 邮箱**授权码**，不是登录密码 |
+| `SMTP_PASSWORD` | 空 | 邮箱**授权码**，不是登录密码。后台可改，但只写不读（同 `IMAGE_BED_TOKEN`） |
 | `SMTP_FROM` | 同 `SMTP_USERNAME` | 发件人展示地址 |
 | `EMAIL_CODE_TTL_SECONDS` | `600` | 验证码有效期，下限 60 |
 | `EMAIL_CODE_RESEND_SECONDS` | `60` | 重发冷却，下限 10 |
 
-### 5.5 图床（头像上传）
+### 5.5 图床（头像上传，整节可在后台改）
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `IMAGE_BED_URL` | `https://img.770733914.xyz` | K-Vault 图床根地址 |
-| `IMAGE_BED_TOKEN` | 空 | K-Vault API Token，**仅服务端使用，禁止下发到客户端** |
+| `IMAGE_BED_TOKEN` | 空 | K-Vault API Token，**仅服务端使用，禁止下发到客户端**。后台可改，但只写不读：页面上只显示「已配置 / 未配置」，永不回显原值 |
 
-### 5.6 权限模型与第一个管理员
+### 5.6 权限模型与系统创始人
 
-权限有两个来源，`store.ts` 的 `isStoreAdmin` 两个都认：
-
-| 来源 | 位置 | 用途 |
-| --- | --- | --- |
-| `STORE_ADMIN_USER_IDS` | 环境变量 | 带外信任根。不在库里，越权写库也无法借它提权；后台把角色改错锁死时靠它破门 |
-| `users.role = 'admin'` | 数据库 | 日常管理员，由后台授予/回收 |
-
-`users.role` 三档，注册一律给最小权限（`user`），**不做「首个注册用户自动提升为管理员」**——公开注册的部署里那等于把后台送给最快的人：
+**角色分层（`users.role`）：**
 
 | 角色 | 能做什么 |
 | --- | --- |
 | `user` | 只能用插件 |
 | `developer` | 加上：建草稿 / 上传插件包 / 送审（`POST /api/dev/plugins`、`/package`、`/submit`） |
-| `admin` | 加上：发布与驳回（`/publish`、`/reject`）、进后台改别人角色 |
+| `admin` | 加上：发布与驳回（`/publish`、`/reject`）、进后台改 user / developer 角色 |
+| `founder` | 加上：授予 / 回收 admin（`PUT /api/admin/users/:id/role`）。**全库唯一、不可被他人改角色或禁用** |
 
-**首次部署的引导顺序：**
+注册一律给最小权限（`user`），**不做「首个注册用户自动提升为管理员」**——公开注册的部署里那等于把后台送给最快的人。
+
+**管理员权限的两个来源：**
+
+`store.ts` 的 `isStoreAdmin` 两个都认：
+
+| 来源 | 位置 | 用途 |
+| --- | --- | --- |
+| `STORE_ADMIN_USER_IDS` | 环境变量 | **带外信任根**。不在库里，越权写库也无法借它提权；后台把角色改错锁死时靠它破门；创始人失联时唯一的恢复入口 |
+| `users.role IN ('founder','admin')` | 数据库 | **库内角色**。`founder` 由服务端播种或旧库迁移产生，接口层无授予入口，也不可被他人改动；`admin` 由创始人授予/回收 |
+
+**首次部署：两条路径，环境变量更简单**
+
+全新库启动时服务端自动播种一个创始人账号（`ADMIN_USERNAME` / `ADMIN_PASSWORD`，见根 `.env`），无需手工改库。如果你已经注册好自己的账号、只想用环境变量授权，按以下顺序：
 
 ```bash
-# 1. 先注册你自己的账号（此时 role=user，还没有任何管理员）
-# 2. 查出用户 ID
+# 1. 关掉自动播种（不想要代码生成的创始人）
+#    根 .env 加一行：ADMIN_SEED_ENABLED=false
+# 2. 查出你自己的用户 ID
 docker compose exec server sh -c "sqlite3 /app/data/atoolbox.db 'SELECT id,username FROM users'"
 # 3. 写进根 .env 并重建容器
-#    STORE_ADMIN_USER_IDS=1
+#    STORE_ADMIN_USER_IDS=<你的 uid>
 docker compose up -d
 # 4. 此后即可用该账号调后台接口给别人授权
 curl -X PUT http://<host>:3000/api/admin/users/2/role \
@@ -288,12 +319,17 @@ curl -X PUT http://<host>:3000/api/admin/users/2/role \
   -d '{"role":"developer"}'
 ```
 
-后台接口（管理界面尚未实现，先以接口形态可用）：
+**旧库迁移**
+
+已有部署里 `users.role = 'admin'` 用户中，名为 `ADMIN_USERNAME`（默认 `admin`）的会被提升为 `founder`，取不到再退到 id 最小的 admin。其余管理员保持 `admin` 不变。播种与迁移都是幂等的：已有创始人就跳过，重启不会重置任何人的密码。
+
+**后台接口**
 
 | 接口 | 权限 | 说明 |
 | --- | --- | --- |
 | `GET /api/admin/users` | admin | 用户列表，不含密码哈希 |
-| `PUT /api/admin/users/:id/role` | admin | 授予 / 回收角色；**不允许改自己的角色**，避免手滑把自己降级导致整个后台没人能进 |
+| `PUT /api/admin/users/:id/role` | admin | 授予 / 回收角色；**创始人不可改角色、不能改自己、授予 / 回收 admin 需 `canManageAdmins`**（只有创始人与带外管理员能做） |
+| `PUT /api/admin/users/:id/status` | admin | 禁用 / 启用；**创始人不可禁用、不能改自己** |
 
 开发环境（`NODE_ENV != production`）且未配 `STORE_ADMIN_USER_IDS` 时，任意登录用户拥有全部权限——这是本地调试便利分支，生产环境不会走到。回归护栏见 `pnpm smoke:store-roles`。
 
@@ -305,8 +341,9 @@ curl -X PUT http://<host>:3000/api/admin/users/2/role \
 - [ ] `NODE_ENV=production`
 - [ ] `STORE_ADMIN_USER_IDS` 已指定（第一个管理员靠它引导，见 §5.6）
 - [ ] 反代后面 `TRUST_PROXY_HOPS=1`
-- [ ] 需要开放注册 → 根 `.env` 里 `SMTP_HOST` / `SMTP_USERNAME` / `SMTP_PASSWORD` 三项都已填（Docker 部署改 `server/.env` 无效，见 §8.3）
+- [ ] 需要开放注册 → `SMTP_HOST` / `SMTP_USERNAME` / `SMTP_PASSWORD` 三项都已填：根 `.env`（Docker 部署改 `server/.env` 无效，见 §8.3），或后台「系统设置」页
 - [ ] `data/` 目录已挂载/备份，且不在 Git 里（根 `.gitignore` 已忽略 `data/`、`backups/`、`.env`）
+- [ ] 有把 `data/` 同步到另一台机器的手段：后台备份与主库同盘同卷，只防误删数据不防坏盘（见 §9.1）
 - [ ] `server/.env` 未提交（`.gitignore` 已忽略 `.env`）
 - [ ] 已跑 `pnpm smoke:docker-config` 校验编排与 Dockerfile 未被改坏
 
@@ -388,13 +425,25 @@ COPY public ./public
 
 这条对所有变量都成立：以后新增任何环境变量，Docker 部署都要同时改根 `.env` 和 `docker-compose.yml` 两处。
 
+这个坑对后台「系统设置」页能改的那部分（§5.0 左列）已经不致命——那些项存在库里，跟 `.env` 与 compose 都无关。但环境变量仍是基线：库里没配的项按它生效，`SYSTEM_SETTINGS_DISABLED=true` 破门时也只剩它。
+
 ---
 
 ## 9. 备份与恢复
 
-### 9.1 备份
+### 9.1 在后台点一下（日常用这个）
 
-停服冷备最稳妥：
+以管理员登录 `/admin`，进「系统设置 → 数据备份 → 立即备份」。它在服务运行中执行 `VACUUM INTO`，产出一个**独立完整**的 `.db` 文件落到 `data/backups/atoolbox-YYYYMMDD-HHMMSS.db`，不需要停服，也不会像 `cp` 那样丢掉尚未 checkpoint 的 WAL 事务。
+
+- 只保留最近 **10** 份，新建时自动删掉更旧的；被删掉的文件名会写进操作日志。
+- 备份期间其他数据库请求会排在它后面（同一条串行队列），库大时接口会短暂变慢，别在高峰点。
+- 备份与主库同盘同卷，**不能当异地副本用**。定期把 `data/backups/` 或整个 `data/` 同步到别的机器上才算数。
+- **下载**比创建多一道闸：只有创始人与 `STORE_ADMIN_USER_IDS` 里的带外管理员能下载。整库副本含全部用户的密码哈希与库内配好的 SMTP 口令 / 图床令牌，普通管理员在页面上只会看到「不可下载」的说明。谁下载过都会留在操作日志里。
+- 后台**没有**「一键恢复」，恢复只能在命令行做（见 9.3）——换库等于把正在操作的管理员自己的账号也一并换掉，中途失败会留下半截状态，而后台本身就跑在这个库上，连报错都没地方显示。
+
+### 9.2 命令行备份
+
+停服冷备最稳妥（连插件包一起打包）：
 
 ```bash
 docker compose stop server
@@ -411,7 +460,20 @@ docker compose exec server \
 
 直接 `cp` 单个 `.db` 文件而不带 `-wal` 是**不安全**的，会丢掉尚未 checkpoint 的事务。
 
-### 9.2 恢复
+### 9.3 恢复
+
+从后台生成的单个备份文件恢复（只回滚库，插件包等其他文件不动）：
+
+```bash
+docker compose stop server
+cp data/backups/atoolbox-YYYYMMDD-HHMMSS.db data/atoolbox.db
+rm -f data/atoolbox.db-wal data/atoolbox.db-shm
+docker compose start server
+```
+
+那两个 `-wal` / `-shm` 必须删：它们是**旧库**的运行期文件，留着会让 SQLite 拿新库配旧日志，比不恢复更糟。
+
+从整目录压缩包恢复：
 
 ```bash
 docker compose down
@@ -420,7 +482,9 @@ tar xzf atoolbox-backup-2026-08-06.tar.gz
 docker compose up -d
 ```
 
-### 9.3 表结构自愈
+恢复后所有人的数据都回到备份那一刻，期间的注册、插件提交与配置改动全部丢失。
+
+### 9.4 表结构自愈
 
 `ensureSchema()` 在每次启动时按 `TABLES` 定义建表（`CREATE TABLE IF NOT EXISTS`），**从不执行 DROP**。所以：
 
@@ -453,24 +517,37 @@ docker compose up -d --build
 
 ## 11. 客户端接入
 
-桌面客户端默认连 `http://192.3.90.246:3000`，来自 `desktop-client/src/main/index.ts:104` 的 `defaultSettings.apiBaseUrl`（可用环境变量 `ATOOLBOX_API_BASE_URL` 覆盖，见下）。
+桌面客户端的默认后端地址跟随运行环境，来自 `desktop-client/src/main/index.ts` 的 `resolveDefaultApiBaseUrl()`：
+
+| 环境 | 判定依据 | 默认地址 |
+| --- | --- | --- |
+| 开发（`pnpm dev`） | `app.isPackaged === false` | `http://127.0.0.1:3000` |
+| 生产（打包版） | `app.isPackaged === true` | `http://192.3.90.246:3000` |
+
+优先级：`ATOOLBOX_API_BASE_URL` > 环境默认值。所以开发时想连线上，用
+`ATOOLBOX_API_BASE_URL=http://192.3.90.246:3000 pnpm dev` 即可。
 
 > **当前没有修改后端地址的界面入口。** 设置页只有 WebDAV 的「服务器地址 URL」（绑定 `settings.webdavUrl`），与后端 API 无关；`apiBaseUrl` 没有任何输入框绑定。
 
+**已存设置怎么处理。** `normalizeSettings()` 走 `normalizeApiBaseUrl()`：数据文件里存的地址如果落在内置集合
+（`http://127.0.0.1:3000`、`http://192.3.90.246:3000`、`http://localhost:3000`）里，就当成「用户没自定义过」，
+每次启动重新按当前环境解析；只有用户手填的第三方地址才原样保留。这样同一份 userData 在开发版和打包版之间来回切，
+各连各的，不用手动改文件。
+
 现有三种改法：
 
-**① 改本地数据文件（对已经跑过的客户端唯一可靠的方式）**
+**① 改本地数据文件**
 
 ```text
 打包版：%APPDATA%\AToolBox\atoolbox-data.json
 开发版：%APPDATA%\desktop-client\atoolbox-data.json
 ```
 
-改 `settings.apiBaseUrl` 后重启客户端。路径也可用环境变量 `ATOOLBOX_DATA_PATH` 覆盖（`main/index.ts:325`）。
+改 `settings.apiBaseUrl` 后重启客户端。注意只有非内置地址才会被保留（见上）。路径也可用环境变量 `ATOOLBOX_DATA_PATH` 覆盖（`main/index.ts:325`）。
 
-**② 环境变量 `ATOOLBOX_API_BASE_URL`（仅首次运行有效）**
+**② 环境变量 `ATOOLBOX_API_BASE_URL`**
 
-`normalizeSettings()` 的合并顺序是 `{ ...defaultSettings, ...已存设置 }`（`main/index.ts:128-134`），已存值优先。而 `App.vue:146` 的 reactive 初值里硬编码了 `'http://localhost:3000'`，用户在设置页保存过一次后，这个值就被写进数据文件并永久压过环境变量。**所以这个变量只在本地还没有 `settings.apiBaseUrl` 时生效。**
+每次启动都生效——只要数据文件里存的还是内置地址。用户手填过自定义地址后，该地址优先，环境变量不再覆盖。
 
 **③ 加设置项**（推荐，尚未实现）：在 `PreferencesPanel.vue` 补一个绑定 `settings.apiBaseUrl` 的输入框即可，主进程侧 `normalizeSettings` 已经透传该字段，`testSyncConnection` IPC（打 `/api/health/db`）也已就绪但渲染层从未调用。
 
@@ -485,7 +562,8 @@ docker compose up -d --build
 | 容器起来就退，日志有 `[fatal] 无法打开数据库` | `data` 卷权限不对或库文件被独占。检查宿主目录属主，或调大 `DB_CONNECT_RETRIES` |
 | 启动抛 `生产环境必须设置强随机 JWT_SECRET` | `NODE_ENV=production` 但 `JWT_SECRET` 为空/默认值 |
 | 接口一律 503，`message` 为"数据库不可用" | 库文件在运行期变得不可读（磁盘满、被删、权限变更）。看 `/api/health/db` 的 `database` 字段确认实际路径 |
-| 注册收不到验证码 | SMTP 未配置或未透传进容器（§3.2）。开发环境下验证码在服务端控制台 |
+| 注册收不到验证码 | SMTP 未配置或未透传进容器（§3.2）。开发环境下验证码在服务端控制台。最快的验证方式是进后台「系统设置」看 SMTP 三项的来源标记 |
+| 后台改了配置不生效 | 先确认没开 `SYSTEM_SETTINGS_DISABLED=true`（开着时库内配置整体失效）。其余情况看该项的来源标记是否已变成「后台配置」——服务端在调用点实时读，不需要重启 |
 | 商店发布返回 403 | 当前账号既不在 `STORE_ADMIN_USER_IDS` 里，`users.role` 也不是 `admin`（见 §5.6） |
 | 上传插件包返回 403 | 需要 `developer` 或 `admin` 角色，让管理员调 `PUT /api/admin/users/:id/role` 授予 |
 | 浏览器调 API 报 CORS | `CORS_ORIGINS` 未包含来源，注意要带协议和端口且结尾不加 `/` |
@@ -493,10 +571,18 @@ docker compose up -d --build
 | 官方插件加载 404 | Docker 镜像未含 `public/`（§8.1） |
 | 构建时 `better-sqlite3` 编译失败 | Alpine 缺工具链。确认 Dockerfile 里 `python3 / make / g++` 那行没被删 |
 
-查看实际生效的配置：
+查看实际生效的配置：**去后台「系统设置」页**。每一项都标了它当前来自哪一层（后台配置 / 环境变量 / 默认值），这是唯一能看到最终生效值的地方。
+
+下面这条只能看到环境变量那一层，被后台覆盖过的项它是看不出来的：
 
 ```bash
 docker compose exec server env | grep -E 'PORT|DATA_DIR|NODE_ENV|TRUST_PROXY|RATE_LIMIT'
+```
+
+只想确认库里被覆盖了哪些项（不含密钥的值）：
+
+```bash
+docker compose exec server sh -c "sqlite3 /app/data/atoolbox.db 'SELECT setting_key, updated_at FROM system_settings'"
 ```
 
 ---
@@ -511,6 +597,8 @@ docker compose exec server env | grep -E 'PORT|DATA_DIR|NODE_ENV|TRUST_PROXY|RAT
 | `server/src/main.ts` | 入口、路由、启动流程 |
 | `server/src/db/index.ts` | 数据目录与库文件路径解析 |
 | `server/src/db/schema.ts` | 表结构定义（`ensureSchema`） |
+| `server/src/settings.ts` | 配置三层解析：后台配置 → 环境变量 → 默认值（见 §5.0） |
+| `server/src/backup.ts` | 数据库全量备份：`VACUUM INTO`、文件名与保留策略（见 §9.1） |
 | `server/src/store.ts` | 插件商店与管理员校验 |
 | `server/src/email.ts` | SMTP 与验证码 |
 | `scripts/db-reset.mjs` | `pnpm db:check` / `pnpm db:reset` |

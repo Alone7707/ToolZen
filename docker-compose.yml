@@ -28,10 +28,19 @@ services:
       EMAIL_CODE_RESEND_SECONDS: ${EMAIL_CODE_RESEND_SECONDS:-60}
       # 商店发布 = 向所有客户端下发可执行代码，生产环境必须显式指定管理员，否则接口全拒。
       STORE_ADMIN_USER_IDS: ${STORE_ADMIN_USER_IDS:-}
+      # 系统创始人播种（全系统唯一、最高权限，可授予/回收管理员）。库里已有创始人就跳过，重启不会重置密码。
+      # ADMIN_PASSWORD 留空时生产环境随机生成，只在创建那次打进日志：docker compose logs server。
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@atoolbox.local}
+      ADMIN_SEED_ENABLED: ${ADMIN_SEED_ENABLED:-true}
       # 浏览器跨域来源白名单；桌面客户端不带 Origin，留空不影响它。
       CORS_ORIGINS: ${CORS_ORIGINS:-}
       TRUST_PROXY_HOPS: ${TRUST_PROXY_HOPS:-1}
       RATE_LIMIT_WINDOW_MS: ${RATE_LIMIT_WINDOW_MS:-60000}
       AUTH_RATE_LIMIT_MAX: ${AUTH_RATE_LIMIT_MAX:-30}
       API_RATE_LIMIT_MAX: ${API_RATE_LIMIT_MAX:-600}
+      # 上面的 SMTP / 图床 / 限流 / CORS / 代理层数都只是「基线」：后台「系统设置」页配过的项以库为准，
+      # 改完立刻生效，不用重建容器。填 true 可整体停用后台那一套，用于配错到进不去后台时恢复。
+      SYSTEM_SETTINGS_DISABLED: ${SYSTEM_SETTINGS_DISABLED:-}
       NODE_ENV: ${NODE_ENV:-production}
