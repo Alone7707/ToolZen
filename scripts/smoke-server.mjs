@@ -799,7 +799,19 @@ async function run() {
       IMAGE_BED_URL: smokeImageBedUrl,
       // 破窗开关必须确保是关的：打开时库内覆盖全部失效，写入用例会整片红掉。
       SYSTEM_SETTINGS_DISABLED: '',
+      // 创始人播种参数必须钉死，不能继承本机的 server/.env.development：
+      // 那里的 ADMIN_USERNAME / ADMIN_PASSWORD 是开发者自己的口令，
+      // 而 verifyFounderInvariants 是拿 admin / admin123456 去登录的。
+      // 留空 ADMIN_PASSWORD 才会走「非生产环境固定弱口令 admin123456」这条分支。
+      ADMIN_USERNAME: 'admin',
+      ADMIN_PASSWORD: '',
+      ADMIN_EMAIL: '',
+      ADMIN_SEED_ENABLED: 'true',
       CORS_ORIGINS: allowedOrigin,
+      // 限流总开关必须确保是关着的（即不禁用限流）：本机的 server/.env.development 常年开着
+      // RATE_LIMIT_DISABLED=true 方便压测，而下面的用例要的就是撞到 429，
+      // 不显式钉死这一项，限流断言会在开发者机器上静默失效、只在 CI 上红。
+      RATE_LIMIT_DISABLED: '',
       RATE_LIMIT_WINDOW_MS: String(rateLimitWindowMs),
       AUTH_RATE_LIMIT_MAX: String(authRateLimitMax),
       API_RATE_LIMIT_MAX: '5000'

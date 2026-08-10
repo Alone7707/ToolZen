@@ -6,7 +6,8 @@ import jwt from 'jsonwebtoken'
 import dotenv from 'dotenv'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomBytes } from 'node:crypto'
-import { join } from 'node:path'
+import { existsSync } from 'node:fs'
+import { join, relative } from 'node:path'
 import { getDb, initDb, isDbReady } from './db'
 import type { DbClient, DbConnection } from './db'
 import { buildInClause, buildInsert, quoteIdentifier, upsert } from './db/sql'
@@ -58,8 +59,43 @@ import {
   saveSystemSettings
 } from './settings'
 
-dotenv.config({ path: join(process.cwd(), 'server/.env') })
-dotenv.config()
+/**
+ * 按 APP_ENV / NODE_ENV 挑选 .env 文件并加载。
+ *
+ * 顺序即优先级：dotenv 从不覆盖已存在的键，所以先加载的赢。
+ *   1. server/.env.<env>  —— 本档专属，pnpm dev:server 走 development
+ *   2. server/.env        —— 不分环境的本机覆盖，历史行为，保留
+ *   3. <cwd>/.env         —— 仓库根，docker compose 那份
+ * 真实进程环境变量（含 docker compose 注入的）优先级最高，上面三个都盖不掉它。
+ *
+ * 路径以 __dirname 为基准而非 process.cwd()：源码模式（tsx watch src/main.ts，cwd=server/）
+ * 与构建产物（node server/dist/main.js，cwd=仓库根）的启动目录不同，
+ * 用 cwd 会让两种模式读到不同的文件。dist/ 与 src/ 都在 server/ 下一层，向上一级即 server/。
+ *
+ * 选档只看 APP_ENV / NODE_ENV 的进程环境值，不看文件内容——文件里的 NODE_ENV 得先加载才能读到，
+ * 拿它反过来决定加载哪个文件会绕成一个环。未设置时按 development：
+ * 本地跑源码是最常见的情形，误读到生产配置的代价远大于反过来。
+ */
+function loadEnvFiles(): void {
+  const serverDir = join(__dirname, '..')
+  // server/ 目录，源码模式与 dist 模式都成立。
+  const mode = (process.env.APP_ENV || process.env.NODE_ENV || 'development').trim()
+  // 当前环境档名。
+  const candidates = [join(serverDir, `.env.${mode}`), join(serverDir, '.env'), join(process.cwd(), '.env')]
+  // 候选文件，靠前的优先。cwd 落在 server/ 时第三项与第二项是同一个文件，去重后再加载。
+  const loaded: string[] = []
+  // 实际加载到的文件，用于启动日志。
+  for (const file of new Set(candidates)) {
+    // 先判存在再加载：dotenv 对缺失文件会打一行 ENOENT 提示，而这里缺文件是正常情况
+    // （多数部署只有其中一两个），不该在启动日志里留下看着像故障的噪音。
+    if (!existsSync(file)) continue
+    dotenv.config({ path: file, quiet: true })
+    loaded.push(relative(process.cwd(), file) || file)
+  }
+  console.log(loaded.length ? `[env] ${mode} 档，已加载 ${loaded.join(' → ')}（靠前的优先）` : `[env] ${mode} 档，未找到任何 .env 文件，全部取进程环境变量`)
+}
+
+loadEnvFiles()
 
 /**
  * 用户角色。
