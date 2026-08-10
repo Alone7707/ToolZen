@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <!-- viewport-fit=cover 不能省：不写的话 env(safe-area-inset-bottom) 恒为 0，
+         iPhone 底部横条会压在底部标签栏上。 -->
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>AToolBox 后台管理</title>
+    <script>
+      /*
+       * 主题必须在首帧之前定下来。
+       *
+       * 不能等 main.ts：入口是 module（等同 defer），而样式表是阻塞加载的，
+       * 浏览器完全可以先按 :root 的浅色画一帧再执行 JS，深色用户每次刷新都闪一下白。
+       * 只有写在这里的同步脚本能赶在首次绘制之前。
+       *
+       * 存储键与 src/stores/theme.ts 的 STORAGE_KEY 是同一个，改名要一起改。
+       * 隐私模式下 localStorage 可能直接抛异常，读不到就按浅色走。
+       */
+      try {
+        document.documentElement.dataset.theme =
+          localStorage.getItem('atoolbox_admin_theme') === 'dark' ? 'dark' : 'light'
+      } catch (error) {
+        document.documentElement.dataset.theme = 'light'
+      }
+    </script>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

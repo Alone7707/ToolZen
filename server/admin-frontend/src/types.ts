@@ -1,0 +1,257 @@
+/** 用户角色。与服务端 UserRole 保持一致。 */
+export type UserRole = 'user' | 'developer' | 'admin' | 'founder'
+
+/** 服务端返回的用户资料（toUserProfile 的形状）。 */
+export type UserProfile = {
+  id: number
+  username: string
+  nickname: string
+  email: string | null
+  avatar: string | null
+  status: number
+  role: UserRole
+  /** 系统创始人：全库唯一的最高权限，不可被改角色或禁用。 */
+  isFounder: boolean
+  /** 实际生效的管理员权限（含环境变量指定的带外信任根，不止看 role）。 */
+  isAdmin: boolean
+  /** 实际生效的开发者权限（管理员天然含开发者）。 */
+  isDeveloper: boolean
+  /** 能否授予 / 回收管理员：只有创始人与带外管理员可以，普通管理员不行。 */
+  canManageAdmins: boolean
+  lastLoginTime: string | null
+  /** 注册时间。用于概览的新增用户趋势；老库里可能为空，聚合时要跳过。 */
+  createdAt: string | null
+}
+
+/**
+ * 回收站里的账号（GET /api/admin/users/deleted）。
+ *
+ * 不复用 UserProfile：这些账号不在请求快照里，服务端拿不到 isFounder / canManageAdmins
+ * 那几个要算的权限位，硬凑一份反而会让人以为可以照常操作。这里只给回收站列表要显示的字段。
+ */
+export type DeletedUser = {
+  id: number
+  username: string
+  nickname: string
+  email: string
+  role: string
+  createdAt: string
+  lastLoginTime: string
+  deletedAt: string
+}
+
+/** 批量启停的结果：跳过的账号带上原因，前端原样展示。 */
+export type BatchStatusResult = {
+  changed: string[]
+  skipped: string[]
+}
+
+/** 插件生命周期状态。 */
+export type PluginStatus = 'draft' | 'submitted' | 'published' | 'rejected'
+
+/** 开发者插件记录（DevStorePluginRecord 里后台用得到的字段）。 */
+export type DevPlugin = {
+  id: string
+  code: string
+  name: string
+  description: string
+  author: string
+  authorUserId: number
+  version: string
+  publishedVersion?: string
+  category: string
+  icon: string
+  entryUrl?: string
+  homepage?: string
+  permissions?: string[]
+  tags?: string[]
+  downloadCount?: number
+  /** 推荐位：排序上压过官方标记，把插件顶到商店首屏。只能由后台设置。 */
+  featured?: boolean
+  /** 官方标记：客户端默认安装、不可卸载的那一档。 */
+  official?: boolean
+  /** 版本更新记录（新→旧）。详情抽屉里只读展示。 */
+  changelog?: { version: string; date?: string; notes: string }[]
+  status: PluginStatus
+  reviewNote?: string
+  createdAt: string
+  updatedAt: string
+  publishedAt?: string
+}
+
+/** 操作日志（审计流水）。username 由服务端按 userId 关联出来。 */
+export type OperationLog = {
+  id: number
+  userId: number
+  username: string
+  type: string
+  target: string
+  detail: string
+  /** 发起该操作的来源 IP。这一列是后加的，历史日志为空串。 */
+  ip: string
+  createdAt: string
+}
+
+/**
+ * 登录日志。
+ *
+ * userId 可空：登录失败时那个账号可能压根不存在，username 存的是输入的原值，
+ * 撞库才查得出来是谁在试哪些名字。
+ */
+export type LoginLog = {
+  id: number
+  userId: number | null
+  username: string
+  /** 1 成功，0 失败。 */
+  status: number
+  /** 失败原因，成功时为空串。 */
+  reason: string
+  ip: string
+  userAgent: string
+  createdAt: string
+}
+
+/** 分页信封：审计类接口统一返回总数 + 当前页。 */
+export type Paged<T> = {
+  total: number
+  items: T[]
+}
+
+/** 操作日志接口响应：额外带上全量类型清单，供筛选器渲染。 */
+export type LogsResponse = Paged<OperationLog> & {
+  types: string[]
+}
+
+/** 登录日志接口响应：额外带上近 24 小时失败次数，页头做安全提示。 */
+export type LoginLogsResponse = Paged<LoginLog> & {
+  recentFailures: number
+}
+
+/** 配置项的值类型，决定用哪种控件渲染。与服务端 settings.ts 的 SettingType 一一对应。 */
+export type SettingType = 'string' | 'number' | 'boolean' | 'select' | 'list'
+
+/** 配置分组，页面按此分区。maintenance 归到备份 tab 而不是配置 tab。 */
+export type SettingGroup = 'email' | 'imageBed' | 'rateLimit' | 'network' | 'maintenance'
+
+/** 配置值的来源：库里配的 / 环境变量 / 兜底默认值。 */
+export type SettingSource = 'db' | 'env' | 'default'
+
+/** 一个可在后台修改的配置项。 */
+export type SettingItem = {
+  key: string
+  group: SettingGroup
+  label: string
+  type: SettingType
+  /** 密钥项：value 恒为空串，只能看 configured。 */
+  secret: boolean
+  value: string
+  /** 当前是否有生效值（含环境变量与默认值）。 */
+  configured: boolean
+  source: SettingSource
+  /** 是否有库内覆盖，决定「恢复为环境变量」能不能点。 */
+  dbConfigured: boolean
+  /** 环境变量里配没配，决定删掉覆盖后会落到 env 还是 default。 */
+  envConfigured: boolean
+  /** 对应的环境变量名，界面上标出来便于对照 .env。 */
+  envKeys: string[]
+  fallback: string
+  hint: string
+  placeholder: string
+  options: { value: string; label: string }[] | null
+  min: number | null
+  max: number | null
+}
+
+/**
+ * 系统信息与配置（GET /api/admin/system）。
+ *
+ * runtime / database / security 是只读快照；settings 是可改项，
+ * 优先级为「后台配的 → 环境变量 → 兜底默认值」，每项自带 source 标明当前从哪来。
+ * 密钥类一律只有布尔位（jwtSecretWeak / secret 项的 configured），原值不出服务端进程。
+ */
+export type SystemInfo = {
+  runtime: {
+    nodeEnv: string
+    nodeVersion: string
+    platform: string
+    port: number
+    uptimeSeconds: number
+    startedAt: string
+    /** 常驻内存，MB。 */
+    memoryMb: number
+  }
+  database: {
+    connected: boolean
+    /** 驱动与库文件位置，不含口令。 */
+    target: string
+    /** 探活失败原因；连得上是空串。 */
+    pingError: string
+    counts: {
+      users: number
+      plugins: number
+      /** 仅快照内的条数（服务端只装最近 500 条），不是全库日志总量。 */
+      logsInSnapshot: number
+    }
+  }
+  email: {
+    /** SMTP 主机 / 账号 / 密码三项是否齐全，口径与发信路径一致。 */
+    configured: boolean
+  }
+  security: {
+    /** JWT 密钥是否仍是默认值或未配置。为真必须整改，否则令牌可被伪造。 */
+    jwtSecretWeak: boolean
+    /** 环境变量指定的带外管理员 uid：不写库，改它要改 .env 并重建容器。 */
+    storeAdminUserIds: number[]
+    founderSeedEnabled: boolean
+    /** 刻意只认环境变量、后台不可改的键。 */
+    envOnlyKeys: string[]
+  }
+  settings: {
+    /** SYSTEM_SETTINGS_DISABLED 打开时，库内覆盖整体失效，页面要显著提示。 */
+    overrideDisabled: boolean
+    items: SettingItem[]
+  }
+}
+
+/** 保存配置的响应：回全量最新项，页面直接替换本地状态，不必再拉一次。 */
+export type SaveSettingsResult = {
+  /** 实际发生变化的键名。 */
+  changed: string[]
+  overrideDisabled: boolean
+  items: SettingItem[]
+}
+
+/** 运营属性补丁：只传要改的项，未传的服务端保持原值。 */
+export type StorePluginCuration = {
+  category?: string
+  featured?: boolean
+  official?: boolean
+}
+
+/** 一个数据库备份文件。 */
+export type BackupFile = {
+  name: string
+  sizeBytes: number
+  createdAt: string
+}
+
+/**
+ * 备份区块（GET /api/admin/system/backups）。
+ *
+ * canDownload 由服务端逐个账号算：普通管理员能进这一页、能触发备份，但下载要更高一档
+ * ——整库副本含全部用户的密码哈希，权限口径与「授予管理员」不是一回事。
+ */
+export type BackupsInfo = {
+  /** 备份落盘目录的绝对路径，页面上标出来便于从宿主机取走。 */
+  dir: string
+  /** 自动保留份数，超出的在新建备份时按时间删掉最旧的。 */
+  retention: number
+  canDownload: boolean
+  items: BackupFile[]
+}
+
+/** 新建备份的响应：在列表之外多带一份刚生成的文件与被清理掉的旧文件名。 */
+export type CreateBackupResult = BackupsInfo & {
+  created: BackupFile
+  pruned: string[]
+}

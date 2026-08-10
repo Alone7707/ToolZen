@@ -1,0 +1,481 @@
+import type {
+  BackupsInfo,
+  BatchStatusResult,
+  CreateBackupResult,
+  DeletedUser,
+  DevPlugin,
+  LoginLogsResponse,
+  LogsResponse,
+  SaveSettingsResult,
+  StorePluginCuration,
+  SystemInfo,
+  UserProfile,
+  UserRole
+} from './types'
+
+/**
+ * 后台接口客户端。
+ *
+ * 不引 axios：只用到 fetch 能力，少一个依赖少一份打包体积。
+ * 路径一律用相对的 /api——生产是同源（server 托管 /admin），开发靠 vite 代理，两边都不用配置基址。
+ */
+
+const TOKEN_KEY = 'atoolbox_admin_token'
+// 令牌存储键。与客户端的键分开，避免同域下互相覆盖。
+
+/** 读取本地令牌。 */
+export function getToken(): string {
+  return localStorage.getItem(TOKEN_KEY) || ''
+}
+
+/** 写入本地令牌。 */
+export function setToken(token: string): void {
+  localStorage.setItem(TOKEN_KEY, token)
+}
+
+/** 清除本地令牌。 */
+export function clearToken(): void {
+  localStorage.removeItem(TOKEN_KEY)
+}
+
+/** 接口错误：带上 HTTP 状态码，供调用方区分 401/403。 */
+export class ApiError extends Error {
+  status: number
+
+  constructor(status: number, message: string) {
+    super(message)
+    this.status = status
+  }
+}
+
+/** 令牌失效时的回调，由路由层注册（此处不 import router，避免循环依赖）。 */
+let onUnauthorized: (() => void) | null = null
+
+/** 注册 401 处理器。 */
+export function setUnauthorizedHandler(handler: () => void): void {
+  onUnauthorized = handler
+}
+
+/** 统一请求：注入令牌、拆信封、401 时清票并回调。 */
+async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+  // 请求头。
+  const token = getToken()
+  // 当前令牌。
+  if (token) headers.Authorization = 'Bearer ' + token
+
+  const response = await fetch(path, {
+    method,
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body)
+  })
+  // HTTP 响应。
+
+  const text = await response.text()
+  // 响应文本。
+  const payload = text ? JSON.parse(text) : null
+  // 解析后的信封 { code, message, data }。
+
+  if (response.status === 401) {
+    clearToken()
+    onUnauthorized?.()
+    throw new ApiError(401, payload?.message || '登录已过期，请重新登录')
+  }
+  if (!response.ok) {
+    throw new ApiError(response.status, payload?.message || `请求失败（${response.status}）`)
+  }
+  return payload?.data as T
+}
+
+/** 登录，返回令牌与用户资料。 */
+export async function login(username: string, password: string): Promise<{ token: string; userInfo: UserProfile }> {
+  return request('POST', '/api/auth/login', { username, password })
+}
+
+/** 读取当前登录者资料（用于刷新页面后恢复会话）。 */
+export async function fetchProfile(): Promise<UserProfile> {
+  return request('GET', '/api/user/profile')
+}
+
+/**
+ * 改自己的资料。
+ *
+ * 与管理员那条 updateUser 是两个接口：这条不需要管理员权限，也改不到别人，
+ * 服务端从令牌里取当前用户，请求体里没有 id 可填。email 传空串是清空。
+ */
+export async function updateOwnProfile(payload: {
+  nickname?: string
+  email?: string
+  avatar?: string | null
+}): Promise<UserProfile> {
+  return request('PUT', '/api/user/profile', payload)
+}
+
+/**
+ * 改自己的密码。
+ *
+ * 要验原密码——令牌可能是从别人手上的浏览器里捡到的，改密不能只凭它。
+ * 改完旧令牌仍然有效（服务端不维护黑名单），所以本次登录不会掉。
+ */
+export async function updateOwnPassword(oldPassword: string, newPassword: string): Promise<boolean> {
+  return request('PUT', '/api/user/password', { oldPassword, newPassword })
+}
+
+/**
+ * 上传头像，返回图床上的地址。
+ *
+ * 图床令牌只在服务端，所以走服务端转发而不是浏览器直连图床。
+ * 传 base64 而不是 FormData：服务端这个接口收的是 JSON（它自己再拼 multipart 发给图床）。
+ * 拿到 url 之后还要再调一次 updateOwnProfile 才算存下来——上传与落库是两步，
+ * 中间失败的话头像已经在图床上了，但库里没变，重试一次即可，不会留下半截状态。
+ */
+export async function uploadAvatar(file: File): Promise<{ url: string; src: string }> {
+  const dataBase64 = await readFileAsBase64(file)
+  // 去掉 data URL 前缀的 base64 内容。
+  return request('POST', '/api/avatar/upload', { dataBase64, mimeType: file.type, fileName: file.name })
+}
+
+/** 把文件读成纯 base64（不含 data URL 前缀）。 */
+function readFileAsBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    // 文件读取器。
+    reader.onload = () => resolve(String(reader.result || '').split(',').pop() || '')
+    reader.onerror = () => reject(new Error('读取文件失败'))
+    reader.readAsDataURL(file)
+  })
+}
+
+/** 用户列表（管理员）。 */
+export async function fetchUsers(): Promise<UserProfile[]> {
+  return request('GET', '/api/admin/users')
+}
+
+/** 修改用户角色（管理员）。 */
+export async function updateUserRole(id: number, role: UserRole): Promise<UserProfile> {
+  return request('PUT', `/api/admin/users/${id}/role`, { role })
+}
+
+/** 启用/禁用用户（管理员）。status=1 正常，0 禁用后无法登录。 */
+export async function updateUserStatus(id: number, status: 0 | 1): Promise<UserProfile> {
+  return request('PUT', `/api/admin/users/${id}/status`, { status })
+}
+
+/**
+ * 新建账号（管理员）。
+ *
+ * 角色只能给 user / developer：管理员必须建号后再单独授予，那条路上才有创始人独占的闸门。
+ */
+export async function createUser(payload: {
+  username: string
+  password: string
+  nickname?: string
+  email?: string
+  role?: Extract<UserRole, 'user' | 'developer'>
+}): Promise<UserProfile> {
+  return request('POST', '/api/admin/users', payload)
+}
+
+/**
+ * 修改用户资料（管理员）。
+ *
+ * 只传要改的字段，未传的服务端保持原值；password 留空表示不重置。
+ * 角色与状态不走这里，各有专门接口。
+ */
+export async function updateUser(
+  id: number,
+  payload: { nickname?: string; email?: string; password?: string }
+): Promise<UserProfile> {
+  return request('PUT', `/api/admin/users/${id}`, payload)
+}
+
+/**
+ * 批量启用 / 禁用账号（管理员）。
+ *
+ * 服务端跳过创始人与自己而不是整批报错，跳过的名单在 skipped 里带原因回来，照原样展示即可。
+ */
+export async function updateUsersStatus(ids: number[], status: 0 | 1): Promise<BatchStatusResult> {
+  return request('PUT', '/api/admin/users/batch/status', { ids, status })
+}
+
+/**
+ * 删除账号（管理员）。
+ *
+ * 软删除：账号进回收站，名下数据一行不动，可以恢复。对方手上未过期的 token 立即失效。
+ */
+export async function deleteUser(id: number): Promise<{ id: number; username: string }> {
+  return request('DELETE', `/api/admin/users/${id}`)
+}
+
+/** 回收站列表（管理员）。这些账号不在常规列表里。 */
+export async function fetchDeletedUsers(): Promise<{ total: number; items: DeletedUser[] }> {
+  return request('GET', '/api/admin/users/deleted')
+}
+
+/** 从回收站恢复账号（管理员）。 */
+export async function restoreUser(id: number): Promise<{ id: number }> {
+  return request('POST', `/api/admin/users/${id}/restore`)
+}
+
+/** 彻底删除回收站里的账号（创始人）。不可撤销，会连带清掉对方的插件与设置。 */
+export async function purgeUser(id: number): Promise<{ id: number }> {
+  return request('DELETE', `/api/admin/users/${id}/purge`)
+}
+
+/**
+ * 导出用户 CSV。
+ *
+ * 与 downloadBackup 同理走不了 request()：回的是文件而不是 JSON 信封，
+ * 也不能把令牌拼进 URL 换一个 <a href>。拿到 Blob 后用 saveBlobAsFile 存盘。
+ */
+export async function downloadUsersCsv(): Promise<Blob> {
+  const headers: Record<string, string> = {}
+  // 请求头。GET 没有请求体，不设 Content-Type。
+  const token = getToken()
+  // 当前令牌。
+  if (token) headers.Authorization = 'Bearer ' + token
+
+  const response = await fetch('/api/admin/users/export', { headers })
+  // HTTP 响应。
+
+  if (!response.ok) {
+    const text = await response.text()
+    // 错误响应体，失败分支才是 JSON。
+    let reason = `导出失败（${response.status}）`
+    // 提示文案。
+    try {
+      reason = (JSON.parse(text) as { message?: string })?.message || reason
+    } catch {
+      /* 反代插进来的错误页不是 JSON，用状态码兜底 */
+    }
+    if (response.status === 401) {
+      clearToken()
+      onUnauthorized?.()
+    }
+    throw new ApiError(response.status, reason)
+  }
+
+  return response.blob()
+}
+
+/** 把筛选条件拼成查询串，空值不占位。 */
+function buildQuery(params: Record<string, string | number | boolean | undefined>): string {
+  const search = new URLSearchParams()
+  // 查询串构造器。
+  for (const [key, value] of Object.entries(params)) {
+    if (value === undefined || value === '' || value === false) continue
+    search.set(key, String(value))
+  }
+  const text = search.toString()
+  // 序列化结果。
+  return text ? `?${text}` : ''
+}
+
+/** 审计类接口通用的筛选参数。 */
+export type AuditQuery = {
+  userId?: number
+  type?: string
+  keyword?: string
+  limit?: number
+  offset?: number
+}
+
+/** 全站操作日志（管理员）。 */
+export async function fetchLogs(query: AuditQuery = {}): Promise<LogsResponse> {
+  return request('GET', `/api/admin/logs${buildQuery(query)}`)
+}
+
+/** 清空操作日志（管理员）。不传 userId 即全量清空。 */
+export async function clearLogs(userId?: number): Promise<{ removed: number }> {
+  return request('DELETE', `/api/admin/logs${buildQuery({ userId })}`)
+}
+
+/** 登录日志的筛选参数。status 用字符串是为了区分「只看失败」（'0'）与「不过滤」（undefined）。 */
+export type LoginLogQuery = {
+  userId?: number
+  username?: string
+  status?: '0' | '1'
+  keyword?: string
+  limit?: number
+  offset?: number
+}
+
+/** 登录日志（管理员）。成功与失败都记，失败的账号可能并不存在。 */
+export async function fetchLoginLogs(query: LoginLogQuery = {}): Promise<LoginLogsResponse> {
+  return request('GET', `/api/admin/login-logs${buildQuery(query)}`)
+}
+
+/** 插件列表。管理员可见全部，其余只见自己的。 */
+export async function fetchPlugins(): Promise<DevPlugin[]> {
+  return request('GET', '/api/dev/plugins')
+}
+
+/** 发布插件（管理员）。 */
+export async function publishPlugin(code: string): Promise<DevPlugin> {
+  return request('POST', `/api/dev/plugins/${encodeURIComponent(code)}/publish`)
+}
+
+/** 驳回插件（管理员）。 */
+export async function rejectPlugin(code: string, reason: string): Promise<DevPlugin> {
+  return request('POST', `/api/dev/plugins/${encodeURIComponent(code)}/reject`, { reason })
+}
+
+/**
+ * 下架插件（管理员）。
+ *
+ * 插件立刻从客户端商店目录里消失，但已经装了它的用户不受影响——客户端装完是本地记录。
+ * 作者那边状态回到 draft，改一版重新送审即可再上架。
+ */
+export async function unpublishPlugin(code: string, reason: string): Promise<DevPlugin> {
+  return request('POST', `/api/dev/plugins/${encodeURIComponent(code)}/unpublish`, { reason })
+}
+
+/** 编辑运营属性（管理员）：分类 / 推荐位 / 官方标记。作者自己改不到这三项。 */
+export async function updatePluginCuration(code: string, patch: StorePluginCuration): Promise<DevPlugin> {
+  return request('PUT', `/api/dev/plugins/${encodeURIComponent(code)}/curation`, patch)
+}
+
+/** 删除插件及其包文件（管理员或作者本人）。 */
+export async function deletePlugin(code: string): Promise<DevPlugin> {
+  return request('DELETE', `/api/dev/plugins/${encodeURIComponent(code)}`)
+}
+
+/**
+ * 系统信息与配置（管理员）。
+ *
+ * uptime / 内存这类值每次请求都不同，所以页面上要能手动刷新，不做自动轮询：
+ * 后台不是监控面板，定时打接口只会白白占着连接。
+ */
+export async function fetchSystemInfo(): Promise<SystemInfo> {
+  return request('GET', '/api/admin/system')
+}
+
+/**
+ * 保存系统配置（管理员）。
+ *
+ * patch 的语义与服务端一致：字符串是设值，null 是删除库内覆盖并回落到环境变量，
+ * 没出现的键保持不变——所以页面只需要提交「这一组里改动过的项」，不必回传全量。
+ */
+export async function saveSystemSettings(patch: Record<string, string | null>): Promise<SaveSettingsResult> {
+  return request('PUT', '/api/admin/system/settings', { settings: patch })
+}
+
+/**
+ * 发一封测试邮件（管理员）。
+ *
+ * 收件人由服务端固定为当前登录者自己的邮箱，这里传不了地址——能指定收件人的话
+ * 这个接口就是一台开放中继。没绑邮箱时服务端回 400，把文案原样展示即可。
+ */
+export async function sendTestEmail(): Promise<{ to: string }> {
+  return request('POST', '/api/admin/system/email-test')
+}
+
+/**
+ * 数据库探活。
+ *
+ * 不走 request()：探活失败时服务端回的是 503，而 503 本身就是这个接口要告诉我们的答案，
+ * 交给 request() 只会抛成异常，卡片就只能显示「加载失败」而不是「数据库连不上」。
+ * 401 仍然要清票——令牌过期时这一条和其他接口没有区别。
+ */
+export async function fetchDbHealth(): Promise<{ connected: boolean; driver: string | null; database: string | null; message: string }> {
+  const headers: Record<string, string> = {}
+  // 请求头。
+  const token = getToken()
+  // 当前令牌。
+  if (token) headers.Authorization = 'Bearer ' + token
+
+  const response = await fetch('/api/health/db', { headers })
+  // HTTP 响应。
+  if (response.status === 401) {
+    clearToken()
+    onUnauthorized?.()
+    throw new ApiError(401, '登录已过期，请重新登录')
+  }
+
+  const text = await response.text()
+  // 响应文本。
+  let payload: { message?: string; data?: { connected?: boolean; driver?: string | null; database?: string | null } } | null = null
+  // 解析后的信封。
+  try {
+    payload = text ? JSON.parse(text) : null
+  } catch {
+    /* 反代插进来的错误页不是 JSON，下面按「连不上」处理 */
+  }
+
+  return {
+    connected: Boolean(payload?.data?.connected),
+    driver: payload?.data?.driver ?? null,
+    database: payload?.data?.database ?? null,
+    message: response.ok ? '' : payload?.message || `探活失败（${response.status}）`
+  }
+}
+
+/** 备份列表（管理员）。canDownload 由服务端按当前账号算，前端不自己判断。 */
+export async function fetchBackups(): Promise<BackupsInfo> {
+  return request('GET', '/api/admin/system/backups')
+}
+
+/** 立即做一次数据库全量备份（管理员）。返回体自带最新列表，不必再拉一次。 */
+export async function createBackup(): Promise<CreateBackupResult> {
+  return request('POST', '/api/admin/system/backups')
+}
+
+/** 删除一个备份文件（管理员）。 */
+export async function deleteBackup(name: string): Promise<BackupsInfo> {
+  return request('DELETE', `/api/admin/system/backups/${encodeURIComponent(name)}`)
+}
+
+/**
+ * 下载备份文件。
+ *
+ * 走不了上面的 request()：它无条件 JSON.parse 响应体，而这里回的是二进制库文件。
+ * 也不能把令牌拼进 URL 换取「一个 <a href> 就下载完事」——URL 会进反代访问日志、
+ * 浏览器历史与 Referer，等于把管理员令牌抄送给一路上的每一环。
+ * 所以仍旧用 Authorization 头取回 Blob，由调用方另行触发保存。
+ */
+export async function downloadBackup(name: string): Promise<Blob> {
+  const headers: Record<string, string> = {}
+  // 请求头。这里不设 Content-Type：GET 没有请求体。
+  const token = getToken()
+  // 当前令牌。
+  if (token) headers.Authorization = 'Bearer ' + token
+
+  const response = await fetch(`/api/admin/system/backups/${encodeURIComponent(name)}/download`, { headers })
+  // HTTP 响应。
+
+  if (!response.ok) {
+    // 只有失败分支才是 JSON 信封，成功分支是二进制，不能统一解析。
+    const text = await response.text()
+    // 错误响应体。
+    let reason = `下载失败（${response.status}）`
+    // 提示文案。
+    try {
+      reason = (JSON.parse(text) as { message?: string })?.message || reason
+    } catch {
+      /* 反代或网关插进来的错误页不是 JSON，用状态码兜底即可 */
+    }
+    if (response.status === 401) {
+      clearToken()
+      onUnauthorized?.()
+    }
+    throw new ApiError(response.status, reason)
+  }
+
+  return response.blob()
+}
+
+/** 把 Blob 存成本地文件。 */
+export function saveBlobAsFile(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob)
+  // 一次性对象 URL。
+  const anchor = document.createElement('a')
+  // 触发下载用的锚点。
+  anchor.href = url
+  anchor.download = filename
+  document.body.appendChild(anchor)
+  anchor.click()
+  anchor.remove()
+  // 延后回收：紧跟 click() 同步撤销会让部分浏览器把刚发起的下载一并取消，
+  // 而不回收则整页生命周期里都攥着这份文件的内存副本。
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}

@@ -1,8 +1,11 @@
 packages:
   - desktop-client
   - server
+  - server/admin-frontend
 allowBuilds:
   better-sqlite3: true
+  # core-js 的 postinstall 只是打赞助横幅，不产出构建物，关掉省一次安装噪音。
+  core-js: false
   electron: true
   esbuild: true
   vue-demi: true

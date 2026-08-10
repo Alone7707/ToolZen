@@ -1,0 +1,75 @@
+import { computed, reactive, readonly } from 'vue'
+import { clearToken, fetchProfile, getToken, login as loginRequest, setToken } from './api'
+import { resetTags } from './stores/tagsView'
+import type { UserProfile } from './types'
+
+/**
+ * 会话状态。
+ *
+ * 刷新页面后 localStorage 里只有 token，拿不到身份，所以 restore() 要回打
+ * /api/user/profile 补齐。整个后台只有一处会话，直接用模块级单例，不引 pinia。
+ */
+
+type SessionState = {
+  user: UserProfile | null
+  /** restore() 是否还在进行中：未完成前不要根据 user 为空就判定未登录。 */
+  loading: boolean
+}
+
+const state = reactive<SessionState>({
+  user: null,
+  loading: false
+})
+
+export const session = readonly(state)
+
+/** 当前账号是否具备管理员权限（含环境变量指定的带外管理员）。 */
+export const isAdmin = computed(() => Boolean(state.user?.isAdmin))
+
+/** 当前账号是否为系统创始人。 */
+export const isFounder = computed(() => Boolean(state.user?.isFounder))
+
+/** 登录并载入身份。 */
+export async function login(username: string, password: string): Promise<UserProfile> {
+  const result = await loginRequest(username, password)
+  // 登录结果。
+  setToken(result.token)
+  state.user = result.userInfo
+  return result.userInfo
+}
+
+/**
+ * 退出登录：只清本地票据，服务端 JWT 无状态，登出接口非必需。
+ *
+ * 页签一并清掉。放在这里而不是顶栏的按钮里：令牌过期时 api 层的 401 处理器
+ * 也走这条路，两处各写一遍迟早漏一处。
+ */
+export function logout(): void {
+  clearToken()
+  state.user = null
+  resetTags()
+}
+
+/**
+ * 覆盖当前会话的身份信息。
+ *
+ * 给「在用户管理里改了自己的资料」这种场景用：接口已返回最新 profile，
+ * 不同步进来的话侧边栏会一直显示旧昵称，直到下次刷新页面。
+ */
+export function setSessionUser(user: UserProfile): void {
+  state.user = user
+}
+
+/** 用已存令牌恢复会话；令牌无效时静默清票。 */
+export async function restore(): Promise<void> {
+  if (!getToken() || state.user) return
+  state.loading = true
+  try {
+    state.user = await fetchProfile()
+  } catch {
+    // 令牌过期或被吊销：api 层已清票，这里只需保持未登录态，由路由守卫跳转。
+    state.user = null
+  } finally {
+    state.loading = false
+  }
+}

@@ -1,0 +1,151 @@
+/*
+ * 全局样式：主题变量 + 少量跨页复用的原子类。
+ *
+ * 组件外观一律交给 ant-design-vue（4.x 是 CSS-in-JS，CSS 变量覆盖不进组件内部），
+ * 这里只负责两件事：给自己写的布局壳提供配色变量，以及几个各页都在用的文字类。
+ *
+ * 深浅两套走 <html data-theme> 切换，由 stores/theme.ts 在 mount 前设好。
+ * 变量名两套完全一致，业务组件里的 var(--x) 不需要关心当前是哪套。
+ */
+
+:root {
+  /* ---- 浅色：底色偏冷，主色天蓝，整体清爽 ---- */
+  --bg: #f4f9fe;
+  --bg-soft: #ffffff;
+  --bg-elevated: #ffffff;
+  --border: #dce7f1;
+  --border-soft: #ecf3f9;
+  --text: #1f2d3d;
+  --text-dim: #5a6b7d;
+  --text-faint: #93a3b3;
+  --accent: #2f9bf5;
+  --accent-soft: rgba(47, 155, 245, 0.1);
+  --danger: #f04a52;
+  --success: #22c07d;
+  --warning: #e8930c;
+
+  /* 布局壳专用。 */
+  --sidebar-bg: #ffffff;
+  --sidebar-selected-bg: #e6f4ff;
+  --header-bg: #ffffff;
+  --tag-bg: #ffffff;
+  --shadow: 0 1px 4px rgba(31, 45, 61, 0.08);
+
+  --radius: 10px;
+  --radius-sm: 7px;
+}
+
+html[data-theme='dark'] {
+  --bg: #0f1115;
+  --bg-soft: #161a21;
+  --bg-elevated: #1c212a;
+  --border: #272e3a;
+  --border-soft: #212936;
+  --text: #e6e9ef;
+  --text-dim: #98a2b3;
+  --text-faint: #6b7480;
+  --accent: #4f8cff;
+  --accent-soft: rgba(79, 140, 255, 0.16);
+  --danger: #f2555a;
+  --success: #35c98b;
+  --warning: #f5a524;
+
+  --sidebar-bg: #141821;
+  --sidebar-selected-bg: rgba(79, 140, 255, 0.16);
+  --header-bg: #141821;
+  --tag-bg: #161a21;
+  --shadow: 0 1px 4px rgba(0, 0, 0, 0.4);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  /* 移动浏览器地址栏收起时 100% 会与实际可视高度错位，dvh 跟着变。
+     100% 留作不支持 dvh 的浏览器的回落，后声明的这条在支持的浏览器里生效。 */
+  height: 100dvh;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Microsoft YaHei', system-ui, sans-serif;
+  font-size: 14px;
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+  /* 切主题时底色渐变过去，不生硬。 */
+  transition: background-color 0.2s, color 0.2s;
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+input,
+select,
+textarea,
+button {
+  font-family: inherit;
+  font-size: inherit;
+}
+
+/* ---------- 跨页复用的文字类 ---------- */
+
+/* 次要文字。18 处在用。 */
+.muted {
+  color: var(--text-dim);
+}
+
+/* ID、code、版本号等等宽内容。11 处在用。 */
+.mono {
+  font-family: 'SF Mono', 'Cascadia Code', Consolas, monospace;
+  font-size: 13px;
+}
+
+/* 表格空态文案。 */
+.empty {
+  display: inline-block;
+  padding: 32px 16px;
+  color: var(--text-faint);
+}
+
+/*
+ * 禁用/软删的行整体压暗，扫一眼就能看出哪些是失效数据。
+ *
+ * 必须放在全局：这个类由 a-table 的 rowClassName 加在组件内部渲染的 tr 上，
+ * 写进 scoped 样式选不中（没有 data-v 属性）。
+ */
+.ant-table-tbody tr.row-disabled td {
+  opacity: 0.55;
+}
+
+/*
+ * 手机端「卡片列表」：a-table 只渲染一列，单元格里放一张卡片。
+ *
+ * 用同一个 a-table 而不是另起一条 a-list 渲染路径，是为了让 pagination / loading /
+ * emptyText / rowKey / rowClassName（含上面的 row-disabled）继续沿用同一份配置。
+ * 这里要做的只是把表格自身的外观抹掉，让视觉重心落到卡片上。
+ *
+ * 与 row-disabled 同理，必须放全局：tr / td 由 antd 内部渲染，scoped 样式选不中。
+ */
+.card-table .ant-table {
+  background: transparent;
+}
+
+.card-table .ant-table-tbody > tr > td {
+  border-bottom: none;
+  padding: 0 0 10px;
+}
+
+/* 触屏没有 hover 语义，但鼠标模拟器和部分安卓浏览器仍会触发，一并去掉底色。 */
+.card-table .ant-table-tbody > tr:hover > td,
+.card-table .ant-table-tbody > tr.ant-table-row:hover > td {
+  background: transparent;
+}
+

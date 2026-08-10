@@ -5,8 +5,10 @@
   "scripts": {
     "dev": "pnpm --filter desktop-client dev",
     "dev:server": "pnpm --filter server dev",
-    "build": "pnpm --filter desktop-client build && pnpm --filter server build",
-    "typecheck": "pnpm --filter desktop-client typecheck && pnpm --filter server typecheck",
+    "admin:dev": "pnpm --filter admin-frontend dev",
+    "admin:build": "pnpm --filter admin-frontend build",
+    "build": "pnpm --filter desktop-client build && pnpm --filter server build && pnpm --filter admin-frontend build",
+    "typecheck": "pnpm --filter desktop-client typecheck && pnpm --filter server typecheck && pnpm --filter admin-frontend typecheck",
     "db:check": "node scripts/db-reset.mjs",
     "db:reset": "node scripts/db-reset.mjs --yes",
     "smoke:server": "pnpm --filter server build && node scripts/smoke-server.mjs",

@@ -5,6 +5,9 @@ desktop-client/out/
 desktop-client/release*/
 desktop-client/dist-win-x64/
 desktop-client/electron.vite.config.*.mjs
+# 后台管理前端的 Vite 产物。注意只忽略 admin 一层：
+# 同级的 server/public/plugins/ 是官方插件源码，必须提交。
+server/public/admin/
 data/
 backups/
 *.log
