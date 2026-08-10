@@ -10,6 +10,11 @@ const dockerfile = readFileSync('server/Dockerfile', 'utf8')
 // 后端 Dockerfile 文本。
 
 assert(composeFile.includes('build: ./server'), 'compose must build server service')
+// 回归护栏：没有 pull_policy: build 时，docker compose up -d 见到旧镜像就复用，
+// 改完代码部署上去仍是老版本且毫无提示（曾因此出现 /admin 返回 Cannot GET）。
+assert(composeFile.includes('pull_policy: build'), 'compose must set pull_policy: build so `up -d` redeploys code changes instead of reusing a stale image')
+// version 是已废弃的 Compose 文件格式声明，v2 直接忽略并告警，留着只会让人误以为它管用。
+assert(!/^version:/m.test(composeFile), 'compose must not declare the obsolete top-level version key')
 // SQLite 单文件存储：库文件、插件包、备份都在 data 目录，必须挂出来，否则容器重建即丢数据。
 assert(composeFile.includes('./data:/app/data'), 'compose must mount the data volume so the SQLite file survives container rebuilds')
 assert(composeFile.includes('DATA_DIR: /app/data'), 'compose must point DATA_DIR at the mounted volume')

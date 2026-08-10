@@ -91,7 +91,7 @@ SMTP_FROM=
 **两个容易踩的点：**
 
 - 根 `.env` 只被 Compose 用来给 `${VAR}` 插值，**不会自动注入容器**。容器里能拿到什么，完全由 `environment:` 白名单决定——往 `.env` 里加了新变量，compose 文件里没对应行，等于没加。
-- 镜像里**没有 `server/.env`**（`Dockerfile` 只拷 `package.json` / `tsconfig.json` / `src`）。`main.ts:24-25` 的 dotenv 在容器里找 `/app/server/.env` 与 `/app/.env`，两个都不存在。所以 Docker 部署改 `server/.env` 无效，必须改根 `.env`。
+- 镜像里**没有任何 `.env`**（`Dockerfile` 只拷 `package.json` / `tsconfig.json` / `src`，`server/.dockerignore` 又把 `.env*` 挡在构建上下文外）。`main.ts` 的 `loadEnvFiles()`（`:79`）在容器里依次找 `/app/.env.production`、`/app/.env`、`/app/.env`，一个都不存在，日志会打一行 `[env] production 档，未找到任何 .env 文件，全部取进程环境变量`——这是 Docker 下的正常现象。所以 Docker 部署改 `server/.env*` 无效，必须改根 `.env`。
 
 判定条件是 `email.ts` 的 `isEmailSendingConfigured()`：`SMTP_HOST`、`SMTP_USERNAME`、`SMTP_PASSWORD` 三项必须同时非空，缺一即视为未配置。改完 `.env` 后需要 `docker compose up -d`（环境变量在创建容器时固化，`restart` 不会重新读取）。
 
@@ -100,8 +100,9 @@ SMTP_FROM=
 ### 3.3 启动
 
 ```bash
-# 首次构建并后台启动
-docker compose up -d --build
+# 构建并后台启动。compose 里配了 pull_policy: build，每次 up 都会重新构建，
+# 不用记着加 --build（见 3.5）。
+docker compose up -d
 
 # 查看启动日志，确认建表与监听
 docker compose logs -f server
@@ -127,22 +128,33 @@ curl http://localhost:3000/api/health/db
 ```bash
 docker compose ps                  # 状态
 docker compose logs -f --tail=100 server
-docker compose restart server      # 重启
+docker compose restart server      # 重启（只重启进程，不重新构建、不重读 .env）
 docker compose down                # 停止并删除容器（data 卷是宿主目录，不受影响）
-docker compose up -d --build       # 改代码后重新构建
+docker compose up -d               # 改代码或改根 .env 后重新部署
 ```
+
+**`up -d` 就是部署命令，不需要 `--build`。** `docker-compose.yml` 里给 server 服务配了 `pull_policy: build`，每次 `up` 都会走一遍构建。默认策略是 `missing`——本地有这个镜像就直接复用，改完代码 `up -d` 上去还是老版本且**毫无提示**，曾因此出现过 `/admin` 返回 `Cannot GET /admin/`（见 §8.3）。层缓存照常生效，没改动的部分几秒就过，不会真的重编 `better-sqlite3`。
+
+> `pull_policy: build` 需要 Compose v2.6+（`docker compose version` 可查）。更老的版本会忽略这一行，那就得手动加回 `--build`。
 
 ### 3.6 构建注意事项
 
 - **镜像基于 `node:18-alpine`。** Alpine 用 musl，`better-sqlite3` 的官方 glibc 预编译包不可用，必须现场编译。Dockerfile 已经把 `python3 / make / g++` 装成虚拟包（`.build-deps`）编完即删，并常驻 `libstdc++` 供编出来的 `.node` 运行期使用。改动这段前先想清楚，删掉 `libstdc++` 会在**运行期**而不是构建期报错。
-- **仓库当前没有 `.dockerignore`。** `server/node_modules`、`server/dist`、`server/data`（含你的 SQLite 库文件）都会被打进构建上下文，构建慢且不必要。建议新建 `server/.dockerignore`：
+- **构建上下文由 `server/.dockerignore` 收窄。** 排除的是「镜像内应当重新生成、而非从宿主机搬运」的产物，以及不该出现在构建上下文里的密钥：
 
   ```text
-  node_modules
-  dist
-  data
+  node_modules                 # 宿主机是 pnpm 符号链接结构，拷进去全是断链；
+  admin-frontend/node_modules  # 且 better-sqlite3 按宿主机 ABI 编的，Alpine（musl）加载不了
+  dist                         # 服务端 tsc 产物，镜像内重新构建
+  public/admin                 # 后台前端 Vite 产物，镜像内重新构建
+  data                         # 运行期数据（SQLite 库、插件包、备份），挂载卷提供
   .env
+  .env.*                       # .env.development / .env.production 里是真密钥
+  !.env.example
+  *.log
   ```
+
+  `.env.*` 这一行是必需的：裸 `.env` 匹配不到带后缀的分档文件。虽然 Dockerfile 本来就不 `COPY` 它们，但构建上下文是整份打包发给 docker daemon 的，密钥不该进那个包。同样的规则也写在根 `.gitignore` 里。
 
 ---
 
@@ -164,12 +176,17 @@ npm run build        # tsc → dist/
 cp .env.example .env
 ```
 
-`dotenv` 的加载顺序是 `<cwd>/server/.env` → `<cwd>/.env`（先到先得，已存在的键不会被覆盖）。因此：
+加载顺序由 `main.ts` 的 `loadEnvFiles()`（`:79`）决定，**先到先得**——dotenv 从不覆盖已存在的键，所以靠前的赢：
 
-- 在**仓库根目录**启动 → 读 `server/.env`
-- 在 **`server/` 目录**启动 → 读 `server/.env`（即当前目录的 `.env`）
+1. `server/.env.<档名>` —— 档名取 `APP_ENV` → `NODE_ENV` → 默认 `development`
+2. `server/.env` —— 不分环境的本机覆盖
+3. `<启动目录>/.env` —— 仓库根那份（启动目录就是 `server/` 时与第 2 项同一个文件，会去重）
 
-两种方式都能命中 `server/.env`，但 `DATA_DIR` 的默认值 `<cwd>/data` 会随启动目录变化，**务必固定启动目录，或显式设置 `DATA_DIR` 绝对路径**。
+真实进程环境变量（systemd 的 `Environment=`、docker compose 注入的那些）优先级最高，上面三个文件都盖不掉它。
+
+前两项的路径以 `__dirname` 为基准而非启动目录，所以 `node dist/main.js` 和 `tsx src/main.ts` 读到的是同一组文件。**生产裸机部署记得设 `NODE_ENV=production`**，否则按 `development` 档去找 `server/.env.development`。启动日志会打出实际加载了哪些文件，照着核对即可。
+
+`DATA_DIR` 是另一回事：它的默认值 `<启动目录>/data` 仍随启动目录变化，**务必固定启动目录，或显式设置 `DATA_DIR` 绝对路径**（见 §8.1）。
 
 ### 4.3 启动
 
@@ -341,10 +358,10 @@ curl -X PUT http://<host>:3000/api/admin/users/2/role \
 - [ ] `NODE_ENV=production`
 - [ ] `STORE_ADMIN_USER_IDS` 已指定（第一个管理员靠它引导，见 §5.6）
 - [ ] 反代后面 `TRUST_PROXY_HOPS=1`
-- [ ] 需要开放注册 → `SMTP_HOST` / `SMTP_USERNAME` / `SMTP_PASSWORD` 三项都已填：根 `.env`（Docker 部署改 `server/.env` 无效，见 §8.3），或后台「系统设置」页
-- [ ] `data/` 目录已挂载/备份，且不在 Git 里（根 `.gitignore` 已忽略 `data/`、`backups/`、`.env`）
+- [ ] 需要开放注册 → `SMTP_HOST` / `SMTP_USERNAME` / `SMTP_PASSWORD` 三项都已填：根 `.env`（Docker 部署改 `server/.env` 无效，见 §8.2），或后台「系统设置」页
+- [ ] `data/` 目录已挂载/备份，且不在 Git 里（根 `.gitignore` 已忽略 `data/`、`backups/`、`.env` 与 `.env.*`）
 - [ ] 有把 `data/` 同步到另一台机器的手段：后台备份与主库同盘同卷，只防误删数据不防坏盘（见 §9.1）
-- [ ] `server/.env` 未提交（`.gitignore` 已忽略 `.env`）
+- [ ] `server/.env` 及 `.env.development` / `.env.production` 未提交（`.gitignore` 的 `.env` + `.env.*` + `!.env.example` 三行一起才挡得住——裸 `.env` 匹配不到带后缀的分档文件）
 - [ ] 已跑 `pnpm smoke:docker-config` 校验编排与 Dockerfile 未被改坏
 
 启动日志里出现下面任一行，说明还有配置没做完：
@@ -394,21 +411,9 @@ server {
 
 ## 8. 已知部署坑
 
-这三条是当前代码的真实行为，部署前务必知晓。
+这几条是当前代码的真实行为，部署前务必知晓。
 
-### 8.1 Docker 镜像不含 `server/public/`，官方内置插件会 404
-
-`server/Dockerfile` 只拷贝了 `package.json`、`tsconfig.json`、`src`，**没有拷贝 `public/`**。而三个官方插件（JSON 工具箱、取色器、悬浮图片）的 `entryUrl` 指向 `/plugins/demo-*/index.js`，由 `express.static` 从 `public/plugins` 提供。
-
-后果：容器化部署后，客户端加载这三个官方插件会拿到 404。
-
-修复方式——在 Dockerfile 的 `RUN npm run build` 之前补一行：
-
-```dockerfile
-COPY public ./public
-```
-
-### 8.2 商店插件包路径硬编码，不跟随 `DATA_DIR`
+### 8.1 商店插件包路径硬编码，不跟随 `DATA_DIR`
 
 `server/src/store.ts` 里商店包目录写死为 `join(process.cwd(), 'data', 'store-packages')`，**不走 `getDataDir()`**。
 
@@ -417,15 +422,26 @@ COPY public ./public
 
 裸机部署建议：要么不改 `DATA_DIR` 只固定启动目录，要么两处路径一起确认。
 
-### 8.3 容器里没有 `server/.env`，SMTP 只能从根 `.env` 走 compose 透传
+### 8.2 容器里没有 `server/.env`，SMTP 只能从根 `.env` 走 compose 透传
 
-`server/Dockerfile` 不拷贝 `.env`，`main.ts:24-25` 的 dotenv 在容器里找不到任何配置文件。容器的环境变量**只有** `docker-compose.yml` 的 `environment:` 白名单那一份。
+`server/Dockerfile` 不拷贝任何 `.env`，`server/.dockerignore` 里的 `.env` + `.env.*` 又把它们挡在构建上下文外，所以 `loadEnvFiles()` 在容器里一个文件都找不到（日志会明说）。容器的环境变量**只有** `docker-compose.yml` 的 `environment:` 白名单那一份。
 
 后果：在云主机上改 `server/.env` 加 SMTP，重启后依旧报「未配置 SMTP」。正确做法见 §3.2——改根 `.env`，且 compose 里必须有对应的 `SMTP_*: ${SMTP_*:-}` 行（已补齐）。
 
-这条对所有变量都成立：以后新增任何环境变量，Docker 部署都要同时改根 `.env` 和 `docker-compose.yml` 两处。
+这条对所有变量都成立：以后新增任何环境变量，Docker 部署都要同时改根 `.env` 和 `docker-compose.yml` 两处。`pnpm smoke:docker-config` 会校验这个对应关系。
 
 这个坑对后台「系统设置」页能改的那部分（§5.0 左列）已经不致命——那些项存在库里，跟 `.env` 与 compose 都无关。但环境变量仍是基线：库里没配的项按它生效，`SYSTEM_SETTINGS_DISABLED=true` 破门时也只剩它。
+
+### 8.3 旧镜像会被静默复用，表现为「代码明明改了却没生效」
+
+Compose 默认的 `pull_policy: missing` 意思是「本地已有这个镜像就直接用」。`build:` 只在镜像不存在时才触发，所以 `git pull` 完直接 `docker compose up -d`，跑起来的仍是上一次构建的镜像，**没有任何警告**。
+
+典型症状：访问 `/admin` 返回 `Cannot GET /admin/`。这个报错本身就是证据——现在的 `main.ts` 即便后台前端没构建，`app.get('/admin', …)` 也会兜底返回 503「后台管理前端尚未构建」，只有**路由压根不存在**的旧版本才会落到 Express 默认的 `Cannot GET`。
+
+本仓库已在 `docker-compose.yml` 里配了 `pull_policy: build`（`pnpm smoke:docker-config` 有对应断言），`up -d` 每次都会重新构建，这个坑默认已经堵上。仍需留意的是：
+
+- Compose 需 v2.6+，更老的版本会忽略这一行，那就得手动 `--build`；
+- 确认镜像是否真的更新了，看 `docker compose images` 的 `IMAGE ID` 有没有变，或 `docker compose logs server | head` 里的启动时间。
 
 ---
 
@@ -499,7 +515,7 @@ docker compose up -d
 git pull
 pnpm smoke:docker-config          # 编排与 Dockerfile 未被改坏
 pnpm --filter server typecheck    # 类型检查
-docker compose up -d --build      # 重建并滚动起来
+docker compose up -d              # pull_policy: build 会重新构建并滚动起来
 docker compose logs -f server     # 盯启动日志
 curl http://localhost:3000/api/health/db
 ```
@@ -508,7 +524,7 @@ curl http://localhost:3000/api/health/db
 
 ```bash
 git checkout <上一个可用 tag 或 commit>
-docker compose up -d --build
+docker compose up -d
 ```
 
 数据目录不随代码回滚，`ensureSchema()` 只增不删，因此向后回滚通常安全；但如果新版本新增了字段并写入了数据，回退到旧版后这些字段会被忽略。
@@ -568,7 +584,8 @@ docker compose up -d --build
 | 上传插件包返回 403 | 需要 `developer` 或 `admin` 角色，让管理员调 `PUT /api/admin/users/:id/role` 授予 |
 | 浏览器调 API 报 CORS | `CORS_ORIGINS` 未包含来源，注意要带协议和端口且结尾不加 `/` |
 | 限流误伤，所有人共用配额 | 反代后面没设 `TRUST_PROXY_HOPS` |
-| 官方插件加载 404 | Docker 镜像未含 `public/`（§8.1） |
+| 官方插件加载 404 | 镜像是旧的，重新 `docker compose up -d` 让它重建（§8.3）。Dockerfile 现在会拷 `public/plugins` |
+| 改了代码部署上去没生效 | 同上，旧镜像被复用（§8.3） |
 | 构建时 `better-sqlite3` 编译失败 | Alpine 缺工具链。确认 Dockerfile 里 `python3 / make / g++` 那行没被删 |
 
 查看实际生效的配置：**去后台「系统设置」页**。每一项都标了它当前来自哪一层（后台配置 / 环境变量 / 默认值），这是唯一能看到最终生效值的地方。
@@ -593,6 +610,8 @@ docker compose exec server sh -c "sqlite3 /app/data/atoolbox.db 'SELECT setting_
 | --- | --- |
 | `docker-compose.yml` | 编排 |
 | `server/Dockerfile` | 镜像构建 |
+| `server/.dockerignore` | 构建上下文裁剪；同时挡住 `.env*` 里的密钥（见 §3.6） |
+| `.env.example` | 根模板，只给 compose 做 `${VAR}` 插值用（见 §3.2） |
 | `server/.env.example` | 环境变量模板 |
 | `server/src/main.ts` | 入口、路由、启动流程 |
 | `server/src/db/index.ts` | 数据目录与库文件路径解析 |

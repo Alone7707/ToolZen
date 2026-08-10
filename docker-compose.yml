@@ -1,8 +1,11 @@
-version: "3"
-
 services:
   server:
     build: ./server
+    # 每次 up 都重新 build，而不是「本地有这个镜像就直接用」（默认的 missing 策略）。
+    # 没有这一行时 docker compose up -d 见到旧镜像就复用，改完代码部署上去还是老版本，
+    # 而且毫无提示——曾经因此出现过 /admin 返回 Cannot GET，排查方向全错。
+    # 层缓存照常生效：没改动的部分几秒就过，不会真的重编 better-sqlite3。
+    pull_policy: build
     container_name: personal_tools_server
     restart: always
     ports:
