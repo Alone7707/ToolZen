@@ -5,21 +5,58 @@ import bcrypt from 'bcryptjs'
 import jwt from 'jsonwebtoken'
 import dotenv from 'dotenv'
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { randomBytes } from 'node:crypto'
 import { join } from 'node:path'
 import { getDb, initDb, isDbReady } from './db'
 import type { DbClient, DbConnection } from './db'
-import { buildInClause, quoteIdentifier, upsert } from './db/sql'
+import { buildInClause, buildInsert, quoteIdentifier, upsert } from './db/sql'
 import { ensureSchema } from './db/schema'
-import { dropColumn, listTables } from './db/introspect'
-import { isStoreAdmin, registerStoreRoutes, seedOfficialStorePlugins } from './store'
+import { dropColumn, dropTable, listTables } from './db/introspect'
+import { canManageAdmins, getStoreAdminUserIds, isStoreAdmin, isStoreDeveloper, isStoreFounder, registerStoreRoutes, seedOfficialStorePlugins } from './store'
+import { BackupBusyError, createBackup, deleteBackup, getBackupDir, getBackupRetention, listBackups, resolveBackupPath } from './backup'
+import {
+  findOccupancy,
+  listDeletedUsers,
+  purgeUser,
+  reserveNextUserId,
+  restoreUser,
+  softDeleteUser
+} from './users'
+import {
+  appendLoginLog,
+  clearOperationLogs,
+  countLoginLogs,
+  countOperationLogs,
+  countRecentLoginFailures,
+  listOperationLogTypes,
+  queryLoginLogs,
+  queryOperationLogs
+} from './audit'
 import {
   consumeEmailVerificationCode,
   getEmailCodePolicy,
   isEmailSendingConfigured,
   issueEmailVerificationCode,
   normalizeEmail,
+  resetEmailConfigCache,
+  sendTestMail,
   validateEmail
 } from './email'
+import { startScheduler } from './scheduler'
+import {
+  ENV_ONLY_KEYS,
+  SETTING_DEFINITIONS,
+  getSettingBoolean,
+  getSettingList,
+  getSettingNumber,
+  getSettingString,
+  hasDbOverride,
+  hasEnvValue,
+  isSettingsOverrideDisabled,
+  loadSystemSettings,
+  resolveSetting,
+  saveSystemSettings
+} from './settings'
 
 dotenv.config({ path: join(process.cwd(), 'server/.env') })
 dotenv.config()
@@ -28,16 +65,20 @@ dotenv.config()
  * 用户角色。
  * - `user`：普通用户，只能用插件。
  * - `developer`：可创建草稿 / 上传插件包 / 送审，但不能发布。
- * - `admin`：可发布与驳回，并可增删他人角色。
+ * - `admin`：可发布与驳回，并可增删 user / developer 角色。
+ * - `founder`：系统创始人，全库唯一，是管理员的超集，也是唯一能授予 / 回收 admin 的库内角色。
+ *
+ * 创始人只在首次播种或旧库迁移时产生，任何接口都不提供授予入口，本人也不可被改角色或禁用。
+ * 否则「唯一最高权限」会退化成管理员之间可以互相顶掉的位置，和 admin 就没有区别了。
  *
  * 注意这只是「日常」角色；带外信任根仍是环境变量 STORE_ADMIN_USER_IDS（见 store.ts 的 isStoreAdmin）。
  */
-type UserRole = 'user' | 'developer' | 'admin'
+type UserRole = 'user' | 'developer' | 'admin' | 'founder'
 
 /** 把库里的任意值收敛到合法角色，未知值一律降级为最小权限。 */
 function normalizeUserRole(raw: unknown): UserRole {
   const value = String(raw || '').trim().toLowerCase()
-  return value === 'admin' || value === 'developer' ? value : 'user'
+  return value === 'founder' || value === 'admin' || value === 'developer' ? value : 'user'
 }
 
 type User = {
@@ -50,25 +91,12 @@ type User = {
   status: number
   role: UserRole
   lastLoginTime?: string
+  /** 注册时间。库里由 users.created_at 的默认值写入，此后不可变（upsert 的 update 列表不含它）。 */
+  createdAt?: string
 }
 type AuthPayload = {
   id: number
   username: string
-}
-
-type QuickLink = {
-  id: number
-  userId: number
-  title: string
-  url: string
-  icon?: string
-  keywords: string
-  category: string
-  sortOrder: number
-  openCount: number
-  favorite: boolean
-  status: number
-  createdAt: string
 }
 
 type Plugin = {
@@ -104,16 +132,8 @@ type OperationLog = {
   type: string
   target: string
   detail: string
-  createdAt: string
-}
-
-type SearchHistoryItem = {
-  id: number
-  userId: number
-  keyword: string
-  resultType: string
-  title: string
-  description: string
+  /** 发起该操作的来源 IP。由 appendLog 从请求作用域里取，历史日志为空串。 */
+  ip?: string
   createdAt: string
 }
 
@@ -141,11 +161,9 @@ type UserPluginConfigs = Record<string, Record<string, PluginConfigSnapshot>>
 
 type Database = {
   users: User[]
-  quickLinks: QuickLink[]
   plugins: Plugin[]
   userPlugins: UserPluginItem[]
   logs: OperationLog[]
-  searchHistory: SearchHistoryItem[]
   userSettings: UserSettingsSnapshot
   userSettingsByUser: UserSettingsByUser
   userPluginConfigs: UserPluginConfigs
@@ -168,24 +186,42 @@ const jwtSecret = jwtSecretFromEnv || 'personal_tools_secret'
 if (!jwtSecretFromEnv || jwtSecretFromEnv === 'personal_tools_secret' || jwtSecretFromEnv === 'change_me') {
   console.warn('[security] JWT_SECRET 使用默认/弱值，仅可用于本地开发，生产环境务必替换')
 }
-const trustProxyHops = Number(process.env.TRUST_PROXY_HOPS || 0)
-// 前置反向代理层数：>0 时信任 X-Forwarded-For，限流才能拿到真实客户端 IP。
-if (trustProxyHops > 0) {
-  app.set('trust proxy', trustProxyHops)
+const trustProxyHopsFromEnv = Number(process.env.TRUST_PROXY_HOPS || 0)
+// 启动时环境变量里的反向代理层数，仅用于建库前的早期请求；生效值以 applyTrustProxy() 为准。
+if (trustProxyHopsFromEnv > 0) {
+  app.set('trust proxy', trustProxyHopsFromEnv)
 }
-const corsOrigins = String(process.env.CORS_ORIGINS || '')
-  .split(',')
-  .map((item) => item.trim().replace(/\/+$/, ''))
-  .filter(Boolean)
-// 允许跨域访问的来源白名单（浏览器场景）。
-if (isProduction && !corsOrigins.length) {
+
+/**
+ * 把当前生效的反向代理层数应用到 express。
+ *
+ * trust proxy 是 app 级设置而非中间件，改配置后必须重新 set 一次才生效。
+ * 传 false 而不是 0：express 对数字 0 的处理是「信任 0 跳」，语义上等价，
+ * 但 false 是它文档里明确的「完全不信任」写法，不依赖对边界值的推断。
+ */
+function applyTrustProxy(): void {
+  const hops = getSettingNumber('TRUST_PROXY_HOPS')
+  // 当前生效的层数。
+  app.set('trust proxy', hops > 0 ? hops : false)
+}
+
+if (isProduction && !getSettingList('CORS_ORIGINS').length) {
   console.warn('[security] 未配置 CORS_ORIGINS，将拒绝所有带 Origin 的跨域请求；桌面客户端不受影响。')
 }
 
-const imageBedUrl = String(process.env.IMAGE_BED_URL || 'https://img.770733914.xyz').trim().replace(/\/+$/, '')
-// K-Vault 图床根地址（仅服务端使用）。
-const imageBedToken = String(process.env.IMAGE_BED_TOKEN || '').trim()
-// K-Vault API Token（仅服务端使用，禁止下发到客户端）。
+// 图床地址与令牌一律在调用点读（见 getImageBedUrl / getImageBedToken），
+// 不在这里固化成常量——后台改完要能立刻生效，不必重启。
+
+/** 图床根地址，去掉尾部斜杠。 */
+function getImageBedUrl(): string {
+  return getSettingString('IMAGE_BED_URL').replace(/\/+$/, '')
+}
+
+/** 图床 API Token（仅服务端使用，禁止下发到客户端）。 */
+function getImageBedToken(): string {
+  return getSettingString('IMAGE_BED_TOKEN')
+}
+
 const dbConnectRetries = Number(process.env.DB_CONNECT_RETRIES || 1)
 // 数据库初始化重试次数。
 const dbConnectRetryDelay = Number(process.env.DB_CONNECT_RETRY_DELAY_MS || 2000)
@@ -195,16 +231,11 @@ const snapshotStore = new AsyncLocalStorage<RequestScope>()
 // 请求作用域的数据快照。多个请求并发时各自持有独立快照，互不覆盖。
 const defaultDatabase: Database = {
   users: [],
-  quickLinks: [
-    { id: 1, userId: 1, title: 'GitHub', url: 'https://github.com', keywords: 'github,code', category: 'Dev', sortOrder: 0, openCount: 0, favorite: true, status: 1, createdAt: new Date().toISOString() },
-    { id: 2, userId: 1, title: 'ChatGPT', url: 'https://chat.openai.com', keywords: 'ai,chatgpt', category: 'AI', sortOrder: 1, openCount: 0, favorite: true, status: 1, createdAt: new Date().toISOString() }
-  ],
   plugins: [
     { id: 1, name: '编码助手', code: 'encoding_assistant', description: '编码、解码、哈希与常用格式转换', keywords: ['encode', 'decode', 'base64', 'url', 'unicode', 'hash', '编码', '解码'], enabled: true, pluginType: 'builtin', version: '1.0.0', author: 'system' }
   ],
   userPlugins: [],
   logs: [],
-  searchHistory: [],
   userSettings: {},
   userSettingsByUser: {},
   userPluginConfigs: {}
@@ -331,18 +362,7 @@ function normalizeOwnedData(database: Database): Database {
     ...plugin,
     userId: plugin.pluginType === 'builtin' ? undefined : plugin.userId || 1
   }))
-  database.quickLinks = database.quickLinks.map((item, index) => ({
-    ...item,
-    userId: item.userId || 1,
-    keywords: item.keywords || '',
-    category: item.category || '默认',
-    sortOrder: item.sortOrder ?? index,
-    favorite: Boolean(item.favorite),
-    status: item.status ?? 1,
-    createdAt: item.createdAt || new Date().toISOString()
-  }))
   database.logs = database.logs.map((item) => ({ ...item, userId: item.userId || 1 }))
-  database.searchHistory = database.searchHistory.map((item) => ({ ...item, userId: item.userId || 1 }))
   database.userSettingsByUser = database.userSettingsByUser || {}
   database.userSettingsByUser['1'] = database.userSettingsByUser['1'] || database.userSettings || {}
   database.userPluginConfigs = database.userPluginConfigs || {}
@@ -401,7 +421,9 @@ app.use(cors({
     }
     const normalized = origin.replace(/\/+$/, '')
     // 去掉尾斜杠后的来源。
-    if (corsOrigins.includes(normalized) || (!corsOrigins.length && !isProduction)) {
+    const allowlist = getSettingList('CORS_ORIGINS')
+    // 当前生效的白名单。每次请求都重读，后台改完立刻生效。
+    if (allowlist.includes(normalized) || (!allowlist.length && !isProduction)) {
       callback(null, true)
       return
     }
@@ -426,28 +448,26 @@ type RateWindow = {
   count: number
   resetAt: number
 }
-const rateLimitWindowMs = Math.max(1000, Number(process.env.RATE_LIMIT_WINDOW_MS || 60000))
-// 限流窗口长度（毫秒）。
-const authRateLimitMax = Math.max(1, Number(process.env.AUTH_RATE_LIMIT_MAX || 30))
-// 单 IP 每窗口允许的认证请求数（注册/登录，防撞库）。
-const apiRateLimitMax = Math.max(1, Number(process.env.API_RATE_LIMIT_MAX || 600))
-// 单 IP 每窗口允许的普通接口请求数。
-const rateLimitDisabled = String(process.env.RATE_LIMIT_DISABLED || '') === 'true'
-// 关闭限流（仅本地压测/冒烟用）。
 const rateWindows = new Map<string, RateWindow>()
 // 限流计数表：单实例内存态，多实例部署时应换成 Redis 或交给网关。
 
 /**
  * 创建固定窗口限流中间件。
  * 单进程内存实现：本服务当前是单实例部署，够用；扩到多副本后需要外部计数器，否则每个副本各放行一份额度。
+ *
+ * 配额与窗口在**每次请求**时读，不在创建中间件时固化：后台调完限流要立刻生效。
+ * 已经开着的窗口不会被追溯——改小配额只影响下一个窗口，这是固定窗口算法的固有行为，
+ * 不额外补偿，否则改配置会连带把当前在线的人一起弹掉。
  */
-function createRateLimiter(scope: string, max: number) {
+function createRateLimiter(scope: string, maxKey: string) {
   return (request: Request, response: Response, next: NextFunction): void => {
-    if (rateLimitDisabled) {
+    if (getSettingBoolean('RATE_LIMIT_DISABLED')) {
       next()
       return
     }
 
+    const max = getSettingNumber(maxKey)
+    // 本窗口允许的请求数。
     const now = Date.now()
     // 当前时间戳。
     if (rateWindows.size > 10000) {
@@ -461,7 +481,7 @@ function createRateLimiter(scope: string, max: number) {
     const window = rateWindows.get(key)
     // 该键当前窗口。
     if (!window || window.resetAt <= now) {
-      rateWindows.set(key, { count: 1, resetAt: now + rateLimitWindowMs })
+      rateWindows.set(key, { count: 1, resetAt: now + getSettingNumber('RATE_LIMIT_WINDOW_MS') })
       next()
       return
     }
@@ -476,11 +496,24 @@ function createRateLimiter(scope: string, max: number) {
   }
 }
 
-app.use('/api', createRateLimiter('api', apiRateLimitMax))
-app.use('/api/auth', createRateLimiter('auth', authRateLimitMax))
+app.use('/api', createRateLimiter('api', 'API_RATE_LIMIT_MAX'))
+app.use('/api/auth', createRateLimiter('auth', 'AUTH_RATE_LIMIT_MAX'))
 /** 官方插件包静态资源（远程 ESM 入口）。 */
 app.use('/plugins', express.static(join(process.cwd(), 'server/public/plugins')))
 app.use('/plugins', express.static(join(__dirname, '../public/plugins')))
+
+/**
+ * 后台管理前端（server/admin-frontend 的 Vite 产物）。
+ *
+ * 两条 static 与 /plugins 同理：裸机可能从仓库根启动（cwd 相对），Docker 里 __dirname 是 /app/dist。
+ * 路由用 hash 模式，所以不需要 SPA 回退——/admin/ 一个 index.html 就够，子路径都在 # 后面。
+ * 目录不存在时 express.static 直接 next()，下面的兜底会给出「未构建」提示而不是 404 空白页。
+ */
+app.use('/admin', express.static(join(process.cwd(), 'server/public/admin')))
+app.use('/admin', express.static(join(__dirname, '../public/admin')))
+app.get('/admin', (_request, response) => {
+  response.status(503).type('text/plain; charset=utf-8').send('后台管理前端尚未构建，请先执行 pnpm admin:build')
+})
 
 /**
  * 每个 API 请求前从数据库重新加载数据快照，并绑定到该请求的异步作用域。
@@ -497,7 +530,7 @@ app.use('/api', (request: Request, _response: Response, next: NextFunction) => {
   /** 读取快照；表缺失时自愈重建一次再重试。 */
   const load = async (allowRepair: boolean): Promise<RequestScope> => {
     try {
-      return await loadRequestScope()
+      return await loadRequestScope(request)
     } catch (error) {
       // 表缺失时自愈一次：外部清库、并发建库竞态都可能导致，重建后重试。
       if (allowRepair && isMissingTableError(error)) {
@@ -532,7 +565,17 @@ function getBearerToken(authorization: string | undefined): string | null {
   return authorization.slice(7)
 }
 
-/** 根据请求头解析当前登录用户。*/
+/**
+ * 根据请求头解析当前登录用户。
+ *
+ * 停用与删除在这里立刻生效，而不是等 token 自然过期——签发时是 7 天期，
+ * 「点了停用但对方还能用一周」不叫停用。
+ *
+ * 停用要显式判 status；删除则不必判：readDatabaseSnapshot 的用户查询带
+ * `WHERE deleted_at IS NULL`，软删除的账号根本不在这份快照里，find 自然落空。
+ * 这条依赖写在这里，是因为哪天有人把那个过滤条件去掉，回归会先炸在鉴权上，
+ * 而不是等到某个已删账号被发现还能正常调接口。
+ */
 function getAuthenticatedUser(authorization: string | undefined): User | null {
   const token = getBearerToken(authorization)
   // 请求中的 Bearer Token。
@@ -545,7 +588,10 @@ function getAuthenticatedUser(authorization: string | undefined): User | null {
     // JWT 解析后的用户载荷。
     const database = readDatabase()
     // 当前数据库。
-    return database.users.find((user) => user.id === payload.id && user.username === payload.username) || null
+    const user = database.users.find((item) => item.id === payload.id && item.username === payload.username) || null
+    // 令牌对应的账号，已删除的查不到。
+    if (!user || user.status === 0) return null
+    return user
   } catch {
     return null
   }
@@ -563,7 +609,17 @@ function requireAuthenticatedRequest(request: Request, response: Response, next:
   next()
 }
 
-/** 生成用户公开资料。*/
+/**
+ * 生成用户公开资料。
+ *
+ * isAdmin / isDeveloper 是「实际生效」的权限，不是 role 的同义词：
+ * STORE_ADMIN_USER_IDS 指定的管理员 role 仍是 user（带外信任根不写库），
+ * 客户端若按 role === 'admin' 自行判断，每个部署的第一个管理员都会被挡在门外。
+ * 这几个字段与服务端闸门共用 isStoreFounder / isStoreAdmin / isStoreDeveloper / canManageAdmins，
+ * 口径不会漂。canManageAdmins 单独给出来，是因为它不等于 isAdmin：普通管理员看得到用户列表，
+ * 但只有创始人（及带外管理员）能改动管理员角色，界面要据此隐藏选项而不是等接口报 403。
+ * 注意它们只用于决定界面展示什么，真正的准入判断始终在服务端。
+ */
 function toUserProfile(user: User) {
   return {
     id: user.id,
@@ -573,7 +629,12 @@ function toUserProfile(user: User) {
     avatar: user.avatar || null,
     status: user.status ?? 1,
     role: normalizeUserRole(user.role),
-    lastLoginTime: user.lastLoginTime || null
+    isFounder: isStoreFounder(user),
+    isAdmin: isStoreAdmin(user),
+    isDeveloper: isStoreDeveloper(user),
+    canManageAdmins: canManageAdmins(user),
+    lastLoginTime: user.lastLoginTime || null,
+    createdAt: user.createdAt || null
   }
 }
 
@@ -619,6 +680,164 @@ function toIsoString(value: unknown): string {
   return new Date().toISOString()
 }
 
+/**
+ * 生成随机初始密码。
+ *
+ * base64url 去掉容易读错的字符，剩下的取 16 位——熵约 90 bit，
+ * 抄写到密码管理器一次就够用，之后应立刻改掉。
+ */
+function generateInitialPassword(): string {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789'
+  // 去掉了 I/l/1 与 O/0 这类肉眼易混的字符。
+  const bytes = randomBytes(32)
+  // 随机字节。
+  let password = ''
+  // 生成中的密码。
+  for (let index = 0; index < 16; index += 1) {
+    password += alphabet[bytes[index] % alphabet.length]
+  }
+  return password
+}
+
+/**
+ * 播种系统创始人账号。
+ *
+ * 存在的意义：全新部署时库里一个用户都没有，而 /api/admin/* 与商店发布接口都要管理员身份，
+ * 没有这一步就只能先注册（依赖 SMTP 配好）再手工改库，等于把首次上线卡在两个外部条件上。
+ *
+ * 播种出来的是 founder 而不是 admin：创始人是全库唯一、不可被他人改动的最高权限，
+ * 后续所有管理员都由它授予。接口层没有任何授予 founder 的入口，这里是唯一的产生处
+ * （另一处是 migrateFounderRole 对旧库的一次性提升）。
+ *
+ * 密码来源按优先级：
+ *   1. ADMIN_PASSWORD 环境变量——运维显式指定，开发生产都认。
+ *   2. 非生产环境——固定弱口令 admin123456，本地调试省事。
+ *   3. 生产环境——随机生成，只在创建那一次打印到启动日志。
+ *
+ * 生产环境刻意不给固定默认口令：服务是裸端口暴露在公网的，而管理员能发布插件，
+ * 也就是向所有客户端下发可执行代码。人尽皆知的默认密码在这里等于把这条链路敞开。
+ *
+ * 幂等：已有创始人，或 STORE_ADMIN_USER_IDS 指向的现存用户，就整个跳过，
+ * 因此重启不会重置任何人的密码。
+ */
+async function seedFounderUser(db: DbClient): Promise<void> {
+  if (String(process.env.ADMIN_SEED_ENABLED || '').trim().toLowerCase() === 'false') return
+
+  const founders = await db.query<{ id: number }>("SELECT id FROM users WHERE role = 'founder' LIMIT 1")
+  // 库内已有的创始人。
+  if (founders.length) return
+
+  const envAdminIds = getStoreAdminUserIds()
+  // 环境变量声明的管理员 ID。
+  if (envAdminIds.length) {
+    const clause = buildInClause('id', envAdminIds)
+    // id IN (...) 条件。
+    const existing = await db.query<{ id: number }>(`SELECT id FROM users WHERE ${clause.sql} LIMIT 1`, clause.params)
+    // 这些 ID 是否已经对应真实用户。
+    // 运维已经有带外信任根可以进后台了，不再凭空造账号；这类部署可以一直没有库内创始人。
+    if (existing.length) return
+  }
+
+  const username = String(process.env.ADMIN_USERNAME || 'admin').trim() || 'admin'
+  // 创始人用户名。
+
+  // 同名用户已存在：只提权，绝不覆盖密码——否则把某个普通用户的号顶掉了。
+  const sameName = await db.query<{ id: number }>('SELECT id FROM users WHERE username = ? LIMIT 1', [username])
+  // 同名用户。
+  if (sameName.length) {
+    await db.exec("UPDATE users SET role = 'founder' WHERE id = ?", [sameName[0].id])
+    console.log(`[admin] 已有用户 ${username}（uid ${sameName[0].id}）被设为系统创始人，密码保持不变。`)
+    return
+  }
+
+  const envPassword = String(process.env.ADMIN_PASSWORD || '')
+  // 环境变量指定的密码。
+  const password = envPassword || (isProduction ? generateInitialPassword() : 'admin123456')
+  // 最终使用的明文密码。
+  const generated = !envPassword
+  // 是否为本函数生成（决定要不要把明文打进日志）。
+
+  const email = normalizeEmail(process.env.ADMIN_EMAIL || 'admin@atoolbox.local')
+  // 创始人邮箱。
+  const emailTaken = await db.query<{ id: number }>('SELECT id FROM users WHERE email = ? LIMIT 1', [email])
+  // 邮箱是否已被占用（users.email 上有唯一索引，撞了会让启动直接失败）。
+
+  const row = buildInsert('users', {
+    username,
+    password: await bcrypt.hash(password, 10),
+    nickname: '系统创始人',
+    email: emailTaken.length ? null : email,
+    status: 1,
+    role: 'founder'
+  })
+  // 待插入的创始人行。SQLite 的 id 是 AUTOINCREMENT，交给库分配。
+  const result = await db.exec(row.sql, row.params)
+  // 插入结果，insertId 即新创始人的 uid。
+
+  const lines = [
+    '',
+    '  ============================================================',
+    '   已创建系统创始人账号',
+    '  ------------------------------------------------------------',
+    `   后台地址：http://<服务器地址>:${port}/admin`,
+    `   用户名：${username}`,
+    `   密码：${generated ? password : '（由 ADMIN_PASSWORD 指定）'}`,
+    `   用户 ID：${result.insertId}`,
+    '  ------------------------------------------------------------',
+    '   创始人是全系统唯一的最高权限账号，可在后台授予 / 回收管理员。',
+    generated && !isProduction
+      ? '   这是开发环境的固定弱口令，公网部署前务必改掉。'
+      : '   此密码只打印这一次，请立即登录后台修改。',
+    `   建议同时把 STORE_ADMIN_USER_IDS=${result.insertId} 写进环境变量，`,
+    '   这样即使角色被误改也还能从环境变量这条路进后台。',
+    '  ============================================================',
+    ''
+  ]
+  // 启动横幅：这是运维唯一一次看到明文密码的机会，做得显眼一些。
+  console.log(lines.join('\n'))
+}
+
+/**
+ * 旧库迁移：把既有管理员中的一个提升为系统创始人。
+ *
+ * founder 角色是后加的，此前部署的库里只有若干 role = 'admin'。直接放着不管的话，
+ * 这些库永远没有创始人，也就没人能再授予管理员（canManageAdmins 只认 founder 与带外名单）。
+ *
+ * 人选按「谁最像最初那个管理员」取：先认 ADMIN_USERNAME（默认 admin，即播种时创建的那个），
+ * 取不到再退到 id 最小的管理员。其余管理员保持 admin 不变。
+ *
+ * 幂等：已有创始人就跳过；库里一个管理员都没有时什么也不做，交给 seedFounderUser 播种。
+ */
+async function migrateFounderRole(db: DbClient): Promise<void> {
+  const founders = await db.query<{ id: number }>("SELECT id FROM users WHERE role = 'founder' LIMIT 1")
+  // 库内已有的创始人。
+  if (founders.length) return
+
+  const username = String(process.env.ADMIN_USERNAME || 'admin').trim() || 'admin'
+  // 首选提升的用户名。
+  const named = await db.query<{ id: number; username: string }>("SELECT id, username FROM users WHERE username = ? AND role = 'admin' LIMIT 1", [username])
+  // 同名的既有管理员。
+  const candidate = named.length
+    ? named[0]
+    : (await db.query<{ id: number; username: string }>("SELECT id, username FROM users WHERE role = 'admin' ORDER BY id LIMIT 1"))[0]
+  // 最终被提升的管理员。
+  if (!candidate) return
+
+  await db.exec("UPDATE users SET role = 'founder' WHERE id = ?", [candidate.id])
+  console.log(`[admin] 迁移：管理员 ${candidate.username}（uid ${candidate.id}）已提升为系统创始人，其余管理员保持不变。`)
+}
+
+/**
+ * 建立 role = 'founder' 的部分唯一索引，从库层面兜住「创始人只有一个」。
+ *
+ * 应用层已经不给任何授予 founder 的入口，这条索引是第二道闸：将来多一条写 role 的路径、
+ * 或者有人直接改库，也只会撞索引报错，而不是悄悄多出第二个创始人。
+ * 用部分索引（WHERE role = 'founder'）是因为 admin / developer / user 本来就允许重复。
+ */
+async function ensureFounderUniqueIndex(db: DbClient): Promise<void> {
+  await db.exec("CREATE UNIQUE INDEX IF NOT EXISTS users_uk_founder ON users (role) WHERE role = 'founder'")
+}
+
 /** 初始化数据库连接并建表。*/
 async function initializeDatabase(): Promise<void> {
   const db = await initDb()
@@ -627,25 +846,43 @@ async function initializeDatabase(): Promise<void> {
   // 建表 + 增量迁移（幂等）。
   await dropColumn(db, 'store_plugins', 'platform')
   // platform 字段已废弃：插件不再声明支持平台，商店也不再展示。
+  await dropTable(db, 'quick_links')
+  // 快捷网页功能已下线：连表带数据一起清掉，旧库不再残留。
   await seedOfficialStorePlugins(db)
   // 官方插件种子入库：元数据以代码内种子为准，保留库内下载量等运行时数据。
+  await migrateFounderRole(db)
+  // 旧库迁移：把既有管理员中的一个提升为创始人。必须排在唯一索引之前——
+  // 旧库可能有多个 admin，先建索引再迁移没问题，但反过来更直观：先收敛出唯一创始人，再上锁。
+  await ensureFounderUniqueIndex(db)
+  // 创始人唯一性的库层兜底。
   const tables = await listTables(db)
   // 建表结果。
   console.log(`[db] ${db.describe()} 建表完成，共 ${tables.length} 张表`)
+  const overrideCount = await loadSystemSettings(db)
+  // 库内生效的配置覆盖条数。
+  if (isSettingsOverrideDisabled()) {
+    console.warn('[settings] SYSTEM_SETTINGS_DISABLED=true，库内配置覆盖已整体停用，一切按环境变量生效')
+  } else if (overrideCount > 0) {
+    console.log(`[settings] 已载入 ${overrideCount} 项后台配置覆盖，未覆盖的项按环境变量生效`)
+  }
+  applyTrustProxy()
+  // 代理层数以载入后的生效值为准，覆盖启动早期按环境变量设的那一次。
+  await seedFounderUser(db)
+  // 创始人播种：放在最后，创建横幅才不会被后续建表日志冲掉。
 }
 
 /** 从数据库读取完整数据快照。 */
 async function readDatabaseSnapshot(): Promise<Database> {
   const db = getDb()
   // 当前数据库客户端。
-  const userRows = await db.query<any>('SELECT * FROM users ORDER BY id ASC')
+  // 软删除的账号不进快照：进来了就等于没删——列表、鉴权、统计全都走这一份数据。
+  // 回收站与恢复因此看不到它们，那两条路由必须自己走直接 SQL。
+  const userRows = await db.query<any>('SELECT * FROM users WHERE deleted_at IS NULL ORDER BY id ASC')
   const userSettingRows = await db.query<any>('SELECT * FROM user_settings ORDER BY id ASC')
-  const quickLinkRows = await db.query<any>('SELECT * FROM quick_links ORDER BY id ASC')
   const pluginRows = await db.query<any>('SELECT * FROM plugins ORDER BY id ASC')
   const pluginSettingRows = await db.query<any>('SELECT * FROM plugin_settings ORDER BY user_id ASC, plugin_id ASC, id ASC')
   const userPluginRows = await db.query<any>('SELECT * FROM user_plugins ORDER BY sort_order ASC, id ASC')
   const logRows = await db.query<any>('SELECT * FROM operation_logs ORDER BY id DESC LIMIT 500')
-  const searchHistoryRows = await db.query<any>('SELECT * FROM search_histories ORDER BY id DESC LIMIT 500')
   // 数据库查询结果集合。
   const users = (userRows as any[]).map((row) => ({
     id: Number(row.id),
@@ -656,7 +893,8 @@ async function readDatabaseSnapshot(): Promise<Database> {
     email: row.email || undefined,
     status: Number(row.status ?? 1),
     role: normalizeUserRole(row.role),
-    lastLoginTime: row.last_login_time ? toIsoString(row.last_login_time) : undefined
+    lastLoginTime: row.last_login_time ? toIsoString(row.last_login_time) : undefined,
+    createdAt: row.created_at ? toIsoString(row.created_at) : undefined
   }))
   // 用户数据。
   const userSettingsByUser = (userSettingRows as any[]).reduce<UserSettingsByUser>((settingsMap, row) => {
@@ -666,21 +904,6 @@ async function readDatabaseSnapshot(): Promise<Database> {
   // 按用户保存的设置快照。
   const userSettings = userSettingsByUser['1'] || {}
   // 用户设置快照。
-  const quickLinks = (quickLinkRows as any[]).map((row) => ({
-    id: Number(row.id),
-    userId: Number(row.user_id || 1),
-    title: row.title,
-    url: row.url,
-    icon: row.icon || undefined,
-    keywords: row.keywords || '',
-    category: row.category || '默认',
-    sortOrder: Number(row.sort_order || 0),
-    openCount: Number(row.open_count || 0),
-    favorite: Boolean(row.is_favorite),
-    status: Number(row.status ?? 1),
-    createdAt: toIsoString(row.created_at)
-  }))
-  // 快捷网页数据。
   const plugins = (pluginRows as any[]).map((row) => ({
     id: Number(row.id),
     userId: row.user_id ? Number(row.user_id) : undefined,
@@ -727,24 +950,14 @@ async function readDatabaseSnapshot(): Promise<Database> {
     type: row.log_type,
     target: row.target,
     detail: row.detail || '',
+    ip: row.ip || '',
     createdAt: toIsoString(row.created_at)
   }))
   // 操作日志数据。
-  const searchHistory = (searchHistoryRows as any[]).map((row) => ({
-    id: Number(row.id),
-    userId: Number(row.user_id || 1),
-    keyword: row.keyword,
-    resultType: row.result_type,
-    title: row.title,
-    description: row.description || '',
-    createdAt: toIsoString(row.created_at)
-  }))
-  // 搜索历史数据。
-  const mergedDatabase = normalizeOwnedData({ ...defaultDatabase, users, userSettings, userSettingsByUser, userPluginConfigs, quickLinks, plugins: applyUserPluginStates(mergedPlugins, userPlugins), userPlugins, logs, searchHistory })
+  const mergedDatabase = normalizeOwnedData({ ...defaultDatabase, users, userSettings, userSettingsByUser, userPluginConfigs, plugins: applyUserPluginStates(mergedPlugins, userPlugins), userPlugins, logs })
   // 合并后的数据库快照。
   return {
     ...mergedDatabase,
-    quickLinks: mergedDatabase.quickLinks.length ? mergedDatabase.quickLinks : defaultDatabase.quickLinks,
     plugins: mergedDatabase.plugins.length ? mergedDatabase.plugins : applyUserPluginStates(defaultDatabase.plugins, normalizeUserPlugins(defaultDatabase.plugins, [], users)),
     userPlugins: mergedDatabase.userPlugins.length ? mergedDatabase.userPlugins : normalizeUserPlugins(defaultDatabase.plugins, [], users)
   }
@@ -758,6 +971,10 @@ async function readDatabaseSnapshot(): Promise<Database> {
 type RequestScope = {
   database: Database
   baseline: SnapshotBaseline
+  /** 发起本次请求的来源 IP，写日志时用。 */
+  ip: string
+  /** 客户端 User-Agent，已截到 255 字符。 */
+  userAgent: string
 }
 
 /** 取当前请求作用域，缺失说明请求没经过快照中间件（编程错误）。 */
@@ -771,23 +988,37 @@ function requireRequestScope(): RequestScope {
   return scope
 }
 
-/** 从数据库读一份新的请求作用域快照。 */
-async function loadRequestScope(): Promise<RequestScope> {
+/**
+ * 从数据库读一份新的请求作用域快照，并记下这次请求的来源。
+ *
+ * IP 与 UA 挂在快照上而不是逐个传给 appendLog：那个函数有近三十处调用点，
+ * 挨个加参数会把「记来源」这件事摊成三十处几乎相同的改动，漏一处还看不出来。
+ * 挂在这里则只有一个入口，所有走 /api 的日志自动带上来源。
+ *
+ * request 可缺省：启动时的那次自检写入（initializeStorage）并不来自任何请求，
+ * 那种情况下来源留空即可。
+ */
+async function loadRequestScope(request?: Request): Promise<RequestScope> {
   const database = await readDatabaseSnapshot()
   // 最新数据快照。
-  return { database, baseline: captureBaseline(database) }
+  return {
+    database,
+    baseline: captureBaseline(database),
+    // request.ip 已经按 trust proxy 的层数解析过（见 TRUST_PROXY_HOPS），不要自己读
+    // X-Forwarded-For：那样等于让任何人都能伪造来源。
+    ip: String(request?.ip || request?.socket?.remoteAddress || ''),
+    userAgent: String(request?.headers['user-agent'] || '').slice(0, 255)
+  }
 }
 
 /** 快照基线：记录读取快照时各表存在的主键，写回时据此判断哪些行是被本次请求删掉的。 */
 type SnapshotBaseline = {
   users: Set<number>
   userSettings: Set<number>
-  quickLinks: Set<number>
   plugins: Set<number>
   pluginSettings: Set<string>
   userPlugins: Set<number>
   logs: Set<number>
-  searchHistory: Set<number>
 }
 
 /** 插件配置的复合主键：用户ID:插件ID:配置键。 */
@@ -807,12 +1038,10 @@ function captureBaseline(database: Database): SnapshotBaseline {
   return {
     users: new Set(database.users.map((item) => item.id)),
     userSettings: new Set(Object.keys(database.userSettingsByUser || {}).map(Number)),
-    quickLinks: new Set(database.quickLinks.map((item) => item.id)),
     plugins: new Set(database.plugins.map((item) => item.id)),
     pluginSettings: new Set(collectPluginSettingKeys(database)),
     userPlugins: new Set(database.userPlugins.map((item) => item.id)),
-    logs: new Set(database.logs.map((item) => item.id)),
-    searchHistory: new Set(database.searchHistory.map((item) => item.id))
+    logs: new Set(database.logs.map((item) => item.id))
   }
 }
 
@@ -876,6 +1105,9 @@ async function persistDatabase(scope: RequestScope): Promise<void> {
             last_login_time: user.lastLoginTime ? new Date(user.lastLoginTime) : null
           },
           {
+            // deleted_at 刻意不在 update 名单里，也不在写入列里：软删除只由 users.ts 的直接 SQL 改动。
+            // 列进来的话，任何一个「先取快照、后写回」的并发请求都会把别人刚打上的删除标记刷回 NULL，
+            // 被删的账号就这么自己活回来了——写回时它还在这份快照的 users 数组里。
             conflicts: [['id'], ['username'], ['email']],
             update: ['username', 'password', 'nickname', 'avatar', 'email', 'status', 'role', 'last_login_time']
           }
@@ -894,32 +1126,6 @@ async function persistDatabase(scope: RequestScope): Promise<void> {
         )
       }
       await deleteRemovedRows(connection, 'user_settings', 'user_id', baseline.userSettings, new Set(Object.keys(userSettingsByUser).map(Number)))
-
-      for (const link of database.quickLinks) {
-        await upsert(
-          connection,
-          'quick_links',
-          {
-            id: link.id,
-            user_id: link.userId,
-            title: link.title,
-            url: link.url,
-            icon: link.icon || null,
-            keywords: link.keywords,
-            category: link.category,
-            sort_order: link.sortOrder,
-            open_count: link.openCount,
-            is_favorite: link.favorite ? 1 : 0,
-            status: link.status,
-            created_at: new Date(link.createdAt)
-          },
-          {
-            conflicts: [['id']],
-            update: ['user_id', 'title', 'url', 'icon', 'keywords', 'category', 'sort_order', 'open_count', 'is_favorite', 'status']
-          }
-        )
-      }
-      await deleteRemovedRows(connection, 'quick_links', 'id', baseline.quickLinks, new Set(database.quickLinks.map((item) => item.id)))
 
       const userPlugins = normalizeUserPlugins(database.plugins, database.userPlugins, database.users)
       // 标准化后的用户插件状态。
@@ -1006,30 +1212,13 @@ async function persistDatabase(scope: RequestScope): Promise<void> {
             log_type: log.type,
             target: log.target,
             detail: log.detail,
+            ip: log.ip || null,
             created_at: new Date(log.createdAt)
           },
-          { conflicts: [['id']], update: ['log_type', 'target', 'detail'] }
+          { conflicts: [['id']], update: ['log_type', 'target', 'detail', 'ip'] }
         )
       }
       await deleteRemovedRows(connection, 'operation_logs', 'id', baseline.logs, new Set(database.logs.map((item) => item.id)), { windowLimit: 500 })
-
-      for (const item of database.searchHistory) {
-        await upsert(
-          connection,
-          'search_histories',
-          {
-            id: item.id,
-            user_id: item.userId,
-            keyword: item.keyword,
-            result_type: item.resultType,
-            title: item.title,
-            description: item.description,
-            created_at: new Date(item.createdAt)
-          },
-          { conflicts: [['id']], update: ['keyword', 'result_type', 'title', 'description'] }
-        )
-      }
-      await deleteRemovedRows(connection, 'search_histories', 'id', baseline.searchHistory, new Set(database.searchHistory.map((item) => item.id)), { windowLimit: 500 })
     })
 
     scope.baseline = captureBaseline(database)
@@ -1147,7 +1336,15 @@ function nextId<T extends { id: number }>(items: T[]): number {
   return maxId + 1
 }
 
-/** 追加操作日志。*/
+/**
+ * 追加操作日志。
+ *
+ * 来源 IP 从请求作用域里取，调用点不必关心。取不到（比如启动播种阶段调用）就留空，
+ * 不报错——记不到来源总比因此写不进日志好。
+ *
+ * 仍保留内存数组截到 500 条：这个数组只是本次请求的写回缓冲，写库靠 persistDatabase 的
+ * 增量 upsert，截断不会丢库里的历史行。后台读日志走的是 audit.ts 的直接 SQL，不受它限制。
+ */
 function appendLog(database: Database, type: string, target: string, detail: string, userId = 1): void {
   const record: OperationLog = {
     id: nextId(database.logs),
@@ -1155,31 +1352,11 @@ function appendLog(database: Database, type: string, target: string, detail: str
     type,
     target,
     detail,
+    ip: snapshotStore.getStore()?.ip || '',
     createdAt: new Date().toISOString()
   }
   // 新操作日志。
   database.logs = [record, ...database.logs].slice(0, 500)
-}
-
-/** 追加搜索历史记录。*/
-function appendSearchHistory(database: Database, keyword: string, resultType: string, title: string, description: string, userId = 1): void {
-  const normalizedKeyword = keyword.trim()
-  // 标准化搜索关键词。
-  if (!normalizedKeyword) {
-    return
-  }
-
-  const record: SearchHistoryItem = {
-    id: nextId(database.searchHistory),
-    userId,
-    keyword: normalizedKeyword,
-    resultType,
-    title,
-    description,
-    createdAt: new Date().toISOString()
-  }
-  // 新搜索历史记录。
-  database.searchHistory = [record, ...database.searchHistory.filter((item) => !(item.userId === record.userId && item.keyword === record.keyword && item.title === record.title))].slice(0, 500)
 }
 
 /** 解析插件配置请求体。*/
@@ -1261,9 +1438,8 @@ function getKeywordMatchRank(fields: string[], keyword: string): number {
 function getSearchTypeRank(type: string): number {
   const rankMap: Record<string, number> = {
     plugin: 0,
-    quick_link: 1,
-    history: 2,
-    application: 3
+    history: 1,
+    application: 2
   }
   // 搜索类型优先级映射。
   return rankMap[type] ?? 99
@@ -1378,18 +1554,18 @@ app.post('/api/auth/register', async (request, response) => {
   }
   const database = readDatabase()
   // 当前数据库。
-  const existsUser = database.users.some((item) => item.username === credentials.username)
-  if (existsUser) {
-    response.status(409).json({ code: 409, message: '用户名已被占用', data: null })
-    return
-  }
-  // 用户名是否已存在。
-
-  const existsEmail = database.users.some((item) => normalizeEmail(item.email) === email)
-  // 邮箱是否已存在。
-
-  if (existsEmail) {
-    response.status(409).json({ code: 409, message: '该邮箱已注册，请直接登录', data: null })
+  // 占用检查走库而不是快照：快照按 deleted_at IS NULL 过滤，回收站里那些账号在这看不见，
+  // 但它们仍占着 uk_username / uk_email。只查快照的话这里会放行，一路走到 upsert 才撞上
+  // 唯一索引，冒出来的是一句 SQLITE_CONSTRAINT 和 500。
+  const occupancy = await findOccupancy(requireDbClient(), credentials.username, email)
+  // 用户名 / 邮箱的占用情况，含已删除的账号。
+  if (occupancy) {
+    // 注册这条路上的邮箱撞车要引导去登录，与后台建号的文案不同，所以这里覆写一次。
+    const message = occupancy.field === 'email' && occupancy.message === '该邮箱已被其他账号使用'
+      ? '该邮箱已注册，请直接登录'
+      : occupancy.message
+    // 提示文案。
+    response.status(409).json({ code: 409, message, data: null })
     return
   }
 
@@ -1404,7 +1580,7 @@ app.post('/api/auth/register', async (request, response) => {
   const password = await bcrypt.hash(credentials.password, 10)
   // 加密后的密码。
   const user: User = {
-    id: nextId(database.users),
+    id: await reserveNextUserId(requireDbClient()),
     username: credentials.username,
     password,
     nickname: request.body.nickname || credentials.username,
@@ -1413,7 +1589,10 @@ app.post('/api/auth/register', async (request, response) => {
     status: 1,
     // 注册一律给最小权限。第一个管理员靠 STORE_ADMIN_USER_IDS 带外指定，
     // 不做「首个注册用户自动提升为管理员」——公开注册的部署里那等于把后台送给最快的人。
-    role: 'user'
+    role: 'user',
+    // 与库里 created_at 的默认值同义。这里显式写一份，否则本次响应的 createdAt 是 null，
+    // 要等下一次快照重载才补上——后台「新增用户趋势」会缺当天这一笔。
+    createdAt: new Date().toISOString()
   }
   // 新注册用户。
   database.users.push(user)
@@ -1425,20 +1604,50 @@ app.post('/api/auth/register', async (request, response) => {
 app.post('/api/auth/login', async (request, response) => {
   const credentials = assertAuthCredentials(request.body || {})
   // 登录凭据校验结果。
+  const origin = requireRequestScope()
+  // 本次请求的来源，登录日志要记 IP 与 UA。
+  const attempted = String((request.body || {}).username || '').trim().slice(0, 50)
+  // 用户输入的用户名原值：格式非法时 credentials 是错误串，这里仍要留痕。
+
   if (typeof credentials === 'string') {
+    await appendLoginLog(requireDbClient(), {
+      username: attempted,
+      success: false,
+      reason: credentials,
+      ip: origin.ip,
+      userAgent: origin.userAgent
+    })
     response.status(400).json({ code: 400, message: credentials, data: null })
     return
   }
   const database = readDatabase()
-  // 当前数据库。
+  // 当前数据库。快照已按 deleted_at IS NULL 过滤，软删除的账号在这里查不到，登录自然失败。
   const user = database.users.find((item) => item.username === credentials.username)
   // 匹配到的用户。
   if (!user || !(await bcrypt.compare(credentials.password, user.password))) {
+    // 响应文案对两种情况保持一致，不给撞库的人做用户名枚举；
+    // 日志里则分开记——审计要看得出对方是在猜名字还是在爆一个已知账号的密码。
+    await appendLoginLog(requireDbClient(), {
+      userId: user?.id ?? null,
+      username: credentials.username,
+      success: false,
+      reason: user ? '密码错误' : '用户不存在或已删除',
+      ip: origin.ip,
+      userAgent: origin.userAgent
+    })
     response.status(401).json({ code: 401, message: '用户名或密码错误', data: null })
     return
   }
 
   if (user.status === 0) {
+    await appendLoginLog(requireDbClient(), {
+      userId: user.id,
+      username: user.username,
+      success: false,
+      reason: '账号已停用',
+      ip: origin.ip,
+      userAgent: origin.userAgent
+    })
     response.status(403).json({ code: 403, message: 'Account disabled', data: null })
     return
   }
@@ -1447,6 +1656,13 @@ app.post('/api/auth/login', async (request, response) => {
   // 登录令牌。
   user.lastLoginTime = new Date().toISOString()
   appendLog(database, 'auth', user.username, '登录', user.id)
+  await appendLoginLog(requireDbClient(), {
+    userId: user.id,
+    username: user.username,
+    success: true,
+    ip: origin.ip,
+    userAgent: origin.userAgent
+  })
   await writeDatabase(database)
   response.json(ok({ token, userInfo: toUserProfile(user) }, '登录成功'))
 })
@@ -1470,13 +1686,36 @@ app.put('/api/user/profile', async (request, response) => {
     return
   }
 
+  const body = (request.body || {}) as { nickname?: unknown; email?: unknown; avatar?: unknown }
+  // 请求体。
+
+  // 校验口径与管理员改资料那条（PUT /api/admin/users/:id）保持一致。
+  // 两条路都能写同一批字段，宽的那条就是实际生效的下限——自助改比后台改更宽没有道理。
+  if (body.nickname !== undefined && String(body.nickname).trim().length > 50) {
+    response.status(400).json({ code: 400, message: '昵称长度需在 1-50 之间', data: null })
+    return
+  }
+
   const database = readDatabase()
   // 当前数据库。
-  const existsEmail = request.body.email ? database.users.some((item) => item.id !== user.id && item.email === request.body.email) : false
-  // 邮箱是否已被其他用户使用。
-  if (existsEmail) {
-    response.status(409).json({ code: 409, message: 'Email already exists', data: null })
-    return
+  const email = body.email === undefined ? undefined : normalizeEmail(body.email)
+  // 新邮箱；空串表示清空，undefined 表示不改这一项。
+  const avatar = body.avatar === undefined ? undefined : String(body.avatar || '').trim() || undefined
+  // 新头像地址；传 null 或空串表示清掉，落库统一写 undefined（User.avatar 不接受 null）。
+
+  if (email) {
+    const emailError = validateEmail(email)
+    // 邮箱格式校验结果。
+    if (emailError) {
+      response.status(400).json({ code: 400, message: emailError, data: null })
+      return
+    }
+    // 查重要比归一化后的值：库里存的可能是当初大小写不一的写法，
+    // 直接比原串会漏掉 A@b.com 与 a@b.com 这种同一个邮箱。
+    if (database.users.some((item) => item.id !== user.id && normalizeEmail(item.email) === email)) {
+      response.status(409).json({ code: 409, message: '该邮箱已被其他账号使用', data: null })
+      return
+    }
   }
 
   database.users = database.users.map((item) => {
@@ -1484,7 +1723,12 @@ app.put('/api/user/profile', async (request, response) => {
       return item
     }
 
-    return { ...item, nickname: request.body.nickname || item.nickname, avatar: request.body.avatar ?? item.avatar, email: request.body.email ?? item.email }
+    return {
+      ...item,
+      nickname: String(body.nickname || '').trim() || item.nickname,
+      avatar: body.avatar === undefined ? item.avatar : avatar,
+      email: email === undefined ? item.email : email
+    }
   })
   appendLog(database, 'auth', user.username, '修改用户资料', user.id)
   await writeDatabase(database)
@@ -1498,14 +1742,24 @@ app.put('/api/user/password', async (request, response) => {
     return
   }
 
-  const matched = await bcrypt.compare(request.body.oldPassword || '', user.password)
-  // 原密码是否匹配。
-  if (!matched) {
-    response.status(400).json({ code: 400, message: 'Old password is incorrect', data: null })
+  const newPassword = String((request.body || {}).newPassword || '')
+  // 新密码明文。
+  // 先校长度再比原密码：口径与注册、后台重置密码一致（6-128）。
+  // 原来这里直接把 request.body.newPassword 交给 bcrypt.hash，空值会被哈希成一个
+  // 谁都猜不到、也永远登不进去的密码——账号当场变成僵尸号。
+  if (newPassword.length < 6 || newPassword.length > 128) {
+    response.status(400).json({ code: 400, message: '密码长度需在 6-128 之间', data: null })
     return
   }
 
-  const password = await bcrypt.hash(request.body.newPassword, 10)
+  const matched = await bcrypt.compare(String((request.body || {}).oldPassword || ''), user.password)
+  // 原密码是否匹配。
+  if (!matched) {
+    response.status(400).json({ code: 400, message: '原密码不正确', data: null })
+    return
+  }
+
+  const password = await bcrypt.hash(newPassword, 10)
   // 新密码哈希。
   const database = readDatabase()
   // 当前数据库。
@@ -1516,7 +1770,13 @@ app.put('/api/user/password', async (request, response) => {
 })
 
 /**
- * 管理员：用户列表（后台管理系统的数据源，先用接口把能力打通，界面后做）。
+ * 管理员：用户列表。
+ *
+ * 分页走 toPagedResponse：**不传 page/pageSize 时它返回裸数组**，这个兼容分支不能丢——
+ * 概览页的统计与新增趋势靠一次全量拉取算出来（api.ts 的 fetchUsers 返回 UserProfile[]），
+ * 无条件改成信封会把那一页整个打空。
+ *
+ * 软删除的账号不在这里：快照本身就按 deleted_at IS NULL 过滤，回收站走 /users/deleted。
  */
 app.get('/api/admin/users', async (request, response) => {
   const user = getAuthenticatedUser(request.headers.authorization)
@@ -1532,14 +1792,240 @@ app.get('/api/admin/users', async (request, response) => {
 
   const database = readDatabase()
   // 当前数据库。
-  response.json(ok(database.users.map(toUserProfile)))
+  const query = request.query as Record<string, unknown>
+  // 查询参数。
+  const keyword = String(query.keyword || '').trim()
+  // 用户名 / 昵称 / 邮箱的模糊过滤。
+  const roleFilter = String(query.role || '').trim().toLowerCase()
+  // 角色过滤。
+  const rawStatus = String(query.status ?? '').trim()
+  // 状态过滤的原值：'0'（只看禁用）是有效值，不能用真值判断挤掉。
+
+  const filtered = database.users.filter((item) => {
+    if (keyword && !matchKeyword([item.username, item.nickname || '', item.email || ''], keyword)) return false
+    if (roleFilter && normalizeUserRole(item.role) !== roleFilter) return false
+    if (rawStatus === '0' && Number(item.status ?? 1) !== 0) return false
+    if (rawStatus === '1' && Number(item.status ?? 1) !== 1) return false
+    return true
+  })
+  // 过滤后的用户。
+
+  response.json(ok(toPagedResponse(filtered.map(toUserProfile), query.page, query.pageSize)))
+})
+
+/**
+ * 管理员：批量启用 / 禁用账号。
+ *
+ * 必须注册在 `/api/admin/users/:id/status` **之前**：Express 按注册顺序匹配，
+ * 那条路由的 `:id` 会把这里的 `batch` 一起吃掉，只是随后 Number('batch') 变 NaN，
+ * 表现为一句莫名其妙的「用户 ID 不合法」。
+ *
+ * 创始人与自己都跳过而不是整批报错：一次勾选几十个账号，因为其中一个不能动就全部不做，
+ * 操作的人只能回去一个个取消勾选。跳过的名单在响应里说清楚。
+ */
+app.put('/api/admin/users/batch/status', async (request, response) => {
+  const admin = requireAdmin(request, response)
+  // 当前管理员。
+  if (!admin) return
+
+  const rawStatus = Number((request.body || {}).status)
+  // 请求指定的状态。
+  if (rawStatus !== 0 && rawStatus !== 1) {
+    response.status(400).json({ code: 400, message: 'status 必须是 0（禁用）或 1（正常）', data: null })
+    return
+  }
+  const status = rawStatus as 0 | 1
+  // 收敛后的状态。
+
+  const rawIds = (request.body || {}).ids
+  // 请求指定的用户 ID 列表。
+  if (!Array.isArray(rawIds) || !rawIds.length) {
+    response.status(400).json({ code: 400, message: 'ids 需要是非空数组', data: null })
+    return
+  }
+  const ids = Array.from(new Set(rawIds.map((item: unknown) => Number(item)).filter((item) => Number.isFinite(item) && item > 0)))
+  // 去重并收敛后的 ID 列表。
+  if (!ids.length) {
+    response.status(400).json({ code: 400, message: 'ids 里没有合法的用户 ID', data: null })
+    return
+  }
+
+  const database = readDatabase()
+  // 当前数据库。
+  const changed: string[] = []
+  // 实际改动的用户名。
+  const skipped: string[] = []
+  // 跳过的用户名及原因。
+
+  for (const id of ids) {
+    const target = database.users.find((item) => item.id === id)
+    // 目标用户。
+    if (!target) {
+      skipped.push(`uid ${id}（不存在）`)
+      continue
+    }
+    if (target.id === admin.id) {
+      skipped.push(`${target.username}（不能修改自己）`)
+      continue
+    }
+    if (isStoreFounder(target)) {
+      skipped.push(`${target.username}（创始人不可禁用）`)
+      continue
+    }
+    if (Number(target.status ?? 1) === status) continue
+    database.users = database.users.map((item) => (item.id === id ? { ...item, status } : item))
+    changed.push(target.username)
+  }
+
+  if (changed.length) {
+    appendLog(
+      database,
+      'auth',
+      changed.join('、'),
+      `批量${status === 1 ? '启用' : '禁用'} ${changed.length} 个账号`,
+      admin.id
+    )
+    await writeDatabase(database)
+  }
+  response.json(
+    ok(
+      { changed, skipped },
+      changed.length
+        ? `已${status === 1 ? '启用' : '禁用'} ${changed.length} 个账号${skipped.length ? `，跳过 ${skipped.length} 个` : ''}`
+        : '没有账号需要改动'
+    )
+  )
+})
+
+/** 管理员：回收站——已软删除的账号。走直接 SQL，因为快照里根本没有它们。 */
+app.get('/api/admin/users/deleted', async (request, response) => {
+  const admin = requireAdmin(request, response)
+  // 当前管理员。
+  if (!admin) return
+
+  const items = await listDeletedUsers(requireDbClient())
+  // 回收站里的账号。
+  response.json(ok({ total: items.length, items }))
+})
+
+/** CSV 字段转义：逗号、引号、换行都要包起来，否则一个昵称里的逗号就能把整列挤歪。 */
+function toCsvField(value: unknown): string {
+  const text = String(value ?? '')
+  // 待转义的文本。
+  if (!/[",\r\n]/.test(text)) return text
+  return `"${text.replace(/"/g, '""')}"`
+}
+
+/**
+ * 管理员：导出用户 CSV。
+ *
+ * 放服务端而不是前端拼：列表已经分页，前端手上没有全量；而且这份文件含邮箱这类个人信息，
+ * 走服务端才能落一条操作日志，事后查得出是谁在什么时候导走的。
+ *
+ * BOM 是必需的：Excel 打开不带 BOM 的 UTF-8 CSV 会把中文列全渲染成乱码。
+ */
+app.get('/api/admin/users/export', async (request, response) => {
+  const admin = requireAdmin(request, response)
+  // 当前管理员。
+  if (!admin) return
+
+  const database = readDatabase()
+  // 当前数据库。
+  const header = ['ID', '用户名', '昵称', '邮箱', '角色', '状态', '最后登录', '注册时间']
+  // 表头。
+  const lines = [header.join(',')]
+  // CSV 行。
+  for (const item of database.users) {
+    lines.push([
+      item.id,
+      item.username,
+      item.nickname || '',
+      item.email || '',
+      normalizeUserRole(item.role),
+      Number(item.status ?? 1) === 1 ? '正常' : '已禁用',
+      item.lastLoginTime || '',
+      item.createdAt || ''
+    ].map(toCsvField).join(','))
+  }
+
+  appendLog(database, 'admin', 'users', `导出用户 CSV ${database.users.length} 条`, admin.id)
+  await writeDatabase(database)
+
+  const stamp = new Date().toISOString().slice(0, 10)
+  // 文件名里的日期。
+  response.setHeader('Content-Type', 'text/csv; charset=utf-8')
+  response.setHeader('Content-Disposition', `attachment; filename="users-${stamp}.csv"`)
+  response.send('﻿' + lines.join('\r\n'))
+})
+
+/**
+ * 管理员：禁用/启用用户（修改 status）。
+ *
+ * status = 1 正常，status = 0 禁用。禁用后该用户无法登录，
+ * 但不会删除数据（可逆操作）。不允许改自己的状态。
+ */
+app.put('/api/admin/users/:id/status', async (request, response) => {
+  const user = getAuthenticatedUser(request.headers.authorization)
+  // 当前认证用户。
+  if (!user) {
+    response.status(401).json({ code: 401, message: 'Unauthorized', data: null })
+    return
+  }
+  if (!isStoreAdmin(user)) {
+    response.status(403).json({ code: 403, message: '需要管理员权限', data: null })
+    return
+  }
+
+  const targetId = Number(request.params.id)
+  // 目标用户 ID。
+  if (!Number.isFinite(targetId) || targetId <= 0) {
+    response.status(400).json({ code: 400, message: '用户 ID 不合法', data: null })
+    return
+  }
+  if (targetId === user.id) {
+    response.status(400).json({ code: 400, message: '不能修改自己的状态', data: null })
+    return
+  }
+
+  const rawStatus = Number((request.body || {}).status)
+  // 请求指定的状态。
+  if (rawStatus !== 0 && rawStatus !== 1) {
+    response.status(400).json({ code: 400, message: 'status 必须是 0（禁用）或 1（正常）', data: null })
+    return
+  }
+  const status = rawStatus as 0 | 1
+  // 收敛后的状态。
+
+  const database = readDatabase()
+  // 当前数据库。
+  const target = database.users.find((item) => item.id === targetId)
+  // 目标用户。
+  if (!target) {
+    response.status(404).json({ code: 404, message: '用户不存在', data: null })
+    return
+  }
+  // 禁用创始人等于把最高权限锁在门外，而且没人能再启用回来（他自己也登不进）。
+  if (isStoreFounder(target)) {
+    response.status(403).json({ code: 403, message: '创始人账号不可禁用', data: null })
+    return
+  }
+
+  database.users = database.users.map((item) => (item.id === targetId ? { ...item, status } : item))
+  appendLog(database, 'auth', target.username, `账号${status === 1 ? '启用' : '禁用'}`, user.id)
+  await writeDatabase(database)
+  response.json(ok(toUserProfile({ ...target, status }), `已将 ${target.username} ${status === 1 ? '启用' : '禁用'}`))
 })
 
 /**
  * 管理员：授予 / 回收角色。
  *
- * 不允许改自己的角色：管理员手滑把自己降级会导致整个后台没人能进，
- * 只剩改 .env 重建容器一条路。要转让管理权，让另一个管理员来操作。
+ * 三条约束，都不是可选的：
+ * - 不允许改自己的角色：管理员手滑把自己降级会导致整个后台没人能进，
+ *   只剩改 .env 重建容器一条路。要转让管理权，让创始人来操作。
+ * - founder 既不能被授予，也不能被改动：创始人是全库唯一的最高权限，
+ *   只在播种或旧库迁移时产生，接口层不留任何入口。
+ * - 涉及 admin 的授予与回收只有创始人（及带外管理员）能做：否则任意管理员都能自己拉一个同级出来，
+ *   「创始人唯一且最高」就名存实亡。普通管理员仍可自由调整 user / developer。
  */
 app.put('/api/admin/users/:id/role', async (request, response) => {
   const user = getAuthenticatedUser(request.headers.authorization)
@@ -1566,6 +2052,10 @@ app.put('/api/admin/users/:id/role', async (request, response) => {
 
   const rawRole = String((request.body || {}).role || '').trim().toLowerCase()
   // 请求指定的角色。
+  if (rawRole === 'founder') {
+    response.status(400).json({ code: 400, message: '创始人角色不可授予', data: null })
+    return
+  }
   if (rawRole !== 'user' && rawRole !== 'developer' && rawRole !== 'admin') {
     response.status(400).json({ code: 400, message: '角色必须是 user / developer / admin 之一', data: null })
     return
@@ -1581,11 +2071,897 @@ app.put('/api/admin/users/:id/role', async (request, response) => {
     response.status(404).json({ code: 404, message: '用户不存在', data: null })
     return
   }
+  if (isStoreFounder(target)) {
+    response.status(403).json({ code: 403, message: '创始人的角色不可更改', data: null })
+    return
+  }
+  // 授予与回收 admin 都要过这道闸：只回收不设限的话，管理员之间可以互相踢，同样绕开了创始人。
+  if ((role === 'admin' || normalizeUserRole(target.role) === 'admin') && !canManageAdmins(user)) {
+    response.status(403).json({ code: 403, message: '只有创始人可以授予或回收管理员', data: null })
+    return
+  }
 
   database.users = database.users.map((item) => item.id === targetId ? { ...item, role } : item)
   appendLog(database, 'auth', target.username, `角色变更为 ${role}`, user.id)
   await writeDatabase(database)
   response.json(ok(toUserProfile({ ...target, role }), `已将 ${target.username} 设为 ${role}`))
+})
+
+/**
+ * 管理员：直接创建账号。
+ *
+ * 与 /api/auth/register 的关键区别是不走邮箱验证码：后台建号的场景是管理员替同事开号，
+ * 邮箱此时未必在管理员手里，硬要验证码会让这个功能没法用。安全性由管理员闸门本身兜住。
+ *
+ * 同样不允许在这里造出 founder / admin：
+ * - founder 全局唯一，只在播种或旧库迁移时产生；
+ * - admin 必须走 /role 接口，那里才有「只有创始人能授予管理员」那道闸。
+ *   否则建号接口就成了绕过创始人独占的后门。
+ */
+app.post('/api/admin/users', async (request, response) => {
+  const user = requireAdmin(request, response)
+  // 当前管理员。
+  if (!user) return
+
+  const credentials = assertAuthCredentials(request.body || {})
+  // 用户名与密码校验结果，复用注册那套规则，避免两处口径不一致。
+  if (typeof credentials === 'string') {
+    response.status(400).json({ code: 400, message: credentials, data: null })
+    return
+  }
+
+  const email = normalizeEmail((request.body || {}).email)
+  // 邮箱。后台建号允许留空：内部账号未必有邮箱，而注册接口的验证码流程强制要求邮箱。
+  if (email) {
+    const emailError = validateEmail(email)
+    // 邮箱格式校验结果。
+    if (emailError) {
+      response.status(400).json({ code: 400, message: emailError, data: null })
+      return
+    }
+  }
+
+  const rawRole = String((request.body || {}).role || 'user').trim().toLowerCase()
+  // 请求指定的初始角色。
+  if (rawRole !== 'user' && rawRole !== 'developer') {
+    response.status(400).json({ code: 400, message: '新建账号的角色只能是 user 或 developer，管理员请建号后再授予', data: null })
+    return
+  }
+  const role = rawRole as UserRole
+  // 收敛后的角色。
+
+  const database = readDatabase()
+  // 当前数据库。
+  // 同注册处：占用检查必须问库，回收站里的账号在快照中不可见但仍占着唯一索引。
+  const occupancy = await findOccupancy(requireDbClient(), credentials.username, email)
+  // 用户名 / 邮箱的占用情况，含已删除的账号。
+  if (occupancy) {
+    response.status(409).json({ code: 409, message: occupancy.message, data: null })
+    return
+  }
+
+  const created: User = {
+    // 同样不能用 nextId(database.users)：软删除的账号不在快照里，max+1 会撞上它们的 ID。
+    id: await reserveNextUserId(requireDbClient()),
+    username: credentials.username,
+    password: await bcrypt.hash(credentials.password, 10),
+    nickname: String((request.body || {}).nickname || '').trim() || credentials.username,
+    email,
+    status: 1,
+    role,
+    // 同注册处：不写这一行，本次响应的 createdAt 是 null。
+    createdAt: new Date().toISOString()
+  }
+  // 新建账号。
+
+  database.users.push(created)
+  appendLog(database, 'auth', created.username, `管理员创建账号（${role}）`, user.id)
+  await writeDatabase(database)
+  response.json(ok(toUserProfile(created), `已创建账号 ${created.username}`))
+})
+
+/**
+ * 管理员：修改用户资料（昵称 / 邮箱 / 重置密码）。
+ *
+ * 只覆盖请求里明确给出的字段，未给出的保持原值——后台表单常常只改一项。
+ *
+ * 角色与状态刻意不在这里改：它们各有专门接口和专门的闸门（创始人独占、不能改自己），
+ * 混进来就得把那些判断再抄一遍，迟早漂移。创始人的资料也只能创始人自己动，
+ * 否则普通管理员改掉创始人的邮箱＋密码就等于接管了最高权限账号。
+ */
+app.put('/api/admin/users/:id', async (request, response) => {
+  const user = requireAdmin(request, response)
+  // 当前管理员。
+  if (!user) return
+
+  const targetId = Number(request.params.id)
+  // 目标用户 ID。
+  if (!Number.isFinite(targetId) || targetId <= 0) {
+    response.status(400).json({ code: 400, message: '用户 ID 不合法', data: null })
+    return
+  }
+
+  const database = readDatabase()
+  // 当前数据库。
+  const target = database.users.find((item) => item.id === targetId)
+  // 目标用户。
+  if (!target) {
+    response.status(404).json({ code: 404, message: '用户不存在', data: null })
+    return
+  }
+  // 改创始人的邮箱与密码等于夺号，只放行创始人本人。
+  if (isStoreFounder(target) && target.id !== user.id) {
+    response.status(403).json({ code: 403, message: '创始人的资料只能由本人修改', data: null })
+    return
+  }
+
+  const body = (request.body || {}) as { nickname?: unknown; email?: unknown; password?: unknown }
+  // 请求体。
+  const changes: Partial<User> = {}
+  // 待写入的字段。
+  const changed: string[] = []
+  // 变更项名称，写进操作日志便于审计。
+
+  if (body.nickname !== undefined) {
+    const nickname = String(body.nickname).trim()
+    // 新昵称。
+    if (!nickname || nickname.length > 50) {
+      response.status(400).json({ code: 400, message: '昵称长度需在 1-50 之间', data: null })
+      return
+    }
+    changes.nickname = nickname
+    changed.push('昵称')
+  }
+
+  if (body.email !== undefined) {
+    const email = normalizeEmail(body.email)
+    // 新邮箱，允许清空。
+    if (email) {
+      const emailError = validateEmail(email)
+      // 邮箱格式校验结果。
+      if (emailError) {
+        response.status(400).json({ code: 400, message: emailError, data: null })
+        return
+      }
+      // 同建号处：问库而不是问快照，回收站里的账号也占着 uk_email。
+      const occupancy = await findOccupancy(requireDbClient(), '', email, targetId)
+      // 邮箱占用情况，含已删除的账号，且排除自己。
+      if (occupancy) {
+        response.status(409).json({ code: 409, message: occupancy.message, data: null })
+        return
+      }
+    }
+    changes.email = email
+    changed.push('邮箱')
+  }
+
+  if (body.password !== undefined && String(body.password) !== '') {
+    const password = String(body.password)
+    // 新密码明文。
+    if (password.length < 6 || password.length > 128) {
+      response.status(400).json({ code: 400, message: '密码长度需在 6-128 之间', data: null })
+      return
+    }
+    changes.password = await bcrypt.hash(password, 10)
+    changed.push('密码')
+  }
+
+  if (!changed.length) {
+    response.status(400).json({ code: 400, message: '没有需要修改的字段', data: null })
+    return
+  }
+
+  const updated = { ...target, ...changes }
+  // 更新后的用户。
+  database.users = database.users.map((item) => (item.id === targetId ? updated : item))
+  appendLog(database, 'auth', target.username, `管理员修改资料（${changed.join('、')}）`, user.id)
+  await writeDatabase(database)
+  response.json(ok(toUserProfile(updated), `已更新 ${target.username} 的${changed.join('、')}`))
+})
+
+/**
+ * 管理员：删除账号（软删除）。
+ *
+ * 只写 users.deleted_at，账号名下的插件、设置、日志一行不动，从回收站可以原样恢复。
+ * 删除即时生效：getAuthenticatedUser 会看 deletedAt，对方手上那枚未过期的 token 下一次请求就 401。
+ *
+ * 关键一步是「删完仍把用户留在 database.users 里」再 writeDatabase，理由有两条：
+ *   - 从数组里移出去，deleteRemovedRows 会认为这行是本次请求删掉的，补一条真 DELETE，
+ *     软删除当场变成硬删除。
+ *   - normalizeUserPlugins 按 users 列表重建 user_plugins，用户不在列表里就丢掉他的插件安装状态，
+ *     恢复回来是个空壳账号。
+ * deleted_at 不在 users upsert 的 update 名单里（见 persistDatabase），所以留着这行不会把标记刷回去。
+ */
+app.delete('/api/admin/users/:id', async (request, response) => {
+  const admin = requireAdmin(request, response)
+  // 当前管理员。
+  if (!admin) return
+
+  const targetId = Number(request.params.id)
+  // 目标用户 ID。
+  if (!Number.isFinite(targetId) || targetId <= 0) {
+    response.status(400).json({ code: 400, message: '用户 ID 不合法', data: null })
+    return
+  }
+
+  const database = readDatabase()
+  // 当前数据库。
+  const target = database.users.find((item) => item.id === targetId)
+  // 目标用户。
+  if (!target) {
+    response.status(404).json({ code: 404, message: '用户不存在', data: null })
+    return
+  }
+  if (target.id === admin.id) {
+    response.status(400).json({ code: 400, message: '不能删除自己的账号', data: null })
+    return
+  }
+  if (isStoreFounder(target)) {
+    response.status(403).json({ code: 403, message: '创始人账号不可删除', data: null })
+    return
+  }
+
+  const removed = await softDeleteUser(requireDbClient(), targetId)
+  // 是否真的改动了行。
+  if (!removed) {
+    response.status(404).json({ code: 404, message: '用户不存在或已在回收站中', data: null })
+    return
+  }
+
+  appendLog(database, 'auth', target.username, '管理员删除账号（可从回收站恢复）', admin.id)
+  await writeDatabase(database)
+  response.json(ok({ id: targetId, username: target.username }, `已删除 ${target.username}，可在回收站恢复`))
+})
+
+/** 管理员：从回收站恢复账号。走直接 SQL——待恢复的账号不在快照里。 */
+app.post('/api/admin/users/:id/restore', async (request, response) => {
+  const admin = requireAdmin(request, response)
+  // 当前管理员。
+  if (!admin) return
+
+  const targetId = Number(request.params.id)
+  // 目标用户 ID。
+  if (!Number.isFinite(targetId) || targetId <= 0) {
+    response.status(400).json({ code: 400, message: '用户 ID 不合法', data: null })
+    return
+  }
+
+  const restored = await restoreUser(requireDbClient(), targetId)
+  // 是否真的改动了行。
+  if (!restored) {
+    response.status(404).json({ code: 404, message: '回收站里没有这个账号', data: null })
+    return
+  }
+
+  const database = readDatabase()
+  // 当前数据库。恢复发生在快照之后，所以这份数据里仍然没有他，只用来落日志。
+  appendLog(database, 'auth', `uid ${targetId}`, '管理员从回收站恢复账号', admin.id)
+  await writeDatabase(database)
+  response.json(ok({ id: targetId }, '已恢复该账号'))
+})
+
+/**
+ * 管理员：彻底删除回收站里的账号。
+ *
+ * 权限比软删除严一档，只放创始人与带外管理员：这一步不可撤销，且会连带清掉对方的插件与设置。
+ *
+ * 快照会把删掉的行复活，所以 purgeUser 之后必须同步收敛本次快照：plugins / user_plugins
+ * 是无条件全量读进来的（不像 users 那样按 deleted_at 过滤），留在数组里，
+ * writeDatabase 的 upsert 会原样插回去，SQL 白删一趟。基线一并推平，
+ * 否则 deleteRemovedRows 还要为这些已经不存在的行再发一轮 DELETE。
+ */
+app.delete('/api/admin/users/:id/purge', async (request, response) => {
+  const admin = requireAdmin(request, response)
+  // 当前管理员。
+  if (!admin) return
+  if (!canManageAdmins(admin)) {
+    response.status(403).json({ code: 403, message: '彻底删除账号需要创始人权限', data: null })
+    return
+  }
+
+  const targetId = Number(request.params.id)
+  // 目标用户 ID。
+  if (!Number.isFinite(targetId) || targetId <= 0) {
+    response.status(400).json({ code: 400, message: '用户 ID 不合法', data: null })
+    return
+  }
+
+  const purged = await purgeUser(requireDbClient(), targetId)
+  // 是否真的删掉了账号。
+  if (!purged) {
+    response.status(404).json({ code: 404, message: '回收站里没有这个账号（只有已删除的账号才能彻底删除）', data: null })
+    return
+  }
+
+  const database = readDatabase()
+  // 当前数据库。
+  const scope = requireRequestScope()
+  // 本次请求的作用域，下面要推平基线。
+  const orphanPlugins = database.plugins.filter((item) => item.userId === targetId).map((item) => item.id)
+  // 随账号一起被清掉的插件 ID。
+  if (orphanPlugins.length) {
+    database.plugins = database.plugins.filter((item) => item.userId !== targetId)
+    for (const id of orphanPlugins) scope.baseline.plugins.delete(id)
+  }
+  const orphanUserPlugins = database.userPlugins.filter((item) => item.userId === targetId).map((item) => item.id)
+  // 随账号一起被清掉的安装记录 ID。
+  if (orphanUserPlugins.length) {
+    database.userPlugins = database.userPlugins.filter((item) => item.userId !== targetId)
+    for (const id of orphanUserPlugins) scope.baseline.userPlugins.delete(id)
+  }
+  // 两份设置同理：它们在快照里是以 userId 为键的对象，留着会被 upsert 回写。
+  const settingsKey = String(targetId)
+  // 设置表在快照里的键。
+  if (database.userSettingsByUser?.[settingsKey]) {
+    delete database.userSettingsByUser[settingsKey]
+    scope.baseline.userSettings.delete(targetId)
+  }
+  if (database.userPluginConfigs?.[settingsKey]) {
+    for (const key of collectPluginSettingKeys(database)) {
+      if (key.startsWith(`${settingsKey}:`)) scope.baseline.pluginSettings.delete(key)
+    }
+    delete database.userPluginConfigs[settingsKey]
+  }
+
+  appendLog(
+    database,
+    'auth',
+    `uid ${targetId}`,
+    `彻底删除账号（清理插件 ${orphanPlugins.length} 个、安装记录 ${orphanUserPlugins.length} 条，日志保留）`,
+    admin.id
+  )
+  await writeDatabase(database)
+  response.json(ok({ id: targetId }, '已彻底删除该账号'))
+})
+
+/**
+ * 后台的管理员闸门：一次性完成认证 + 鉴权，命中失败已写好响应，调用方直接 return。
+ *
+ * 上面几个接口是逐个手写这段的；从这里开始的审计类接口数量翻了几倍，
+ * 再抄下去每个接口 12 行样板，改口径时容易漏掉其中一处。
+ */
+function requireAdmin(request: Request, response: Response): User | null {
+  const user = getAuthenticatedUser(request.headers.authorization)
+  // 当前认证用户。
+  if (!user) {
+    response.status(401).json({ code: 401, message: 'Unauthorized', data: null })
+    return null
+  }
+  if (!isStoreAdmin(user)) {
+    response.status(403).json({ code: 403, message: '需要管理员权限', data: null })
+    return null
+  }
+  return user
+}
+
+/** 解析分页参数，limit 上限 500，避免一次把整表拉进内存。 */
+function parsePaging(query: Record<string, unknown>): { limit: number; offset: number } {
+  const limit = Number(query.limit)
+  // 请求指定的条数。
+  const offset = Number(query.offset)
+  // 请求指定的偏移。
+  return {
+    limit: Number.isFinite(limit) && limit > 0 ? Math.min(500, Math.floor(limit)) : 100,
+    offset: Number.isFinite(offset) && offset > 0 ? Math.floor(offset) : 0
+  }
+}
+
+/** 解析「只看某个用户」这个可选过滤条件，非正整数一律当成不过滤。 */
+function parseUserIdFilter(raw: unknown): number | undefined {
+  const value = Number(raw)
+  // 请求里带的用户 ID。
+  return Number.isFinite(value) && value > 0 ? Math.floor(value) : undefined
+}
+
+/**
+ * 管理员：全站操作日志（审计视图）。
+ *
+ * 走 audit.ts 的直接 SQL，刻意不用请求快照：快照只取最新 500 行，更早的日志确实写进了库，
+ * 却在这个接口里既查不到也删不掉。审计要能倒查，就得用真正的 LIMIT / OFFSET / COUNT(*)。
+ */
+app.get('/api/admin/logs', async (request, response) => {
+  const admin = requireAdmin(request, response)
+  // 当前管理员。
+  if (!admin) return
+
+  const query = request.query as Record<string, unknown>
+  // 查询参数。
+  const filter = {
+    userId: parseUserIdFilter(query.userId),
+    type: String(query.type || '').trim() || undefined,
+    keyword: String(query.keyword || '').trim() || undefined
+  }
+  // 过滤条件，空值一律省掉，交给 audit 层拼 WHERE。
+  const paging = parsePaging(query)
+  // 分页参数，limit 上限 500。
+  const db = requireDbClient()
+  // 当前数据库客户端。
+
+  // 三条查询顺序执行而不是 Promise.all：底层是单连接的 SQLite，并发发问只会在驱动层排队，
+  // 省不下时间，出错时的栈却更难看。
+  const items = await queryOperationLogs(db, filter, paging)
+  // 当前页的日志。
+  const total = await countOperationLogs(db, filter)
+  // 同条件下的总条数。
+  const types = await listOperationLogTypes(db)
+  // 供前端筛选下拉用的全部日志类型。
+  response.json(ok({ total, types, items }))
+})
+
+/**
+ * 管理员：登录日志（审计视图）。
+ *
+ * 与操作日志分开一张表，因为登录失败时压根没有登录成功的用户；
+ * 这里同样直接查库，支持按用户名、成败、关键词过滤。
+ */
+app.get('/api/admin/login-logs', async (request, response) => {
+  const admin = requireAdmin(request, response)
+  // 当前管理员。
+  if (!admin) return
+
+  const query = request.query as Record<string, unknown>
+  // 查询参数。
+  const rawStatus = String(query.status ?? '').trim()
+  // 成败过滤的原值：'0' 是有效值（只看失败），不能用真值判断挤掉它。
+  const filter = {
+    username: String(query.username || '').trim() || undefined,
+    status: rawStatus === '0' ? 0 : rawStatus === '1' ? 1 : undefined,
+    keyword: String(query.keyword || '').trim() || undefined,
+    userId: parseUserIdFilter(query.userId)
+  }
+  // 过滤条件。
+  const paging = parsePaging(query)
+  // 分页参数。
+  const db = requireDbClient()
+  // 当前数据库客户端。
+
+  const items = await queryLoginLogs(db, filter, paging)
+  // 当前页的登录记录。
+  const total = await countLoginLogs(db, filter)
+  // 同条件下的总条数。
+  const recentFailures = await countRecentLoginFailures(db, 24)
+  // 最近 24 小时的失败次数，前端在页头显示一条安全提示。
+  response.json(ok({ total, items, recentFailures }))
+})
+
+/**
+ * 管理员：清空操作日志。
+ *
+ * 不带 userId 就是全清。清空动作本身也记一条日志，否则审计轨迹能被无痕抹掉。
+ *
+ * 三步的顺序是强制的，不能重排：
+ * 1. 直接 SQL 真删——只改内存快照的话，滑出那 500 行窗口的旧日志一条都删不掉；
+ * 2. 把快照里的 logs 收敛成「只剩该留的」；
+ * 3. 最后 writeDatabase。
+ * 反过来先写回，persistDatabase 的 upsert 会把快照里还握着的那 500 行原样插回库里，
+ * 一条没少，看起来就像清空按钮坏了。
+ */
+app.delete('/api/admin/logs', async (request, response) => {
+  const admin = requireAdmin(request, response)
+  // 当前管理员。
+  if (!admin) return
+
+  const database = readDatabase()
+  // 当前数据库。
+  const targetUserId = parseUserIdFilter((request.query as Record<string, unknown>).userId)
+  // 只清某个用户的日志（可选）。
+  const removed = await clearOperationLogs(requireDbClient(), targetUserId)
+  // 库里实际删掉的条数，含那些早就滑出快照窗口的历史行。
+
+  // appendLog 必须赶在收敛之前调：它的 id 取自当前数组的最大值 + 1，而此刻数组还是完整的
+  // 最新 500 行，算出来的 id 才是全库最大 id 的下一个，不会撞上任何一条尚未删掉的历史日志。
+  appendLog(
+    database,
+    'admin',
+    'operation_logs',
+    `清空操作日志 ${removed} 条${targetUserId ? `（用户 ${targetUserId}）` : ''}`,
+    admin.id
+  )
+  const clearRecord = database.logs[0]
+  // 刚记下的这条「清空」记录，appendLog 把它放在数组头部。
+  database.logs = targetUserId
+    // 按用户清理时，其他人的日志还在库里，留在快照里让 upsert 原样写回是对的；
+    // 但这条清空记录自己也可能挂在被清的那个人名下，得显式保住。
+    ? database.logs.filter((item) => item === clearRecord || item.userId !== targetUserId)
+    : [clearRecord]
+
+  // 删除已经由上面那句 SQL 完成，基线必须跟着推平。留着旧基线的话，
+  // deleteRemovedRows 会把「基线里有、快照里没有」的行当成本次删除的对象，
+  // 而 appendLog 的 500 条窗口本就会挤掉最旧的一行——那一行是滑出窗口，不是被删，
+  // 按用户清理时它躲不进 windowLimit 的保护（快照不满 500 条），会被顺手删掉别人的历史。
+  requireRequestScope().baseline.logs = new Set(database.logs.map((item) => item.id))
+  await writeDatabase(database)
+  response.json(ok({ removed }, `已清空 ${removed} 条日志`))
+})
+
+/**
+ * 系统信息里那一份「可改配置」的元数据。
+ *
+ * 值与来源都从 settings 层实时解析：库里配了就报 db，没配的落到环境变量报 env，
+ * 都没有则报 default。前端据此在每一项旁边标出它当前从哪来，以及「恢复为环境变量」
+ * 这个动作按下去之后会落到哪一层——不然改完一项，人无从判断到底哪一份配置在生效。
+ *
+ * 密钥项（secret）只回 configured 布尔，value 恒为空串。这条不能松：后台页面跑在浏览器里，
+ * 任何一次 XSS 都能把返回体整个顺走，SMTP 密码与图床令牌不出进程，泄露面才封得住。
+ */
+function describeSettingItems() {
+  return SETTING_DEFINITIONS.map((definition) => {
+    const resolved = resolveSetting(definition.key)
+    // 当前生效值与它的来源。
+    return {
+      key: definition.key,
+      group: definition.group,
+      label: definition.label,
+      type: definition.type,
+      secret: Boolean(definition.secret),
+      // 密钥不回原值，只回「配没配」。
+      value: definition.secret ? '' : resolved.value,
+      configured: Boolean(resolved.value),
+      source: resolved.source,
+      /** 是否有库内覆盖，决定「恢复为环境变量」能不能点。 */
+      dbConfigured: hasDbOverride(definition.key),
+      /** 环境变量里配没配，决定删掉覆盖后会落到 env 还是 default。 */
+      envConfigured: hasEnvValue(definition.key),
+      envKeys: definition.envKeys,
+      fallback: definition.secret ? '' : definition.fallback,
+      hint: definition.hint || '',
+      placeholder: definition.placeholder || '',
+      options: definition.options || null,
+      min: definition.min ?? null,
+      max: definition.max ?? null
+    }
+  })
+}
+
+/**
+ * 管理员：系统运行信息 + 可改配置。
+ *
+ * 分两块：runtime / database / security 这些是**只读快照**，反映这台服务端实际跑成什么样；
+ * settings 是可改项，优先级为「后台配的 → 环境变量 → 兜底默认值」，逐项标出当前来源。
+ *
+ * 不是所有配置都做成可改的，刻意留在环境变量里的那批见 settings.ts 的 ENV_ONLY_KEYS：
+ * JWT 密钥与带外管理员 uid 是信任根，端口 / 数据库位置在进程启动时就绑定了，
+ * 做成可改只会给人一种改了就生效的错觉。
+ *
+ * 脱敏是硬约束：JWT_SECRET / SMTP_PASSWORD / IMAGE_BED_TOKEN / ADMIN_PASSWORD / 数据库口令
+ * 一律只回布尔或来源说明，绝不回原值。
+ */
+app.get('/api/admin/system', async (request, response) => {
+  const admin = requireAdmin(request, response)
+  // 当前管理员。
+  if (!admin) return
+
+  const database = readDatabase()
+  // 当前数据库。
+  const dbConnected = isDbReady()
+  // 数据库是否已初始化。
+
+  let dbPingError = ''
+  // 探活失败原因，连得上就是空串。
+  if (dbConnected) {
+    try {
+      await getDb().ping()
+    } catch (error) {
+      dbPingError = error instanceof Error ? error.message : String(error)
+    }
+  }
+
+  response.json(
+    ok({
+      runtime: {
+        nodeEnv: isProduction ? 'production' : (process.env.NODE_ENV || 'development'),
+        nodeVersion: process.version,
+        platform: `${process.platform} ${process.arch}`,
+        port,
+        // 秒。前端自己换算成「x 天 y 小时」，服务端不掺展示逻辑。
+        uptimeSeconds: Math.floor(process.uptime()),
+        startedAt: new Date(Date.now() - process.uptime() * 1000).toISOString(),
+        memoryMb: Math.round((process.memoryUsage().rss / 1024 / 1024) * 10) / 10
+      },
+      database: {
+        connected: dbConnected && !dbPingError,
+        // describe() 只给驱动与库文件路径，不含任何口令。
+        target: describeDatabaseTarget(),
+        pingError: dbPingError,
+        counts: {
+          users: database.users.length,
+          plugins: database.plugins.length,
+          // 快照只装最近 500 条（见 loadDatabase 的 LIMIT），这里给的是快照内的条数，
+          // 不是全库总量——页面上要写清楚，否则会被当成全站日志总数。
+          logsInSnapshot: database.logs.length
+        }
+      },
+      email: {
+        // 有效期与重发间隔已经在 settings 里可改，这里不再重复回一份，免得页面上出现两处数值。
+        // 只留这个综合判断：它的口径与发信路径实际用的那一条完全一致（主机 / 账号 / 密码三项齐全）。
+        configured: isEmailSendingConfigured()
+      },
+      security: {
+        // 只回「是否为弱值」，不回密钥本身。判断口径与启动时的 [security] 告警完全一致。
+        jwtSecretWeak: !jwtSecretFromEnv || jwtSecretFromEnv === 'personal_tools_secret' || jwtSecretFromEnv === 'change_me',
+        // 带外信任根：这些 uid 的管理员权限不写库，改它必须改环境变量并重建容器。
+        storeAdminUserIds: getStoreAdminUserIds(),
+        founderSeedEnabled: String(process.env.ADMIN_SEED_ENABLED || '').trim().toLowerCase() !== 'false',
+        // 刻意不做成后台可改的键，页面上要列出来并说明原因，否则「为什么这项改不了」无从查起。
+        envOnlyKeys: ENV_ONLY_KEYS
+      },
+      settings: {
+        // 破窗开关打开时，库内覆盖全部失效。页面必须显著提示，否则「改了不生效」查无可查。
+        overrideDisabled: isSettingsOverrideDisabled(),
+        items: describeSettingItems()
+      }
+    })
+  )
+})
+
+/**
+ * 管理员：写入系统配置覆盖。
+ *
+ * patch 语义直接透传给 saveSystemSettings：字符串是设值，null 是删除覆盖并回落到环境变量，
+ * 没出现的键保持不变。前端「恢复为环境变量」按钮发的就是 null。
+ *
+ * 写完必须做两件收尾，否则改动要等重启才生效——而「改了没反应」正是这套配置最容易踩的坑：
+ * 邮件配置有进程内缓存（连带 SMTP 连接池），trust proxy 是 app 级设置而非中间件。
+ * 其余配置（限流、跨域、图床）都在调用点实时读，不需要额外动作。
+ *
+ * 审计日志只记键名不记值：SMTP 密码、图床令牌要是顺着日志流到「操作日志」页上，
+ * 前面所有的脱敏就白做了。
+ */
+app.put('/api/admin/system/settings', async (request, response) => {
+  const admin = requireAdmin(request, response)
+  // 当前管理员。
+  if (!admin) return
+
+  const body = (request.body || {}) as { settings?: unknown }
+  // 请求体。
+  const patchRaw = (body.settings ?? request.body) as Record<string, unknown>
+  // 待写入的配置补丁。
+  if (!patchRaw || typeof patchRaw !== 'object' || Array.isArray(patchRaw)) {
+    response.status(400).json({ code: 400, message: '请求体必须是配置对象', data: null })
+    return
+  }
+
+  const patch: Record<string, string | null> = {}
+  // 归一化后的补丁。
+  for (const [key, value] of Object.entries(patchRaw)) {
+    if (value === null) {
+      patch[key] = null
+      continue
+    }
+    // 只接受字符串与基本量：对象、数组这类进来只会在库里存成 [object Object]。
+    if (typeof value === 'object') {
+      response.status(400).json({ code: 400, message: `配置项 ${key} 的值必须是文本`, data: null })
+      return
+    }
+    patch[key] = String(value)
+  }
+
+  if (!Object.keys(patch).length) {
+    response.status(400).json({ code: 400, message: '没有需要保存的配置项', data: null })
+    return
+  }
+
+  const result = await saveSystemSettings(getDb(), patch, admin.id)
+  // 写入结果。
+  if ('error' in result) {
+    response.status(400).json({ code: 400, message: result.error, data: null })
+    return
+  }
+
+  resetEmailConfigCache()
+  applyTrustProxy()
+
+  if (result.changed.length) {
+    const database = readDatabase()
+    // 当前数据库。
+    appendLog(database, 'admin', 'system_settings', `修改系统配置：${result.changed.join('、')}`, admin.id)
+    await writeDatabase(database)
+  }
+
+  response.json(
+    ok(
+      { changed: result.changed, overrideDisabled: isSettingsOverrideDisabled(), items: describeSettingItems() },
+      result.changed.length ? `已保存 ${result.changed.length} 项配置` : '配置无变化'
+    )
+  )
+})
+
+/**
+ * 管理员：发一封测试邮件，验证 SMTP 配置是否可用。
+ *
+ * 收件人固定为**发起请求的管理员自己的邮箱**，请求体里的任何地址都不看。
+ * 开放收件人的话这个接口就是一台开放中继：拿到任意管理员令牌即可群发垃圾邮件，
+ * 代价是服务器 IP 被各大邮箱拉黑，连注册验证码也一起发不出去。
+ * 没绑邮箱就没有合法收件人，直接 400 并说清出路，不要退化成「发给 SMTP 账号自己」。
+ */
+app.post('/api/admin/system/email-test', async (request, response) => {
+  const admin = requireAdmin(request, response)
+  // 当前管理员。
+  if (!admin) return
+
+  const to = normalizeEmail(admin.email)
+  // 收件地址：当前管理员自己的邮箱。
+  if (!to) {
+    response.status(400).json({
+      code: 400,
+      message: '当前账号没有绑定邮箱。测试邮件只发给发起人自己，请先在「我的信息」里填写邮箱',
+      data: null
+    })
+    return
+  }
+
+  // SMTP 没配齐是 400 而不是下面那个 502：502 的意思是「我发了，对面没收」，
+  // 而这里根本还没发出去，要改的是本页上方的邮件分组，不是去查对方邮件服务器。
+  // 这一条先于发送判断，也就不会为一次注定失败的连接白等一个 TCP 超时。
+  if (!isEmailSendingConfigured()) {
+    response.status(400).json({
+      code: 400,
+      message: 'SMTP 未配置齐全（主机、账号、密码三项缺一不可），请先在「配置 → 邮件发信」里补全',
+      data: null
+    })
+    return
+  }
+
+  const failure = await sendTestMail(to)
+  // 失败原因，null 表示发送成功。
+  const database = readDatabase()
+  // 当前数据库。
+  appendLog(
+    database,
+    'admin',
+    'system_settings',
+    failure ? `测试邮件发送失败：${failure}` : `发送测试邮件至 ${to}`,
+    admin.id
+  )
+  await writeDatabase(database)
+
+  if (failure) {
+    // 502 而不是 500：错在外部 SMTP 服务或它的配置，本服务本身是好的。
+    response.status(502).json({ code: 502, message: '测试邮件发送失败：' + failure, data: null })
+    return
+  }
+
+  response.json(ok({ to }, `测试邮件已发往 ${to}，请查收（也看一下垃圾邮件箱）`))
+})
+
+/**
+ * 备份区块的公共返回体。
+ *
+ * canDownload 逐个账号算而不是一个全局开关：这一页普通管理员也能进，
+ * 但「把整库副本拿出去」是比「进后台」更高一档的动作，页面得据此决定按钮的死活。
+ */
+function describeBackups(admin: User) {
+  return {
+    // 目录路径对管理员不算秘密：同一页的「存储位置」已经在显示库文件的绝对路径了，
+    // 而运维要从宿主机把文件取走，就得知道它落在哪。
+    dir: getBackupDir(),
+    retention: getBackupRetention(),
+    canDownload: canManageAdmins(admin),
+    items: listBackups()
+  }
+}
+
+/** 管理员：备份列表。 */
+app.get('/api/admin/system/backups', async (request, response) => {
+  const admin = requireAdmin(request, response)
+  // 当前管理员。
+  if (!admin) return
+  response.json(ok(describeBackups(admin)))
+})
+
+/**
+ * 管理员：立即做一次全量备份。
+ *
+ * 备份写在 <DATA_DIR>/backups/ 下，也就是 Docker 挂的那一个卷——落到宿主机上，
+ * 容器重建不会带走它。但它与主库同盘，所以只能算「误删/误改的回滚点」，
+ * 真要防机器整台没了，还得把文件下载或同步到别处去。
+ *
+ * 日志刻意记在备份之后：这条记录不在刚生成的那份备份里，时间线才是对的。
+ */
+app.post('/api/admin/system/backups', async (request, response) => {
+  const admin = requireAdmin(request, response)
+  // 当前管理员。
+  if (!admin) return
+
+  if (!isDbReady()) {
+    response.status(503).json({ code: 503, message: '数据库不可用，无法备份', data: null })
+    return
+  }
+
+  try {
+    const created = await createBackup(getDb())
+    // 本次备份的结果。
+    const database = readDatabase()
+    // 当前数据库。
+    const prunedNote = created.pruned.length ? `，自动清理 ${created.pruned.length} 份最旧的备份` : ''
+    // 清理说明。
+    appendLog(database, 'admin', 'db_backup', `创建数据库备份 ${created.file.name}（${created.file.sizeBytes} 字节）${prunedNote}`, admin.id)
+    await writeDatabase(database)
+
+    response.json(
+      ok({ ...describeBackups(admin), created: created.file, pruned: created.pruned }, `已创建备份 ${created.file.name}`)
+    )
+  } catch (error) {
+    if (error instanceof BackupBusyError) {
+      response.status(409).json({ code: 409, message: error.message, data: null })
+      return
+    }
+    const reason = error instanceof Error ? error.message : String(error)
+    // 失败原因。磁盘满、目录只读都会走到这里，原因必须透出来，否则无从排查。
+    console.error('[backup] 备份失败：' + reason)
+    response.status(500).json({ code: 500, message: '备份失败：' + reason, data: null })
+  }
+})
+
+/**
+ * 管理员：下载备份文件。
+ *
+ * 这道闸比 requireAdmin 严一档，只放创始人与带外管理员（canManageAdmins）。原因是权限的形状变了：
+ * 普通管理员在后台能看到用户列表，但看不到密码哈希——而整库副本里什么都有，
+ * 拿到它等于拿到全站账号库的离线副本，可以慢慢跑字典。授予管理员和交出账号库不是一回事。
+ *
+ * 不能把令牌拼进 URL 换取「点链接就下载」：URL 会进反代访问日志、浏览器历史与 Referer。
+ * 前端因此用 Authorization 头取回 Blob 再触发保存（见 admin-frontend 的 downloadBackup）。
+ */
+app.get('/api/admin/system/backups/:name/download', async (request, response) => {
+  const admin = requireAdmin(request, response)
+  // 当前管理员。
+  if (!admin) return
+
+  if (!canManageAdmins(admin)) {
+    response.status(403).json({ code: 403, message: '整库副本含全部用户的密码哈希，只有创始人与带外管理员可以下载', data: null })
+    return
+  }
+
+  const name = String(request.params.name || '')
+  // 请求的备份文件名。resolveBackupPath 里有白名单正则 + 目录包含检查，越界的一律当不存在。
+  const filePath = resolveBackupPath(name)
+  // 目标文件的绝对路径。
+  if (!filePath) {
+    response.status(404).json({ code: 404, message: '备份文件不存在', data: null })
+    return
+  }
+
+  // 先记日志再发文件：传输可能中途断，但「谁在什么时候取走过账号库」这条记录不能跟着断。
+  const database = readDatabase()
+  // 当前数据库。
+  appendLog(database, 'admin', 'db_backup', `下载数据库备份 ${name}`, admin.id)
+  await writeDatabase(database)
+
+  // 显式钉住类型，不让 send 按 .db 后缀去猜——猜出别的类型会让浏览器尝试内联渲染。
+  response.type('application/octet-stream')
+  response.download(filePath, name, (error) => {
+    if (!error) return
+    // 用户取消下载、连接被反代掐断都会走到这里，不是服务端故障。
+    // 响应头此时通常已经发出去了，再改成 JSON 错误只会把响应写坏。
+    console.warn('[backup] 备份下载中断 ' + name + '：' + error.message)
+    if (!response.headersSent) {
+      response.status(500).json({ code: 500, message: '备份文件读取失败', data: null })
+    }
+  })
+})
+
+/** 管理员：删除一个备份文件。 */
+app.delete('/api/admin/system/backups/:name', async (request, response) => {
+  const admin = requireAdmin(request, response)
+  // 当前管理员。
+  if (!admin) return
+
+  const name = String(request.params.name || '')
+  // 待删除的备份文件名。
+  // 先删再记日志：deleteBackup 内部做了白名单校验，返回 true 才说明 name 是个合法文件名，
+  // 反过来先记日志的话，URL 里塞什么都会原样进审计流水。
+  if (!deleteBackup(name)) {
+    response.status(404).json({ code: 404, message: '备份文件不存在', data: null })
+    return
+  }
+
+  const database = readDatabase()
+  // 当前数据库。
+  appendLog(database, 'admin', 'db_backup', `删除数据库备份 ${name}`, admin.id)
+  await writeDatabase(database)
+
+  response.json(ok(describeBackups(admin), `已删除 ${name}`))
 })
 
 app.get('/api/user/settings', async (request, response) => {
@@ -1668,15 +3044,17 @@ function extractImageBedSrc(responseJson: unknown): string {
 }
 
 /**
- * 服务端代理上传头像到 K-Vault，Token 仅存在于服务端环境变量。
+ * 服务端代理上传头像到 K-Vault，Token 仅存在于服务端。
  */
 app.post('/api/avatar/upload', async (request, response) => {
   try {
     // 桌面端本地登录不一定有后端 JWT；图床密钥仍只在服务端，此接口允许无 JWT 调用。
     const authUser = getAuthenticatedUser(request.headers.authorization)
     // 可选认证用户，用于写操作日志。
+    const imageBedToken = getImageBedToken()
+    // 当前生效的图床令牌。
     if (!imageBedToken) {
-      response.status(500).json({ code: 500, message: '服务端未配置 IMAGE_BED_TOKEN，无法上传头像', data: null })
+      response.status(500).json({ code: 500, message: '服务端未配置图床访问令牌，无法上传头像', data: null })
       return
     }
     const payload = request.body as { dataBase64?: string; mimeType?: string; fileName?: string }
@@ -1708,7 +3086,7 @@ app.post('/api/avatar/upload', async (request, response) => {
     const formData = new FormData()
     // K-Vault 上传表单。
     formData.append('file', new Blob([new Uint8Array(fileBuffer)], { type: mimeType }), fileName)
-    const uploadResponse = await fetch(`${imageBedUrl}/api/v1/upload`, {
+    const uploadResponse = await fetch(`${getImageBedUrl()}/api/v1/upload`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${imageBedToken}` },
       body: formData
@@ -1742,7 +3120,7 @@ app.post('/api/avatar/upload', async (request, response) => {
       response.status(502).json({ code: 502, message: '图床未返回图片地址', data: null })
       return
     }
-    const url = /^https?:\/\//i.test(src) ? src : `${imageBedUrl}${src.startsWith('/') ? src : `/${src}`}`
+    const url = /^https?:\/\//i.test(src) ? src : `${getImageBedUrl()}${src.startsWith('/') ? src : `/${src}`}`
     // 可直接访问的头像完整 URL。
     const database = readDatabase()
     // 当前数据库。
@@ -1754,90 +3132,7 @@ app.post('/api/avatar/upload', async (request, response) => {
   }
 })
 
-app.use(['/api/user/plugins', '/api/quick-links', '/api/plugins', '/api/search', '/api/search-history', '/api/logs'], requireAuthenticatedRequest)
-
-app.get('/api/quick-links', async (request, response) => {
-  const database = readDatabase()
-  // 当前数据库。
-  const userId = getRequestUserId(request)
-  // 当前用户 ID。
-  const keyword = String(request.query.keyword || '')
-  // 查询关键词。
-  const category = String(request.query.category || '')
-  // 查询分类。
-  const items = database.quickLinks.filter((item) => {
-    const categoryMatched = !category || item.category === category
-    // 分类是否匹配。
-    return belongsToUser(item, userId) && item.status === 1 && categoryMatched && matchKeyword([item.title, item.url, item.keywords, item.category], keyword)
-  }).sort((firstItem, secondItem) => firstItem.sortOrder - secondItem.sortOrder)
-  // 查询结果。
-  response.json(ok(items))
-})
-
-app.post('/api/quick-links', async (request, response) => {
-  const database = readDatabase()
-  // 当前数据库。
-  const userId = getRequestUserId(request)
-  // 当前用户 ID。
-  const item: QuickLink = {
-    id: nextId(database.quickLinks),
-    userId,
-    title: request.body.title,
-    url: request.body.url,
-    icon: request.body.icon,
-    keywords: request.body.keywords || '',
-    category: request.body.category || '默认',
-    sortOrder: Number(request.body.sortOrder ?? database.quickLinks.filter((link) => belongsToUser(link, userId)).length),
-    openCount: 0,
-    favorite: Boolean(request.body.favorite),
-    status: 1,
-    createdAt: new Date().toISOString()
-  }
-  // 新快捷网页。
-  database.quickLinks.push(item)
-  appendLog(database, 'quick_link', item.title, '新增快捷网页', userId)
-  await writeDatabase(database)
-  response.json(ok(item))
-})
-
-app.put('/api/quick-links/:id', async (request, response) => {
-  const database = readDatabase()
-  // 当前数据库。
-  const userId = getRequestUserId(request)
-  // 当前用户 ID。
-  const id = Number(request.params.id)
-  // 快捷网页 ID。
-  database.quickLinks = database.quickLinks.map((item) => item.id === id && belongsToUser(item, userId) ? { ...item, ...request.body, userId, sortOrder: Number(request.body.sortOrder ?? item.sortOrder), favorite: Boolean(request.body.favorite ?? item.favorite), status: Number(request.body.status ?? item.status) } : item)
-  appendLog(database, 'quick_link', String(id), '编辑快捷网页', userId)
-  await writeDatabase(database)
-  response.json(ok(database.quickLinks.find((item) => item.id === id && belongsToUser(item, userId))))
-})
-
-app.delete('/api/quick-links/:id', async (request, response) => {
-  const database = readDatabase()
-  // 当前数据库。
-  const userId = getRequestUserId(request)
-  // 当前用户 ID。
-  const id = Number(request.params.id)
-  // 快捷网页 ID。
-  database.quickLinks = database.quickLinks.map((item) => item.id === id && belongsToUser(item, userId) ? { ...item, status: 0 } : item)
-  appendLog(database, 'quick_link', String(id), '删除快捷网页', userId)
-  await writeDatabase(database)
-  response.json(ok(true))
-})
-
-app.post('/api/quick-links/:id/open', async (request, response) => {
-  const database = readDatabase()
-  // 当前数据库。
-  const userId = getRequestUserId(request)
-  // 当前用户 ID。
-  const id = Number(request.params.id)
-  // 快捷网页 ID。
-  database.quickLinks = database.quickLinks.map((item) => item.id === id && belongsToUser(item, userId) && item.status === 1 ? { ...item, openCount: item.openCount + 1 } : item)
-  appendLog(database, 'quick_link', String(id), '打开快捷网页', userId)
-  await writeDatabase(database)
-  response.json(ok(true))
-})
+app.use(['/api/user/plugins', '/api/plugins', '/api/search', '/api/logs'], requireAuthenticatedRequest)
 
 app.get('/api/plugins', async (request, response) => {
   const database = readDatabase()
@@ -2009,20 +3304,6 @@ app.get('/api/search', async (request, response) => {
   // 当前用户 ID。
   const keyword = String(request.query.keyword || '')
   // 查询关键词。
-  const linkResults = database.quickLinks
-    .filter((item) => belongsToUser(item, userId) && item.status === 1 && matchKeyword([item.title, item.url, item.keywords], keyword))
-    .map<SearchResultItem>((item) => ({
-      type: 'quick_link',
-      title: item.title,
-      description: item.url,
-      action: 'open_url',
-      value: item.url,
-      matchRank: getKeywordMatchRank([item.title, item.url, item.keywords], keyword),
-      typeRank: getSearchTypeRank('quick_link'),
-      usage: item.openCount,
-      recentAt: item.createdAt
-    }))
-  // 快捷网页搜索结果。
   const pluginResults = database.plugins
     .filter((item) => item.enabled && matchKeyword([item.name, item.description, ...item.keywords], keyword))
     .map<SearchResultItem>((item) => ({
@@ -2037,59 +3318,14 @@ app.get('/api/search', async (request, response) => {
       recentAt: new Date(0).toISOString()
     }))
   // 插件搜索结果。
-  const historyResults = database.searchHistory
-    .filter((item) => belongsToUser(item, userId) && matchKeyword([item.keyword, item.title, item.description], keyword))
-    .map<SearchResultItem>((item) => ({
-      type: 'history',
-      title: item.keyword,
-      description: item.title,
-      action: 'reuse_search',
-      value: item.keyword,
-      matchRank: getKeywordMatchRank([item.keyword, item.title, item.description], keyword),
-      typeRank: getSearchTypeRank('history'),
-      usage: 1,
-      recentAt: item.createdAt
-    }))
-  // 搜索历史结果。
-  const results = sortSearchResults([...pluginResults, ...linkResults, ...historyResults]).map(toPublicSearchResult)
+  const results = sortSearchResults(pluginResults).map(toPublicSearchResult)
   // 全部搜索结果。
-  const firstResult = results[0]
-  // 第一条搜索结果。
-  if (firstResult && keyword.trim()) {
-    appendSearchHistory(database, keyword, firstResult.type, firstResult.title, firstResult.description, userId)
+  if (results.length && keyword.trim()) {
     appendLog(database, 'search', keyword, 'Search matched ' + results.length + ' items', userId)
     await writeDatabase(database)
   }
 
   response.json(ok(results))
-})
-
-app.get('/api/search-history', async (request, response) => {
-  const userId = getRequestUserId(request)
-  // 当前用户 ID。
-  response.json(ok(readDatabase().searchHistory.filter((item) => belongsToUser(item, userId))))
-})
-
-app.post('/api/search-history', async (request, response) => {
-  const database = readDatabase()
-  // 当前数据库。
-  const userId = getRequestUserId(request)
-  // 当前用户 ID。
-  appendSearchHistory(database, request.body.keyword || '', request.body.resultType || 'unknown', request.body.title || request.body.keyword || '搜索', request.body.description || '', userId)
-  appendLog(database, 'search', request.body.keyword || 'unknown', '新增搜索历史', userId)
-  await writeDatabase(database)
-  response.json(ok(database.searchHistory.filter((item) => belongsToUser(item, userId))))
-})
-
-app.delete('/api/search-history', async (request, response) => {
-  const database = readDatabase()
-  // 当前数据库。
-  const userId = getRequestUserId(request)
-  // 当前用户 ID。
-  database.searchHistory = database.searchHistory.filter((item) => !belongsToUser(item, userId))
-  appendLog(database, 'search', 'all', '清空搜索历史', userId)
-  await writeDatabase(database)
-  response.json(ok(database.searchHistory.filter((item) => belongsToUser(item, userId))))
 })
 
 app.get('/api/logs', async (request, response) => {
@@ -2162,6 +3398,9 @@ initializeStorage()
     app.listen(port, () => {
       console.log('AToolBox server running at http://localhost:' + port)
       console.log('已连接 ' + describeDatabaseTarget())
+      // 排在 listen 回调里而不是 initializeStorage 里：先能对外服务，再开始占用数据库
+      // 串行队列的后台活儿。自动备份默认是关的，这一步只是把 tick 挂上去。
+      startScheduler(requireDbClient())
       if (isEmailSendingConfigured()) {
         console.log('[email] SMTP 已配置，注册邮箱验证码将真实发信')
       } else if (isProduction) {

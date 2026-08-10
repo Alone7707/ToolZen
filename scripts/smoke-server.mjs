@@ -7,12 +7,17 @@ import { join } from 'node:path'
 const require = createRequire(join(process.cwd(), 'server/package.json'))
 // 从 server 的依赖树解析 dotenv（pnpm workspace 不会提升到仓库根）。
 const dotenv = require('dotenv')
+// 直连冒烟库用：造 500 条以上的历史日志只能走 SQL，用接口刷同样多的请求会先撞上限流。
+const Sqlite = require('better-sqlite3')
 
 dotenv.config({ path: join(process.cwd(), 'server/.env') })
 dotenv.config()
 
 const smokeSqliteFile = join(process.cwd(), 'data', 'atoolbox-smoke.db')
 // SQLite 冒烟库文件，与真实库隔离。
+const smokeDataDir = join(process.cwd(), 'data', 'smoke')
+// 冒烟专用数据目录。只为把备份产物隔出去：备份写在 <DATA_DIR>/backups 下，
+// 沿用默认的 data/ 会让冒烟的保留策略去删本机开发时留的备份。
 
 let port = Number(process.env.SMOKE_PORT || 3911)
 // Smoke server port（Windows 上 WinNAT 会保留成片端口，运行时自动改选可用的）。
@@ -22,11 +27,18 @@ const timeoutMs = 30000
 // Server startup timeout.
 const allowedOrigin = 'http://localhost:5173'
 // 冒烟测试中配置的唯一跨域白名单来源。
-const authRateLimitMax = 20
+const authRateLimitMax = 40
 // 冒烟测试中认证接口的单 IP 配额：要高于主流程用掉的认证请求数，又低到能快速打满。
+// 用户生命周期那一组会反复登录（停用前后、删除前后、恢复之后各一次），把用量推到 20 以上，
+// 配额留在 20 会让那些用例自己撞上 429，断言看到的就不是它们要探的 401 了。
 const rateLimitWindowMs = 600000
 // 限流窗口拉长到 10 分钟：每次登录都要全量读库，探测本身耗时可观，
 // 用默认的 60 秒窗口会在打满前先跨窗重置，计数清零，断言随机失败。
+const smokeImageBedUrl = 'https://smoke-image-bed.invalid'
+// 冒烟环境的图床地址。必须显式钉住：配置写入用例要断言「撤销覆盖后回落到环境变量的这个值」，
+// 不钉的话本机 .env 里配了什么都会左右断言结果。
+const smokeSmtpPassword = 'smoke-smtp-password-must-not-leak'
+// 用来探「密钥不出进程」的哨兵值。它会被写进配置，然后在返回体与操作日志里逐个字面量搜。
 
 /** 探测端口能否真正绑定：Windows 上 WinNAT 保留区间会直接 EACCES。 */
 async function canListen(candidate) {
@@ -52,10 +64,11 @@ async function selectPort(preferred) {
   throw new Error(`${preferred} 起连续 200 个端口都不可用`)
 }
 
-/** 丢弃冒烟库，让服务端重新建表，等价于过去删除 JSON 数据文件。 */
+/** 丢弃冒烟库与冒烟数据目录，让服务端重新建表，等价于过去删除 JSON 数据文件。 */
 async function resetSmokeDatabase() {
   // 直接删库文件（含 WAL / SHM 副本）。
   for (const suffix of ['', '-wal', '-shm']) rmSync(smokeSqliteFile + suffix, { force: true })
+  rmSync(smokeDataDir, { recursive: true, force: true })
 }
 
 function assert(condition, message) {
@@ -155,6 +168,307 @@ async function registerWithEmailCode(payload) {
   throw new Error('未能从服务端日志中取到 ' + payload.email + ' 的注册验证码')
 }
 
+/**
+ * 创始人不变量：唯一、最高权限、不可被改角色或禁用，且只有它能授予 / 回收管理员。
+ *
+ * 这几条是「唯一最高权限」的全部支撑：任一条漏掉，founder 就退化成管理员之间能互相顶掉的位置。
+ * 冒烟库每次重建，播种出的创始人固定是 admin / admin123456（开发模式弱口令）。
+ */
+async function verifyFounderInvariants(idA, tokenA, idB, tokenB) {
+  const founderLogin = await request('POST', '/api/auth/login', { username: 'admin', password: 'admin123456' })
+  // 播种创始人的登录结果。
+  const founderToken = founderLogin.payload.data.token
+  // 创始人令牌。
+  assert(founderToken, '播种的创始人账号无法登录')
+  const founder = founderLogin.payload.data.userInfo
+  // 创始人资料。
+  assert(founder.role === 'founder', `播种账号的角色应为 founder，实际为 ${founder.role}`)
+  assert(founder.isFounder && founder.isAdmin && founder.canManageAdmins, '创始人资料缺少 isFounder / isAdmin / canManageAdmins')
+
+  const users = await request('GET', '/api/admin/users', null, founderToken)
+  // 全量用户列表。
+  const founders = users.payload.data.filter((item) => item.role === 'founder')
+  // 库内创始人。
+  assert(founders.length === 1, `创始人必须唯一，实际有 ${founders.length} 个`)
+  assert(founders[0].id === founder.id, '用户列表里的创始人与登录身份不一致')
+
+  // 创始人自身不可被改角色、不可被禁用（tokenA 在开发模式下已具备管理员权限，正好用来探这两道闸）。
+  await request('PUT', `/api/admin/users/${founder.id}/role`, { role: 'user' }, tokenA, [403])
+  await request('PUT', `/api/admin/users/${founder.id}/status`, { status: 0 }, tokenA, [403])
+  // 创始人角色不可授予：连创始人自己也不能再造一个。
+  await request('PUT', `/api/admin/users/${idA}/role`, { role: 'founder' }, founderToken, [400])
+
+  // 授予管理员：只有创始人能做。
+  const granted = await request('PUT', `/api/admin/users/${idA}/role`, { role: 'admin' }, founderToken)
+  assert(granted.payload.data.role === 'admin', '创始人授予管理员失败')
+  // 普通管理员既不能再授予管理员，也不能回收别人的管理员——否则可以绕开创始人互相踢。
+  await request('PUT', `/api/admin/users/${idB}/role`, { role: 'admin' }, tokenA, [403])
+  await request('PUT', `/api/admin/users/${idA}/role`, { role: 'user' }, tokenB, [403])
+  // 回收管理员：同样只有创始人能做。
+  const revoked = await request('PUT', `/api/admin/users/${idA}/role`, { role: 'user' }, founderToken)
+  assert(revoked.payload.data.role === 'user', '创始人回收管理员失败')
+
+  // 创始人的资料只能本人改：普通管理员若能改掉创始人的邮箱＋密码，就等于接管了最高权限账号。
+  await request('PUT', `/api/admin/users/${founder.id}`, { nickname: '被顶替的创始人' }, tokenA, [403])
+  const selfEdited = await request('PUT', `/api/admin/users/${founder.id}`, { nickname: '系统创始人' }, founderToken)
+  assert(selfEdited.payload.data.nickname === '系统创始人', '创始人无法修改自己的资料')
+
+  console.log(`创始人不变量校验通过：uid ${founder.id} 唯一、不可改角色 / 不可禁用 / 资料仅本人可改，管理员授予与回收均受创始人独占`)
+  return founderToken
+}
+
+/**
+ * 系统信息接口：必须要登录，且绝不能把密钥原值带出进程。
+ *
+ * 后台那一页跑在浏览器里，返回体会落到 DOM 上；任何一次 XSS 都能把它整份顺走。
+ * 所以这里逐个字面量地搜一遍返回体——将来谁往响应里加了 jwtSecret / SMTP 口令这类字段，
+ * 冒烟会直接红掉，而不是等到线上被人翻出来。
+ *
+ * 注意没有断言 403：本冒烟环境是 NODE_ENV=development 且未设 STORE_ADMIN_USER_IDS，
+ * isStoreAdmin 会放行任意已登录用户（store.ts 的本地开发便利分支），造不出「登录了但不是管理员」
+ * 的身份。这条闸门由 smoke-store-roles 在配了 STORE_ADMIN_USER_IDS 的环境里覆盖。
+ */
+async function verifySystemInfo(founderToken) {
+  await request('GET', '/api/admin/system', null, null, [401])
+  const info = await request('GET', '/api/admin/system', null, founderToken)
+  const data = info.payload.data
+  // 系统信息返回体。
+  assert(data && data.runtime && data.database && data.security, '系统信息缺少 runtime / database / security')
+  assert(data.settings && Array.isArray(data.settings.items), '系统信息缺少 settings.items')
+  assert(data.database.connected === true, `系统信息里数据库应为已连接，实际 ${data.database.pingError || '未连接'}`)
+  assert(data.runtime.port === port, `系统信息里的端口应为 ${port}，实际 ${data.runtime.port}`)
+  // smoke_secret 不在弱值名单里，这里应报「已自定义」；若判定口径被改坏，这条会先响。
+  assert(data.security.jwtSecretWeak === false, 'JWT_SECRET 已显式配置，jwtSecretWeak 不应为真')
+  assert(data.settings.overrideDisabled === false, '未设 SYSTEM_SETTINGS_DISABLED，overrideDisabled 不应为真')
+
+  // 只搜「值」不搜「键名」：envOnlyKeys 与 envKeys 本来就要把 JWT_SECRET、SMTP_PASSWORD
+  // 这些名字告诉前端（页面要标出该去改哪个环境变量），键名出现是正常的，值出现才是泄露。
+  assertNoSecretValues(data, '系统信息')
+
+  await verifySettingsWrites(founderToken)
+  console.log('系统信息接口校验通过：未登录 401、返回体不含任何密钥原值')
+}
+
+/** 在返回体里逐个字面量搜一遍密钥原值。将来谁往响应里加了带值的字段，这条会先红。 */
+function assertNoSecretValues(payload, label) {
+  const serialized = JSON.stringify(payload)
+  // 序列化后的返回体，用来做字面量比对。
+  for (const secret of ['smoke_secret', 'admin123456', smokeSmtpPassword]) {
+    assert(!serialized.includes(secret), `${label}返回体泄露了敏感值：${secret}`)
+  }
+}
+
+/** 从 GET /api/admin/system 的返回里取一项配置。 */
+function findSetting(items, key) {
+  const item = items.find((entry) => entry.key === key)
+  // 目标配置项。
+  assert(item, `系统配置里缺少 ${key}`)
+  return item
+}
+
+/**
+ * 配置写入：库优先、环境变量回落这条链路的端到端校验。
+ *
+ * 挑 IMAGE_BED_URL 作为常规项来回写，是因为它在冒烟流程里没有任何下游依赖——
+ * 换成限流或跨域，写进去就会把后面的 verifyAuthRateLimit / 跨域断言一起搅了。
+ * 环境变量在启动时显式钉成 smokeImageBedUrl，否则本机 .env 里配了什么都会左右 source 断言。
+ */
+async function verifySettingsWrites(founderToken) {
+  await request('PUT', '/api/admin/system/settings', { settings: { IMAGE_BED_URL: 'https://x.invalid' } }, null, [401])
+
+  const before = await request('GET', '/api/admin/system', null, founderToken)
+  const envBacked = findSetting(before.payload.data.settings.items, 'IMAGE_BED_URL')
+  // 写入前的图床地址项。
+  assert(envBacked.source === 'env', `写入前 IMAGE_BED_URL 应来自环境变量，实际 ${envBacked.source}`)
+  assert(envBacked.value === smokeImageBedUrl, `写入前 IMAGE_BED_URL 应为 ${smokeImageBedUrl}，实际 ${envBacked.value}`)
+  assert(envBacked.dbConfigured === false, '写入前 IMAGE_BED_URL 不该有库内覆盖')
+  assert(envBacked.envConfigured === true, '写入前 IMAGE_BED_URL 应标记环境变量已配置')
+
+  const overridden = 'https://smoke-override.invalid'
+  // 后台写入的图床地址。
+  const saved = await request('PUT', '/api/admin/system/settings', { settings: { IMAGE_BED_URL: overridden } }, founderToken)
+  assert(saved.payload.data.changed.includes('IMAGE_BED_URL'), '保存结果里没有 IMAGE_BED_URL')
+
+  const afterWrite = await request('GET', '/api/admin/system', null, founderToken)
+  const dbBacked = findSetting(afterWrite.payload.data.settings.items, 'IMAGE_BED_URL')
+  // 写入后的图床地址项。
+  assert(dbBacked.source === 'db', `写入后 IMAGE_BED_URL 应来自库，实际 ${dbBacked.source}`)
+  assert(dbBacked.value === overridden, `写入后 IMAGE_BED_URL 应为 ${overridden}，实际 ${dbBacked.value}`)
+  assert(dbBacked.dbConfigured === true, '写入后 IMAGE_BED_URL 应标记有库内覆盖')
+
+  // 越界值必须被挡住：AUTH_RATE_LIMIT_MAX 的下限刻意不是 1 而是 3，
+  // 一个窗口只许试一次登录等于把自己也关在门外。
+  await request('PUT', '/api/admin/system/settings', { settings: { AUTH_RATE_LIMIT_MAX: '0' } }, founderToken, [400])
+  // 未知键必须被挡住——这同时也是「刻意留在环境变量里的项无法从后台绕进来」的断言：
+  // JWT_SECRET 不在可改清单里，走这个接口只会得到 400，而不是被悄悄写进库。
+  await request('PUT', '/api/admin/system/settings', { settings: { JWT_SECRET: 'hacked_by_admin_page' } }, founderToken, [400])
+  await request('PUT', '/api/admin/system/settings', { settings: { NOT_A_REAL_SETTING: 'x' } }, founderToken, [400])
+  const afterRejects = await request('GET', '/api/admin/system', null, founderToken)
+  const authMax = findSetting(afterRejects.payload.data.settings.items, 'AUTH_RATE_LIMIT_MAX')
+  // 被拒写入后的认证限流配额。
+  assert(authMax.source === 'env', `越界写入被拒后 AUTH_RATE_LIMIT_MAX 仍应来自环境变量，实际 ${authMax.source}`)
+  assert(
+    Number(authMax.value) === authRateLimitMax,
+    `越界写入被拒后 AUTH_RATE_LIMIT_MAX 应保持 ${authRateLimitMax}，实际 ${authMax.value}`
+  )
+
+  // 密钥项：写得进去，但值绝不回来。这里连操作日志一起查——
+  // 审计日志只记键名不记值，否则口令会顺着「操作日志」页流到浏览器上。
+  await request('PUT', '/api/admin/system/settings', { settings: { SMTP_PASSWORD: smokeSmtpPassword } }, founderToken)
+  const afterSecret = await request('GET', '/api/admin/system', null, founderToken)
+  const secretItem = findSetting(afterSecret.payload.data.settings.items, 'SMTP_PASSWORD')
+  // 写入后的 SMTP 密码项。
+  assert(secretItem.configured === true, '写入后 SMTP_PASSWORD 应标记为已配置')
+  assert(secretItem.value === '', 'SMTP_PASSWORD 的值绝不能回给前端')
+  assert(secretItem.source === 'db', `写入后 SMTP_PASSWORD 应来自库，实际 ${secretItem.source}`)
+  assertNoSecretValues(afterSecret.payload.data, '写入密钥后的系统信息')
+  const logs = await request('GET', '/api/admin/logs?keyword=system_settings&limit=50', null, founderToken)
+  assertNoSecretValues(logs.payload.data, '操作日志')
+  const settingsLog = (logs.payload.data.items || []).find((entry) => entry.target === 'system_settings')
+  // 配置变更的日志条目。
+  assert(settingsLog, '修改系统配置后没有留下操作日志')
+  assert(settingsLog.detail.includes('SMTP_PASSWORD'), '配置变更日志里应记下键名')
+
+  // 撤销覆盖：null 表示删除库内覆盖，让该项回落到环境变量。
+  const reverted = await request(
+    'PUT',
+    '/api/admin/system/settings',
+    { settings: { IMAGE_BED_URL: null, SMTP_PASSWORD: null } },
+    founderToken
+  )
+  assert(reverted.payload.data.changed.length === 2, `撤销两项覆盖应报 2 项变化，实际 ${reverted.payload.data.changed.length}`)
+
+  const afterRevert = await request('GET', '/api/admin/system', null, founderToken)
+  const fallback = findSetting(afterRevert.payload.data.settings.items, 'IMAGE_BED_URL')
+  // 撤销后的图床地址项。
+  assert(fallback.source === 'env', `撤销覆盖后 IMAGE_BED_URL 应回落到环境变量，实际 ${fallback.source}`)
+  assert(fallback.value === smokeImageBedUrl, `撤销覆盖后 IMAGE_BED_URL 应为 ${smokeImageBedUrl}，实际 ${fallback.value}`)
+  assert(fallback.dbConfigured === false, '撤销覆盖后 IMAGE_BED_URL 不该再有库内覆盖')
+  // 环境变量里刻意没配 SMTP_PASSWORD，撤销后应彻底回到未配置状态。
+  const secretGone = findSetting(afterRevert.payload.data.settings.items, 'SMTP_PASSWORD')
+  // 撤销后的 SMTP 密码项。
+  assert(secretGone.configured === false, '环境变量未配 SMTP_PASSWORD，撤销覆盖后应回到未配置')
+
+  console.log('系统配置写入校验通过：库优先 / 撤销后回落环境变量 / 越界与未知键被拒 / 密钥值不出进程也不进日志')
+}
+
+/**
+ * 运维项：maintenance 分组的四个设置项，以及测试邮件那条闸门。
+ *
+ * 重点是 BACKUP_SCHEDULE_HOURS 的默认值必须是 0——它开着就意味着调度器会在某个整点
+ * 自己动手写文件，而这一版之前的部署里没有这回事。默认值一旦漂成非 0，
+ * 升级上去的实例会毫无预告地开始定时备份。
+ */
+async function verifyMaintenanceSettings(founderToken) {
+  const info = await request('GET', '/api/admin/system', null, founderToken)
+  const items = info.payload.data.settings.items
+  // 全部配置项。
+
+  const expected = {
+    BACKUP_SCHEDULE_HOURS: '0',
+    BACKUP_RETENTION: '10',
+    LOGIN_LOG_RETENTION_DAYS: '30',
+    OPERATION_LOG_RETENTION_DAYS: '90'
+  }
+  // 维护项与各自的兜底默认值。
+  for (const [key, fallback] of Object.entries(expected)) {
+    const item = findSetting(items, key)
+    assert(item.group === 'maintenance', `${key} 应属于 maintenance 分组，实际 ${item.group}`)
+    assert(item.type === 'number', `${key} 应为数字项，实际 ${item.type}`)
+    assert(item.fallback === fallback, `${key} 的默认值应为 ${fallback}，实际 ${item.fallback}`)
+  }
+  // 自动备份默认关：升级上来的实例不该突然开始自己写文件。
+  const schedule = findSetting(items, 'BACKUP_SCHEDULE_HOURS')
+  assert(schedule.value === '0', `未配置时自动备份必须是关的，实际 BACKUP_SCHEDULE_HOURS=${schedule.value}`)
+
+  // 保留份数是真读设置而不是常量：改了它，备份区块回的 retention 要跟着变。
+  await request('PUT', '/api/admin/system/settings', { settings: { BACKUP_RETENTION: '3' } }, founderToken)
+  const scoped = await request('GET', '/api/admin/system/backups', null, founderToken)
+  assert(scoped.payload.data.retention === 3, `改了 BACKUP_RETENTION 后备份区块应报 3，实际 ${scoped.payload.data.retention}`)
+  await request('PUT', '/api/admin/system/settings', { settings: { BACKUP_RETENTION: null } }, founderToken)
+
+  // 越界值挡在门外：0 份保留等于每次备份完就把自己删掉。
+  await request('PUT', '/api/admin/system/settings', { settings: { BACKUP_RETENTION: '0' } }, founderToken, [400])
+  await request('PUT', '/api/admin/system/settings', { settings: { BACKUP_SCHEDULE_HOURS: '-1' } }, founderToken, [400])
+
+  // 测试邮件：未登录一律挡掉。收件人由服务端固定为发起者自己的邮箱，请求体里没有地址可填，
+  // 能指定收件人的话这个接口就是一台开放中继。冒烟环境没配 SMTP，应当得到 400 而不是 500。
+  await request('POST', '/api/admin/system/email-test', null, null, [401])
+  await request('POST', '/api/admin/system/email-test', null, founderToken, [400])
+
+  console.log('运维项校验通过：四个维护设置齐备 / 自动备份默认关 / 保留份数实时生效 / 测试邮件不接受任意收件人')
+}
+
+/** 带令牌发一个不解析响应体的请求：下载回的是二进制，穿越探测回的可能是反代的 HTML。 */
+async function rawGet(path, token) {
+  const headers = {}
+  // 请求头。
+  if (token) headers.Authorization = 'Bearer ' + token
+  return await fetch(baseUrl + path, { headers })
+}
+
+/**
+ * 数据库备份：建 → 列 → 下载 → 删，以及不该放行的那几条。
+ *
+ * 重点不在「能备份」，而在这三条：下载回来的必须是一个真的 SQLite 库（不是空文件，
+ * 也不是被 send 猜成别的类型的东西）；文件名只认白名单，编码过的 ../ 一律当不存在；
+ * 取走整库这个动作必须留痕。冒烟跑完把自己建的那份删掉，不给 data/backups 里留垃圾。
+ */
+async function verifyBackups(founderToken) {
+  await request('GET', '/api/admin/system/backups', null, null, [401])
+  await request('POST', '/api/admin/system/backups', null, null, [401])
+
+  const listed = await request('GET', '/api/admin/system/backups', null, founderToken)
+  const info = listed.payload.data
+  // 备份区块的返回体。
+  assert(info && typeof info.dir === 'string' && info.dir, '备份信息缺少落盘目录')
+  assert(info.retention > 0, `保留份数应为正数，实际 ${info.retention}`)
+  assert(info.canDownload === true, '创始人应当可以下载备份')
+  assert(Array.isArray(info.items), '备份信息缺少 items')
+
+  const created = await request('POST', '/api/admin/system/backups', null, founderToken)
+  const file = created.payload.data.created
+  // 刚生成的备份文件。
+  assert(file && /^atoolbox-\d{8}-\d{6}(?:-\d+)?\.db$/.test(file.name), `备份文件名不符合约定：${file && file.name}`)
+  assert(file.sizeBytes > 0, '备份文件大小为 0，说明没真的写出来')
+  assert(created.payload.data.items.some((entry) => entry.name === file.name), '新建的备份没有出现在列表里')
+  assert(created.payload.data.items.length <= info.retention, `列表长度 ${created.payload.data.items.length} 超过了保留份数 ${info.retention}`)
+
+  // 下载回来的必须是一个独立可用的 SQLite 库：前 16 字节是固定魔数。
+  const download = await rawGet(`/api/admin/system/backups/${file.name}/download`, founderToken)
+  assert(download.ok, `下载备份失败：${download.status}`)
+  assert(
+    (download.headers.get('content-type') || '').startsWith('application/octet-stream'),
+    `备份下载的 Content-Type 应为 application/octet-stream，实际 ${download.headers.get('content-type')}`
+  )
+  const bytes = Buffer.from(await download.arrayBuffer())
+  // 下载到的文件内容。
+  assert(bytes.subarray(0, 15).toString('latin1') === 'SQLite format 3', '下载到的不是 SQLite 库文件')
+  assert(bytes.length === file.sizeBytes, `下载到 ${bytes.length} 字节，列表里报的是 ${file.sizeBytes}`)
+
+  // 未登录不能下载，编码过的目录穿越一律 404（既不能读到库外文件，也不能靠报错区分存在与否）。
+  assert((await rawGet(`/api/admin/system/backups/${file.name}/download`, null)).status === 401, '未登录竟然能下载备份')
+  for (const probe of ['..%2F..%2Fserver%2F.env', '..%5Catoolbox-smoke.db', 'atoolbox-smoke.db', 'not-a-backup.db']) {
+    const denied = await rawGet(`/api/admin/system/backups/${probe}/download`, founderToken)
+    // 穿越探测的响应。
+    assert(denied.status === 404, `备份下载放行了越界文件名 ${probe}：${denied.status}`)
+  }
+
+  const removed = await request('DELETE', `/api/admin/system/backups/${file.name}`, null, founderToken)
+  assert(!removed.payload.data.items.some((entry) => entry.name === file.name), '删除后备份仍在列表里')
+  await request('DELETE', `/api/admin/system/backups/${file.name}`, null, founderToken, [404])
+
+  // 建、下、删三个动作都要在审计流水里留痕。
+  const logs = await request('GET', '/api/admin/logs?keyword=db_backup&limit=50', null, founderToken)
+  const details = (logs.payload.data.items || []).map((entry) => entry.detail).join('\n')
+  // 备份相关的日志明细。
+  for (const [action, keyword] of [['创建', '创建数据库备份'], ['下载', '下载数据库备份'], ['删除', '删除数据库备份']]) {
+    assert(details.includes(`${keyword} ${file.name}`), `${action}备份没有留下操作日志`)
+  }
+
+  console.log('数据库备份校验通过：产物是可用的 SQLite 库、越界文件名与未登录下载被拒、建下删都留痕')
+}
+
 /** 认证接口限流：打满单 IP 配额后必须出现 429，防撞库。 */
 async function verifyAuthRateLimit() {
   const maxProbes = authRateLimitMax + 1
@@ -182,6 +496,284 @@ async function verifyAuthRateLimit() {
   console.log(`认证限流生效：第 ${tooManyRequestsAt} 次探测返回 429（配额 ${authRateLimitMax}/窗口）`)
 }
 
+/**
+ * 往冒烟库直接塞若干条操作日志，返回哨兵标记。
+ *
+ * 刻意绕开 HTTP：要越过 500 条这条线得造出五百多条记录，逐个走接口既慢又会打满限流配额。
+ * 服务端以 WAL 打开同一个库文件（busy_timeout 5000），第二条连接写入是允许的。
+ * id 交给自增，created_at 按序回溯——同一秒内塞完的话保留期清理与按时间排序都看不出先后。
+ */
+function seedOperationLogs(count) {
+  const marker = 'smoke_bulk_' + Date.now()
+  // 哨兵标记：写进 target，好让断言用 keyword 精确捞出这一批。
+  const db = new Sqlite(smokeSqliteFile)
+  // 第二条连接，只为塞数据，用完即关。
+  try {
+    db.pragma('busy_timeout = 5000')
+    const insert = db.prepare(
+      "INSERT INTO operation_logs (user_id, log_type, target, detail, ip, created_at) VALUES (1, 'admin', ?, ?, '127.0.0.1', ?)"
+    )
+    // 预编译的插入语句。
+    const insertMany = db.transaction((total) => {
+      for (let index = 0; index < total; index += 1) {
+        // 越靠前的序号时间越早，落在库里就是一串连续的历史记录。
+        const at = new Date(Date.now() - (total - index) * 1000).toISOString().slice(0, 19).replace('T', ' ')
+        // 该行的发生时间。
+        insert.run(marker, `第 ${index + 1} 条批量日志`, at)
+      }
+    })
+    insertMany(count)
+  } finally {
+    db.close()
+  }
+  return marker
+}
+
+/**
+ * 审计日志：真分页与登录留痕。
+ *
+ * 重点探三处过去做不到的事：
+ *   - 操作日志不再被「最近 500 条」的快照窗口挡住，offset 能翻到更旧的记录；
+ *   - 越过 500 条这条线之后，第 501 条往后仍然查得到，且一次写库往返不会把它们清掉；
+ *   - 登录失败留痕，且失败响应对「用户不存在」与「密码错误」保持同一句话（不给撞库者做用户名枚举），
+ *     但日志里两者分得开。
+ */
+async function verifyAuditLogs(founderToken, userA) {
+  const failedName = 'smoke_ghost_' + Date.now()
+  // 一个必然不存在的用户名，用来探失败留痕。
+  const wrongPassword = await request('POST', '/api/auth/login', { username: userA, password: 'definitely-wrong' }, null, [401])
+  const ghost = await request('POST', '/api/auth/login', { username: failedName, password: 'whatever' }, null, [401])
+  assert(
+    wrongPassword.payload.message === ghost.payload.message,
+    '密码错误与用户不存在的响应文案必须一致，否则可以枚举用户名'
+  )
+
+  const loginLogs = await request('GET', '/api/admin/login-logs?limit=50', null, founderToken)
+  // 登录日志首页。
+  const items = loginLogs.payload.data.items
+  // 当前页的记录。
+  assert(Array.isArray(items) && items.length > 0, '登录日志为空：失败与成功都应留痕')
+  assert(items.some((item) => item.username === failedName && item.status === 0), '不存在的用户名登录失败未留痕')
+  assert(items.some((item) => item.status === 1), '登录成功未留痕')
+  assert(items.every((item) => typeof item.ip === 'string'), '登录日志缺少 IP 列')
+  assert(loginLogs.payload.data.recentFailures > 0, '近 24 小时失败次数应大于 0')
+
+  const failedOnly = await request('GET', '/api/admin/login-logs?status=0&limit=50', null, founderToken)
+  // 只看失败。status=0 是有效值，服务端不能把它当成「不过滤」。
+  assert(failedOnly.payload.data.items.length > 0, 'status=0 过滤后不应为空')
+  assert(failedOnly.payload.data.items.every((item) => item.status === 0), 'status=0 过滤漏进了成功记录')
+
+  // 操作日志：分页字段齐全，且 offset 能取到与首页不同的记录。
+  const firstPage = await request('GET', '/api/admin/logs?limit=5', null, founderToken)
+  // 操作日志首页。
+  assert(firstPage.payload.data.total >= firstPage.payload.data.items.length, '操作日志 total 小于当前页条数')
+  assert(Array.isArray(firstPage.payload.data.types), '操作日志未返回类型清单')
+  if (firstPage.payload.data.total > 5) {
+    const secondPage = await request('GET', '/api/admin/logs?limit=5&offset=5', null, founderToken)
+    // 操作日志第二页。
+    const overlap = secondPage.payload.data.items.filter((item) =>
+      firstPage.payload.data.items.some((first) => first.id === item.id)
+    )
+    // 两页重叠的记录。
+    assert(!overlap.length, 'offset 分页返回了与首页重复的记录')
+  }
+
+  // 500 条这条线：过去 readDatabaseSnapshot 只取最近 500 条进内存，接口就在那个数组上过滤，
+  // 第 501 条往后写进了库却查不到。这里造 600 条，直接翻到深处点一条出来。
+  const bulkCount = 600
+  // 造出来的历史日志条数。
+  const marker = seedOperationLogs(bulkCount)
+  // 这一批的哨兵标记。
+  const bulk = await request('GET', `/api/admin/logs?keyword=${marker}&limit=1`, null, founderToken)
+  assert(bulk.payload.data.total === bulkCount, `哨兵批次应有 ${bulkCount} 条，实际 ${bulk.payload.data.total}`)
+
+  const deepOffset = 550
+  // 深处的偏移量：越过 500 条那条线。
+  const deep = await request(
+    'GET',
+    `/api/admin/logs?keyword=${marker}&limit=1&offset=${deepOffset}`,
+    null,
+    founderToken
+  )
+  // 倒序第 551 条 = 正序第 50 条。
+  const expectedDetail = `第 ${bulkCount - deepOffset} 条批量日志`
+  // 该位置上应当出现的明细。
+  assert(deep.payload.data.items.length === 1, `offset=${deepOffset} 取不到记录：500 条天花板还在`)
+  assert(
+    deep.payload.data.items[0].detail === expectedDetail,
+    `offset=${deepOffset} 应取到「${expectedDetail}」，实际「${deep.payload.data.items[0].detail}」`
+  )
+
+  // 再走一次带写库的请求：快照只握着最近 500 条，deleteRemovedRows 若没有 windowLimit 那道保护，
+  // 就会把窗口外这 100 条当成「本次请求删掉的行」一起清掉。
+  await request('PUT', '/api/admin/system/settings', { settings: { BACKUP_RETENTION: '7' } }, founderToken)
+  await request('PUT', '/api/admin/system/settings', { settings: { BACKUP_RETENTION: null } }, founderToken)
+  const survived = await request('GET', `/api/admin/logs?keyword=${marker}&limit=1&offset=${deepOffset}`, null, founderToken)
+  assert(
+    survived.payload.data.total === bulkCount,
+    `写库往返后哨兵批次只剩 ${survived.payload.data.total} 条 — 检查 deleteRemovedRows 的 windowLimit 保护`
+  )
+  assert(survived.payload.data.items[0]?.detail === expectedDetail, '写库往返后窗口外的日志被改写了')
+
+  console.log(
+    `审计日志校验通过：登录成败均留痕、失败文案不泄露用户名是否存在、` +
+      `操作日志按 offset 真分页（${bulkCount} 条里翻到第 ${deepOffset + 1} 条，且写库往返不清历史）`
+  )
+}
+
+/**
+ * 用户运营：软删除、即时下线、回收站、恢复、批量启停。
+ *
+ * 「停用即时生效」与「删除即时生效」是这一组的核心：过去两者都要等 7 天期的 token 自然过期。
+ * 另一条必须守住的是唯一索引——软删除不释放用户名与邮箱，同名注册要收 409 而不是 500。
+ */
+async function verifyUserLifecycle(founderToken, suffix) {
+  const username = 'smoke_life_' + suffix
+  // 生命周期用例专用账号。
+  const email = username + '@demo.local'
+  // 该账号的邮箱。
+
+  const created = await request(
+    'POST',
+    '/api/admin/users',
+    { username, password: '123456', nickname: 'Life', email, role: 'user' },
+    founderToken
+  )
+  const targetId = created.payload.data.id
+  // 该账号的 ID。
+  assert(targetId, '后台建号未返回用户 ID')
+
+  const login = await request('POST', '/api/auth/login', { username, password: '123456' })
+  const targetToken = login.payload.data.token
+  // 该账号的令牌，用来探即时下线。
+  assert(targetToken, '新建账号无法登录')
+  await request('GET', '/api/user/profile', null, targetToken)
+
+  // 停用：手上那枚未过期的令牌立刻失效，而不是等 7 天。
+  await request('PUT', `/api/admin/users/${targetId}/status`, { status: 0 }, founderToken)
+  await request('GET', '/api/user/profile', null, targetToken, [401])
+  // 停用的账号登录回 403 且明说原因：它是管理员的处置结果，不该伪装成密码错误让人反复重试。
+  // 已删除的账号则回 401「用户名或密码错误」，不透露这个名字曾经存在过。
+  await request('POST', '/api/auth/login', { username, password: '123456' }, null, [403])
+  await request('PUT', `/api/admin/users/${targetId}/status`, { status: 1 }, founderToken)
+  const reLogin = await request('POST', '/api/auth/login', { username, password: '123456' })
+  const liveToken = reLogin.payload.data.token
+  // 恢复启用后的新令牌。
+
+  // 批量启停：创始人与自己会被跳过而不是让整批失败。
+  const batch = await request(
+    'PUT',
+    '/api/admin/users/batch/status',
+    { ids: [targetId, 1], status: 0 },
+    founderToken
+  )
+  assert(batch.payload.data.changed.length === 1, '批量禁用应只改动 1 个账号')
+  assert(batch.payload.data.skipped.length === 1, '批量禁用应跳过创始人并说明原因')
+  await request('PUT', '/api/admin/users/batch/status', { ids: [targetId], status: 1 }, founderToken)
+  // ids 为空或 status 越界都要被拒。
+  await request('PUT', '/api/admin/users/batch/status', { ids: [], status: 1 }, founderToken, [400])
+  await request('PUT', '/api/admin/users/batch/status', { ids: [targetId], status: 2 }, founderToken, [400])
+
+  // 软删除：列表里消失、令牌立即失效、登录不上。
+  await request('DELETE', `/api/admin/users/${targetId}`, null, founderToken)
+  const afterDelete = await request('GET', '/api/admin/users', null, founderToken)
+  assert(!afterDelete.payload.data.some((item) => item.id === targetId), '已删除的账号仍出现在用户列表里')
+  await request('GET', '/api/user/profile', null, liveToken, [401])
+  await request('POST', '/api/auth/login', { username, password: '123456' }, null, [401])
+
+  // 软删除不释放用户名与邮箱：同名注册/建号要拿到 409，而不是撞库层唯一索引冒出 500。
+  const dupName = await request(
+    'POST',
+    '/api/admin/users',
+    { username, password: '123456', role: 'user' },
+    founderToken,
+    [409]
+  )
+  assert(/回收站/.test(dupName.payload.message), '同名冲突的提示应指明账号在回收站里')
+  await request('POST', '/api/auth/register', { username, password: '123456', email: 'other_' + email }, null, [409])
+  await request('POST', '/api/auth/register', { username: username + '_x', password: '123456', email }, null, [409])
+
+  // 回收站：查得到，且带着删除时间。
+  const trash = await request('GET', '/api/admin/users/deleted', null, founderToken)
+  const trashed = trash.payload.data.items.find((item) => item.id === targetId)
+  // 回收站里的那条记录。
+  assert(trashed, '回收站里查不到刚删除的账号')
+  assert(trashed.deletedAt, '回收站记录缺少删除时间')
+
+  // 恢复：回到列表里，密码照旧能登录。
+  await request('POST', `/api/admin/users/${targetId}/restore`, null, founderToken)
+  const afterRestore = await request('GET', '/api/admin/users', null, founderToken)
+  const restored = afterRestore.payload.data.find((item) => item.id === targetId)
+  // 恢复后的账号。
+  assert(restored, '恢复后的账号未回到用户列表')
+  assert(restored.email === email, '恢复后邮箱丢失')
+  await request('POST', '/api/auth/login', { username, password: '123456' })
+  // 恢复之后回收站里就不该还有它。
+  const trashAfter = await request('GET', '/api/admin/users/deleted', null, founderToken)
+  assert(!trashAfter.payload.data.items.some((item) => item.id === targetId), '恢复后账号仍留在回收站')
+
+  // 创始人与自己都删不得。
+  await request('DELETE', '/api/admin/users/1', null, founderToken, [400, 403])
+
+  // 彻底删除只对回收站里的账号开放：在册账号直接调要 404。
+  await request('DELETE', `/api/admin/users/${targetId}/purge`, null, founderToken, [404])
+  await request('DELETE', `/api/admin/users/${targetId}`, null, founderToken)
+  await request('DELETE', `/api/admin/users/${targetId}/purge`, null, founderToken)
+  const trashFinal = await request('GET', '/api/admin/users/deleted', null, founderToken)
+  assert(!trashFinal.payload.data.items.some((item) => item.id === targetId), '彻底删除后回收站里仍有该账号')
+  // 名额腾出来了：同名同邮箱可以重新建号。
+  const reborn = await request(
+    'POST',
+    '/api/admin/users',
+    { username, password: '123456', email, role: 'user' },
+    founderToken
+  )
+  assert(reborn.payload.data.id !== targetId, '彻底删除后重建的账号复用了旧 ID')
+  // 上一行只是必要条件。真正要守住的是：前任的审计轨迹不能落到新账号名下——
+  // purge 刻意留着日志，一旦 ID 被回收，操作日志的 LEFT JOIN users 就会把前任做过的事
+  // 全部署上新人的名字，而这在界面上完全看不出异常。
+  const rebornId = reborn.payload.data.id
+  // 重建后的账号 ID。
+  const inherited = await request('GET', `/api/admin/logs?userId=${rebornId}&limit=5`, null, founderToken)
+  assert(inherited.payload.data.total === 0, '重建的账号继承了已彻底删除账号的操作日志')
+  const inheritedLogins = await request(
+    'GET',
+    `/api/admin/login-logs?userId=${rebornId}&limit=5`,
+    null,
+    founderToken
+  )
+  assert(inheritedLogins.payload.data.total === 0, '重建的账号继承了已彻底删除账号的登录日志')
+
+  console.log('用户运营校验通过：停用/删除即时下线、软删除占位报 409、回收站可恢复、彻底删除后 ID 不回收')
+}
+
+/** 用户 CSV 导出：内容是 CSV 而不是 JSON 信封，且带 BOM 供 Excel 正确识别中文。 */
+async function verifyUserExport(founderToken) {
+  const response = await fetch(baseUrl + '/api/admin/users/export', {
+    headers: { Authorization: 'Bearer ' + founderToken }
+  })
+  // 导出响应。
+  assert(response.ok, `导出用户 CSV 失败：${response.status}`)
+  assert(/text\/csv/.test(response.headers.get('content-type') || ''), '导出响应的 Content-Type 不是 text/csv')
+  assert(/attachment/.test(response.headers.get('content-disposition') || ''), '导出响应缺少 attachment 处置头')
+  // BOM 只能验字节：Response.text() 按 WHATWG 的 UTF-8 解码算法会把开头那个 BOM 吃掉，
+  // 解出来的字符串里永远看不到它——拿 charCodeAt 去判，服务端发没发都是同一个结果。
+  const buffer = Buffer.from(await response.arrayBuffer())
+  // CSV 原始字节。
+  assert(
+    buffer[0] === 0xef && buffer[1] === 0xbb && buffer[2] === 0xbf,
+    'CSV 缺少 BOM，Excel 打开会把中文列显示成乱码'
+  )
+  const text = buffer.toString('utf8')
+  // CSV 正文。
+  assert(text.includes('用户名'), 'CSV 缺少表头')
+  assert(text.split('\r\n').length > 1, 'CSV 只有表头，没有数据行')
+  // 未登录不给导出：这份文件含全部账号的邮箱。
+  const anonymous = await fetch(baseUrl + '/api/admin/users/export')
+  assert(anonymous.status === 401, '未登录也能导出用户 CSV')
+  console.log('用户导出校验通过：CSV 带 BOM 与附件头、未登录被拒')
+}
+
 async function run() {
   await selectPort(port)
   await resetSmokeDatabase()
@@ -194,6 +786,8 @@ async function run() {
       DB_CONNECT_RETRIES: '3',
       JWT_SECRET: 'smoke_secret',
       DB_SQLITE_FILE: smokeSqliteFile,
+      // 备份落在 <DATA_DIR>/backups 下，隔到冒烟目录里，别去动本机开发时留的备份。
+      DATA_DIR: smokeDataDir,
       // 显式固定为开发模式，避免外部 shell 的 NODE_ENV 影响断言结果。
       NODE_ENV: 'development',
       // 刻意清空 SMTP：开发模式下服务端会把注册验证码打到控制台，冒烟不给真实邮箱发信。
@@ -201,6 +795,10 @@ async function run() {
       SMTP_USERNAME: '',
       SMTP_USER: '',
       SMTP_PASSWORD: '',
+      // 显式钉住：配置写入用例要断言撤销覆盖后回落到环境变量的这个值。
+      IMAGE_BED_URL: smokeImageBedUrl,
+      // 破窗开关必须确保是关的：打开时库内覆盖全部失效，写入用例会整片红掉。
+      SYSTEM_SETTINGS_DISABLED: '',
       CORS_ORIGINS: allowedOrigin,
       RATE_LIMIT_WINDOW_MS: String(rateLimitWindowMs),
       AUTH_RATE_LIMIT_MAX: String(authRateLimitMax),
@@ -243,10 +841,15 @@ async function run() {
     const duplicateEmail = await request('POST', '/api/auth/register', { username: userB + '_duplicate', password: '123456', email: emailA }, null, [409])
     assert(duplicateEmail.status === 409, 'duplicate email did not fail')
 
-    await registerWithEmailCode({ username: userB, password: '123456', nickname: 'B', email: emailB })
+    const registerB = await registerWithEmailCode({ username: userB, password: '123456', nickname: 'B', email: emailB })
     const loginTokenB = await request('POST', '/api/auth/login', { username: userB, password: '123456' })
     const tokenB = loginTokenB.payload.data.token
     assert(tokenB, 'login after register B did not return token')
+    const idA = registerA.payload.data.id
+    // 第一个冒烟用户的 ID。
+    const idB = registerB.payload.data.id
+    // 第二个冒烟用户的 ID。
+    assert(idA && idB, '注册响应未返回用户 ID')
 
     const loginA = await request('POST', '/api/auth/login', { username: userA, password: '123456' })
     assert(loginA.payload.data.token, 'login A did not return token')
@@ -258,20 +861,29 @@ async function run() {
     assert(profileA.payload.data.avatar === 'https://example.com/a2.png', 'profile avatar update failed')
 
     await request('PUT', '/api/user/profile', { nickname: 'A3', email: emailB }, tokenA, [409])
+
+    // 自助改资料的校验口径必须与管理员那条（PUT /api/admin/users/:id）一致：
+    // 两条路能写同一批字段，宽的那条就是实际生效的下限。
+    await request('PUT', '/api/user/profile', { email: 'not-an-email' }, tokenA, [400])
+    await request('PUT', '/api/user/profile', { nickname: 'x'.repeat(51) }, tokenA, [400])
+    // 邮箱查重要按归一化后的值比，否则改成大写就能绕过唯一性。
+    await request('PUT', '/api/user/profile', { email: emailB.toUpperCase() }, tokenA, [409])
+    // 头像可以清空；User.avatar 不接受 null，服务端要把它落成 undefined 而不是原样写进去。
+    const clearedAvatar = await request('PUT', '/api/user/profile', { avatar: '' }, tokenA)
+    assert(!clearedAvatar.payload.data.avatar, '头像未被清空')
+    const restoredAvatar = await request('PUT', '/api/user/profile', { avatar: 'https://example.com/a3.png' }, tokenA)
+    assert(restoredAvatar.payload.data.avatar === 'https://example.com/a3.png', '头像未被写回')
+    assert(restoredAvatar.payload.data.email === nextEmailA, '只传头像时邮箱被顺带改掉了')
+
+    // 空密码绝不能通过：原来这里会把空串 bcrypt 一遍，账号当场变成谁都登不进去的僵尸号。
+    await request('PUT', '/api/user/password', { oldPassword: '123456', newPassword: '' }, tokenA, [400])
+    await request('PUT', '/api/user/password', { oldPassword: '123456', newPassword: '123' }, tokenA, [400])
+    // 被拒之后原密码必须还能用，说明那几次尝试确实没写库。
+    await request('POST', '/api/auth/login', { username: userA, password: '123456' })
+
     await request('PUT', '/api/user/password', { oldPassword: 'bad', newPassword: 'abcdef' }, tokenA, [400])
     await request('PUT', '/api/user/password', { oldPassword: '123456', newPassword: 'abcdef' }, tokenA)
     await request('POST', '/api/auth/login', { username: userA, password: 'abcdef' })
-
-    const createdLink = await request('POST', '/api/quick-links', { title: 'Smoke Link', url: 'https://example.com/smoke', keywords: 'smoke,link', category: 'Test' }, tokenA)
-    const linkId = createdLink.payload.data.id
-    // Created quick link id.
-    const linksA = await request('GET', '/api/quick-links?keyword=smoke', null, tokenA)
-    assert(linksA.payload.data.some((item) => item.id === linkId), 'quick link search did not include created link')
-    const linksB = await request('GET', '/api/quick-links?keyword=smoke', null, tokenB)
-    assert(!linksB.payload.data.some((item) => item.id === linkId), 'quick link leaked to user B')
-    await request('POST', '/api/quick-links/' + linkId + '/open', null, tokenA)
-    const openedLinks = await request('GET', '/api/quick-links?keyword=smoke', null, tokenA)
-    assert(openedLinks.payload.data.find((item) => item.id === linkId).openCount === 1, 'quick link open count failed')
 
     const pluginsA = await request('GET', '/api/plugins?keyword=encode', null, tokenA)
     assert(pluginsA.payload.data.some((item) => item.code === 'encoding_assistant'), 'builtin plugin missing')
@@ -289,13 +901,20 @@ async function run() {
 
     const search = await request('GET', '/api/search?keyword=smoke', null, tokenA)
     assert(search.payload.data.length > 0, 'search returned no smoke results')
-    const history = await request('GET', '/api/search-history', null, tokenA)
-    assert(history.payload.data.some((item) => item.keyword === 'smoke'), 'search history missing smoke keyword')
     const logs = await request('GET', '/api/logs', null, tokenA)
     assert(logs.payload.data.length > 0, 'logs are empty')
 
+    const founderToken = await verifyFounderInvariants(idA, tokenA, idB, tokenB)
+    await verifySystemInfo(founderToken)
+    await verifyMaintenanceSettings(founderToken)
+    await verifyBackups(founderToken)
+    await verifyUserLifecycle(founderToken, suffix)
+    await verifyUserExport(founderToken)
+    // 排在生命周期之后：那一组会制造成功与失败两种登录记录，正好给这里当样本。
+    await verifyAuditLogs(founderToken, userA)
     await verifySecurityHeaders()
     await verifyCorsAllowlist()
+    // 限流校验会打满认证配额，必须排在所有需要登录的用例之后。
     await verifyAuthRateLimit()
 
     console.log('smoke-server: ok')

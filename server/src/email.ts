@@ -3,6 +3,7 @@ import { randomInt } from 'node:crypto'
 import nodemailer, { type Transporter } from 'nodemailer'
 import type { DbClient } from './db'
 import { fromDbDateTime, upsert } from './db/sql'
+import { getSettingNumber, getSettingString } from './settings'
 
 /**
  * 注册邮箱验证码：发信、存储、校验。
@@ -32,33 +33,50 @@ let cachedConfig: EmailConfig | null = null
  * 读取邮件配置。
  *
  * 必须惰性读：本模块被 main.ts 以 import 引入，import 的求值早于 main.ts 里的
- * dotenv.config()，在模块顶层读 process.env 只会拿到空值 —— 表现就是 .env 明明配了
+ * dotenv.config()，在模块顶层读配置只会拿到空值 —— 表现就是 .env 明明配了
  * SMTP，启动却报「未配置 SMTP」。
+ *
+ * 值经 settings 解析：后台配了走库里的，没配的落回同名环境变量。缓存仍然保留
+ * （建 transporter 不便每次重来），改动后由 resetEmailConfigCache() 主动失效。
  */
 function getEmailConfig(): EmailConfig {
   if (cachedConfig) return cachedConfig
-  const smtpPort = Number(process.env.SMTP_PORT || 465)
+  const smtpPort = getSettingNumber('SMTP_PORT')
   // SMTP 端口。
-  const smtpSecureRaw = String(process.env.SMTP_SECURE || '').trim().toLowerCase()
+  const smtpSecureRaw = getSettingString('SMTP_SECURE').toLowerCase()
   // SMTP 加密方式配置（留空按端口推断）。
-  const smtpUser = String(process.env.SMTP_USERNAME || process.env.SMTP_USER || '').trim()
+  const smtpUser = getSettingString('SMTP_USERNAME')
   // SMTP 账号。SMTP_USERNAME 与库配置的 DB_USERNAME 命名一致，SMTP_USER 作为兼容别名保留。
   cachedConfig = {
-    smtpHost: String(process.env.SMTP_HOST || '').trim(),
+    smtpHost: getSettingString('SMTP_HOST'),
     smtpPort,
     smtpUser,
-    smtpPassword: String(process.env.SMTP_PASSWORD || '').trim(),
+    smtpPassword: getSettingString('SMTP_PASSWORD'),
     // 465 走 SSL，25 / 587 走 STARTTLS。
     smtpSecure: smtpSecureRaw ? smtpSecureRaw === 'true' : smtpPort === 465,
-    smtpFrom: String(process.env.SMTP_FROM || '').trim() || smtpUser,
-    codeTtlSeconds: Math.max(60, Number(process.env.EMAIL_CODE_TTL_SECONDS || 600)),
-    codeResendSeconds: Math.max(10, Number(process.env.EMAIL_CODE_RESEND_SECONDS || 60))
+    smtpFrom: getSettingString('SMTP_FROM') || smtpUser,
+    codeTtlSeconds: getSettingNumber('EMAIL_CODE_TTL_SECONDS'),
+    codeResendSeconds: getSettingNumber('EMAIL_CODE_RESEND_SECONDS')
   }
   return cachedConfig
 }
 
 let transporter: Transporter | null = null
 // 复用的 SMTP 连接池，首次发信时创建。
+
+/**
+ * 丢弃缓存的邮件配置与 SMTP 连接池。
+ *
+ * 后台改完 SMTP 必须调这个，否则改动要等重启才生效——而「改了没反应」正是这套配置
+ * 最容易踩的坑。transporter 也要一并丢：它在创建时就把主机与凭据固化进连接池了。
+ */
+export function resetEmailConfigCache(): void {
+  cachedConfig = null
+  if (transporter) {
+    transporter.close()
+    transporter = null
+  }
+}
 
 /** 判断 SMTP 是否已配置齐全。 */
 export function isEmailSendingConfigured(): boolean {
@@ -124,6 +142,43 @@ async function sendVerificationMail(email: string, code: string): Promise<void> 
       <p>验证码 ${minutes} 分钟内有效。如果这不是你本人的操作，请忽略本邮件。</p>
     </div>`
   })
+}
+
+/**
+ * 发一封配置自检邮件，返回 null 表示成功，否则返回给管理员看的失败原因。
+ *
+ * 收件人由调用方限定为「发起请求的管理员自己的邮箱」，这里不接受任意地址——
+ * 接口层若把收件人开放出去，这条路就是一个开放中继，会被拿去群发垃圾邮件，
+ * 代价是服务器 IP 进各大邮箱的黑名单，连注册验证码都一起发不出去了。
+ *
+ * 失败原因原样带上 SMTP 的报错：配错 SMTP 时人最需要看到的就是服务商那句话
+ * （«535 授权码错误»、«connect ETIMEDOUT» 之类），换成一句笼统的「发送失败」等于把线索藏起来。
+ * 这些文本里不含口令——nodemailer 的错误信息带的是主机、端口与服务商响应码。
+ */
+export async function sendTestMail(to: string): Promise<string | null> {
+  if (!isEmailSendingConfigured()) return 'SMTP 未配置齐全（主机、账号、密码三项缺一不可）'
+
+  const config = getEmailConfig()
+  // 当前邮件配置。
+  const sentAt = new Date().toLocaleString('zh-CN')
+  // 发信时刻，正文里标出来便于确认收到的是哪一封。
+
+  try {
+    await getTransporter().sendMail({
+      from: config.smtpFrom,
+      to,
+      subject: 'AToolBox 邮件配置测试',
+      text: `这是一封来自 AToolBox 后台的测试邮件，发送时间 ${sentAt}。收到它说明 SMTP 配置可用。`,
+      html: `<div style="font-family:system-ui,-apple-system,'Segoe UI',sans-serif;font-size:14px;line-height:1.8;color:#1f2937">
+        <p>这是一封来自 AToolBox 后台的测试邮件。</p>
+        <p>发送时间：${sentAt}</p>
+        <p>收到它说明当前 SMTP 配置可用，注册验证码可以正常发出。</p>
+      </div>`
+    })
+    return null
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error)
+  }
 }
 
 type VerificationRow = {

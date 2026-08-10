@@ -55,6 +55,8 @@ export type StoreCatalogItem = {
   builtin?: boolean
   /** 官方插件：客户端默认安装，商店内不提供安装/卸载操作，仅可查看详情。 */
   official?: boolean
+  /** 推荐位：后台人工设置，排序上的权重高于 official，用来把某个插件顶到商店首屏。 */
+  featured?: boolean
   runtime: 'vue' | 'builtin'
   features: StoreFeatureItem[]
   clipboardRules: StoreClipboardRule[]
@@ -161,6 +163,16 @@ if (isProductionEnvironment && !storeAdminUserIds.length) {
 }
 
 /**
+ * 环境变量声明的管理员用户 ID 列表（带外信任根）。
+ *
+ * 暴露出来给启动期的默认管理员播种用：运维已经显式指定过信任根时，
+ * 不需要再自动生成一个账号。解析口径只在这里一处，不会与 isStoreAdmin 漂移。
+ */
+export function getStoreAdminUserIds(): number[] {
+  return [...storeAdminUserIds]
+}
+
+/**
  * 从数据库读取开发者商店插件列表。
  */
 async function readDevStorePlugins(): Promise<DevStorePluginRecord[]> {
@@ -180,6 +192,7 @@ async function readDevStorePlugins(): Promise<DevStorePluginRecord[]> {
       tags: parseJsonValue<string[]>(row.tags, []),
       builtin: Boolean(row.builtin),
       official: Boolean(row.official),
+      featured: Boolean(row.featured),
       runtime: row.runtime as 'vue' | 'builtin',
       features: parseJsonValue<StoreFeatureItem[]>(row.features, []),
       clipboardRules: parseJsonValue<StoreClipboardRule[]>(row.clipboard_rules, []),
@@ -233,6 +246,7 @@ async function writeDevStorePlugin(plugin: DevStorePluginRecord): Promise<void> 
     keywords: JSON.stringify(plugin.keywords),
     builtin: plugin.builtin ? 1 : 0,
     official: plugin.official ? 1 : 0,
+    featured: plugin.featured ? 1 : 0,
     runtime: plugin.runtime,
     package_hint: plugin.packageHint,
     entry_url: plugin.entryUrl || null,
@@ -270,6 +284,7 @@ async function writeDevStorePlugin(plugin: DevStorePluginRecord): Promise<void> 
       'keywords',
       'builtin',
       'official',
+      'featured',
       'runtime',
       'package_hint',
       'entry_url',
@@ -326,6 +341,37 @@ function toDbDateTime(value: Date | string | null | undefined): Date | null {
 }
 
 /**
+ * 是否为环境变量 STORE_ADMIN_USER_IDS 声明的带外管理员。
+ *
+ * 这份名单不在库里，任何越权写库的 bug 都无法借它提权，因此它同时也是唯一的救砖通道：
+ * 创始人账号丢失或角色被人为改坏时，只有它还能重新授予管理员。
+ */
+export function isEnvStoreAdmin(user: AuthUser): boolean {
+  return storeAdminUserIds.includes(user.id)
+}
+
+/**
+ * 是否为系统创始人。
+ *
+ * 全库唯一（users 上有 role = 'founder' 的部分唯一索引兜底），权限是管理员的超集：
+ * 除管理员的全部能力外，还独占「授予 / 回收管理员」，且自身不可被改角色或禁用。
+ */
+export function isStoreFounder(user: AuthUser): boolean {
+  return String(user.role || '') === 'founder'
+}
+
+/**
+ * 是否可以授予 / 回收管理员角色。
+ *
+ * 刻意比 isStoreAdmin 严一档：普通管理员之间能互相授予的话，「创始人唯一且最高」
+ * 就名存实亡——任何管理员都能自己拉一个同级出来。带外管理员保留这项能力是有意的，
+ * 它是创始人失联后唯一的恢复入口（见 isEnvStoreAdmin）。
+ */
+export function canManageAdmins(user: AuthUser): boolean {
+  return isStoreFounder(user) || isEnvStoreAdmin(user)
+}
+
+/**
  * 是否为商店管理员。
  * 商店发布的插件会被其他用户的客户端当作远程 ESM 加载执行，等同于下发代码，
  * 因此这道闸门必须 fail-closed：生产环境没有任何管理员来源时一律拒绝。
@@ -333,13 +379,14 @@ function toDbDateTime(value: Date | string | null | undefined): Date | null {
  * 两个来源，缺一不可：
  * - `STORE_ADMIN_USER_IDS`：带外信任根。不在库里，任何越权写库的 bug 都无法借它提权；
  *   也解决引导问题——首次部署时库里还没有管理员可以授予第一个管理员。
- * - `users.role === 'admin'`：日常管理员，由后台授予/回收。后台把角色改错锁死了，
+ * - `users.role === 'admin'`：日常管理员，由创始人授予/回收。后台把角色改错锁死了，
  *   还能靠环境变量那份破门进来。
+ * - `users.role === 'founder'`：系统创始人，管理员权限的超集，见 isStoreFounder。
  */
 export function isStoreAdmin(user: AuthUser): boolean {
-  if (storeAdminUserIds.includes(user.id)) return true
-  // 库内角色：由后台授予/回收的日常管理员。
-  if (String(user.role || '') === 'admin') return true
+  if (isEnvStoreAdmin(user)) return true
+  // 库内角色：创始人天然是管理员，另有由创始人授予/回收的日常管理员。
+  if (isStoreFounder(user) || String(user.role || '') === 'admin') return true
   // 仅本地开发便利：未配置管理员且非生产环境时，允许任意已登录用户发布。
   return storeAdminUserIds.length === 0 && !isProductionEnvironment
 }
@@ -920,6 +967,10 @@ export async function seedOfficialStorePlugins(db: DbClient): Promise<void> {
     // 库内旧记录（不存在表示首次入库）。
     const downloadCount = Number(previous?.download_count || 0)
     // 已累积的真实下载量。
+    const featured = Boolean(previous?.featured)
+    // 库内的推荐位标记。与下载量同理：这一列归后台运营，种子里没有它的意见，
+    // 不带上就等于每次改动种子元数据都把运营设的推荐位悄悄抹掉。
+    // isOfficialSeedChanged 也刻意不比对它，免得回写与运营设置来回打架。
     const changed = !previous || isOfficialSeedChanged(item, previous)
     // 元数据是否与库内不同。
     if (!changed) continue
@@ -927,6 +978,7 @@ export async function seedOfficialStorePlugins(db: DbClient): Promise<void> {
       await writeDevStorePlugin({
         ...item,
         downloadCount,
+        featured,
         downloads: downloadCount > 0 ? String(downloadCount) : item.downloads,
         status: 'published',
         authorUserId: 0,
@@ -1024,7 +1076,12 @@ async function getMergedStoreCatalog(request: Request, port: number): Promise<St
 }
 
 /**
- * 商店目录排序：recommended（官方优先 + 评分/下载量）/ newest（更新时间）/ hottest（下载量）。
+ * 商店目录排序：recommended（推荐位 → 官方 → 评分/下载量）/ newest（更新时间）/ hottest（下载量）。
+ *
+ * 官方权重认的是 `official` / `builtin` 两个真列，**不看作者名**。
+ * 早先这里写的是 `/official/i.test(item.author)`：于是任何第三方只要把作者名填成
+ * «Xxx Official» 就白捡一档排序加权，而库里那个由种子与后台维护的 official 列反倒没人读。
+ * 推荐位排在官方之前——它是运营的人工干预，就该压过默认规则。
  */
 function sortStoreCatalog(items: StoreCatalogItem[], sort: string): StoreCatalogItem[] {
   const list = [...items]
@@ -1035,9 +1092,12 @@ function sortStoreCatalog(items: StoreCatalogItem[], sort: string): StoreCatalog
   if (sort === 'hottest') {
     return list.sort((a, b) => (b.downloadCount || 0) - (a.downloadCount || 0))
   }
-  const officialScore = (item: StoreCatalogItem): number => (item.builtin || /official/i.test(item.author) ? 1 : 0)
+  const featuredScore = (item: StoreCatalogItem): number => (item.featured ? 1 : 0)
+  // 推荐位权重。
+  const officialScore = (item: StoreCatalogItem): number => (item.official || item.builtin ? 1 : 0)
   // 官方优先权重。
   return list.sort((a, b) => {
+    if (featuredScore(a) !== featuredScore(b)) return featuredScore(b) - featuredScore(a)
     if (officialScore(a) !== officialScore(b)) return officialScore(b) - officialScore(a)
     return (b.rating || 0) * 1000 + (b.downloadCount || 0) - ((a.rating || 0) * 1000 + (a.downloadCount || 0))
   })
@@ -1099,6 +1159,11 @@ function normalizeDevStorePayload(body: Record<string, unknown>, existing?: DevS
     changelog: manifest.changelog.length ? manifest.changelog : existing?.changelog,
     rating: existing?.rating,
     ratingCount: existing?.ratingCount,
+    // 推荐位与官方标记只透传旧值，刻意不从 body 里读：这个函数处理的是开发者自己提交的
+    // 元数据，让提交方能给自己挂推荐位或官方标就等于把运营决定权交给了被运营的人。
+    // 两者只能由 PUT /api/dev/plugins/:code/curation 改。
+    featured: existing?.featured,
+    official: existing?.official,
     publishedAt: existing?.publishedAt,
     publishedVersion: existing?.publishedVersion,
     publishedEntryUrl: existing?.publishedEntryUrl,
@@ -1456,6 +1521,118 @@ export function registerStoreRoutes(app: Express, options: StoreModuleOptions): 
       response.json(ok(next, '已驳回'))
     } catch (error) {
       sendStoreError(response, error, '驳回失败')
+    }
+  })
+
+  /**
+   * 管理员：下架已发布的插件。
+   *
+   * 实现就是清空 publishedVersion / publishedEntryUrl——toPublicCatalogItem 开头那句
+   * `if (!record.publishedVersion) return null` 会让它立刻从 /api/store/plugins 消失。
+   * 刻意复用这个现成机制，而不是新加一个 'unpublished' 状态：客户端认的是目录里有没有它，
+   * 加状态枚举等于要求已经装在用户机器上的旧版客户端认识一个它没见过的值。
+   *
+   * 已经装了这个插件的用户不受影响：客户端装完是本地记录，不会因为目录里少了一项就卸载。
+   * status 回 draft 而不是 rejected：作者改一版重新送审就能再上架，rejected 是审核结论，
+   * 下架是运营动作，两者混在一起会让作者以为自己的插件出了合规问题。
+   */
+  app.post('/api/dev/plugins/:code/unpublish', requireAuthenticatedRequest, async (request, response) => {
+    try {
+      const user = getAuthUser(request)
+      // 当前用户。
+      if (!user) {
+        response.status(401).json({ code: 401, message: 'Unauthorized', data: null })
+        return
+      }
+      if (!isStoreAdmin(user)) {
+        response.status(403).json({ code: 403, message: '需要商店管理员权限（配置 STORE_ADMIN_USER_IDS）', data: null })
+        return
+      }
+      const code = String(request.params.code || '').trim()
+      // 插件编码。
+      const all = await readDevStorePlugins()
+      // 全部记录。
+      const record = all.find((item) => item.code === code)
+      // 目标记录。
+      if (!record) {
+        response.status(404).json({ code: 404, message: '未找到该开发者插件', data: null })
+        return
+      }
+      if (!record.publishedVersion) throw new StoreValidationError(['该插件当前不在商店里，无需下架'])
+
+      const reason = readString((request.body as Record<string, unknown> | undefined)?.reason).slice(0, 300)
+      // 下架原因。
+      const next: DevStorePluginRecord = {
+        ...record,
+        status: 'draft',
+        publishedVersion: undefined,
+        publishedEntryUrl: undefined,
+        // 下架的同时撤掉推荐位：不在商店里的插件占着首屏推荐没有意义，
+        // 而重新发布时如果还想推，运营会再设一次。
+        featured: false,
+        reviewNote: reason || '已由管理员下架',
+        updatedAt: new Date().toISOString()
+      }
+      // 下架后记录。
+      await writeDevStorePlugin(next)
+      response.json(ok(next, `已将 ${code} 从商店下架`))
+    } catch (error) {
+      sendStoreError(response, error, '下架失败')
+    }
+  })
+
+  /**
+   * 管理员：编辑运营属性（分类 / 推荐位 / 官方标记）。
+   *
+   * 与 POST /api/dev/plugins 分开：那条路是作者改自己的元数据，这三项则是平台对插件的定位，
+   * 不能由被运营的一方自己填（见 normalizeDevStorePayload 里的说明）。
+   * 三个字段都可选，只改传上来的那些。
+   */
+  app.put('/api/dev/plugins/:code/curation', requireAuthenticatedRequest, async (request, response) => {
+    try {
+      const user = getAuthUser(request)
+      // 当前用户。
+      if (!user) {
+        response.status(401).json({ code: 401, message: 'Unauthorized', data: null })
+        return
+      }
+      if (!isStoreAdmin(user)) {
+        response.status(403).json({ code: 403, message: '需要商店管理员权限（配置 STORE_ADMIN_USER_IDS）', data: null })
+        return
+      }
+      const code = String(request.params.code || '').trim()
+      // 插件编码。
+      const all = await readDevStorePlugins()
+      // 全部记录。
+      const record = all.find((item) => item.code === code)
+      // 目标记录。
+      if (!record) {
+        response.status(404).json({ code: 404, message: '未找到该开发者插件', data: null })
+        return
+      }
+
+      const body = (request.body && typeof request.body === 'object' ? request.body : {}) as Record<string, unknown>
+      // 请求体。
+      const next: DevStorePluginRecord = { ...record, updatedAt: new Date().toISOString() }
+      // 改动后的记录。
+
+      if (body.category !== undefined) {
+        const category = readString(body.category)
+        // 目标分类。
+        // 只收 STORE_CATEGORIES 里的值：客户端侧栏是按这份固定清单渲染的，
+        // 写进一个清单外的分类，插件会落到一个用户点不到的格子里。
+        if (!(STORE_CATEGORIES as readonly string[]).includes(category)) {
+          throw new StoreValidationError([`category 必须是以下之一：${STORE_CATEGORIES.join('、')}`])
+        }
+        next.category = category
+      }
+      if (body.featured !== undefined) next.featured = Boolean(body.featured)
+      if (body.official !== undefined) next.official = Boolean(body.official)
+
+      await writeDevStorePlugin(next)
+      response.json(ok(next, '已更新运营属性'))
+    } catch (error) {
+      sendStoreError(response, error, '更新运营属性失败')
     }
   })
 

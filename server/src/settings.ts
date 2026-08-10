@@ -1,0 +1,517 @@
+import type { DbClient } from './db'
+import { upsert } from './db/sql'
+
+/**
+ * 系统设置：库优先，环境变量回落。
+ *
+ * 优先级固定为 system_settings 表 → 环境变量 → 兜底默认值。键名与环境变量同名，
+ * 所以库里的每一行都能一眼对上 .env 的哪一项，排查时不必在两套命名之间翻译。
+ *
+ * 只收录「运行时改了立刻能生效」的配置。端口、NODE_ENV、数据库位置这些在进程启动时
+ * 就绑定死了，做成可改只会给人一种改了就生效的错觉；JWT 密钥与带外管理员 uid 则是
+ * 刻意留在环境变量里的信任根，见 EXCLUDED_FROM_DB 的说明。
+ *
+ * 消费方必须在**调用点**读，不能在模块顶层求值存成常量——那样后台改完要重启才生效，
+ * 这一整套就白做了。
+ */
+
+/**
+ * 刻意不做成库内可改的配置，以及原因。见 ENV_ONLY_KEYS。
+ *
+ * - JWT_SECRET：存进库等于把令牌签名密钥一起放进数据库备份和任何一次 SQL 注入的射程内。
+ *   环境变量与库是两套泄露面，密钥留在更窄的那一套里。
+ * - STORE_ADMIN_USER_IDS：这是带外信任根，存在的全部意义就是「库里的角色被改坏时还能进后台」。
+ *   做成库里可改，它就退化成一个普通的角色字段，破窗通道也就没了。
+ * - PORT / NODE_ENV / DATA_DIR / DB_SQLITE_FILE / DB_CONNECT_*：进程启动时绑定，运行时改无意义。
+ * - ADMIN_SEED_ENABLED / ADMIN_USERNAME / ADMIN_PASSWORD / ADMIN_EMAIL：只在启动播种时读一次。
+ */
+export const ENV_ONLY_KEYS = [
+  'JWT_SECRET',
+  'STORE_ADMIN_USER_IDS',
+  'PORT',
+  'NODE_ENV',
+  'DATA_DIR',
+  'DB_SQLITE_FILE',
+  'ADMIN_SEED_ENABLED'
+] as const
+
+/** 配置项的值类型，决定校验方式与前端控件。 */
+export type SettingType = 'string' | 'number' | 'boolean' | 'select' | 'list'
+
+/** 配置分组，前端按此分区渲染。 */
+export type SettingGroup = 'email' | 'imageBed' | 'rateLimit' | 'network' | 'maintenance'
+
+/** 单个配置项的定义。 */
+export type SettingDefinition = {
+  /** 配置键，与环境变量同名。 */
+  key: string
+  group: SettingGroup
+  label: string
+  type: SettingType
+  /**
+   * 环境变量名，按顺序取第一个非空值。
+   * 多个的情况只有 SMTP 账号：SMTP_USERNAME 与库配置的 DB_USERNAME 命名一致，SMTP_USER 是兼容别名。
+   */
+  envKeys: string[]
+  /** 库与环境变量都没配时的兜底值。与改造前各处的默认值逐一对齐。 */
+  fallback: string
+  /** 密钥类：值不回给前端，只回是否已配置。 */
+  secret?: boolean
+  /** number 的取值区间，写入时钳位。 */
+  min?: number
+  max?: number
+  /** select 的候选值。 */
+  options?: { value: string; label: string }[]
+  /** 界面上的补充说明。 */
+  hint?: string
+  placeholder?: string
+}
+
+/**
+ * 全部可在后台修改的配置项。
+ *
+ * fallback 必须与改造前散落在各处的默认值完全一致，否则「后台什么都没改」的库
+ * 升级后行为会悄悄变掉。逐项核对过：SMTP_PORT 465、验证码 600/60 秒、
+ * 图床 https://img.770733914.xyz、限流 60000ms / 600 / 30、代理层数 0。
+ */
+export const SETTING_DEFINITIONS: SettingDefinition[] = [
+  {
+    key: 'SMTP_HOST',
+    group: 'email',
+    label: 'SMTP 服务器',
+    type: 'string',
+    envKeys: ['SMTP_HOST'],
+    fallback: '',
+    placeholder: 'smtp.qq.com',
+    hint: '主机、账号、密码三项齐全才算配置完成，缺一项注册验证码就发不出去'
+  },
+  {
+    key: 'SMTP_PORT',
+    group: 'email',
+    label: 'SMTP 端口',
+    type: 'number',
+    envKeys: ['SMTP_PORT'],
+    fallback: '465',
+    min: 1,
+    max: 65535
+  },
+  {
+    key: 'SMTP_USERNAME',
+    group: 'email',
+    label: 'SMTP 账号',
+    type: 'string',
+    // SMTP_USER 是历史别名，两个都读，写只写 SMTP_USERNAME。
+    envKeys: ['SMTP_USERNAME', 'SMTP_USER'],
+    fallback: '',
+    placeholder: 'noreply@example.com'
+  },
+  {
+    key: 'SMTP_PASSWORD',
+    group: 'email',
+    label: 'SMTP 密码',
+    type: 'string',
+    envKeys: ['SMTP_PASSWORD'],
+    fallback: '',
+    secret: true,
+    hint: '多数邮箱服务商这里要填「授权码」而不是登录密码'
+  },
+  {
+    key: 'SMTP_SECURE',
+    group: 'email',
+    label: '加密方式',
+    type: 'select',
+    envKeys: ['SMTP_SECURE'],
+    fallback: '',
+    options: [
+      { value: '', label: '按端口推断（465 走 SSL，其余 STARTTLS）' },
+      { value: 'true', label: '强制 SSL' },
+      { value: 'false', label: 'STARTTLS' }
+    ]
+  },
+  {
+    key: 'SMTP_FROM',
+    group: 'email',
+    label: '发件人地址',
+    type: 'string',
+    envKeys: ['SMTP_FROM'],
+    fallback: '',
+    hint: '留空则与 SMTP 账号相同'
+  },
+  {
+    key: 'EMAIL_CODE_TTL_SECONDS',
+    group: 'email',
+    label: '验证码有效期（秒）',
+    type: 'number',
+    envKeys: ['EMAIL_CODE_TTL_SECONDS'],
+    fallback: '600',
+    min: 60,
+    max: 86400
+  },
+  {
+    key: 'EMAIL_CODE_RESEND_SECONDS',
+    group: 'email',
+    label: '验证码重发间隔（秒）',
+    type: 'number',
+    envKeys: ['EMAIL_CODE_RESEND_SECONDS'],
+    fallback: '60',
+    min: 10,
+    max: 3600
+  },
+
+  {
+    key: 'IMAGE_BED_URL',
+    group: 'imageBed',
+    label: '图床地址',
+    type: 'string',
+    envKeys: ['IMAGE_BED_URL'],
+    fallback: 'https://img.770733914.xyz',
+    hint: '用于头像上传，尾部斜杠会自动去掉'
+  },
+  {
+    key: 'IMAGE_BED_TOKEN',
+    group: 'imageBed',
+    label: '图床访问令牌',
+    type: 'string',
+    envKeys: ['IMAGE_BED_TOKEN'],
+    fallback: '',
+    secret: true,
+    hint: '配了地址但没配令牌，头像上传会失败'
+  },
+
+  {
+    key: 'RATE_LIMIT_DISABLED',
+    group: 'rateLimit',
+    label: '关闭限流',
+    type: 'boolean',
+    envKeys: ['RATE_LIMIT_DISABLED'],
+    fallback: 'false',
+    hint: '仅本地压测用。公网环境关掉限流等于把登录接口敞开给撞库'
+  },
+  {
+    key: 'RATE_LIMIT_WINDOW_MS',
+    group: 'rateLimit',
+    label: '统计窗口（毫秒）',
+    type: 'number',
+    envKeys: ['RATE_LIMIT_WINDOW_MS'],
+    fallback: '60000',
+    min: 1000,
+    max: 3600000
+  },
+  {
+    key: 'API_RATE_LIMIT_MAX',
+    group: 'rateLimit',
+    label: '普通接口上限（次/窗口）',
+    type: 'number',
+    envKeys: ['API_RATE_LIMIT_MAX'],
+    fallback: '600',
+    min: 1,
+    max: 1000000
+  },
+  {
+    key: 'AUTH_RATE_LIMIT_MAX',
+    group: 'rateLimit',
+    label: '登录注册上限（次/窗口）',
+    type: 'number',
+    envKeys: ['AUTH_RATE_LIMIT_MAX'],
+    fallback: '30',
+    // 下限刻意不设成 1：设成 1 意味着一个窗口只能试一次登录，自己也进不来。
+    min: 3,
+    max: 100000
+  },
+
+  {
+    key: 'CORS_ORIGINS',
+    group: 'network',
+    label: '允许的跨域来源',
+    type: 'list',
+    envKeys: ['CORS_ORIGINS'],
+    fallback: '',
+    placeholder: 'https://a.example.com, https://b.example.com',
+    hint: '逗号分隔。留空时生产环境会拒绝所有带 Origin 的请求；桌面客户端不受影响'
+  },
+  {
+    key: 'TRUST_PROXY_HOPS',
+    group: 'network',
+    label: '前置反向代理层数',
+    type: 'number',
+    envKeys: ['TRUST_PROXY_HOPS'],
+    fallback: '0',
+    min: 0,
+    max: 10,
+    hint: '限流按真实 IP 计数所需。填大了会让人可以伪造 X-Forwarded-For 绕开限流，填小了则所有请求算到同一个 IP 上'
+  },
+
+  {
+    key: 'BACKUP_SCHEDULE_HOURS',
+    group: 'maintenance',
+    label: '自动备份间隔（小时）',
+    type: 'number',
+    envKeys: ['BACKUP_SCHEDULE_HOURS'],
+    // 默认 0 = 关。这一项是新加的，默认开着等于给所有现存部署凭空添一份定时磁盘写入。
+    fallback: '0',
+    min: 0,
+    max: 720,
+    hint: '0 表示关闭，只保留手动备份。上次执行时间从最新备份文件的时间推出，重启不会重复触发'
+  },
+  {
+    key: 'BACKUP_RETENTION',
+    group: 'maintenance',
+    label: '备份保留份数',
+    type: 'number',
+    envKeys: ['BACKUP_RETENTION'],
+    fallback: '10',
+    // 下限 1：设成 0 意味着每次备份完立刻把刚生成的那份删掉，等于备份从不存在。
+    min: 1,
+    max: 200,
+    hint: '新建备份后超出份数的旧文件按时间从旧到新删掉。每份都是整库副本，份数越多占盘越大'
+  },
+  {
+    key: 'LOGIN_LOG_RETENTION_DAYS',
+    group: 'maintenance',
+    label: '登录日志保留天数',
+    type: 'number',
+    envKeys: ['LOGIN_LOG_RETENTION_DAYS'],
+    fallback: '30',
+    min: 0,
+    max: 3650,
+    hint: '0 表示永久保留。清理每天执行一次，删掉的记录不可恢复'
+  },
+  {
+    key: 'OPERATION_LOG_RETENTION_DAYS',
+    group: 'maintenance',
+    label: '操作日志保留天数',
+    type: 'number',
+    envKeys: ['OPERATION_LOG_RETENTION_DAYS'],
+    fallback: '90',
+    min: 0,
+    max: 3650,
+    hint: '0 表示永久保留。操作日志是审计凭据，调短之前先确认合规上没有留存期要求'
+  }
+]
+
+/** 按键索引的定义表。 */
+const definitionMap = new Map(SETTING_DEFINITIONS.map((item) => [item.key, item]))
+
+/** 库内覆盖值。启动时载入一次，之后每次写入同步刷新。 */
+const overrides = new Map<string, string>()
+
+/**
+ * 破窗开关：设为 true 时完全忽略库内覆盖，一切按环境变量走。
+ *
+ * 后台把限流或跨域配坏到自己都进不去时，这是不动数据库就能恢复的唯一出路。
+ * 与 STORE_ADMIN_USER_IDS 同一个思路——总要留一条不依赖库内状态的通道。
+ */
+function isDbOverrideDisabled(): boolean {
+  return String(process.env.SYSTEM_SETTINGS_DISABLED || '').trim().toLowerCase() === 'true'
+}
+
+/** 取环境变量里的值，按 envKeys 顺序取第一个非空的。 */
+function readEnvValue(definition: SettingDefinition): string {
+  for (const envKey of definition.envKeys) {
+    const value = String(process.env[envKey] || '').trim()
+    // 该环境变量的值。
+    if (value) return value
+  }
+  return ''
+}
+
+/** 配置值的来源。 */
+export type SettingSource = 'db' | 'env' | 'default'
+
+/** 解析一个配置项，同时给出它是从哪一层来的。 */
+export function resolveSetting(key: string): { value: string; source: SettingSource } {
+  const definition = definitionMap.get(key)
+  // 配置定义。
+  if (!definition) return { value: '', source: 'default' }
+
+  if (!isDbOverrideDisabled() && overrides.has(key)) {
+    return { value: overrides.get(key) as string, source: 'db' }
+  }
+  const envValue = readEnvValue(definition)
+  // 环境变量里的值。
+  if (envValue) return { value: envValue, source: 'env' }
+  return { value: definition.fallback, source: 'default' }
+}
+
+/** 读字符串配置。 */
+export function getSettingString(key: string): string {
+  return resolveSetting(key).value.trim()
+}
+
+/**
+ * 读数值配置，并按定义里的区间钳位。
+ *
+ * 读取时也钳一次而不是只在写入时钳：环境变量这条路不经过写入校验，
+ * 有人在 .env 里写了 AUTH_RATE_LIMIT_MAX=0 时不能让登录接口直接瘫掉。
+ */
+export function getSettingNumber(key: string): number {
+  const definition = definitionMap.get(key)
+  // 配置定义。
+  const parsed = Number(resolveSetting(key).value)
+  // 解析后的数值。
+  const fallback = Number(definition?.fallback || 0)
+  // 兜底值。
+  let value = Number.isFinite(parsed) ? parsed : fallback
+  if (definition?.min !== undefined) value = Math.max(definition.min, value)
+  if (definition?.max !== undefined) value = Math.min(definition.max, value)
+  return Math.floor(value)
+}
+
+/** 读布尔配置。只有字面量 'true' 算真，与改造前各处的判断口径一致。 */
+export function getSettingBoolean(key: string): boolean {
+  return resolveSetting(key).value.trim().toLowerCase() === 'true'
+}
+
+/** 读逗号分隔的列表配置，去空白、去尾斜杠、丢掉空项。 */
+export function getSettingList(key: string): string[] {
+  return resolveSetting(key).value
+    .split(',')
+    .map((item) => item.trim().replace(/\/+$/, ''))
+    .filter(Boolean)
+}
+
+type SettingRow = {
+  setting_key: string
+  setting_value: string | null
+}
+
+/**
+ * 从库里载入覆盖值。必须在 ensureSchema 之后、开始服务之前调用。
+ *
+ * 只收录 definitionMap 里认识的键：删掉某个配置项后，库里那条历史行不应该继续留在内存里。
+ */
+export async function loadSystemSettings(db: DbClient): Promise<number> {
+  const rows = await db.query<SettingRow>('SELECT setting_key, setting_value FROM system_settings')
+  // 库内全部覆盖行。
+  overrides.clear()
+  for (const row of rows) {
+    if (!definitionMap.has(row.setting_key)) continue
+    overrides.set(row.setting_key, String(row.setting_value ?? ''))
+  }
+  return overrides.size
+}
+
+/** 校验并规范化一个待写入的值；返回错误信息表示不通过。 */
+function normalizeValue(definition: SettingDefinition, raw: string): { value: string } | { error: string } {
+  const trimmed = String(raw ?? '').trim()
+  // 去空白后的值。
+
+  if (definition.type === 'number') {
+    if (!trimmed) return { error: `${definition.label} 不能为空` }
+    const parsed = Number(trimmed)
+    // 解析后的数值。
+    if (!Number.isFinite(parsed)) return { error: `${definition.label} 必须是数字` }
+    if (definition.min !== undefined && parsed < definition.min) {
+      return { error: `${definition.label} 不能小于 ${definition.min}` }
+    }
+    if (definition.max !== undefined && parsed > definition.max) {
+      return { error: `${definition.label} 不能大于 ${definition.max}` }
+    }
+    return { value: String(Math.floor(parsed)) }
+  }
+
+  if (definition.type === 'boolean') {
+    const lowered = trimmed.toLowerCase()
+    // 归一化后的布尔字面量。
+    if (lowered !== 'true' && lowered !== 'false') return { error: `${definition.label} 只能是 true 或 false` }
+    return { value: lowered }
+  }
+
+  if (definition.type === 'select') {
+    const allowed = (definition.options || []).map((option) => option.value)
+    // 允许的候选值。
+    if (!allowed.includes(trimmed)) return { error: `${definition.label} 取值不合法` }
+    return { value: trimmed }
+  }
+
+  if (definition.type === 'list') {
+    // 存的时候就归一化成「逗号 + 空格」分隔，库里的值与界面上看到的一致。
+    return { value: getListItems(trimmed).join(', ') }
+  }
+
+  if (trimmed.length > 500) return { error: `${definition.label} 长度不能超过 500 个字符` }
+  return { value: trimmed }
+}
+
+/** 拆分逗号分隔串。与 getSettingList 同一套规则。 */
+function getListItems(raw: string): string[] {
+  return raw.split(',').map((item) => item.trim().replace(/\/+$/, '')).filter(Boolean)
+}
+
+/**
+ * 写入配置覆盖。
+ *
+ * patch 的语义：
+ * - 字符串 → 设为该值（写入 system_settings）
+ * - null   → 删除覆盖，该项回落到环境变量
+ * - 不出现 → 保持不变
+ *
+ * 返回实际发生变化的键，供调用方写审计日志——只记键名不记值，
+ * 免得 SMTP 密码顺着日志流到「操作日志」页上。
+ */
+export async function saveSystemSettings(
+  db: DbClient,
+  patch: Record<string, string | null>,
+  adminId: number
+): Promise<{ changed: string[] } | { error: string }> {
+  const writes: { key: string; value: string }[] = []
+  // 待写入项。
+  const removals: string[] = []
+  // 待删除项。
+
+  for (const [key, raw] of Object.entries(patch)) {
+    const definition = definitionMap.get(key)
+    // 配置定义。
+    if (!definition) return { error: `未知的配置项：${key}` }
+
+    if (raw === null) {
+      removals.push(key)
+      continue
+    }
+    const normalized = normalizeValue(definition, raw)
+    // 校验结果。
+    if ('error' in normalized) return { error: normalized.error }
+    writes.push({ key, value: normalized.value })
+  }
+
+  const changed: string[] = []
+  // 实际变化的键。
+
+  for (const item of writes) {
+    if (overrides.get(item.key) === item.value) continue
+    await upsert(
+      db,
+      'system_settings',
+      { setting_key: item.key, setting_value: item.value, updated_by: adminId },
+      { conflicts: [['setting_key']], update: ['setting_value', 'updated_by'] }
+    )
+    overrides.set(item.key, item.value)
+    changed.push(item.key)
+  }
+
+  for (const key of removals) {
+    if (!overrides.has(key)) continue
+    await db.exec('DELETE FROM system_settings WHERE setting_key = ?', [key])
+    overrides.delete(key)
+    changed.push(key)
+  }
+
+  return { changed }
+}
+
+/** 某一项当前是否有库内覆盖（用于界面上标注来源与「恢复为环境变量」是否可点）。 */
+export function hasDbOverride(key: string): boolean {
+  return !isDbOverrideDisabled() && overrides.has(key)
+}
+
+/** 环境变量里是否配了这一项——决定删除覆盖后会落到哪一层。 */
+export function hasEnvValue(key: string): boolean {
+  const definition = definitionMap.get(key)
+  // 配置定义。
+  return definition ? Boolean(readEnvValue(definition)) : false
+}
+
+/** 库内覆盖是否被 SYSTEM_SETTINGS_DISABLED 整体停用。界面上要说明白，否则「改了不生效」无从查起。 */
+export function isSettingsOverrideDisabled(): boolean {
+  return isDbOverrideDisabled()
+}

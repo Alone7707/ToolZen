@@ -132,14 +132,19 @@ const usersTable: TableDefinition = {
     { name: 'email', kind: 'varchar', length: 100, nullable: true, comment: '邮箱' },
     { name: 'avatar', kind: 'mediumtext', nullable: true, comment: '头像地址' },
     { name: 'status', kind: 'tinyint', default: 1, comment: '状态：1 正常，0 禁用' },
-    { name: 'role', kind: 'varchar', length: 20, default: 'user', comment: '角色：admin 管理员，user 普通用户' },
+    { name: 'role', kind: 'varchar', length: 20, default: 'user', comment: '角色：founder 创始人（唯一），admin 管理员，developer 开发者，user 普通用户' },
     { name: 'last_login_time', kind: 'datetime', nullable: true, comment: '最后登录时间' },
+    // 软删除标记。有值即视为已删除：不出现在任何列表里，不能登录，手上的 token 立即失效。
+    // 行本身不动，username 与 email 也照旧占着唯一索引——审计链里不能出现「改过的用户名」，
+    // 邮箱又是找回凭据。代价是同名同邮箱要先去回收站恢复或彻底删除才能腾出来。
+    { name: 'deleted_at', kind: 'datetime', nullable: true, comment: '软删除时间，为空表示未删除' },
     { name: 'created_at', kind: 'datetime', defaultNow: true, comment: '创建时间' },
     { name: 'updated_at', kind: 'datetime', defaultNow: true, onUpdateNow: true, comment: '更新时间' }
   ],
   indexes: [
     { name: 'uk_username', columns: ['username'], unique: true },
-    { name: 'uk_email', columns: ['email'], unique: true }
+    { name: 'uk_email', columns: ['email'], unique: true },
+    { name: 'idx_deleted_at', columns: ['deleted_at'] }
   ]
 }
 
@@ -155,27 +160,6 @@ const userSettingsTable: TableDefinition = {
     { name: 'updated_at', kind: 'datetime', defaultNow: true, onUpdateNow: true, comment: '更新时间' }
   ],
   indexes: [{ name: 'uk_user_id', columns: ['user_id'], unique: true }]
-}
-
-/** 快捷链接表。 */
-const quickLinksTable: TableDefinition = {
-  name: 'quick_links',
-  comment: '快捷链接表',
-  columns: [
-    { name: 'id', kind: 'pk', comment: '链接ID' },
-    { name: 'user_id', kind: 'bigint', default: 1, comment: '用户ID' },
-    { name: 'title', kind: 'varchar', length: 100, comment: '站点标题' },
-    { name: 'url', kind: 'varchar', length: 500, comment: '站点地址' },
-    { name: 'icon', kind: 'varchar', length: 500, nullable: true, comment: '图标地址' },
-    { name: 'keywords', kind: 'varchar', length: 255, nullable: true, comment: '搜索关键词' },
-    { name: 'category', kind: 'varchar', length: 50, nullable: true, comment: '分类' },
-    { name: 'sort_order', kind: 'int', default: 0, comment: '排序' },
-    { name: 'open_count', kind: 'int', default: 0, comment: '打开次数' },
-    { name: 'is_favorite', kind: 'tinyint', default: 0, comment: '是否收藏' },
-    { name: 'status', kind: 'tinyint', default: 1, comment: '状态：1 正常，0 禁用' },
-    { name: 'created_at', kind: 'datetime', defaultNow: true, comment: '创建时间' }
-  ],
-  indexes: [{ name: 'idx_user_id', columns: ['user_id'] }]
 }
 
 /** 插件表。 */
@@ -254,28 +238,44 @@ const operationLogsTable: TableDefinition = {
     { name: 'log_type', kind: 'varchar', length: 50, comment: '日志类型' },
     { name: 'target', kind: 'varchar', length: 255, comment: '操作对象' },
     { name: 'detail', kind: 'varchar', length: 500, nullable: true, comment: '操作详情' },
+    // 发起该操作的来源 IP。老库没有这一列，ensureColumns 会补上，历史行留空。
+    { name: 'ip', kind: 'varchar', length: 64, nullable: true, comment: '来源IP' },
     { name: 'created_at', kind: 'datetime', defaultNow: true, comment: '创建时间' }
   ],
-  indexes: [{ name: 'idx_user_id', columns: ['user_id'] }]
-}
-
-/** 搜索历史表。 */
-const searchHistoriesTable: TableDefinition = {
-  name: 'search_histories',
-  comment: '搜索历史表',
-  columns: [
-    { name: 'id', kind: 'pk', comment: '记录ID' },
-    { name: 'user_id', kind: 'bigint', default: 1, comment: '用户ID' },
-    { name: 'keyword', kind: 'varchar', length: 255, comment: '关键词' },
-    { name: 'result_type', kind: 'varchar', length: 50, comment: '结果类型' },
-    { name: 'title', kind: 'varchar', length: 255, comment: '结果标题' },
-    { name: 'description', kind: 'varchar', length: 500, nullable: true, comment: '结果描述' },
-    { name: 'created_at', kind: 'datetime', defaultNow: true, comment: '创建时间' }
-  ],
+  // created_at 上要有索引：后台按时间倒序翻页，保留期清理也按时间删。
   indexes: [
     { name: 'idx_user_id', columns: ['user_id'] },
-    { name: 'idx_keyword', columns: ['keyword'] },
-    { name: 'idx_created_at', columns: ['created_at'] }
+    { name: 'idx_created_at', columns: ['created_at'] },
+    { name: 'idx_log_type', columns: ['log_type'] }
+  ]
+}
+
+/**
+ * 登录日志表。
+ *
+ * 与 operation_logs 分开而不是复用它的一个 log_type：登录失败时压根没有登录成功的用户，
+ * user_id 会是空，而 operation_logs.user_id 是非空带默认值 1 的——失败记录塞进去会全部挂在
+ * 1 号账号名下，看起来像是创始人在反复登录失败。这张表的 user_id 可空，username 存用户
+ * 输入的原值（哪怕这个账号不存在），撞库才查得出来是谁在试哪些名字。
+ */
+const loginLogsTable: TableDefinition = {
+  name: 'login_logs',
+  comment: '登录日志表',
+  columns: [
+    { name: 'id', kind: 'pk', comment: '日志ID' },
+    { name: 'user_id', kind: 'bigint', nullable: true, comment: '用户ID，登录失败且账号不存在时为空' },
+    { name: 'username', kind: 'varchar', length: 50, comment: '登录时输入的用户名原值' },
+    { name: 'status', kind: 'tinyint', default: 0, comment: '结果：1 成功，0 失败' },
+    { name: 'reason', kind: 'varchar', length: 100, nullable: true, comment: '失败原因，成功时为空' },
+    { name: 'ip', kind: 'varchar', length: 64, nullable: true, comment: '来源IP' },
+    { name: 'user_agent', kind: 'varchar', length: 255, nullable: true, comment: '客户端 User-Agent，超长截断' },
+    { name: 'created_at', kind: 'datetime', defaultNow: true, comment: '发生时间' }
+  ],
+  indexes: [
+    { name: 'idx_created_at', columns: ['created_at'] },
+    { name: 'idx_username', columns: ['username'] },
+    { name: 'idx_status', columns: ['status'] },
+    { name: 'idx_user_id', columns: ['user_id'] }
   ]
 }
 
@@ -301,6 +301,8 @@ const storePluginsTable: TableDefinition = {
     { name: 'keywords', kind: 'text', nullable: true, comment: '关键词JSON数组' },
     { name: 'builtin', kind: 'tinyint', default: 0, comment: '是否内置' },
     { name: 'official', kind: 'tinyint', default: 0, comment: '是否官方' },
+    // 推荐位：由后台人工设置，排序权重高于 official，用来把某个插件顶到商店首屏。
+    { name: 'featured', kind: 'tinyint', default: 0, comment: '是否推荐位' },
     { name: 'runtime', kind: 'varchar', length: 20, default: 'vue', comment: '运行时类型' },
     { name: 'package_hint', kind: 'varchar', length: 100, nullable: true, comment: '包类型提示' },
     { name: 'entry_url', kind: 'varchar', length: 500, nullable: true, comment: '远程ESM入口' },
@@ -342,18 +344,37 @@ const emailVerificationsTable: TableDefinition = {
   ]
 }
 
+/**
+ * 系统设置表。
+ *
+ * 键名与环境变量同名，一律按字符串存，读取时再按类型解析——这样这张表的每一行
+ * 都能一眼对上 .env 里的哪一项，排查时不用在两套命名之间翻译。
+ * 优先级：库里配了就用库里的，没配的落回环境变量，都没有才用兜底默认值。
+ */
+const systemSettingsTable: TableDefinition = {
+  name: 'system_settings',
+  comment: '系统设置表',
+  columns: [
+    { name: 'setting_key', kind: 'varchar', length: 100, primary: true, comment: '配置键，与环境变量同名' },
+    { name: 'setting_value', kind: 'text', nullable: true, comment: '配置值，按字符串存' },
+    { name: 'updated_by', kind: 'bigint', nullable: true, comment: '最后修改人用户ID' },
+    { name: 'created_at', kind: 'datetime', defaultNow: true, comment: '创建时间' },
+    { name: 'updated_at', kind: 'datetime', defaultNow: true, onUpdateNow: true, comment: '更新时间' }
+  ]
+}
+
 /** 全部表定义，顺序即建表顺序。 */
 export const TABLES: TableDefinition[] = [
   usersTable,
   userSettingsTable,
-  quickLinksTable,
   pluginsTable,
   pluginSettingsTable,
   userPluginsTable,
   operationLogsTable,
-  searchHistoriesTable,
+  loginLogsTable,
   storePluginsTable,
-  emailVerificationsTable
+  emailVerificationsTable,
+  systemSettingsTable
 ]
 
 /** 按表名取定义。 */

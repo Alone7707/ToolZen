@@ -41,6 +41,18 @@ export async function dropColumn(db: DbClient, table: string, column: string): P
   console.log(`[db] 已删除废弃字段 ${table}.${column}`)
 }
 
+/**
+ * 删除已废弃的表（表不存在时静默跳过）。
+ *
+ * 给功能下线用：TABLES 里移掉定义只能让新库不再建表，
+ * 已经跑起来的库还留着旧表和数据，得显式 DROP 才干净。
+ */
+export async function dropTable(db: DbClient, table: string): Promise<void> {
+  if (!(await listTables(db)).includes(table)) return
+  await db.exec(`DROP TABLE ${quoteIdentifier(table)}`)
+  console.log(`[db] 已删除废弃表 ${table}`)
+}
+
 /** 判断索引是否存在。 */
 export async function hasIndex(db: DbClient, table: string, indexName: string): Promise<boolean> {
   const rows = await db.query<{ name?: string }>(`PRAGMA index_list(${quoteIdentifier(table)})`)
