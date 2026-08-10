@@ -11,6 +11,11 @@ server/public/admin/
 data/
 backups/
 *.log
+# 裸 .env 匹配不到 .env.development / .env.production 这类分档文件，必须显式带上：
+# 它们装的是真密钥（JWT_SECRET、SMTP 授权码、图床 token、创始人初始口令），
+# 一旦提交就等于推到远端，只有 .env.example 该进版本库。
 .env
+.env.*
+!.env.example
 .DS_Store
 .omo

@@ -12,5 +12,9 @@ public/admin
 data
 
 # 本地环境变量：容器只认 docker-compose 里显式列出的变量。
+# 带上 .env.* 是因为 .env.development / .env.production 里是真密钥，
+# 即便当前 Dockerfile 没有 COPY 它们，也不该出现在传给 daemon 的构建上下文里。
 .env
+.env.*
+!.env.example
 *.log
