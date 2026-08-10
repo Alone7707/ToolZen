@@ -37,7 +37,6 @@ import {
   getEncodingOperationDefinition,
   getLauncherIcon,
   getLauncherTone,
-  getNumericIdFromItemKey,
   isEncodingLauncherItem,
   isEncodingOperation,
   matchKeyword,
@@ -91,8 +90,6 @@ const {
   setStatus
 })
 // 头像上传与裁剪。
-const quickLinks = ref<QuickLink[]>([])
-// 快捷网页列表。
 const plugins = ref<PluginRecord[]>([])
 // 插件列表。
 const logs = ref<OperationLog[]>([])
@@ -143,10 +140,8 @@ const selectedWebDavBackupPath = ref('')
 // 当前选择的 WebDAV 备份文件路径。
 const isRecordingShortcut = ref(false)
 // 快捷键录制状态。
-const settings = reactive<Settings>({ shortcut: 'CommandOrControl+Space', theme: 'system', searchHistoryEnabled: true, maxSearchHistory: 100, opacity: 96, sessionResetSeconds: 30, autoLaunch: false, autoUpdate: false, apiBaseUrl: 'http://192.3.90.246:3000', syncEnabled: false, serverToken: '', webdavUrl: '', webdavUsername: '', webdavPassword: '', webdavRemotePath: '/AToolBox/backups' })
-// 应用设置。
-const linkForm = reactive<Partial<QuickLink>>({ title: '', url: '', keywords: '', category: 'Default', favorite: false })
-// 快捷网页编辑表单。
+const settings = reactive<Settings>({ shortcut: 'CommandOrControl+Space', theme: 'system', searchHistoryEnabled: true, maxSearchHistory: 100, opacity: 96, sessionResetSeconds: 30, autoLaunch: false, autoUpdate: false, apiBaseUrl: import.meta.env.DEV ? 'http://127.0.0.1:3000' : 'http://192.3.90.246:3000', syncEnabled: false, serverToken: '', webdavUrl: '', webdavUsername: '', webdavPassword: '', webdavRemotePath: '/AToolBox/backups' })
+// 应用设置。首屏占位值，主进程 loadData 后会被真实设置覆盖，这里也按环境区分免得闪一下错地址。
 const contextMenu = reactive<ContextMenuState>({ visible: false, x: 0, y: 0, item: null })
 // 启动项右键菜单状态。
 const systemTheme = ref<'light' | 'dark'>(getSystemTheme())
@@ -217,8 +212,6 @@ const selectedPlugin = computed(() => plugins.value.find((plugin) => plugin.code
 // 当前插件。
 const selectedEncodingOperation = computed(() => encodingOperations.find((operation) => operation.code === encodingOperation.value) || encodingOperations[0])
 // 当前打开的编码助手独立功能。
-const filteredLinks = computed(() => filterByKeyword(quickLinks.value, [keyword.value], (item) => [item.title, item.url, item.keywords, item.category]))
-// 过滤后的快捷网页。
 const filteredApplications = computed(() => filterByKeyword(applications.value, [keyword.value], (item) => [item.name, item.path, item.keywords]))
 // 过滤后的本机应用。
 const filteredLogs = computed(() => filterByKeyword(logs.value, [keyword.value], (item) => [item.type, item.target, item.detail]))
@@ -297,10 +290,6 @@ async function runPinnedLauncher(item: PinnedLauncher): Promise<void> {
       return
     }
     await openPlugin(item.itemKey.replace('plugin:', ''))
-    return
-  }
-  if (item.itemType === 'link') {
-    await openQuickLink(getNumericIdFromItemKey(item.itemKey, 'link'))
     return
   }
   keyword.value = item.keyword || item.title
@@ -1321,8 +1310,6 @@ function buildSearchResults(word: string): SearchResult[] {
   // 插件匹配结果。
   const encodingOperationMatches = rankSearchItems(encodingOperations, word, (operation) => [operation.label, operation.code, operation.keywords.join(',')]).map((operation) => ({ id: 'encoding-operation-' + operation.code, itemKey: 'encoding:' + operation.code, itemType: 'plugin' as const, type: '编码助手', title: operation.label, description: '编码助手独立功能', icon: encodingTileIcon(), action: () => openEncodingAssistant(operation.code, '') }))
   // 编码助手独立功能匹配结果。
-  const linkMatches = rankSearchItems(quickLinks.value, word, (item) => [item.title, item.url, item.keywords, item.category], (item) => item.openCount, (item) => item.createdAt).map((item) => ({ id: 'link-' + item.id, itemKey: 'link:' + item.id, itemType: 'link' as const, type: '网页', title: item.title, description: item.url, action: () => openQuickLink(item.id) }))
-  // 网页匹配结果。
   const historyMatches = rankSearchItems(searchHistory.value, word, (item) => [item.keyword, item.title, item.description, item.resultType], () => 0, (item) => item.createdAt).slice(0, 8).map((item) => ({ id: 'history-' + item.id, itemKey: 'history:' + item.id, itemType: 'history' as const, type: '历史', title: item.title, description: item.description, keyword: item.keyword, historyId: item.id, action: () => { keyword.value = item.keyword } }))
   // 历史匹配结果。
   const appMatches = rankSearchItems(applications.value, word, (item) => [item.name, item.path, item.keywords, item.targetPath]).slice(0, 12).map((item) => ({ ...buildApplicationContextItem(item), id: 'app-' + item.id, type: '应用', icon: item.icon }))
@@ -1350,7 +1337,7 @@ function buildSearchResults(word: string): SearchResult[] {
   }
   const featureCmdMatches = buildFeatureCmdMatches(word)
   // 插件功能指令命中结果。
-  results.push(...featureCmdMatches, ...encodingOperationMatches, ...pluginMatches, ...linkMatches, ...historyMatches, ...appMatches)
+  results.push(...featureCmdMatches, ...encodingOperationMatches, ...pluginMatches, ...historyMatches, ...appMatches)
   const rankedResults = dedupeSearchResults(results).filter((result) => !imageCandidateMatches.some((item) => item.itemKey === result.itemKey))
   // 常规结果，剔除与图片插件重复的条目，避免同一插件出现两张卡片。
   return [...imageCandidateMatches, ...rankedResults].slice(0, 50)
@@ -1615,7 +1602,6 @@ function resetWindowSessionState(): void {
   pluginOutput.value = ''
   pluginConfigText.value = '{}'
   collapseAllLauncherGrids()
-  resetLinkForm()
   scheduleAdaptiveWindowHeight()
 }
 
@@ -2053,7 +2039,6 @@ async function loadData(): Promise<void> {
   const data = await window.atoolbox.getData()
   // 应用持久化数据。
   currentUser.value = data.currentUser
-  quickLinks.value = data.quickLinks
   plugins.value = data.plugins
   logs.value = data.logs
   searchHistory.value = data.searchHistory
@@ -2233,13 +2218,6 @@ function isAppsView(): boolean {
 }
 
 /**
- * 判断是否网页视图。
- */
-function isLinksView(): boolean {
-  return isView('links')
-}
-
-/**
  * 判断是否插件视图。
  */
 function isPluginsView(): boolean {
@@ -2334,46 +2312,6 @@ async function runSearchResult(result: SearchResult): Promise<void> {
   if (result.type === '快捷识别') return
   // 快捷识别的原始内容可能包含完整文档或隐私数据，不写入搜索历史。
   searchHistory.value = await window.atoolbox.addSearchHistory({ keyword: searchKeyword, resultType: result.type, title: result.title, description: result.description })
-}
-
-/**
- * 重置快捷网页表单。
- */
-function resetLinkForm(): void {
-  Object.assign(linkForm, { id: undefined, title: '', url: '', keywords: '', category: 'Default', favorite: false })
-}
-
-/**
- * 编辑快捷网页。
- */
-function editLink(item: QuickLink): void {
-  Object.assign(linkForm, { ...item })
-  activeView.value = 'links'
-}
-
-/**
- * 保存快捷网页。
- */
-async function saveLink() {
-  quickLinks.value = await window.atoolbox.saveQuickLink({ ...linkForm })
-  resetLinkForm()
-  setStatus('快捷网页已保存')
-}
-
-/**
- * 删除快捷网页。
- */
-async function deleteLink(id: number) {
-  quickLinks.value = await window.atoolbox.deleteQuickLink(id)
-  setStatus('快捷网页已删除')
-}
-
-/**
- * 打开快捷网页。
- */
-async function openQuickLink(id: number) {
-  quickLinks.value = await window.atoolbox.openQuickLink(id)
-  setStatus('已打开网页')
 }
 
 /**
@@ -2911,7 +2849,6 @@ async function exportData(): Promise<void> {
 async function importData(): Promise<void> {
   const data = await window.atoolbox.importData()
   // 导入后的数据。
-  quickLinks.value = data.quickLinks
   plugins.value = data.plugins
   searchHistory.value = data.searchHistory
   recentLaunchers.value = data.recentLaunchers
@@ -3204,25 +3141,6 @@ onUnmounted(() => {
             <strong>{{ item.name }}</strong>
           </button>
           <div v-if='filteredApplications.length === 0' class='empty-state'>没有扫描到本机应用</div>
-        </div>
-      </section>
-
-      <section v-else-if='isLinksView()' class='grid-page'>
-        <form class='editor' @submit.prevent='saveLink'>
-          <input v-model='linkForm.title' placeholder='标题' required />
-          <input v-model='linkForm.url' placeholder='https://example.com' required />
-          <input v-model='linkForm.keywords' placeholder='关键词' />
-          <input v-model='linkForm.category' placeholder='分类' />
-          <button type='submit'>保存</button>
-        </form>
-        <div class='card-grid'>
-          <article v-for='item in filteredLinks' :key='item.id' class='item-card'>
-            <strong>{{ item.title }}</strong>
-            <small>{{ item.category }} · {{ item.openCount }} 次</small>
-            <p>{{ item.url }}</p>
-            <div class='row-actions'><button @click='openQuickLink(item.id)'>打开</button><button
-                @click='editLink(item)'>编辑</button><button @click='deleteLink(item.id)'>删除</button></div>
-          </article>
         </div>
       </section>
 

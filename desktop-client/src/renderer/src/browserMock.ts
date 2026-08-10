@@ -9,10 +9,6 @@ const initialData: AppData = {
   users: [],
   currentUserId: null,
   currentUser: null,
-  quickLinks: [
-    { id: 1, title: 'GitHub', url: 'https://github.com', keywords: 'github,code,repo', category: 'Dev', openCount: 0, favorite: true, createdAt: new Date().toISOString() },
-    { id: 2, title: 'ChatGPT', url: 'https://chat.openai.com', keywords: 'ai,chatgpt', category: 'AI', openCount: 0, favorite: true, createdAt: new Date().toISOString() }
-  ],
   plugins: [
     { id: 1, name: '编码助手', code: 'encoding_assistant', description: '编码、解码、哈希与常用格式转换', keywords: ['encode', 'decode', 'base64', 'url', 'unicode', 'hash', '编码', '解码'], enabled: true, pluginType: 'builtin', official: true, version: '1.0.0', author: 'system', icon: '<>', tone: 'sky' },
     { id: 2, name: 'JSON', code: 'json_toolbox', description: '官方远程 Vue 插件：支持 JSON 美化、压缩、校验及 URL Params 转换。', keywords: ['json', 'format', 'pretty', 'compress', 'url params', 'JSON', '参数转换'], enabled: true, pluginType: 'remote', official: true, entry: 'http://localhost:3000/plugins/demo-json-toolbox/index.js', version: '1.1.0', author: 'AToolBox Official', icon: '{}', tone: 'violet', permissions: ['clipboard:write'] },
@@ -147,7 +143,6 @@ function readBrowserData(): AppData {
     ...structuredClone(initialData),
     ...parsedData,
     users: parsedData.users || [],
-    quickLinks: parsedData.quickLinks || initialData.quickLinks,
     plugins,
     logs: parsedData.logs || [],
     searchHistory,
@@ -259,31 +254,6 @@ function createBrowserApi(): AToolBoxApi {
       appendBrowserLog(data, 'auth', data.currentUser.username, 'Update password')
       writeBrowserData(data)
       return true
-    },
-    saveQuickLink: async (payload) => {
-      const data = readBrowserData()
-      // Current preview data.
-      if (payload.id) data.quickLinks = data.quickLinks.map((item) => item.id === payload.id ? { ...item, ...payload } as QuickLink : item)
-      else data.quickLinks.unshift({ id: nextBrowserId(data.quickLinks), title: payload.title || 'Untitled link', url: payload.url || 'https://example.com', keywords: payload.keywords || '', category: payload.category || 'Default', openCount: 0, favorite: Boolean(payload.favorite), createdAt: new Date().toISOString() })
-      appendBrowserLog(data, 'quick_link', payload.title || 'Quick link', payload.id ? 'Update quick link' : 'Create quick link')
-      writeBrowserData(data)
-      return data.quickLinks
-    },
-    deleteQuickLink: async (id) => {
-      const data = readBrowserData()
-      // Current preview data.
-      data.quickLinks = data.quickLinks.filter((item) => item.id !== id)
-      appendBrowserLog(data, 'quick_link', String(id), 'Delete quick link')
-      writeBrowserData(data)
-      return data.quickLinks
-    },
-    openQuickLink: async (id) => {
-      const data = readBrowserData()
-      // Current preview data.
-      data.quickLinks = data.quickLinks.map((item) => item.id === id ? { ...item, openCount: item.openCount + 1 } : item)
-      appendBrowserLog(data, 'quick_link', String(id), 'Open quick link')
-      writeBrowserData(data)
-      return data.quickLinks
     },
     copyClipboard: async (text) => {
       await navigator.clipboard?.writeText(text)

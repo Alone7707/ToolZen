@@ -11,7 +11,6 @@ type UserRecord = { id: number; username: string; nickname: string; email?: stri
 // 服务端账号的本地缓存。账号与密码由服务端权威保管，这里只留展示用的资料，绝不存任何凭据。
 type ServerUserProfile = { id: number; username: string; nickname: string; email?: string | null; avatar?: string | null; lastLoginTime?: string | null }
 type UserProfile = { id: number; username: string; nickname: string; email?: string; avatar?: string }
-type QuickLink = { id: number; title: string; url: string; icon?: string; keywords: string; category: string; sortOrder?: number; openCount: number; favorite: boolean; status?: number; createdAt: string }
 type PluginClipboardRule = { name: string; pattern: string; example: string; action: string; matchType?: 'json' | 'regex' | 'url' | 'timestamp' | 'color' | 'image'; regex?: string; regexFlags?: string }
 type PluginFeatureCmd = string | { type: 'regex'; match: string; flags?: string } | { type: 'over'; minLength?: number; maxLength?: number } | { type: 'img' }
 type PluginFeatureItem = { name: string; description: string; code?: string; cmds?: PluginFeatureCmd[] }
@@ -20,14 +19,14 @@ type LocalApplication = { id: string; name: string; path: string; keywords: stri
 type ShortcutApplicationDetails = { targetPath: string; iconPath: string }
 type OperationLog = { id: number; type: string; target: string; detail: string; createdAt: string }
 type SearchHistoryRecord = { id: number; keyword: string; resultType: string; title: string; description: string; createdAt: string }
-type LauncherItemType = 'app' | 'plugin' | 'link' | 'history'
+type LauncherItemType = 'app' | 'plugin' | 'history'
 type RecentLauncherType = 'app' | 'plugin'
 type RecentLauncherRecord = { id: number; itemKey: string; itemType: RecentLauncherType; title: string; description: string; icon?: string; applicationPath?: string; targetPath?: string; pluginCode?: string; lastUsedAt: string }
 type RecentLauncherPayload = Omit<RecentLauncherRecord, 'id' | 'lastUsedAt'>
 type PinnedLauncherRecord = { id: number; userId: number; itemKey: string; itemType: LauncherItemType; title: string; description: string; icon?: string; keyword?: string; applicationPath?: string; targetPath?: string; createdAt: string }
 type PinnedLauncherPayload = Omit<PinnedLauncherRecord, 'id' | 'userId' | 'createdAt'>
 type Settings = { shortcut: string; theme: 'light' | 'dark' | 'system'; searchHistoryEnabled: boolean; maxSearchHistory: number; opacity: number; sessionResetSeconds: number; autoLaunch: boolean; autoUpdate: boolean; apiBaseUrl: string; syncEnabled: boolean; serverToken: string; webdavUrl: string; webdavUsername: string; webdavPassword: string; webdavRemotePath: string }
-type AppData = { users: UserRecord[]; currentUserId: number | null; quickLinks: QuickLink[]; plugins: PluginRecord[]; logs: OperationLog[]; searchHistory: SearchHistoryRecord[]; recentLaunchers: RecentLauncherRecord[]; pinnedLaunchers: PinnedLauncherRecord[]; settings: Settings }
+type AppData = { users: UserRecord[]; currentUserId: number | null; plugins: PluginRecord[]; logs: OperationLog[]; searchHistory: SearchHistoryRecord[]; recentLaunchers: RecentLauncherRecord[]; pinnedLaunchers: PinnedLauncherRecord[]; settings: Settings }
 type ServerResponse<T> = { code: number; message: string; data: T }
 type PluginManifest = { name: string; code: string; description?: string; keywords?: string[]; entry?: string; icon?: string; version?: string; author?: string; permissions?: string[]; config?: Record<string, string | number | boolean> }
 type RendererSmokeStatus = { applicationImageCount: number; applicationLetterIconCount: number; qqImageCount: number; qqLetterIconCount: number; iconTitleWhiteSpace: string; launcherTitleWhiteSpace: string; navigationControlCount: number; profileButtonCount: number; profileButtonIsCircular: boolean; profileOpensSettings: boolean; shortcutRerecordCtrlSpace: boolean; shortcutRecordingResetAfterViewChange: boolean; webDavUrlInputPresent: boolean; webDavRemotePathDefault: boolean; webDavTestButtonPresent: boolean; webDavBackupButtonPresent: boolean; webDavBackupSelectPresent: boolean; webDavRefreshButtonPresent: boolean; webDavRestoreButtonPresent: boolean; legacySyncButtonsAbsent: boolean; bodyFontSize: number; searchInputFontSize: number; searchBoxHeight: number; recentTileCount: number; recentTitles: string[]; recentToggleVisible: boolean; recentToggleText: string; recentInitiallyExpanded: boolean; recentCollapsedHeight: number; recentScrollHeight: number; recentFirstRowHeight: number; recentTileWidth: number; recentIconWidth: number; recentColumnGap: number; recentHeightTransitionSmooth: boolean; recentExpanded: boolean; recentExpandedHeight: number; recentExpandedScrollHeight: number; recentCollapseText: string; recentCollapsedAfterToggle: boolean } & PersonalCenterSmokeStatus
@@ -101,9 +100,25 @@ const builtinPluginCodes = new Set(['encoding_assistant'])
 // 当前允许保留的内置插件编码。
 const removedBuiltinPluginCodes = new Set(['json_formatter', 'base64_tool', 'url_codec', 'timestamp_converter', 'qrcode_generator', 'text_tool', 'calculator'])
 // 已删除的旧版内置插件编码。
-const defaultSettings: Settings = { shortcut: 'CommandOrControl+Space', theme: 'system', searchHistoryEnabled: true, maxSearchHistory: 100, opacity: 96, sessionResetSeconds: 30, autoLaunch: false, autoUpdate: false, apiBaseUrl: process.env.ATOOLBOX_API_BASE_URL || 'http://192.3.90.246:3000', syncEnabled: false, serverToken: '', webdavUrl: '', webdavUsername: '', webdavPassword: '', webdavRemotePath: '/AToolBox/backups' }
+const devApiBaseUrl = 'http://127.0.0.1:3000'
+// 开发环境的内置服务端地址：连本机 pnpm dev:server。
+const prodApiBaseUrl = 'http://192.3.90.246:3000'
+// 生产环境的内置服务端地址：连线上部署。
+const builtinApiBaseUrls = new Set([devApiBaseUrl, prodApiBaseUrl, 'http://localhost:3000'])
+// 历史与现行的内置地址集合。落在集合里的值一律视为「用户没自定义过」，
+// 每次启动都重新按环境解析，这样同一份 userData 在 pnpm dev 与打包版之间来回切也能各连各的。
+// 想在开发环境连线上，用 ATOOLBOX_API_BASE_URL=http://192.3.90.246:3000 pnpm dev 覆盖。
+
+/**
+ * 解析内置服务端地址：环境变量优先，其次按是否打包区分开发/生产。
+ */
+function resolveDefaultApiBaseUrl(): string {
+  return (process.env.ATOOLBOX_API_BASE_URL || (app.isPackaged ? prodApiBaseUrl : devApiBaseUrl)).replace(/\/+$/, '')
+}
+
+const defaultSettings: Settings = { shortcut: 'CommandOrControl+Space', theme: 'system', searchHistoryEnabled: true, maxSearchHistory: 100, opacity: 96, sessionResetSeconds: 30, autoLaunch: false, autoUpdate: false, apiBaseUrl: resolveDefaultApiBaseUrl(), syncEnabled: false, serverToken: '', webdavUrl: '', webdavUsername: '', webdavPassword: '', webdavRemotePath: '/AToolBox/backups' }
 // 默认设置。
-const defaultData: AppData = { users: [], currentUserId: null, quickLinks: [{ id: 1, title: 'GitHub', url: 'https://github.com', keywords: 'github,code', category: 'Dev', sortOrder: 0, openCount: 0, favorite: true, status: 1, createdAt: new Date().toISOString() }, { id: 2, title: 'ChatGPT', url: 'https://chat.openai.com', keywords: 'ai,chatgpt', category: 'AI', sortOrder: 1, openCount: 0, favorite: true, status: 1, createdAt: new Date().toISOString() }], plugins: defaultPlugins, logs: [], searchHistory: [], recentLaunchers: [], pinnedLaunchers: [], settings: defaultSettings }
+const defaultData: AppData = { users: [], currentUserId: null, plugins: defaultPlugins, logs: [], searchHistory: [], recentLaunchers: [], pinnedLaunchers: [], settings: defaultSettings }
 // 默认应用数据。
 
 /**
@@ -120,6 +135,17 @@ function normalizeShortcut(shortcut?: string): string {
 function normalizeSessionResetSeconds(value?: number): number {
   if (value === undefined || value === null || Number.isNaN(Number(value))) return defaultSettings.sessionResetSeconds
   return Math.min(3600, Math.max(0, Math.round(Number(value))))
+}
+
+/**
+ * 规范化服务端地址：去掉尾部斜杠；空值或内置地址回落到当前环境的默认值，
+ * 用户手填的地址原样保留。
+ */
+function normalizeApiBaseUrl(value?: string): string {
+  const trimmed = String(value || '').trim().replace(/\/+$/, '')
+  // 去掉首尾空白与尾部斜杠后的地址。
+  if (!trimmed || builtinApiBaseUrls.has(trimmed)) return defaultSettings.apiBaseUrl
+  return trimmed
 }
 
 /**
@@ -145,7 +171,7 @@ function normalizeSettings(settings?: Partial<Settings> & Record<string, unknown
     sessionResetSeconds: merged.sessionResetSeconds,
     autoLaunch: merged.autoLaunch,
     autoUpdate: merged.autoUpdate,
-    apiBaseUrl: merged.apiBaseUrl,
+    apiBaseUrl: normalizeApiBaseUrl(merged.apiBaseUrl),
     syncEnabled: merged.syncEnabled,
     serverToken: merged.serverToken,
     webdavUrl: merged.webdavUrl,
@@ -566,12 +592,14 @@ function normalizeSearchHistory(items: SearchHistoryRecord[]): SearchHistoryReco
   return items.filter((item) => item.resultType !== '快捷识别')
 }
 /**
- * 清理已删除插件和旧编码助手整体入口的固定记录。
+ * 清理已删除插件、旧编码助手整体入口和已下线快捷网页的固定记录。
  */
 function normalizePinnedLaunchers(items: PinnedLauncherRecord[], plugins: PluginRecord[] = []): PinnedLauncherRecord[] {
   const installedCodes = new Set(plugins.map((plugin) => plugin.code))
   // 当前已安装插件编码。
   return items.filter((item) => {
+    // 快捷网页已下线，旧库里固定的 link 项点了也没有去处，直接清掉。
+    if ((item.itemType as string) === 'link' || item.itemKey.startsWith('link:')) return false
     if (item.itemType !== 'plugin' || !item.itemKey.startsWith('plugin:')) return true
     const baseCode = resolveBasePluginCode(undefined, item.itemKey)
     // 固定项对应的插件编码。
@@ -645,7 +673,6 @@ function readData(): AppData {
     ...structuredClone(defaultData),
     ...parsedData,
     users: parsedData.users || [],
-    quickLinks: parsedData.quickLinks || defaultData.quickLinks,
     plugins,
     logs: parsedData.logs || [],
     searchHistory,
@@ -2224,18 +2251,19 @@ async function runLocalDataSmoke(): Promise<boolean> {
   exportDataToPath(backupPath)
   const backupData = JSON.parse(readFileSync(backupPath, 'utf-8')) as AppData
   // 导出的备份数据。
-  if (!backupData.quickLinks.some((item) => item.title === 'GitHub')) throw new Error('exported backup is missing quick links')
-  writeData({ ...restoredData, quickLinks: [] })
+  if (!backupData.plugins.some((item) => item.code === localPlugin.code)) throw new Error('exported backup is missing local plugin')
+  // 本地插件不在默认插件里，清空后不会被 readData 的默认合并补回来，正好当备份还原的探针。
+  writeData({ ...restoredData, plugins: [] })
   const importedData = await importDataFromPath(backupPath)
   // 导入后的本地数据。
-  if (!importedData.quickLinks.some((item) => item.title === 'GitHub')) throw new Error('imported backup did not restore quick links')
+  if (!importedData.plugins.some((item) => item.code === localPlugin.code)) throw new Error('imported backup did not restore local plugin')
   const zipBackupArchive = await createWebDavBackupArchive(backupData, 'local-smoke')
   // 本地导入烟测使用的 ZIP 备份。
   writeFileSync(zipBackupPath, zipBackupArchive)
-  writeData({ ...importedData, quickLinks: [] })
+  writeData({ ...importedData, plugins: [] })
   const importedZipData = await importDataFromPath(zipBackupPath)
   // 从 ZIP 文件导入后的本地数据。
-  if (!importedZipData.quickLinks.some((item) => item.title === 'GitHub')) throw new Error('imported ZIP backup did not restore quick links')
+  if (!importedZipData.plugins.some((item) => item.code === localPlugin.code)) throw new Error('imported ZIP backup did not restore local plugin')
   writeFileSync(invalidBackupPath, JSON.stringify({ invalid: true }), 'utf-8')
   let invalidBackupRejected = false
   // 非法备份是否被拒绝。
@@ -2799,7 +2827,7 @@ async function checkApplicationUpdate(settings: Settings) { const currentVersion
 /**
  * 校验导入备份数据。
  */
-function assertBackupData(value: unknown): asserts value is AppData { const candidate = value as Partial<AppData>; if (!candidate || !Array.isArray(candidate.quickLinks) || !Array.isArray(candidate.plugins) || !candidate.settings) throw new Error('Invalid backup file') }
+function assertBackupData(value: unknown): asserts value is AppData { const candidate = value as Partial<AppData>; if (!candidate || !Array.isArray(candidate.plugins) || !candidate.settings) throw new Error('Invalid backup file') }
 /**
  * 导出本地数据到指定文件。
  */
@@ -3034,9 +3062,6 @@ function registerIpc(): void {
     writeData(data)
     return true
   })
-  ipcMain.handle('quick-link:save', (_event, payload: Partial<QuickLink>) => { const data = readData(); if (payload.id) data.quickLinks = data.quickLinks.map((item) => item.id === payload.id ? { ...item, ...payload } as QuickLink : item); else data.quickLinks.unshift({ id: nextId(data.quickLinks), title: payload.title || 'Untitled link', url: payload.url || 'https://example.com', icon: payload.icon, keywords: payload.keywords || '', category: payload.category || 'Default', sortOrder: payload.sortOrder || 0, openCount: 0, favorite: Boolean(payload.favorite), status: 1, createdAt: new Date().toISOString() }); appendLog(data, 'quick_link', payload.title || 'Quick link', payload.id ? 'Update quick link' : 'Create quick link'); writeData(data); return data.quickLinks })
-  ipcMain.handle('quick-link:delete', (_event, id: number) => { const data = readData(); data.quickLinks = data.quickLinks.filter((item) => item.id !== id); appendLog(data, 'quick_link', String(id), 'Delete quick link'); writeData(data); return data.quickLinks })
-  ipcMain.handle('quick-link:open', async (_event, id: number) => { const data = readData(); const link = data.quickLinks.find((item) => item.id === id); if (link) { link.openCount += 1; appendLog(data, 'quick_link', link.title, 'Open ' + link.url); writeData(data); await shell.openExternal(link.url) } return data.quickLinks })
   ipcMain.handle('clipboard:copy', (_event, text: string) => { clipboard.writeText(text); return true })
   ipcMain.handle('plugin:toggle', (_event, code: string) => { const data = readData(); const target = data.plugins.find((item) => item.code === code); if (!target || target.pluginType === 'builtin' || isOfficialPluginCode(code)) return data.plugins; data.plugins = data.plugins.map((item) => item.code === code ? { ...item, enabled: !item.enabled } : item); appendLog(data, 'plugin', code, 'Toggle plugin'); writeData(data); return data.plugins })
   ipcMain.handle('plugin:delete', (_event, code: string) => {
@@ -3299,7 +3324,7 @@ function registerIpc(): void {
   ipcMain.handle('webdav:restore', async (_event, payload: { settings: WebDavConnectionSettings; remoteFilePath: string }) => restoreWebDavBackup(payload.settings, payload.remoteFilePath))
   ipcMain.handle('sync:test', async () => requestServer<{ connected: boolean; storageMode: string; database: string }>(readData().settings, '/api/health/db'))
   ipcMain.handle('sync:login', async (_event, payload: { username: string; password: string }) => { const data = readData(); const user = await loginAgainstServer(data, payload); appendLog(data, 'auth', user.username, 'Login from sync settings'); writeData(data); return data.settings })
-  ipcMain.handle('sync:pull', async () => { const data = readData(); const quickLinks = await requestServer<QuickLink[]>(data.settings, '/api/quick-links'); const plugins = await requestServer<PluginRecord[]>(data.settings, '/api/plugins'); const nextData = { ...data, quickLinks, plugins: mergeDefaultPlugins(plugins, data.settings.apiBaseUrl) }; writeData(nextData); return { ...nextData, users: [], currentUser: toUserProfile(nextData.users.find((user) => user.id === nextData.currentUserId)) } })
+  ipcMain.handle('sync:pull', async () => { const data = readData(); const plugins = await requestServer<PluginRecord[]>(data.settings, '/api/plugins'); const nextData = { ...data, plugins: mergeDefaultPlugins(plugins, data.settings.apiBaseUrl) }; writeData(nextData); return { ...nextData, users: [], currentUser: toUserProfile(nextData.users.find((user) => user.id === nextData.currentUserId)) } })
   ipcMain.handle('application:list', () => listLocalApplicationsDeduped())
   ipcMain.handle('application:open', async (_event, applicationPath: string) => launchApplicationAndHideWindow(() => openLocalApplication(applicationPath)))
   ipcMain.handle('application:show-item-in-folder', (_event, applicationPath: string) => showLocalApplicationInFolder(applicationPath))

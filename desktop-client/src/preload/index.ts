@@ -53,9 +53,6 @@ const api = {
     ipcRenderer.on('avatar:cache-ready', listener)
     return () => ipcRenderer.removeListener('avatar:cache-ready', listener)
   },
-  saveQuickLink: (payload: unknown) => invoke('quick-link:save', payload),
-  deleteQuickLink: (id: number) => invoke('quick-link:delete', id),
-  openQuickLink: (id: number) => invoke('quick-link:open', id),
   copyClipboard: (text: string) => invoke('clipboard:copy', text),
   togglePlugin: (code: string) => invoke('plugin:toggle', code),
   importPlugin: () => invoke('plugin:import'),

@@ -13,12 +13,10 @@ dotenv.config()
 const KNOWN_TABLES = [
   'users',
   'user_settings',
-  'quick_links',
   'plugins',
   'plugin_settings',
   'user_plugins',
   'operation_logs',
-  'search_histories',
   'store_plugins',
   'email_verifications'
 ]

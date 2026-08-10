@@ -158,8 +158,8 @@ async function run(): Promise<void> {
   assert(address && typeof address !== 'string', 'mock WebDAV server did not start')
   const settings: WebDavConnectionSettings = { url: `http://127.0.0.1:${address.port}`, username, password, remotePath: '/AToolBox/backups' }
   // WebDAV 测试连接配置。
-  const backupData = { quickLinks: [{ id: 1, title: 'Smoke' }], settings: { webdavPassword: '', serverToken: '' } }
-  // 待备份的测试数据。
+  const backupData = { plugins: [{ id: 1, code: 'smoke', name: 'Smoke' }], settings: { webdavPassword: '', serverToken: '' } }
+  // 待备份的测试数据（快捷网页已下线，改用 plugins 字段做备份还原探针）。
   try {
     const connectionResult = await testWebDavConnection(settings)
     // WebDAV 连接测试结果。
@@ -175,7 +175,7 @@ async function run(): Promise<void> {
     assert(remoteBackups.length === 1 && remoteBackups[0].remotePath === backupResult.remotePath, 'uploaded ZIP backup is missing from the WebDAV restore list')
     const downloadedBackupData = await downloadWebDavBackup(settings, backupResult.remotePath) as typeof backupData
     // 从 WebDAV ZIP 备份还原的数据。
-    assert(downloadedBackupData.quickLinks[0].title === 'Smoke', 'downloaded WebDAV ZIP backup data is incomplete')
+    assert(downloadedBackupData.plugins[0].code === 'smoke', 'downloaded WebDAV ZIP backup data is incomplete')
     const uploadedArchive = files.get(backupResult.remotePath)
     // WebDAV 收到的 ZIP 文件。
     assert(uploadedArchive && uploadedArchive.subarray(0, 2).toString() === 'PK', 'uploaded WebDAV backup is not a valid ZIP payload')
@@ -186,7 +186,7 @@ async function run(): Promise<void> {
     const restoredData = JSON.parse(await zipArchive.file('atoolbox-data.json')!.async('string'))
     // ZIP 中的应用数据。
     assert(manifest.format === 'atoolbox-webdav-backup' && manifest.version === 1, 'WebDAV backup manifest is invalid')
-    assert(restoredData.quickLinks[0].title === 'Smoke', 'WebDAV backup data is incomplete')
+    assert(restoredData.plugins[0].code === 'smoke', 'WebDAV backup data is incomplete')
     assert(restoredData.settings.webdavPassword === '' && restoredData.settings.serverToken === '', 'WebDAV backup contains authentication secrets')
     let invalidPasswordRejected = false
     // 错误密码是否被 WebDAV 服务拒绝。

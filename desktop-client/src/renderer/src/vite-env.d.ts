@@ -10,16 +10,6 @@ type UserProfile = {
   lastLoginTime?: string | null
 }
 
-type QuickLink = {
-  id: number
-  title: string
-  url: string
-  keywords: string
-  category: string
-  openCount: number
-  favorite: boolean
-  createdAt: string
-}
 
 /** 插件剪贴板自动识别规则（可执行匹配）。 */
 type PluginClipboardRule = {
@@ -167,7 +157,7 @@ type SearchHistoryRecord = {
   createdAt: string
 }
 
-type LauncherItemType = 'app' | 'plugin' | 'link' | 'history'
+type LauncherItemType = 'app' | 'plugin' | 'history'
 
 type RecentLauncherType = 'app' | 'plugin'
 
@@ -266,7 +256,6 @@ type AppData = {
   users: unknown[]
   currentUserId: number | null
   currentUser: UserProfile | null
-  quickLinks: QuickLink[]
   plugins: PluginRecord[]
   logs: OperationLog[]
   searchHistory: SearchHistoryRecord[]
@@ -287,9 +276,6 @@ type AToolBoxApi = {
   uploadAvatar: (payload: { dataBase64: string; mimeType?: string; fileName?: string }) => Promise<{ url: string; src: string }>
   resolveAvatar: (remoteUrl: string) => Promise<string>
   onAvatarCacheReady: (callback: (payload: { sourceUrl: string; dataUrl: string }) => void) => () => void
-  saveQuickLink: (payload: Partial<QuickLink>) => Promise<QuickLink[]>
-  deleteQuickLink: (id: number) => Promise<QuickLink[]>
-  openQuickLink: (id: number) => Promise<QuickLink[]>
   copyClipboard: (text: string) => Promise<boolean>
   togglePlugin: (code: string) => Promise<PluginRecord[]>
   importPlugin: () => Promise<PluginRecord[]>
