@@ -126,6 +126,25 @@ function buildDraft(code) {
   return { code, name: '角色冒烟插件', version: '1.0.0', description: '权限闸门冒烟', author: 'smoke', category: '开发工具', entryUrl: 'https://example.com/plugin/index.js' }
 }
 
+/** 组装官方上传权限测试使用的最小合法插件包。 */
+function buildPackageFiles(code) {
+  const manifest = {
+    code,
+    name: '官方上传角色冒烟',
+    version: '1.0.0',
+    description: '验证官方插件上传权限',
+    author: 'smoke',
+    entry: 'index.js',
+    runtime: 'vue',
+    category: '开发工具'
+  }
+  // 插件清单。
+  return [
+    { path: 'manifest.json', content: JSON.stringify(manifest) },
+    { path: 'index.js', content: 'export default {}\n' }
+  ]
+}
+
 async function run() {
   await selectPort(port)
   await resetSmokeDatabase()
@@ -199,6 +218,9 @@ async function run() {
     assert(dev.profile.role === 'developer', 'backend-created developer account must keep role=developer, got ' + dev.profile.role)
 
     const code = 'smoke_role_' + suffix
+    // 第三方角色测试插件编码。
+    const officialCode = 'smoke_official_role_' + suffix
+    // 官方上传权限测试插件编码。
 
     // 3. role=user 打不开开发者接口。
     await request('POST', '/api/dev/plugins', buildDraft(code), member.token, [403])
@@ -224,6 +246,10 @@ async function run() {
     await request('POST', '/api/dev/plugins/' + code + '/submit', null, member.token)
     await request('POST', '/api/dev/plugins/' + code + '/publish', null, member.token, [403])
     await request('POST', '/api/dev/plugins/' + code + '/reject', { reason: 'no' }, member.token, [403])
+    await request('POST', '/api/dev/plugins/' + officialCode + '/package', {
+      officialUpload: true,
+      files: buildPackageFiles(officialCode)
+    }, member.token, [403])
     // 下架与运营属性也是管理员动作：作者能改自己的插件，但改不到它在商店里的位置。
     await request('POST', '/api/dev/plugins/' + code + '/unpublish', { reason: 'no' }, member.token, [403])
     await request('PUT', '/api/dev/plugins/' + code + '/curation', { featured: true }, member.token, [403])
@@ -231,6 +257,15 @@ async function run() {
     // 8. 角色要能扛过一次写库往返（role 必须在 upsert 的列清单与 update 清单里）。
     const relogin = await request('POST', '/api/auth/login', { username: member.profile.username, password: '123456' })
     assert(relogin.payload.data.userInfo.role === 'developer', 'role did not survive a write/read round trip — check the users upsert column list')
+
+    const officialPublished = await request('POST', '/api/dev/plugins/' + officialCode + '/package', {
+      officialUpload: true,
+      files: buildPackageFiles(officialCode)
+    }, founderToken)
+    // 创始人直接发布的官方远程插件。
+    assert(officialPublished.payload.data.status === 'published', 'founder official upload was not published')
+    assert(officialPublished.payload.data.official === true, 'founder official upload lost official flag')
+    assert(officialPublished.payload.data.authorUserId === 0, 'founder official upload must be platform-owned')
 
     // 9. 提到 admin 后，库内角色本身就足以发布与进后台，不再依赖任何环境变量。
     await request('PUT', `/api/admin/users/${member.id}/role`, { role: 'admin' }, founderToken)
@@ -246,26 +281,33 @@ async function run() {
     // 创始人的角色谁都动不了，包括管理员。
     await request('PUT', `/api/admin/users/${founder.id}/role`, { role: 'user' }, member.token, [403])
 
-    // 10. 运营属性：分类走白名单，推荐位与官方标记只有管理员改得动。
+    // 10. 运营属性：分类走白名单；平台推荐必须同时满足已发布与官方标记。
     await request('PUT', '/api/dev/plugins/' + code + '/curation', { category: '不存在的分类' }, founderToken, [400])
+    await request('PUT', '/api/dev/plugins/' + code + '/curation', {
+      featured: true,
+      official: false
+    }, founderToken, [400])
     const curated = await request('PUT', '/api/dev/plugins/' + code + '/curation', {
       category: '效率办公',
       featured: true,
-      official: false
+      official: true
     }, founderToken)
-    assert(curated.payload.data.featured === true, '运营接口没有写入推荐位')
+    assert(curated.payload.data.featured === true, '运营接口没有写入平台推荐')
+    assert(curated.payload.data.official === true, '平台推荐插件没有保留官方标记')
     assert(curated.payload.data.category === '效率办公', '运营接口没有写入分类')
 
-    // 推荐位要能扛过一次写库往返：featured 是后加的列，upsert 的列清单漏了它就会静默丢值。
+    // 平台推荐要能扛过一次写库往返，并排在默认推荐目录首位。
     const curatedCatalog = await request('GET', '/api/store/plugins', null)
     const curatedItem = curatedCatalog.payload.data.find((item) => item.code === code)
     // 商店目录里的那一条。
-    assert(curatedItem?.featured === true, '推荐位没有落库 — 检查 store_plugins 的 upsert 列清单')
+    assert(curatedItem?.featured === true, '平台推荐没有落库 — 检查 store_plugins 的 upsert 列清单')
+    assert(curatedCatalog.payload.data[0]?.code === code, '平台推荐插件没有排在推荐目录首位')
 
     // 11. 下架：插件从公开目录消失，但记录还在，作者那边回到 draft 可以改版重投。
     const unpublished = await request('POST', '/api/dev/plugins/' + code + '/unpublish', { reason: '违规' }, founderToken)
     assert(unpublished.payload.data.status === 'draft', '下架后状态应回到 draft')
     assert(!unpublished.payload.data.publishedVersion, '下架后仍留着 publishedVersion')
+    assert(unpublished.payload.data.featured === false, '下架后仍保留平台推荐标记')
     const afterUnpublish = await request('GET', '/api/store/plugins', null)
     assert(!afterUnpublish.payload.data.some((item) => item.code === code), '下架后插件仍在商店目录里')
 
@@ -273,6 +315,7 @@ async function run() {
     await request('POST', '/api/dev/plugins/' + code + '/publish', null, founderToken)
     const republished = await request('GET', '/api/store/plugins', null)
     assert(republished.payload.data.some((item) => item.code === code), '重新发布后插件没有回到商店目录')
+    assert(republished.payload.data.find((item) => item.code === code)?.featured === false, '重新发布后不应自动恢复平台推荐')
 
     // 12. 备份的权限是两档的：普通管理员能建能删，但下载要 canManageAdmins（只有创始人）。
     //     整库副本里带着全部用户的密码哈希与库内配好的 SMTP 口令，

@@ -228,6 +228,67 @@ async function run() {
     // Developer JWT.
     assert(token, 'login did not return token')
 
+    const officialBuiltinCodes = ['encoding_assistant', 'json_toolbox', 'color_picker', 'float_image']
+    // 必须随客户端交付的四个官方插件编码。
+    const seededCatalogResponse = await request('GET', '/api/store/plugins', null)
+    // 服务启动后由官方种子生成的公开目录。
+    const seededCatalog = seededCatalogResponse.payload.data
+    // 官方商店目录项。
+    const managedPluginsResponse = await request('GET', '/api/dev/plugins', null, token)
+    // 审核后台可见的插件记录。
+    const managedPlugins = managedPluginsResponse.payload.data
+    // 后台插件列表。
+    for (const builtinCode of officialBuiltinCodes) {
+      const catalogItem = seededCatalog.find((item) => item.code === builtinCode)
+      // 当前官方插件的公开目录项。
+      assert(catalogItem, 'official builtin missing from catalog: ' + builtinCode)
+      assert(catalogItem.builtin === true, 'official plugin is not builtin: ' + builtinCode)
+      assert(catalogItem.runtime === 'builtin', 'official plugin runtime mismatch: ' + builtinCode)
+      assert(!catalogItem.entryUrl, 'official builtin leaked entryUrl: ' + builtinCode)
+      assert(catalogItem.downloads === '内置', 'official builtin download label mismatch: ' + builtinCode)
+
+      const managedItem = managedPlugins.find((item) => item.code === builtinCode)
+      // 当前官方插件的审核后台记录。
+      assert(managedItem?.builtin === true, 'managed official plugin is not builtin: ' + builtinCode)
+      assert(!managedItem.entryUrl, 'managed official builtin leaked entryUrl: ' + builtinCode)
+      await request('POST', '/api/dev/plugins/' + builtinCode + '/publish', null, token, [400])
+    }
+
+    const curatedBuiltin = await request('PUT', '/api/dev/plugins/json_toolbox/curation', { official: false }, token)
+    // 尝试取消官方标记后的内置插件记录。
+    assert(curatedBuiltin.payload.data.official === true, 'builtin official flag can be disabled')
+
+    const officialCode = 'smoke_official_remote'
+    // 后台直接上传的官方远程插件编码。
+    const officialUploaded = await request('POST', '/api/dev/plugins/' + officialCode + '/package', {
+      officialUpload: true,
+      featured: true,
+      files: buildPackageFiles(officialCode, '1.0.0')
+    }, token)
+    // 官方插件直接发布响应。
+    assert(officialUploaded.payload.data.status === 'published', 'official upload was not published immediately')
+    assert(officialUploaded.payload.data.official === true, 'official upload lost official flag')
+    assert(officialUploaded.payload.data.builtin === false, 'official remote upload was marked builtin')
+    assert(officialUploaded.payload.data.runtime === 'vue', 'official remote upload runtime mismatch')
+    assert(officialUploaded.payload.data.author === 'AToolBox Official', 'official upload author mismatch')
+    assert(officialUploaded.payload.data.authorUserId === 0, 'official upload must be platform-owned')
+    assert(officialUploaded.payload.data.publishedVersion === '1.0.0', 'official upload publishedVersion mismatch')
+    assert(officialUploaded.payload.data.featured === true, 'official upload did not atomically set featured state')
+    const officialCatalogResponse = await request('GET', '/api/store/plugins', null)
+    // 官方上传后的公开目录。
+    const officialCatalogItem = officialCatalogResponse.payload.data.find((item) => item.code === officialCode)
+    // 公开目录中的官方远程插件。
+    assert(officialCatalogItem?.official === true, 'official upload missing from catalog')
+    assert(officialCatalogItem?.builtin === false, 'official catalog item was marked builtin')
+    assert(officialCatalogItem?.entryUrl?.startsWith('http'), 'official catalog entryUrl is not absolute')
+    const featuredCatalogResponse = await request('GET', '/api/store/plugins', null)
+    // 开启平台推荐后的推荐目录。
+    assert(featuredCatalogResponse.payload.data[0]?.code === officialCode, 'featured official plugin was not first in recommended catalog')
+    await request('POST', '/api/dev/plugins/json_toolbox/package', {
+      officialUpload: true,
+      files: buildPackageFiles('json_toolbox', '9.0.0')
+    }, token, [400])
+
     const code = 'smoke_counter'
     // Plugin code under test.
 
@@ -243,6 +304,10 @@ async function run() {
     const uploaded = await request('POST', '/api/dev/plugins/' + code + '/package', { files: buildPackageFiles(code, '1.0.0') }, token)
     assert(uploaded.payload.data.status === 'draft', 'uploaded package is not draft')
     assert(uploaded.payload.data.entryUrl === '/store-packages/' + code + '/1.0.0/index.js', 'entryUrl mismatch: ' + uploaded.payload.data.entryUrl)
+    await request('POST', '/api/dev/plugins/' + code + '/package', {
+      officialUpload: true,
+      files: buildPackageFiles(code, '2.0.0')
+    }, token, [409])
     let catalog = await request('GET', '/api/store/plugins', null)
     assert(!catalog.payload.data.some((item) => item.code === code), 'draft plugin leaked into public catalog')
 
@@ -291,6 +356,7 @@ async function run() {
 
     // 9. 删除后从目录移除。
     await request('DELETE', '/api/dev/plugins/' + code, null, token)
+    await request('DELETE', '/api/dev/plugins/' + officialCode, null, token)
     catalog = await request('GET', '/api/store/plugins', null)
     assert(!catalog.payload.data.some((item) => item.code === code), 'deleted plugin still in catalog')
 

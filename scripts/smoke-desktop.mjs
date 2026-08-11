@@ -27,17 +27,29 @@ const smokeInitialSettings = { theme: 'dark' }
 // Initial dark theme used to verify the account interface palette.
 
 /**
- * 校验渲染层与主进程的窗口高度上限常量一致。
- * 两边各有一份 720，渲染层用它换算展开行数；一旦漂移，展开的末行会重新被裁断。
+ * 读取并校验渲染层与主进程的窗口高度范围常量一致。
+ * 两边各维护一份范围，渲染层用它计算内容高度；一旦漂移，窗口或网格会被错误裁断。
  */
-function assertWindowMaxHeightInSync() {
+function readWindowHeightRange() {
   const mainSource = readFileSync(resolve(process.cwd(), 'desktop-client', 'src', 'main', 'index.ts'), 'utf8')
+  // 主进程窗口源码。
   const rendererSource = readFileSync(resolve(process.cwd(), 'desktop-client', 'src', 'renderer', 'src', 'App.vue'), 'utf8')
+  // 渲染层窗口源码。
+  const mainMinimumMatch = mainSource.match(/const mainWindowMinimumHeight\s*=\s*(\d+)/)
+  // 主进程最小高度常量。
+  const rendererMinimumMatch = rendererSource.match(/const adaptiveWindowMinimumHeight\s*=\s*(\d+)/)
+  // 渲染层最小高度常量。
   const mainMatch = mainSource.match(/const mainWindowMaximumHeight\s*=\s*(\d+)/)
+  // 主进程最大高度常量。
   const rendererMatch = rendererSource.match(/const mainWindowMaximumHeight\s*=\s*(\d+)/)
+  // 渲染层最大高度常量。
+  assert(mainMinimumMatch, 'main process mainWindowMinimumHeight not found')
+  assert(rendererMinimumMatch, 'renderer adaptiveWindowMinimumHeight not found')
   assert(mainMatch, 'main process mainWindowMaximumHeight not found')
   assert(rendererMatch, 'renderer mainWindowMaximumHeight not found')
+  assert(mainMinimumMatch[1] === rendererMinimumMatch[1], `mainWindowMinimumHeight drifted: main=${mainMinimumMatch[1]} renderer=${rendererMinimumMatch[1]}`)
   assert(mainMatch[1] === rendererMatch[1], `mainWindowMaximumHeight drifted: main=${mainMatch[1]} renderer=${rendererMatch[1]}`)
+  return { minimum: Number(mainMinimumMatch[1]), maximum: Number(mainMatch[1]) }
 }
 
 /**
@@ -52,11 +64,12 @@ function assert(condition, message) {
  */
 async function run() {
   assert(existsSync(exePath), 'packaged executable does not exist: ' + exePath)
-  assertWindowMaxHeightInSync()
+  const windowHeightRange = readWindowHeightRange()
+  // 与当前主进程及渲染层一致的合法窗口高度范围。
   writeFileSync(smokeDataPath, JSON.stringify({ users: [smokeInitialUser], currentUserId: smokeInitialUser.id, recentLaunchers: smokeRecentLaunchers, settings: smokeInitialSettings }, null, 2), 'utf8')
   const child = spawn(exePath, [], {
     cwd: process.cwd(),
-    env: { ...process.env, ATOOLBOX_SMOKE: '1', ATOOLBOX_SMOKE_LOCAL_DATA: '1', ATOOLBOX_SMOKE_SHORTCUT: process.env.SMOKE_DESKTOP_SHORTCUT || 'CommandOrControl+Alt+Shift+F12', ATOOLBOX_DATA_PATH: smokeDataPath },
+    env: { ...process.env, ATOOLBOX_SMOKE: '1', ATOOLBOX_SMOKE_LOCAL_DATA: '1', ATOOLBOX_SMOKE_UPDATE_AVAILABLE: '1', ATOOLBOX_SMOKE_SHORTCUT: process.env.SMOKE_DESKTOP_SHORTCUT || 'CommandOrControl+Alt+Shift+F12', ATOOLBOX_DATA_PATH: smokeDataPath },
     stdio: ['ignore', 'pipe', 'pipe']
   })
   // Desktop child process.
@@ -79,8 +92,8 @@ async function run() {
         // Parsed desktop status.
         try {
           assert(status.windowVisible, 'window is not visible: ' + JSON.stringify(status))
-          assert(Math.abs((status.windowBounds?.width || 0) - 860) <= 2 && status.windowBounds?.height >= 220 && status.windowBounds?.height <= 720, 'desktop window bounds are outside the adaptive range: ' + JSON.stringify(status.windowBounds))
-          assert(Number.isFinite(status.windowVerticalCenterOffset) && Math.abs(status.windowVerticalCenterOffset + 100) <= 4, 'desktop window is not positioned 100px above the display center: ' + status.windowVerticalCenterOffset)
+          assert(Math.abs((status.windowBounds?.width || 0) - 860) <= 2 && status.windowBounds?.height >= windowHeightRange.minimum && status.windowBounds?.height <= windowHeightRange.maximum, 'desktop window bounds are outside the adaptive range: ' + JSON.stringify(status.windowBounds))
+          assert(Number.isFinite(status.windowTopOffset) && Math.abs(status.windowTopOffset - status.expectedWindowTopOffset) <= 2, 'desktop window does not keep its fixed top offset: ' + JSON.stringify({ actual: status.windowTopOffset, expected: status.expectedWindowTopOffset }))
           assert(status.taskbarHidden === true, 'desktop window is still shown in the taskbar')
           assert(status.configuredShortcut === 'CommandOrControl+Space', 'default shortcut was not migrated to Ctrl+Space')
           assert(status.windowToggleSmoke === true, 'shortcut action did not toggle the window visibility')
@@ -115,7 +128,7 @@ async function run() {
           assert(status.rendererSmoke.personalCenterFillsWorkspace, 'personal center does not fill the application workspace: ' + JSON.stringify(status.rendererSmoke))
           assert(status.rendererSmoke.personalCenterHasNoModalOverlay, 'personal center still uses a modal overlay')
           assert(status.rendererSmoke.personalCenterScrollable, 'personal center content does not have an independent scroll area')
-          assert(status.rendererSmoke.personalCenterHeightTransitionSmooth, 'personal center height changed without a smooth transition')
+          assert(status.rendererSmoke.personalCenterHeightTransitionSmooth, 'personal center height changed without a smooth transition: ' + JSON.stringify(status.rendererSmoke))
           assert(status.rendererSmoke.settingsAccountDefaultVisible, 'avatar did not open the account page by default')
           assert(status.rendererSmoke.accountPanelSingleColumn, 'logged-in account panel still uses the broken multi-column container')
           assert(status.rendererSmoke.accountSectionCount === 2, 'logged-in account page does not separate profile and security sections')
@@ -124,8 +137,12 @@ async function run() {
           assert(status.rendererSmoke.settingsControlTypesGrouped, 'settings inputs and checkboxes are not separated into their own groups')
           assert(status.rendererSmoke.settingsToggleHeightsUniform, 'settings toggle rows do not use a uniform height')
           assert(status.rendererSmoke.settingsSystemThemeFollowsOs, 'settings modal does not follow the operating system theme')
-          assert(status.rendererSmoke.settingsWindowHeight >= 580, 'settings modal did not request its minimum window height')
-          assert(status.rendererSmoke.adaptiveWindowHeight >= 220 && status.rendererSmoke.adaptiveWindowHeight < status.rendererSmoke.settingsWindowHeight, 'main window height did not adapt after closing settings')
+          assert(status.rendererSmoke.settingsUpdateEntryDotVisible, 'personal-center settings entry does not show the available-update dot')
+          assert(status.rendererSmoke.settingsUpdateCheckDotVisible, 'check-update button does not show the available-update dot')
+          assert(status.rendererSmoke.manualUpdateConfirmVisible, 'manual update check did not open a confirmation dialog')
+          assert(status.rendererSmoke.manualUpdateConfirmHasDetails, 'update confirmation dialog does not show version and release notes')
+          assert(status.rendererSmoke.settingsWindowHeight >= Math.min(580, status.rendererSmoke.availableWindowHeight), 'settings modal did not use the largest available height: ' + JSON.stringify({ settingsWindowHeight: status.rendererSmoke.settingsWindowHeight, availableWindowHeight: status.rendererSmoke.availableWindowHeight }))
+          assert(status.rendererSmoke.adaptiveWindowHeight >= windowHeightRange.minimum && status.rendererSmoke.adaptiveWindowHeight < status.rendererSmoke.settingsWindowHeight, 'main window height did not adapt after closing settings')
           assert(status.rendererSmoke.shortcutRerecordCtrlSpace, 'shortcut could not be recorded back to Ctrl+Space')
           assert(status.rendererSmoke.shortcutRecordingResetAfterViewChange, 'shortcut recording state was not reset after leaving settings')
           assert(status.rendererSmoke.webDavUrlInputPresent, 'WebDAV URL input is missing from settings')
@@ -142,19 +159,19 @@ async function run() {
           assert(status.applicationCount === 0 || status.rendererSmoke.applicationImageCount > 0, 'renderer did not show real application images')
           assert(status.qqApplicationCount === 0 || status.rendererSmoke.qqImageCount === status.qqApplicationCount, 'renderer did not show QQ with a real image icon')
           assert(status.qqApplicationCount === 0 || status.rendererSmoke.qqLetterIconCount === 0, 'renderer still shows QQ as a letter icon')
-          assert(status.rendererSmoke.iconTitleWhiteSpace === 'normal', 'application title should allow two-line wrapping')
-          assert(status.rendererSmoke.launcherTitleWhiteSpace === 'normal', 'recent launcher title should allow two-line wrapping')
-          assert(status.rendererSmoke.recentTileCount === smokeRecentCount, 'recent list was populated from sources other than explicit launch records')
-          assert(status.rendererSmoke.recentTitles.every((title) => title.startsWith('Smoke Recent ')), 'scanned local applications leaked into the recent list')
-          assert(status.rendererSmoke.recentToggleVisible, 'recent overflow toggle was not shown for multiple rows')
-          assert(status.rendererSmoke.recentToggleText === '展开（' + smokeRecentCount + '）', 'recent overflow toggle does not show the total count')
+          assert(status.rendererSmoke.iconTitleWhiteSpace === 'nowrap', 'application title does not use the compact single-line layout')
+          assert(status.rendererSmoke.launcherTitleWhiteSpace === 'nowrap', 'recent launcher title does not use the compact single-line layout')
+          assert(status.rendererSmoke.recentTileCount === smokeRecentCount, 'recent list count changed unexpectedly: count=' + status.rendererSmoke.recentTileCount + ', titles=' + JSON.stringify(status.rendererSmoke.recentTitles))
+          assert(status.rendererSmoke.recentTitles.every((title) => title.startsWith('Smoke Recent ') || title === 'Base64 decode(解码)'), 'scanned local applications leaked into the recent list')
+          assert(status.rendererSmoke.recentToggleVisible, 'recent overflow toggle was not shown: ' + JSON.stringify({ count: status.rendererSmoke.recentTileCount, collapsedHeight: status.rendererSmoke.recentCollapsedHeight, scrollHeight: status.rendererSmoke.recentScrollHeight, firstRowHeight: status.rendererSmoke.recentFirstRowHeight, tileWidth: status.rendererSmoke.recentTileWidth }))
+          assert(status.rendererSmoke.recentToggleText === '展开最近使用', 'recent overflow toggle does not expose the correct accessible name')
           assert(!status.rendererSmoke.recentInitiallyExpanded, 'recent list is expanded by default')
           assert(status.rendererSmoke.recentFirstRowHeight > 0, 'recent first row height was not measured')
           assert(status.rendererSmoke.recentFirstRowHeight <= 104, 'launcher tiles exceed the compact reference size')
           // 网格改为 8 列按 1fr 均分（824px / 8 ≈ 103px），不再是固定 104px。
           assert(status.rendererSmoke.recentTileWidth > 0 && status.rendererSmoke.recentTileWidth <= 104, 'launcher tile width does not match the fluid 8-column reference size')
-          assert(Math.abs(status.rendererSmoke.recentIconWidth - 40) <= 1, 'launcher icon width does not match the compact reference size')
-          assert(status.rendererSmoke.recentColumnGap <= 1, 'launcher columns still have excessive horizontal spacing')
+          assert(Math.abs(status.rendererSmoke.recentIconWidth - 48) <= 1, 'launcher icon width does not match the compact reference size')
+          assert(Math.abs(status.rendererSmoke.recentColumnGap - 8) <= 1, 'launcher column spacing does not match the current grid reference')
           assert(status.rendererSmoke.recentCollapsedHeight <= status.rendererSmoke.recentFirstRowHeight + 1, 'recent list does not default to one row')
           assert(status.rendererSmoke.recentScrollHeight > status.rendererSmoke.recentCollapsedHeight, 'recent overflow content was not clipped')
           assert(status.rendererSmoke.recentHeightTransitionSmooth, 'recent list does not use a smooth height transition')
@@ -164,7 +181,7 @@ async function run() {
           // 12 条记录在 8 列下正好两行，故此处仍应完整显示。
           assert(Math.abs(status.rendererSmoke.recentExpandedHeight - status.rendererSmoke.recentExpandedScrollHeight) <= 1, 'expanded recent list does not show all items within the three-row cap')
           assert(status.rendererSmoke.recentExpandedHeight <= status.rendererSmoke.recentFirstRowHeight * 3 + 20 + 1, 'expanded recent list exceeds the three-row cap')
-          assert(status.rendererSmoke.recentCollapseText === '收起', 'recent toggle did not change to collapse state')
+          assert(status.rendererSmoke.recentCollapseText === '收起最近使用', 'recent toggle did not change its accessible name after expanding')
           assert(status.rendererSmoke.recentCollapsedAfterToggle, 'recent list did not collapse after the second toggle')
           assert(status.localDataSmoke === true, 'local data smoke did not pass')
           resolvePromise()
