@@ -66,9 +66,13 @@ export type DevPlugin = {
   permissions?: string[]
   tags?: string[]
   downloadCount?: number
-  /** 推荐位：排序上压过官方标记，把插件顶到商店首屏。只能由后台设置。 */
+  /** 内置标记：代码随客户端交付，不存在远程入口与审核发布动作。 */
+  builtin?: boolean
+  /** 插件运行时类型。 */
+  runtime: 'vue' | 'builtin'
+  /** 平台推荐：仅已发布的官方插件可由后台开启。 */
   featured?: boolean
-  /** 官方标记：客户端默认安装、不可卸载的那一档。 */
+  /** 官方标记：由平台发布或认证；是否随客户端内置由 builtin 单独决定。 */
   official?: boolean
   /** 版本更新记录（新→旧）。详情抽屉里只读展示。 */
   changelog?: { version: string; date?: string; notes: string }[]
@@ -252,4 +256,26 @@ export type BackupsInfo = {
 export type CreateBackupResult = BackupsInfo & {
   created: BackupFile
   pruned: string[]
+}
+
+/** 后台与桌面客户端共用的应用版本发布信息。 */
+export type AppRelease = {
+  id: number
+  version: string
+  notes: string
+  platform: 'win32' | 'darwin' | 'linux'
+  arch: 'x64' | 'arm64'
+  fileName: string
+  sizeBytes: number
+  sha256: string
+  status: 'draft' | 'published'
+  downloadUrl: string | null
+  publishedAt: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+/** 创建版本草稿后返回的安装包上传地址。 */
+export type AppReleaseDraft = AppRelease & {
+  uploadUrl: string
 }

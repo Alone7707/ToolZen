@@ -9,8 +9,10 @@ import {
   publishPlugin,
   rejectPlugin,
   unpublishPlugin,
+  uploadOfficialPluginPackage,
   updatePluginCuration
 } from '../api'
+import type { OfficialPluginPackageFile } from '../api'
 import { STATUS_LABELS, formatTime } from '../format'
 import { isMobile } from '../stores/responsive'
 import type { DevPlugin, PluginStatus } from '../types'
@@ -24,7 +26,9 @@ const loading = ref(false)
 // 加载中标记。
 const error = ref('')
 // 错误提示。
-const statusFilter = ref<'all' | PluginStatus>('submitted')
+type PluginListFilter = 'all' | 'featured' | PluginStatus
+
+const statusFilter = ref<PluginListFilter>('submitted')
 // 状态筛选。默认停在待审核：这是后台最常用到的视图。
 const busyCode = ref('')
 // 正在处理的插件 code：只锁那一行的按钮。
@@ -45,6 +49,33 @@ const curationForm = ref({ category: '', featured: false, official: false })
 // 运营属性表单。
 const detailTarget = ref<DevPlugin | null>(null)
 // 详情抽屉里展示的插件。
+const officialUploadOpen = ref(false)
+// 官方插件上传弹窗是否打开。
+const officialDirectoryInput = ref<HTMLInputElement | null>(null)
+// 用于唤起目录选择器的原生文件输入框。
+const officialUploadFiles = ref<SelectedOfficialPluginFile[]>([])
+// 已选择并规范化包内路径的官方插件文件。
+const officialManifest = ref<OfficialPluginManifestPreview | null>(null)
+// 从根目录 manifest.json 读取的插件摘要。
+const officialUploadBusy = ref(false)
+// 官方插件包是否正在编码并上传。
+const officialUploadError = ref('')
+// 官方插件上传弹窗内的错误提示。
+const officialUploadFeatured = ref(false)
+// 官方插件上传并发布后是否立即加入平台推荐。
+
+/** 官方插件上传弹窗展示的清单摘要。 */
+type OfficialPluginManifestPreview = {
+  code: string
+  name: string
+  version: string
+}
+
+/** 已选择的单个插件包文件。 */
+type SelectedOfficialPluginFile = {
+  file: File
+  path: string
+}
 
 const STATUSES: PluginStatus[] = ['submitted', 'published', 'rejected', 'draft']
 
@@ -55,6 +86,9 @@ const STATUSES: PluginStatus[] = ['submitted', 'published', 'rejected', 'draft']
  * 写进一个清单外的分类，插件会落到用户点不到的格子里。
  */
 const STORE_CATEGORIES = ['开发工具', '效率办公', '媒体处理', '系统工具']
+
+const OFFICIAL_TEXT_EXTENSIONS = new Set(['js', 'mjs', 'json', 'css', 'md', 'svg', 'txt'])
+// 上传时保留 UTF-8 原文的文本扩展名。
 
 /** 状态标签配色，与 a-tag 的预设色对齐。 */
 const STATUS_TAG_COLORS: Record<PluginStatus, string> = {
@@ -87,6 +121,7 @@ const columns = computed(() => (isMobile.value ? MOBILE_COLUMNS : DESKTOP_COLUMN
 /** 按状态过滤后的列表。 */
 const visiblePlugins = computed(() => {
   if (statusFilter.value === 'all') return plugins.value
+  if (statusFilter.value === 'featured') return plugins.value.filter((item) => item.featured)
   return plugins.value.filter((item) => item.status === statusFilter.value)
 })
 
@@ -97,6 +132,9 @@ const statusCounts = computed(() => {
   for (const item of plugins.value) counts[item.status] += 1
   return counts
 })
+
+const featuredCount = computed(() => plugins.value.filter((item) => item.featured).length)
+// 当前平台推荐插件数量。
 
 /** 拉取插件列表。 */
 async function load(): Promise<void> {
@@ -113,7 +151,139 @@ async function load(): Promise<void> {
 
 /** 把单条记录合并回列表，避免整表重拉。 */
 function mergeRecord(record: DevPlugin): void {
+  if (!plugins.value.some((item) => item.code === record.code)) {
+    plugins.value = [record, ...plugins.value]
+    return
+  }
   plugins.value = plugins.value.map((item) => (item.code === record.code ? record : item))
+}
+
+/** 把目录选择器路径收敛为以 manifest.json 所在目录为根的包内路径。 */
+function normalizeOfficialPackagePath(file: File): string {
+  const relativePath = String(file.webkitRelativePath || file.name).replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+  // 浏览器返回的目录相对路径。
+  const segments = relativePath.split('/').filter(Boolean)
+  // 相对路径片段。
+  return segments.length > 1 ? segments.slice(1).join('/') : segments[0] || file.name
+}
+
+/** 清空官方插件上传弹窗中的目录与清单状态。 */
+function resetOfficialUpload(): void {
+  officialUploadFiles.value = []
+  officialManifest.value = null
+  officialUploadError.value = ''
+  officialUploadFeatured.value = false
+  if (officialDirectoryInput.value) officialDirectoryInput.value.value = ''
+}
+
+/** 打开官方插件上传弹窗。 */
+function openOfficialUpload(): void {
+  resetOfficialUpload()
+  officialUploadOpen.value = true
+}
+
+/** 关闭官方插件上传弹窗。 */
+function closeOfficialUpload(): void {
+  if (officialUploadBusy.value) return
+  officialUploadOpen.value = false
+  resetOfficialUpload()
+}
+
+/** 唤起浏览器原生目录选择器。 */
+function chooseOfficialDirectory(): void {
+  officialDirectoryInput.value?.click()
+}
+
+/** 读取所选目录的根 manifest.json，并生成待上传文件清单。 */
+async function handleOfficialDirectoryChange(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement
+  // 触发目录选择的原生输入框。
+  const files = Array.from(input.files || [])
+  // 用户本次选择的目录文件。
+  input.value = ''
+  officialUploadFiles.value = []
+  officialManifest.value = null
+  officialUploadError.value = ''
+  if (!files.length) return
+
+  try {
+    const selectedFiles = files.map((file) => ({ file, path: normalizeOfficialPackagePath(file) }))
+    // 去掉所选根目录名称后的包文件。
+    const manifestEntry = selectedFiles.find((entry) => entry.path === 'manifest.json')
+    // 位于所选目录根部的 manifest.json。
+    if (!manifestEntry) throw new Error('所选目录根部缺少 manifest.json')
+    const manifestRaw = JSON.parse(await manifestEntry.file.text()) as Record<string, unknown>
+    // 解析后的清单原始对象。
+    const code = String(manifestRaw.code || '').trim()
+    // 插件编码。
+    const name = String(manifestRaw.name || '').trim()
+    // 插件名称。
+    const version = String(manifestRaw.version || '').trim()
+    // 插件版本。
+    if (!code || !name || !version) throw new Error('manifest.json 必须包含 code、name、version')
+    const existingPlugin = plugins.value.find((item) => item.code === code)
+    // 同编码的已有官方插件，用于继承运营配置。
+    officialUploadFiles.value = selectedFiles
+    officialManifest.value = { code, name, version }
+    officialUploadFeatured.value = Boolean(existingPlugin?.featured)
+  } catch (caught) {
+    officialUploadError.value = caught instanceof Error ? caught.message : '无法读取插件目录'
+  }
+}
+
+/** 把图片等二进制文件读取为不含 data URL 前缀的 base64。 */
+function readOfficialFileAsBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    // 二进制文件读取器。
+    reader.onload = () => resolve(String(reader.result || '').split(',').pop() || '')
+    reader.onerror = () => reject(new Error(`读取文件失败：${file.name}`))
+    reader.readAsDataURL(file)
+  })
+}
+
+/** 按服务端包协议编码所选目录：文本保留原文，图片转 base64。 */
+async function buildOfficialPackageFiles(): Promise<OfficialPluginPackageFile[]> {
+  return Promise.all(officialUploadFiles.value.map(async (entry) => {
+    const extension = entry.path.split('.').pop()?.toLowerCase() || ''
+    // 当前文件扩展名。
+    if (OFFICIAL_TEXT_EXTENSIONS.has(extension)) {
+      const content = await entry.file.text()
+      // UTF-8 文本原文。
+      return { path: entry.path, content, encoding: 'utf8' as const }
+    }
+    const content = await readOfficialFileAsBase64(entry.file)
+    // 图片等二进制文件的 base64 内容。
+    return { path: entry.path, content, encoding: 'base64' as const }
+  }))
+}
+
+/** 上传所选目录并把插件作为官方远程插件直接发布。 */
+async function handleOfficialUpload(): Promise<void> {
+  const manifest = officialManifest.value
+  // 当前待上传的清单摘要。
+  if (!manifest || !officialUploadFiles.value.length) {
+    officialUploadError.value = '请先选择有效的插件目录'
+    return
+  }
+
+  officialUploadBusy.value = true
+  officialUploadError.value = ''
+  try {
+    const files = await buildOfficialPackageFiles()
+    // 符合服务端包协议的文件载荷。
+    const record = await uploadOfficialPluginPackage(manifest.code, files, officialUploadFeatured.value)
+    // 已原子完成发布与可选推荐配置的官方插件记录。
+    mergeRecord(record)
+    statusFilter.value = record.featured ? 'featured' : 'published'
+    message.success(`已上传并发布 ${manifest.code}@${manifest.version}${record.featured ? '，已加入平台推荐' : ''}`)
+    officialUploadOpen.value = false
+    resetOfficialUpload()
+  } catch (caught) {
+    officialUploadError.value = caught instanceof Error ? caught.message : '上传官方插件失败'
+  } finally {
+    officialUploadBusy.value = false
+  }
 }
 
 /** 统一包裹一次动作：错误提示、行级 busy 状态。 */
@@ -217,7 +387,13 @@ function openCuration(plugin: DevPlugin): void {
   error.value = ''
 }
 
-/** 保存运营属性：分类 / 推荐位 / 官方标记。这三项只能由后台改，作者提交时会被忽略。 */
+/** 设置运营表单中的官方标记，取消官方时同步退出平台推荐。 */
+function handleCurationOfficialChange(official: boolean): void {
+  curationForm.value.official = official
+  if (!official) curationForm.value.featured = false
+}
+
+/** 保存运营属性：分类 / 平台推荐 / 官方标记。这三项只能由后台改，作者提交时会被忽略。 */
 async function handleCuration(): Promise<void> {
   const target = curationTarget.value
   // 目标插件。
@@ -241,6 +417,7 @@ onMounted(load)
 <template>
   <PageHeader title="插件审核" subtitle="发布前的最后一道闸门：插件会被所有客户端当作远程代码加载执行">
     <template #actions>
+      <a-button type="primary" @click="openOfficialUpload">上传官方插件</a-button>
       <a-button :loading="loading" @click="load">刷新</a-button>
     </template>
   </PageHeader>
@@ -248,12 +425,14 @@ onMounted(load)
   <!-- 手机端换下拉：5 个带计数的按钮横排轻松超过 400px，a-radio-group 内部又不换行。 -->
   <a-select v-if="isMobile" v-model:value="statusFilter" class="filters status-filter">
     <a-select-option value="all">全部 {{ plugins.length }}</a-select-option>
+    <a-select-option value="featured">平台推荐 {{ featuredCount }}</a-select-option>
     <a-select-option v-for="status in STATUSES" :key="status" :value="status">
       {{ STATUS_LABELS[status] }} {{ statusCounts[status] }}
     </a-select-option>
   </a-select>
   <a-radio-group v-else v-model:value="statusFilter" button-style="solid" class="filters">
     <a-radio-button value="all">全部 {{ plugins.length }}</a-radio-button>
+    <a-radio-button value="featured">平台推荐 {{ featuredCount }}</a-radio-button>
     <a-radio-button v-for="status in STATUSES" :key="status" :value="status">
       {{ STATUS_LABELS[status] }} {{ statusCounts[status] }}
     </a-radio-button>
@@ -274,7 +453,7 @@ onMounted(load)
   >
     <template #emptyText>
       <span class="empty">
-        {{ statusFilter === 'submitted' ? '没有待审核的插件' : '此状态下暂无插件' }}
+        {{ statusFilter === 'submitted' ? '没有待审核的插件' : statusFilter === 'featured' ? '暂无平台推荐插件' : '此状态下暂无插件' }}
       </span>
     </template>
 
@@ -306,8 +485,9 @@ onMounted(load)
             <span class="field-key">分类</span>
             <span class="field-value">
               {{ record.category }}
-              <a-tag v-if="record.featured" color="magenta">推荐</a-tag>
+              <a-tag v-if="record.featured" color="magenta">平台推荐</a-tag>
               <a-tag v-if="record.official" color="blue">官方</a-tag>
+              <a-tag v-if="record.builtin" color="cyan">内置</a-tag>
             </span>
           </div>
           <div class="field">
@@ -322,29 +502,32 @@ onMounted(load)
 
           <template #actions>
             <!-- 卡片里的按钮不用 size="small"：24px 高的触摸目标偏小。 -->
-            <a-button v-if="record.entryUrl" :href="record.entryUrl" target="_blank" rel="noreferrer">
-              看入口
-            </a-button>
-            <a-button
-              type="primary"
-              :loading="busyCode === record.code"
-              :disabled="!record.entryUrl"
-              @click="handlePublish(record)"
-            >
-              {{ record.status === 'published' ? '重新发布' : '发布' }}
-            </a-button>
-            <a-button
-              v-if="record.publishedVersion"
-              :disabled="busyCode === record.code"
-              @click="openUnpublish(record)"
-            >
-              下架
-            </a-button>
-            <a-button :disabled="busyCode === record.code" @click="openReject(record)">驳回</a-button>
+            <a-tag v-if="record.builtin" color="cyan">客户端内置</a-tag>
+            <template v-else>
+              <a-button v-if="record.entryUrl" :href="record.entryUrl" target="_blank" rel="noreferrer">
+                看入口
+              </a-button>
+              <a-button
+                type="primary"
+                :loading="busyCode === record.code"
+                :disabled="!record.entryUrl"
+                @click="handlePublish(record)"
+              >
+                {{ record.status === 'published' ? '重新发布' : '发布' }}
+              </a-button>
+              <a-button
+                v-if="record.publishedVersion"
+                :disabled="busyCode === record.code"
+                @click="openUnpublish(record)"
+              >
+                下架
+              </a-button>
+              <a-button :disabled="busyCode === record.code" @click="openReject(record)">驳回</a-button>
+            </template>
             <a-button :disabled="busyCode === record.code" @click="openCuration(record)">运营</a-button>
             <a-button :disabled="busyCode === record.code" @click="detailTarget = record">详情</a-button>
-            <a-button danger :disabled="busyCode === record.code" @click="deleteTarget = record">删除</a-button>
-            <div v-if="!record.entryUrl" class="hint">尚未上传插件包或登记 entryUrl，无法发布。</div>
+            <a-button v-if="!record.builtin" danger :disabled="busyCode === record.code" @click="deleteTarget = record">删除</a-button>
+            <div v-if="!record.builtin && !record.entryUrl" class="hint">尚未上传插件包或登记 entryUrl，无法发布。</div>
           </template>
         </DataCard>
       </template>
@@ -355,8 +538,9 @@ onMounted(load)
           {{ record.icon }} {{ record.name }}
         </a-button>
         <div class="badges">
-          <a-tag v-if="record.featured" color="magenta">推荐</a-tag>
+          <a-tag v-if="record.featured" color="magenta">平台推荐</a-tag>
           <a-tag v-if="record.official" color="blue">官方</a-tag>
+          <a-tag v-if="record.builtin" color="cyan">内置</a-tag>
         </div>
         <div class="mono muted">{{ record.code }}</div>
       </template>
@@ -390,38 +574,86 @@ onMounted(load)
 
       <template v-else-if="column.key === 'actions'">
         <a-space :size="6" wrap>
-          <a-button v-if="record.entryUrl" size="small" :href="record.entryUrl" target="_blank" rel="noreferrer">
-            看入口
-          </a-button>
-          <a-tooltip :title="record.entryUrl ? '' : '尚未上传插件包或登记 entryUrl，无法发布'">
-            <a-button
-              type="primary"
-              size="small"
-              :loading="busyCode === record.code"
-              :disabled="!record.entryUrl"
-              @click="handlePublish(record)"
-            >
-              {{ record.status === 'published' ? '重新发布' : '发布' }}
+          <a-tag v-if="record.builtin" color="cyan">客户端内置</a-tag>
+          <template v-else>
+            <a-button v-if="record.entryUrl" size="small" :href="record.entryUrl" target="_blank" rel="noreferrer">
+              看入口
             </a-button>
-          </a-tooltip>
-          <!-- 下架只对确实在商店目录里的插件出现：没有 publishedVersion 的按了也只会收到 400。 -->
-          <a-button
-            v-if="record.publishedVersion"
-            size="small"
-            :disabled="busyCode === record.code"
-            @click="openUnpublish(record)"
-          >
-            下架
-          </a-button>
-          <a-button size="small" :disabled="busyCode === record.code" @click="openReject(record)">驳回</a-button>
+            <a-tooltip :title="record.entryUrl ? '' : '尚未上传插件包或登记 entryUrl，无法发布'">
+              <a-button
+                type="primary"
+                size="small"
+                :loading="busyCode === record.code"
+                :disabled="!record.entryUrl"
+                @click="handlePublish(record)"
+              >
+                {{ record.status === 'published' ? '重新发布' : '发布' }}
+              </a-button>
+            </a-tooltip>
+            <!-- 下架只对确实在商店目录里的插件出现：没有 publishedVersion 的按了也只会收到 400。 -->
+            <a-button
+              v-if="record.publishedVersion"
+              size="small"
+              :disabled="busyCode === record.code"
+              @click="openUnpublish(record)"
+            >
+              下架
+            </a-button>
+            <a-button size="small" :disabled="busyCode === record.code" @click="openReject(record)">驳回</a-button>
+          </template>
           <a-button size="small" :disabled="busyCode === record.code" @click="openCuration(record)">运营</a-button>
-          <a-button size="small" danger :disabled="busyCode === record.code" @click="deleteTarget = record">
+          <a-button v-if="!record.builtin" size="small" danger :disabled="busyCode === record.code" @click="deleteTarget = record">
             删除
           </a-button>
         </a-space>
       </template>
     </template>
   </a-table>
+
+  <a-modal
+    :open="officialUploadOpen"
+    title="上传官方插件"
+    ok-text="上传并发布"
+    cancel-text="取消"
+    :confirm-loading="officialUploadBusy"
+    :ok-button-props="{ disabled: !officialManifest || !officialUploadFiles.length }"
+    :cancel-button-props="{ disabled: officialUploadBusy }"
+    @ok="handleOfficialUpload"
+    @cancel="closeOfficialUpload"
+  >
+    <a-alert
+      type="warning"
+      show-icon
+      message="官方插件上传成功后会立即进入商店，无需再次审核。"
+      class="official-upload-alert"
+    />
+    <div class="official-upload-picker">
+      <input
+        ref="officialDirectoryInput"
+        type="file"
+        webkitdirectory
+        multiple
+        hidden
+        @change="handleOfficialDirectoryChange"
+      />
+      <a-button :disabled="officialUploadBusy" @click="chooseOfficialDirectory">选择插件目录</a-button>
+      <span class="muted">目录根部必须包含 manifest.json</span>
+    </div>
+    <a-alert v-if="officialUploadError" type="error" :message="officialUploadError" show-icon class="official-upload-alert" />
+    <a-descriptions v-if="officialManifest" :column="1" size="small" bordered>
+      <a-descriptions-item label="插件">{{ officialManifest.name }}</a-descriptions-item>
+      <a-descriptions-item label="编码"><span class="mono">{{ officialManifest.code }}</span></a-descriptions-item>
+      <a-descriptions-item label="版本"><span class="mono">{{ officialManifest.version }}</span></a-descriptions-item>
+      <a-descriptions-item label="文件数">{{ officialUploadFiles.length }}</a-descriptions-item>
+      <a-descriptions-item label="发布方式">官方托管远程 Vue · 立即发布</a-descriptions-item>
+    </a-descriptions>
+    <a-form v-if="officialManifest" layout="vertical" class="official-upload-featured">
+      <a-form-item label="平台推荐">
+        <a-switch v-model:checked="officialUploadFeatured" />
+        <span class="switch-hint">开启后，发布成功即展示在客户端“平台推荐”。</span>
+      </a-form-item>
+    </a-form>
+  </a-modal>
 
   <a-modal
     :open="Boolean(rejectTarget)"
@@ -506,13 +738,20 @@ onMounted(load)
           <a-select-option v-for="item in STORE_CATEGORIES" :key="item" :value="item">{{ item }}</a-select-option>
         </a-select>
       </a-form-item>
-      <a-form-item label="推荐位">
-        <a-switch v-model:checked="curationForm.featured" />
-        <span class="switch-hint">排序上压过官方标记，把插件顶到商店首屏。</span>
-      </a-form-item>
       <a-form-item label="官方标记">
-        <a-switch v-model:checked="curationForm.official" />
-        <span class="switch-hint">客户端会把它当作官方插件展示，谨慎给第三方插件打这个标。</span>
+        <a-switch
+          :checked="curationForm.official"
+          :disabled="Boolean(curationTarget?.builtin)"
+          @update:checked="handleCurationOfficialChange"
+        />
+        <span class="switch-hint">内置插件固定为官方；第三方插件请谨慎设置。</span>
+      </a-form-item>
+      <a-form-item label="平台推荐">
+        <a-switch
+          v-model:checked="curationForm.featured"
+          :disabled="!curationForm.official || !Boolean(curationTarget?.publishedVersion)"
+        />
+        <span class="switch-hint">仅已发布的官方插件可开启，开启后进入客户端“平台推荐”。</span>
       </a-form-item>
     </a-form>
   </a-modal>
@@ -531,8 +770,9 @@ onMounted(load)
         </a-descriptions-item>
         <a-descriptions-item label="状态">
           <a-tag :color="STATUS_TAG_COLORS[detailTarget.status]">{{ STATUS_LABELS[detailTarget.status] }}</a-tag>
-          <a-tag v-if="detailTarget.featured" color="magenta">推荐</a-tag>
+          <a-tag v-if="detailTarget.featured" color="magenta">平台推荐</a-tag>
           <a-tag v-if="detailTarget.official" color="blue">官方</a-tag>
+          <a-tag v-if="detailTarget.builtin" color="cyan">内置</a-tag>
         </a-descriptions-item>
         <a-descriptions-item label="版本">
           <span class="mono">{{ detailTarget.version }}</span>
@@ -545,6 +785,7 @@ onMounted(load)
           {{ detailTarget.author || '—' }} · uid {{ detailTarget.authorUserId || '—' }}
         </a-descriptions-item>
         <a-descriptions-item label="分类">{{ detailTarget.category }}</a-descriptions-item>
+        <a-descriptions-item label="运行方式">{{ detailTarget.builtin ? '客户端内置' : '远程 Vue' }}</a-descriptions-item>
         <a-descriptions-item label="下载量">{{ detailTarget.downloadCount || 0 }}</a-descriptions-item>
         <a-descriptions-item label="简介">{{ detailTarget.description || '—' }}</a-descriptions-item>
         <a-descriptions-item v-if="detailTarget.homepage" label="主页">
@@ -602,6 +843,26 @@ onMounted(load)
 
 .alert {
   margin-bottom: 12px;
+}
+
+.official-upload-alert {
+  margin-bottom: 16px;
+}
+
+.official-upload-picker {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.official-upload-featured {
+  margin-top: 16px;
+}
+
+.official-upload-featured :deep(.ant-form-item) {
+  margin-bottom: 0;
 }
 
 .confirm {
@@ -683,4 +944,3 @@ onMounted(load)
   }
 }
 </style>
-

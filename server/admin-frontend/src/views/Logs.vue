@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import DataCard from '../components/DataCard.vue'
+import IpAddressCell from '../components/IpAddressCell.vue'
 import PageHeader from '../components/PageHeader.vue'
 import { clearLogs, fetchLoginLogs, fetchLogs } from '../api'
 import { formatTime, loginStatusLabel, logTypeLabel } from '../format'
@@ -272,7 +273,7 @@ onMounted(load)
               </div>
               <div class="field">
                 <span class="field-key">IP</span>
-                <span class="field-value mono">{{ record.ip || '—' }}</span>
+                <IpAddressCell class="field-value" :value="record.ip" />
               </div>
             </DataCard>
           </template>
@@ -301,7 +302,7 @@ onMounted(load)
           </template>
 
           <template v-else-if="column.key === 'ip'">
-            <span class="muted mono">{{ record.ip || '—' }}</span>
+            <IpAddressCell class="muted" :value="record.ip" />
           </template>
 
           <template v-else-if="column.key === 'createdAt'">
@@ -381,7 +382,7 @@ onMounted(load)
               </div>
               <div class="field">
                 <span class="field-key">IP</span>
-                <span class="field-value mono">{{ record.ip || '—' }}</span>
+                <IpAddressCell class="field-value" :value="record.ip" />
               </div>
               <div class="field">
                 <span class="field-key">客户端</span>
@@ -408,7 +409,7 @@ onMounted(load)
           </template>
 
           <template v-else-if="column.key === 'ip'">
-            <span class="muted mono">{{ record.ip || '—' }}</span>
+            <IpAddressCell class="muted" :value="record.ip" />
           </template>
 
           <template v-else-if="column.key === 'userAgent'">

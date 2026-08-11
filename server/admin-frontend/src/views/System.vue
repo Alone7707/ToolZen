@@ -1,25 +1,29 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { message } from 'ant-design-vue'
+import { UploadOutlined } from '@ant-design/icons-vue'
 import PageHeader from '../components/PageHeader.vue'
 import SettingFields from '../components/SettingFields.vue'
 import {
   ApiError,
+  createAppRelease,
   createBackup,
   deleteBackup,
   downloadBackup,
   fetchBackups,
+  fetchAppReleases,
   fetchDbHealth,
   fetchSystemInfo,
   saveBlobAsFile,
   saveSystemSettings,
-  sendTestEmail
+  sendTestEmail,
+  uploadAppReleasePackage
 } from '../api'
 import { formatBytes, formatDuration, formatTime } from '../format'
 import { session } from '../session'
 import { isSettingDirty } from '../settings'
 import { isMobile } from '../stores/responsive'
-import type { BackupFile, BackupsInfo, SaveSettingsResult, SettingGroup, SettingItem, SystemInfo } from '../types'
+import type { AppRelease, BackupFile, BackupsInfo, SaveSettingsResult, SettingGroup, SettingItem, SystemInfo } from '../types'
 
 /**
  * 系统设置：服务端当前生效的配置与运行状态。
@@ -28,7 +32,7 @@ import type { BackupFile, BackupsInfo, SaveSettingsResult, SettingGroup, Setting
  * 这样两种用法都成立：容器里用环境变量铺一套基线，个别项在后台临时改；或者干脆全在后台配。
  * 改完立刻生效，不需要重启——服务端在调用点实时读，不把配置固化成启动常量。
  *
- * 分成三个页签：「配置」是能改的，「数据备份」是能做的动作，「运行与安全」是只读的事实。
+ * 分成四个页签：「配置」是能改的，「数据备份」与「应用版本」是能做的动作，「运行与安全」是只读的事实。
  * 混在一页里最大的问题是分不清哪些能动——只读那几项要么在进程启动时就绑定了，
  * 要么是刻意留在环境变量里的信任根，摆在输入框旁边只会让人反复去试。
  * 密钥类只显示是否已配置，原值不出服务端进程。
@@ -91,6 +95,30 @@ const health = ref<{ connected: boolean; driver: string | null; database: string
 // 数据库探活结果。与 info.database 分开：这一项是「此刻连不连得上」，点一次探一次。
 const healthLoading = ref(false)
 // 正在探活。
+const appReleases = ref<AppRelease[]>([])
+// 最近的应用版本发布记录。
+const appReleasesLoading = ref(false)
+// 应用版本记录加载中。
+const appReleaseError = ref('')
+// 应用版本页签错误提示。
+const appReleasePackage = ref<File | null>(null)
+// 待上传的安装包原始文件。
+const appReleasePublishing = ref(false)
+// 正在创建版本并上传安装包。
+const appReleaseUploadPercent = ref(0)
+// 当前安装包上传进度百分比。
+const appReleaseForm = reactive<{
+  version: string
+  notes: string
+  platform: AppRelease['platform']
+  arch: AppRelease['arch']
+}>({
+  version: '',
+  notes: '',
+  platform: 'win32',
+  arch: 'x64'
+})
+// 应用版本发布表单。
 
 /**
  * 编辑中的值，按键存字符串。
@@ -105,6 +133,13 @@ const columnCount = computed(() => (isMobile.value ? 1 : 2))
 
 /** 备份行上按钮的尺寸。手机端不用 small：24px 高的按钮在触屏上按不准。 */
 const actionSize = computed<'small' | 'middle'>(() => (isMobile.value ? 'middle' : 'small'))
+
+/** 当前平台对应的安装包文件选择过滤器。 */
+const appReleaseAccept = computed(() => {
+  if (appReleaseForm.platform === 'win32') return '.exe'
+  if (appReleaseForm.platform === 'darwin') return '.dmg,.pkg'
+  return '.AppImage,.deb'
+})
 
 /** 按分组归拢配置项。 */
 const itemsByGroup = computed(() => {
@@ -255,6 +290,74 @@ async function loadBackups(): Promise<void> {
   }
 }
 
+/** 拉取最近的应用版本发布记录。 */
+async function loadAppReleases(): Promise<void> {
+  appReleasesLoading.value = true
+  appReleaseError.value = ''
+  try {
+    appReleases.value = await fetchAppReleases()
+  } catch (caught) {
+    appReleaseError.value = caught instanceof Error ? caught.message : '加载应用版本失败'
+  } finally {
+    appReleasesLoading.value = false
+  }
+}
+
+/** 选择安装包后交由页面自行上传，阻止组件自动发请求。 */
+function selectAppReleasePackage(file: File): boolean {
+  appReleasePackage.value = file
+  appReleaseError.value = ''
+  return false
+}
+
+/** 切换目标平台时清掉此前选择的安装包，避免扩展名与平台不匹配。 */
+function changeAppReleasePlatform(platform: AppRelease['platform']): void {
+  appReleaseForm.platform = platform
+  appReleasePackage.value = null
+  appReleaseUploadPercent.value = 0
+}
+
+/** 创建版本草稿、流式上传安装包并在服务端完成发布。 */
+async function publishAppRelease(): Promise<void> {
+  const file = appReleasePackage.value
+  // 当前待上传安装包。
+  if (!file) {
+    appReleaseError.value = '请先选择安装包'
+    return
+  }
+  if (!appReleaseForm.version.trim() || !appReleaseForm.notes.trim()) {
+    appReleaseError.value = '请填写版本号和更新内容'
+    return
+  }
+
+  appReleasePublishing.value = true
+  appReleaseUploadPercent.value = 0
+  appReleaseError.value = ''
+  try {
+    const draft = await createAppRelease({
+      version: appReleaseForm.version.trim(),
+      notes: appReleaseForm.notes.trim(),
+      platform: appReleaseForm.platform,
+      arch: appReleaseForm.arch,
+      fileName: file.name
+    })
+    // 服务端创建的版本草稿与上传地址。
+    const published = await uploadAppReleasePackage(draft.uploadUrl, file, (percent) => {
+      appReleaseUploadPercent.value = percent
+    })
+    // 完成哈希校验后的已发布版本。
+    message.success(`应用版本 ${published.version} 已发布`)
+    appReleaseForm.version = ''
+    appReleaseForm.notes = ''
+    appReleasePackage.value = null
+    await loadAppReleases()
+  } catch (caught) {
+    appReleaseError.value = caught instanceof Error ? caught.message : '应用版本发布失败'
+  } finally {
+    appReleasePublishing.value = false
+  }
+}
+
 /** 探一次数据库。失败本身就是答案，所以不往 error 里塞，结果直接显示在卡片上。 */
 async function runHealthCheck(): Promise<void> {
   healthLoading.value = true
@@ -297,6 +400,7 @@ async function runEmailTest(): Promise<void> {
 function refreshAll(): void {
   load()
   loadBackups()
+  loadAppReleases()
   runHealthCheck()
 }
 
@@ -565,6 +669,142 @@ onMounted(refreshAll)
                 </div>
                 <!-- 首次进来在转圈时也要占住高度，否则列表出现的瞬间下面的内容会往下跳一格。 -->
                 <a-empty v-else-if="!backupsLoading" description="还没有备份，点上面的「立即备份」生成第一份" />
+                <div v-else class="placeholder"></div>
+              </a-spin>
+            </section>
+          </a-tab-pane>
+
+          <a-tab-pane key="release" tab="应用版本">
+            <p class="pane-desc">
+              发布桌面端安装包；客户端按运行平台和架构读取最高版本，并在下载后校验 SHA-256。
+            </p>
+
+            <a-alert
+              v-if="appReleaseError"
+              type="error"
+              :message="appReleaseError"
+              show-icon
+              closable
+              class="alert"
+              @close="appReleaseError = ''"
+            />
+
+            <section class="block">
+              <div class="block-head">
+                <div class="block-title">
+                  <h2>发布新版</h2>
+                  <p class="block-desc">安装包上传完成并计算校验值后立即对对应平台生效</p>
+                </div>
+              </div>
+
+              <a-form layout="vertical" class="release-form" @submit.prevent="publishAppRelease">
+                <div class="release-meta-grid">
+                  <a-form-item label="版本号" required>
+                    <a-input v-model:value="appReleaseForm.version" placeholder="1.2.0" :disabled="appReleasePublishing" />
+                  </a-form-item>
+                  <a-form-item label="平台" required>
+                    <a-select
+                      :value="appReleaseForm.platform"
+                      :disabled="appReleasePublishing"
+                      @change="changeAppReleasePlatform"
+                    >
+                      <a-select-option value="win32">Windows</a-select-option>
+                      <a-select-option value="darwin">macOS</a-select-option>
+                      <a-select-option value="linux">Linux</a-select-option>
+                    </a-select>
+                  </a-form-item>
+                  <a-form-item label="架构" required>
+                    <a-select v-model:value="appReleaseForm.arch" :disabled="appReleasePublishing">
+                      <a-select-option value="x64">x64</a-select-option>
+                      <a-select-option value="arm64">arm64</a-select-option>
+                    </a-select>
+                  </a-form-item>
+                </div>
+
+                <a-form-item label="更新内容" required>
+                  <a-textarea
+                    v-model:value="appReleaseForm.notes"
+                    :rows="5"
+                    :maxlength="20000"
+                    placeholder="逐行填写本次版本变更"
+                    :disabled="appReleasePublishing"
+                  />
+                </a-form-item>
+
+                <a-form-item label="安装包" required>
+                  <div class="release-package-row">
+                    <a-upload
+                      :show-upload-list="false"
+                      :accept="appReleaseAccept"
+                      :before-upload="selectAppReleasePackage"
+                      :disabled="appReleasePublishing"
+                    >
+                      <a-button :disabled="appReleasePublishing">
+                        <UploadOutlined />
+                        选择安装包
+                      </a-button>
+                    </a-upload>
+                    <span v-if="appReleasePackage" class="release-package-name">
+                      <span class="mono break">{{ appReleasePackage.name }}</span>
+                      <span>{{ formatBytes(appReleasePackage.size) }}</span>
+                    </span>
+                    <span v-else class="muted">{{ appReleaseAccept }}</span>
+                  </div>
+                </a-form-item>
+
+                <a-progress
+                  v-if="appReleasePublishing"
+                  :percent="appReleaseUploadPercent"
+                  :status="appReleaseUploadPercent >= 100 ? 'success' : 'active'"
+                  class="release-progress"
+                />
+
+                <div class="release-submit-row">
+                  <a-button
+                    type="primary"
+                    html-type="submit"
+                    :loading="appReleasePublishing"
+                    :disabled="!appReleasePackage || !appReleaseForm.version.trim() || !appReleaseForm.notes.trim()"
+                  >
+                    上传并发布
+                  </a-button>
+                </div>
+              </a-form>
+            </section>
+
+            <section class="block">
+              <div class="block-head">
+                <div class="block-title">
+                  <h2>发布记录</h2>
+                  <p class="block-desc">客户端只会读取状态为“已发布”的记录</p>
+                </div>
+                <div class="block-actions">
+                  <a-button :size="actionSize" :loading="appReleasesLoading" @click="loadAppReleases">刷新</a-button>
+                </div>
+              </div>
+
+              <a-spin :spinning="appReleasesLoading">
+                <div v-if="appReleases.length" class="fields release-list">
+                  <div v-for="release in appReleases" :key="release.id" class="field release-record">
+                    <div class="release-record-main">
+                      <div class="release-record-title">
+                        <strong class="mono">v{{ release.version }}</strong>
+                        <a-tag :color="release.status === 'published' ? 'green' : 'orange'">
+                          {{ release.status === 'published' ? '已发布' : '草稿' }}
+                        </a-tag>
+                        <a-tag>{{ release.platform }} / {{ release.arch }}</a-tag>
+                      </div>
+                      <p class="release-notes">{{ release.notes }}</p>
+                      <span class="release-file mono break">{{ release.fileName }}</span>
+                    </div>
+                    <div class="release-record-meta">
+                      <span>{{ release.sizeBytes ? formatBytes(release.sizeBytes) : '尚未上传' }}</span>
+                      <span>{{ release.publishedAt ? formatTime(release.publishedAt) : formatTime(release.createdAt) }}</span>
+                      <span v-if="release.sha256" class="mono break">SHA-256 {{ release.sha256 }}</span>
+                    </div>
+                  </div>
+                </div>
+                <a-empty v-else-if="!appReleasesLoading" description="还没有发布应用版本" />
                 <div v-else class="placeholder"></div>
               </a-spin>
             </section>
@@ -858,6 +1098,78 @@ h2 {
   height: 200px;
 }
 
+.release-form {
+  max-width: 820px;
+}
+
+.release-meta-grid {
+  display: grid;
+  grid-template-columns: minmax(180px, 1.3fr) minmax(140px, 1fr) minmax(140px, 1fr);
+  gap: 12px;
+}
+
+.release-package-row,
+.release-record-title,
+.release-submit-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.release-package-name {
+  display: flex;
+  min-width: 0;
+  gap: 8px;
+  color: var(--text-dim);
+  font-size: 12px;
+}
+
+.release-progress {
+  margin: -6px 0 14px;
+}
+
+.release-submit-row {
+  justify-content: flex-end;
+}
+
+.release-record {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(220px, 0.7fr);
+  gap: 18px;
+}
+
+.release-record-main {
+  min-width: 0;
+}
+
+.release-record-title {
+  flex-wrap: wrap;
+}
+
+.release-notes {
+  margin: 7px 0 4px;
+  color: var(--text-main);
+  font-size: 13px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+}
+
+.release-file,
+.release-record-meta {
+  color: var(--text-dim);
+  font-size: 12px;
+}
+
+.release-record-meta {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 5px;
+  text-align: right;
+}
+
 @media (max-width: 767.98px) {
   .block {
     margin-bottom: 16px;
@@ -885,6 +1197,26 @@ h2 {
 
   .backup-actions :deep(.ant-btn) {
     flex: 1;
+  }
+
+  .release-meta-grid,
+  .release-record {
+    grid-template-columns: 1fr;
+  }
+
+  .release-package-row,
+  .release-package-name {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .release-submit-row :deep(.ant-btn) {
+    width: 100%;
+  }
+
+  .release-record-meta {
+    align-items: flex-start;
+    text-align: left;
   }
 
   /* 单列下 antd 默认给标签格的宽度会被长标签顶开，值区反而不够用；固定一个窄标签列。 */

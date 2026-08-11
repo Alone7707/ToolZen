@@ -1,4 +1,6 @@
 import type {
+  AppRelease,
+  AppReleaseDraft,
   BackupsInfo,
   BatchStatusResult,
   CreateBackupResult,
@@ -310,6 +312,18 @@ export async function fetchPlugins(): Promise<DevPlugin[]> {
   return request('GET', '/api/dev/plugins')
 }
 
+/** 官方插件包内的单个文件。 */
+export type OfficialPluginPackageFile = {
+  path: string
+  content: string
+  encoding: 'utf8' | 'base64'
+}
+
+/** 管理员上传官方远程插件包并直接发布，可原子设置平台推荐。 */
+export async function uploadOfficialPluginPackage(code: string, files: OfficialPluginPackageFile[], featured: boolean): Promise<DevPlugin> {
+  return request('POST', `/api/dev/plugins/${encodeURIComponent(code)}/package`, { officialUpload: true, featured, files })
+}
+
 /** 发布插件（管理员）。 */
 export async function publishPlugin(code: string): Promise<DevPlugin> {
   return request('POST', `/api/dev/plugins/${encodeURIComponent(code)}/publish`)
@@ -330,7 +344,7 @@ export async function unpublishPlugin(code: string, reason: string): Promise<Dev
   return request('POST', `/api/dev/plugins/${encodeURIComponent(code)}/unpublish`, { reason })
 }
 
-/** 编辑运营属性（管理员）：分类 / 推荐位 / 官方标记。作者自己改不到这三项。 */
+/** 编辑运营属性（管理员）：分类 / 平台推荐 / 官方标记。作者自己改不到这三项。 */
 export async function updatePluginCuration(code: string, patch: StorePluginCuration): Promise<DevPlugin> {
   return request('PUT', `/api/dev/plugins/${encodeURIComponent(code)}/curation`, patch)
 }
@@ -478,4 +492,69 @@ export function saveBlobAsFile(blob: Blob, filename: string): void {
   // 延后回收：紧跟 click() 同步撤销会让部分浏览器把刚发起的下载一并取消，
   // 而不回收则整页生命周期里都攥着这份文件的内存副本。
   setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
+/** 读取最近的应用版本发布记录。 */
+export async function fetchAppReleases(): Promise<AppRelease[]> {
+  return request('GET', '/api/admin/app-releases')
+}
+
+/** 创建一个等待安装包上传的应用版本草稿。 */
+export async function createAppRelease(payload: {
+  version: string
+  notes: string
+  platform: AppRelease['platform']
+  arch: AppRelease['arch']
+  fileName: string
+}): Promise<AppReleaseDraft> {
+  return request('POST', '/api/admin/app-releases', payload)
+}
+
+/**
+ * 以原始二进制流上传安装包并发布版本。
+ * XMLHttpRequest 用于提供上传进度；文件不会转成 base64，也不会整体复制进 JS 字符串。
+ */
+export function uploadAppReleasePackage(
+  uploadUrl: string,
+  file: File,
+  onProgress: (percent: number) => void
+): Promise<AppRelease> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest()
+    // 安装包二进制上传请求。
+    xhr.open('PUT', uploadUrl)
+    xhr.setRequestHeader('Content-Type', 'application/octet-stream')
+    const token = getToken()
+    // 当前后台令牌。
+    if (token) xhr.setRequestHeader('Authorization', 'Bearer ' + token)
+    xhr.upload.onprogress = (event) => {
+      if (!event.lengthComputable || event.total <= 0) return
+      onProgress(Math.min(100, Math.round((event.loaded / event.total) * 100)))
+    }
+    xhr.onerror = () => reject(new ApiError(0, '安装包上传失败，请检查网络后重试'))
+    xhr.onload = () => {
+      const responseText = xhr.responseText || ''
+      // 服务端响应文本。
+      let payload: { message?: string; data?: AppRelease } | null = null
+      // 解析后的统一响应体。
+      try {
+        payload = responseText ? JSON.parse(responseText) : null
+      } catch {
+        /* 反向代理返回的错误页不是 JSON，下面按状态码提示。 */
+      }
+      if (xhr.status === 401) {
+        clearToken()
+        onUnauthorized?.()
+        reject(new ApiError(401, payload?.message || '登录已过期，请重新登录'))
+        return
+      }
+      if (xhr.status < 200 || xhr.status >= 300 || !payload?.data) {
+        reject(new ApiError(xhr.status, payload?.message || `安装包上传失败（${xhr.status || '网络异常'}）`))
+        return
+      }
+      onProgress(100)
+      resolve(payload.data)
+    }
+    xhr.send(file)
+  })
 }
