@@ -56,10 +56,11 @@ data/
 # 必改：强随机密钥，泄露等于所有用户 token 可伪造
 JWT_SECRET=用 openssl rand -hex 32 生成的值
 
-# 必配：商店发布权限白名单（用户 ID，逗号分隔）
-# 商店插件会被其他用户的客户端当作远程代码加载执行，
-# NODE_ENV=production 下不配置则发布/审核接口一律拒绝
-STORE_ADMIN_USER_IDS=1
+# 首个管理员（创始人）账号：库里一个用户都没有时自动建出来。
+# 留空 ADMIN_PASSWORD 则随机生成，只在创建那一次打印到启动日志，务必当场抄走。
+ADMIN_USERNAME=admin
+ADMIN_PASSWORD=
+ADMIN_EMAIL=admin@example.com
 
 # 浏览器跨域来源白名单；桌面客户端不带 Origin，留空不影响它
 CORS_ORIGINS=
@@ -235,16 +236,16 @@ sudo journalctl -u atoolbox -f
 
 | 能在后台改 | 只认环境变量 |
 | --- | --- |
-| 5.3 限流全部、5.4 邮件全部、5.5 图床全部、`CORS_ORIGINS`、`TRUST_PROXY_HOPS` | `JWT_SECRET`、`STORE_ADMIN_USER_IDS`、`PORT`、`NODE_ENV`、`DATA_DIR`、`DB_SQLITE_FILE`、`ADMIN_*` |
+| 5.3 限流全部、5.4 邮件全部、5.5 图床全部、`CORS_ORIGINS`、`TRUST_PROXY_HOPS` | `JWT_SECRET`、`PORT`、`NODE_ENV`、`DATA_DIR`、`DB_SQLITE_FILE`、`ADMIN_*` |
 
 后一列不是漏了，是刻意的：
 
-- `JWT_SECRET` / `STORE_ADMIN_USER_IDS` 是**信任根**。存进库就等于一并进了数据库备份和任何一次 SQL 注入的射程；`STORE_ADMIN_USER_IDS` 存在的全部意义更是「库里的角色被改坏时还能进后台」，做成库内可改就退化成了普通角色字段。
+- `JWT_SECRET` 是**信任根**。存进库就等于一并进了数据库备份和任何一次 SQL 注入的射程；环境变量与库是两套泄露面，密钥留在更窄的那一套里。
 - `PORT` / `DATA_DIR` / `DB_SQLITE_FILE` / `ADMIN_*` 在**进程启动时就绑定**了（后者只在播种时读一次），做成可改只会给人一种改了就生效的错觉。
 
 下面各表的「默认值」是**环境变量也没配**时的兜底值。后台改过的项以库里的 `system_settings` 表为准。
 
-**破门开关 `SYSTEM_SETTINGS_DISABLED`**：填 `true` 时库里那一套整体失效，一切按环境变量生效。万一在后台把限流或跨域配到自己都进不去，这是不动数据库就能恢复的唯一出路——与 `STORE_ADMIN_USER_IDS` 同一个思路，总要留一条不依赖库内状态的通道。
+**破门开关 `SYSTEM_SETTINGS_DISABLED`**：填 `true` 时库里那一套整体失效，一切按环境变量生效。万一在后台把限流或跨域配到自己都进不去，这是不动数据库就能恢复的唯一出路——库内状态坏了还能靠环境变量绕回来，这条通道不依赖任何库内的行。
 
 ### 5.1 核心
 
@@ -263,7 +264,6 @@ sudo journalctl -u atoolbox -f
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `JWT_SECRET` | `personal_tools_secret` | **生产环境为空或等于 `change_me` / `personal_tools_secret` 时进程直接抛错退出**。后台不可改 |
-| `STORE_ADMIN_USER_IDS` | 空 | 商店管理员用户 ID，逗号分隔。**带外信任根**：不在库里，任何越权写库的 bug 都无法借它提权，也用来指定第一个管理员（引导）。生产环境未配置且库内无 `role='admin'` 用户 → 发布/审核接口全拒。后台不可改 |
 | `CORS_ORIGINS` | 空 | 浏览器跨域白名单，含协议与端口，逗号分隔。生产环境留空 → 拒绝所有带 Origin 的跨域请求（桌面客户端不带 Origin，不受影响） |
 | `TRUST_PROXY_HOPS` | `0` | 前置反代层数。反代后面不设为 ≥1，限流只会看到代理 IP |
 
@@ -309,32 +309,42 @@ sudo journalctl -u atoolbox -f
 
 注册一律给最小权限（`user`），**不做「首个注册用户自动提升为管理员」**——公开注册的部署里那等于把后台送给最快的人。
 
-**管理员权限的两个来源：**
+**管理员权限只有一个来源：库里的 `users.role`**
 
-`store.ts` 的 `isStoreAdmin` 两个都认：
+`store.ts` 的 `isStoreAdmin` 只认这一处，没有任何环境变量旁路：
 
-| 来源 | 位置 | 用途 |
+| 角色 | 来源 | 说明 |
 | --- | --- | --- |
-| `STORE_ADMIN_USER_IDS` | 环境变量 | **带外信任根**。不在库里，越权写库也无法借它提权；后台把角色改错锁死时靠它破门；创始人失联时唯一的恢复入口 |
-| `users.role IN ('founder','admin')` | 数据库 | **库内角色**。`founder` 由服务端播种或旧库迁移产生，接口层无授予入口，也不可被他人改动；`admin` 由创始人授予/回收 |
+| `founder` | 服务端播种或旧库迁移 | 接口层没有授予入口，也不可被他人改角色或禁用；**唯一能授予 / 回收 admin 的角色** |
+| `admin` | 由创始人在后台授予 / 回收 | 能发布审核插件、进后台改 user / developer 角色，但**授予不出新的 admin** |
 
-**首次部署：两条路径，环境变量更简单**
+刻意不留带外提权通道（早期版本有过一个 `STORE_ADMIN_USER_IDS` 环境变量白名单，已移除）：权限来源多一处，审计时就要多查一处，而「谁是管理员」这个问题必须只有一个答案。代价是**创始人账号丢失后只能上服务器改库**，见下方「创始人失联」。
 
-全新库启动时服务端自动播种一个创始人账号（`ADMIN_USERNAME` / `ADMIN_PASSWORD`，见根 `.env`），无需手工改库。如果你已经注册好自己的账号、只想用环境变量授权，按以下顺序：
+**首次部署：什么都不用做**
+
+全新库启动时服务端自动播种一个创始人账号（`ADMIN_USERNAME` / `ADMIN_PASSWORD`，见根 `.env`），用它登录后台即可给其他人授权：
 
 ```bash
-# 1. 关掉自动播种（不想要代码生成的创始人）
-#    根 .env 加一行：ADMIN_SEED_ENABLED=false
-# 2. 查出你自己的用户 ID
-docker compose exec server sh -c "sqlite3 /app/data/atoolbox.db 'SELECT id,username FROM users'"
-# 3. 写进根 .env 并重建容器
-#    STORE_ADMIN_USER_IDS=<你的 uid>
-docker compose up -d
-# 4. 此后即可用该账号调后台接口给别人授权
+# 留空 ADMIN_PASSWORD 时密码随机生成，只在创建那一次打印，从日志里抄走
+docker compose logs server | grep -A6 '已创建系统创始人账号'
+# 此后即可用该账号调后台接口给别人授权
 curl -X PUT http://<host>:3000/api/admin/users/2/role \
   -H 'Content-Type: application/json' -H "Authorization: Bearer <token>" \
   -d '{"role":"developer"}'
 ```
+
+如果你已经注册好自己的账号、想让它当创始人：把 `ADMIN_USERNAME` 设成你的用户名即可——播种逻辑遇到同名用户只提权、不覆盖密码。
+
+**创始人失联**
+
+没有带外恢复通道，唯一出路是直接改库：
+
+```bash
+docker compose exec server sh -c "sqlite3 /app/data/atoolbox.db 'SELECT id,username,role FROM users'"
+docker compose exec server sh -c "sqlite3 /app/data/atoolbox.db \"UPDATE users SET role='founder' WHERE id=<你的 uid>\""
+```
+
+改完立刻生效，不用重启——权限每次请求都从库里读。
 
 **旧库迁移**
 
@@ -345,10 +355,10 @@ curl -X PUT http://<host>:3000/api/admin/users/2/role \
 | 接口 | 权限 | 说明 |
 | --- | --- | --- |
 | `GET /api/admin/users` | admin | 用户列表，不含密码哈希 |
-| `PUT /api/admin/users/:id/role` | admin | 授予 / 回收角色；**创始人不可改角色、不能改自己、授予 / 回收 admin 需 `canManageAdmins`**（只有创始人与带外管理员能做） |
+| `PUT /api/admin/users/:id/role` | admin | 授予 / 回收角色；**创始人不可改角色、不能改自己、授予 / 回收 admin 需 `canManageAdmins`**（只有创始人能做） |
 | `PUT /api/admin/users/:id/status` | admin | 禁用 / 启用；**创始人不可禁用、不能改自己** |
 
-开发环境（`NODE_ENV != production`）且未配 `STORE_ADMIN_USER_IDS` 时，任意登录用户拥有全部权限——这是本地调试便利分支，生产环境不会走到。回归护栏见 `pnpm smoke:store-roles`。
+开发环境（`NODE_ENV != production`）下任意登录用户拥有全部权限——这是本地调试便利分支，生产环境不会走到。回归护栏见 `pnpm smoke:store-roles`（它专门跑在 `NODE_ENV=production` 下，否则所有 403 断言都会失效）。
 
 ---
 
@@ -356,7 +366,7 @@ curl -X PUT http://<host>:3000/api/admin/users/2/role \
 
 - [ ] `JWT_SECRET` 已换成 `openssl rand -hex 32` 的强随机值
 - [ ] `NODE_ENV=production`
-- [ ] `STORE_ADMIN_USER_IDS` 已指定（第一个管理员靠它引导，见 §5.6）
+- [ ] 库里确有一个 `role='founder'` 的账号，且密码已从启动日志里抄走并改掉（管理员的唯一来源，丢了只能上服务器改库，见 §5.6）
 - [ ] 反代后面 `TRUST_PROXY_HOPS=1`
 - [ ] 需要开放注册 → `SMTP_HOST` / `SMTP_USERNAME` / `SMTP_PASSWORD` 三项都已填：根 `.env`（Docker 部署改 `server/.env` 无效，见 §8.2），或后台「系统设置」页
 - [ ] `data/` 目录已挂载/备份，且不在 Git 里（根 `.gitignore` 已忽略 `data/`、`backups/`、`.env` 与 `.env.*`）
@@ -454,7 +464,7 @@ Compose 默认的 `pull_policy: missing` 意思是「本地已有这个镜像就
 - 只保留最近 **10** 份，新建时自动删掉更旧的；被删掉的文件名会写进操作日志。
 - 备份期间其他数据库请求会排在它后面（同一条串行队列），库大时接口会短暂变慢，别在高峰点。
 - 备份与主库同盘同卷，**不能当异地副本用**。定期把 `data/backups/` 或整个 `data/` 同步到别的机器上才算数。
-- **下载**比创建多一道闸：只有创始人与 `STORE_ADMIN_USER_IDS` 里的带外管理员能下载。整库副本含全部用户的密码哈希与库内配好的 SMTP 口令 / 图床令牌，普通管理员在页面上只会看到「不可下载」的说明。谁下载过都会留在操作日志里。
+- **下载**比创建多一道闸：只有创始人能下载。整库副本含全部用户的密码哈希与库内配好的 SMTP 口令 / 图床令牌，普通管理员在页面上只会看到「不可下载」的说明。谁下载过都会留在操作日志里。
 - 后台**没有**「一键恢复」，恢复只能在命令行做（见 9.3）——换库等于把正在操作的管理员自己的账号也一并换掉，中途失败会留下半截状态，而后台本身就跑在这个库上，连报错都没地方显示。
 
 ### 9.2 命令行备份
@@ -580,7 +590,7 @@ docker compose up -d
 | 接口一律 503，`message` 为"数据库不可用" | 库文件在运行期变得不可读（磁盘满、被删、权限变更）。看 `/api/health/db` 的 `database` 字段确认实际路径 |
 | 注册收不到验证码 | SMTP 未配置或未透传进容器（§3.2）。开发环境下验证码在服务端控制台。最快的验证方式是进后台「系统设置」看 SMTP 三项的来源标记 |
 | 后台改了配置不生效 | 先确认没开 `SYSTEM_SETTINGS_DISABLED=true`（开着时库内配置整体失效）。其余情况看该项的来源标记是否已变成「后台配置」——服务端在调用点实时读，不需要重启 |
-| 商店发布返回 403 | 当前账号既不在 `STORE_ADMIN_USER_IDS` 里，`users.role` 也不是 `admin`（见 §5.6） |
+| 商店发布返回 403 | 当前账号的 `users.role` 不是 `admin` / `founder`，让创始人在后台「用户管理」里授予（见 §5.6） |
 | 上传插件包返回 403 | 需要 `developer` 或 `admin` 角色，让管理员调 `PUT /api/admin/users/:id/role` 授予 |
 | 浏览器调 API 报 CORS | `CORS_ORIGINS` 未包含来源，注意要带协议和端口且结尾不加 `/` |
 | 限流误伤，所有人共用配额 | 反代后面没设 `TRUST_PROXY_HOPS` |

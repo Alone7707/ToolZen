@@ -377,7 +377,7 @@ draft ──submit──→ submitted ──publish(管理员)──→ publishe
 
 - 上传新版本后状态回到 `draft`，**旧的已发布版本继续在商店可见**，直到新版本再次 publish；
 - 已发布过的版本号不可覆盖上传，必须递增 `version`；
-- 管理员由服务端 `.env` 的 `STORE_ADMIN_USER_IDS=1,2` 指定；`NODE_ENV=production` 下未配置则发布/审核接口全部 403，只有非生产环境才放开给任意登录用户。
+- 管理员是库里 `users.role` 为 `admin` / `founder` 的账号，由创始人在后台授予；`NODE_ENV=production` 下非管理员调发布/审核接口全部 403，只有非生产环境才放开给任意登录用户。
 
 ### 10.2 一键上传脚本
 

@@ -23,7 +23,7 @@ const state = reactive<SessionState>({
 
 export const session = readonly(state)
 
-/** 当前账号是否具备管理员权限（含环境变量指定的带外管理员）。 */
+/** 当前账号是否具备管理员权限（服务端算好的实际权限，不是 role 的同义词）。 */
 export const isAdmin = computed(() => Boolean(state.user?.isAdmin))
 
 /** 当前账号是否为系统创始人。 */

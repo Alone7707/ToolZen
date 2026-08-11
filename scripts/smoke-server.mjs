@@ -224,9 +224,9 @@ async function verifyFounderInvariants(idA, tokenA, idB, tokenB) {
  * 所以这里逐个字面量地搜一遍返回体——将来谁往响应里加了 jwtSecret / SMTP 口令这类字段，
  * 冒烟会直接红掉，而不是等到线上被人翻出来。
  *
- * 注意没有断言 403：本冒烟环境是 NODE_ENV=development 且未设 STORE_ADMIN_USER_IDS，
- * isStoreAdmin 会放行任意已登录用户（store.ts 的本地开发便利分支），造不出「登录了但不是管理员」
- * 的身份。这条闸门由 smoke-store-roles 在配了 STORE_ADMIN_USER_IDS 的环境里覆盖。
+ * 注意没有断言 403：本冒烟环境是 NODE_ENV=development，isStoreAdmin 会放行任意已登录用户
+ * （store.ts 的本地开发便利分支），造不出「登录了但不是管理员」的身份。
+ * 这条闸门由 smoke-store-roles 在 NODE_ENV=production 的环境里覆盖。
  */
 async function verifySystemInfo(founderToken) {
   await request('GET', '/api/admin/system', null, null, [401])

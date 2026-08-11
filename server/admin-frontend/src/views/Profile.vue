@@ -63,7 +63,7 @@ watch(
 /** 当前头像地址。上传成功后立刻更新，不等保存。 */
 const avatar = computed(() => session.user?.avatar || null)
 
-/** 角色标签。带外管理员的 role 仍是 user，所以额外标一句。 */
+/** 角色标签。 */
 const roleLabel = computed(() => ROLE_LABELS[(session.user?.role || 'user') as UserRole])
 
 const profileRules: Record<string, Rule[]> = {
@@ -257,11 +257,7 @@ async function handleSavePassword(): Promise<void> {
         </div>
         <div class="field">
           <span class="field-key">角色</span>
-          <span class="field-value">
-            {{ roleLabel }}
-            <!-- role 是 user 但实际有管理员权限，说明来自 STORE_ADMIN_USER_IDS，标出来免得看着像 bug。 -->
-            <a-tag v-if="session.user?.isAdmin && session.user.role === 'user'" color="red" class="tag">带外管理员</a-tag>
-          </span>
+          <span class="field-value">{{ roleLabel }}</span>
         </div>
         <div class="field">
           <span class="field-key">注册时间</span>
@@ -373,11 +369,6 @@ h2 {
   min-width: 0;
   color: var(--text-dim);
   overflow-wrap: anywhere;
-}
-
-.tag {
-  margin-left: 6px;
-  margin-inline-end: 0;
 }
 
 @media (max-width: 767.98px) {

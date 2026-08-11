@@ -219,9 +219,7 @@ onMounted(load)
         <span class="mono">{{ session.user?.id }}</span>）不是管理员，看不到后台数据。
       </p>
       <p class="muted">
-        两种拿到权限的方式：让现有管理员在「用户管理」里把你设为
-        <strong>admin</strong>；或者首次部署时把你的 uid 写进服务端的
-        <span class="mono">STORE_ADMIN_USER_IDS</span> 环境变量并重建容器。
+        拿到权限的方式只有一条：请创始人在「用户管理」里把你设为 <strong>admin</strong>。
       </p>
     </template>
   </a-result>
@@ -528,7 +526,7 @@ h2 {
     font-size: 22px;
   }
 
-  /* 403 说明里有 STORE_ADMIN_USER_IDS 这种不含空格的长串，不断词会撑破布局。 */
+  /* 403 说明里嵌着用户名这种不含空格的长串，不断词会撑破窄屏布局。 */
   .mono {
     word-break: break-all;
   }

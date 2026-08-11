@@ -150,27 +150,8 @@ const PACKAGE_MAX_DEPTH = 3
 
 const storePackagesDir = join(process.cwd(), 'data', 'store-packages')
 // 上传插件包落盘目录：<code>/<version>/**。
-const storeAdminUserIds = String(process.env.STORE_ADMIN_USER_IDS || '')
-  .split(',')
-  .map((item) => Number(item.trim()))
-  .filter((item) => Number.isFinite(item) && item > 0)
-// 可发布商店插件的管理员用户 ID 列表。
 const isProductionEnvironment = process.env.NODE_ENV === 'production'
-// 生产环境标记：决定未配置管理员时是拒绝（生产）还是放开（开发）。
-
-if (isProductionEnvironment && !storeAdminUserIds.length) {
-  console.warn('[store] 未配置 STORE_ADMIN_USER_IDS，生产环境下商店发布/审核接口将全部拒绝。')
-}
-
-/**
- * 环境变量声明的管理员用户 ID 列表（带外信任根）。
- *
- * 暴露出来给启动期的默认管理员播种用：运维已经显式指定过信任根时，
- * 不需要再自动生成一个账号。解析口径只在这里一处，不会与 isStoreAdmin 漂移。
- */
-export function getStoreAdminUserIds(): number[] {
-  return [...storeAdminUserIds]
-}
+// 生产环境标记：决定库内没有管理员时是拒绝（生产）还是放开（开发）。
 
 /**
  * 从数据库读取开发者商店插件列表。
@@ -341,16 +322,6 @@ function toDbDateTime(value: Date | string | null | undefined): Date | null {
 }
 
 /**
- * 是否为环境变量 STORE_ADMIN_USER_IDS 声明的带外管理员。
- *
- * 这份名单不在库里，任何越权写库的 bug 都无法借它提权，因此它同时也是唯一的救砖通道：
- * 创始人账号丢失或角色被人为改坏时，只有它还能重新授予管理员。
- */
-export function isEnvStoreAdmin(user: AuthUser): boolean {
-  return storeAdminUserIds.includes(user.id)
-}
-
-/**
  * 是否为系统创始人。
  *
  * 全库唯一（users 上有 role = 'founder' 的部分唯一索引兜底），权限是管理员的超集：
@@ -364,11 +335,14 @@ export function isStoreFounder(user: AuthUser): boolean {
  * 是否可以授予 / 回收管理员角色。
  *
  * 刻意比 isStoreAdmin 严一档：普通管理员之间能互相授予的话，「创始人唯一且最高」
- * 就名存实亡——任何管理员都能自己拉一个同级出来。带外管理员保留这项能力是有意的，
- * 它是创始人失联后唯一的恢复入口（见 isEnvStoreAdmin）。
+ * 就名存实亡——任何管理员都能自己拉一个同级出来。
+ *
+ * 创始人是唯一入口，也就没有界面上的恢复通道了：这个账号丢失时只能进服务器直接改库
+ * （UPDATE users SET role = 'founder' WHERE id = ?）。这是刻意的取舍——权限来源只有
+ * 库内 role 一处，读代码时不必再去对照环境变量。
  */
 export function canManageAdmins(user: AuthUser): boolean {
-  return isStoreFounder(user) || isEnvStoreAdmin(user)
+  return isStoreFounder(user)
 }
 
 /**
@@ -376,19 +350,15 @@ export function canManageAdmins(user: AuthUser): boolean {
  * 商店发布的插件会被其他用户的客户端当作远程 ESM 加载执行，等同于下发代码，
  * 因此这道闸门必须 fail-closed：生产环境没有任何管理员来源时一律拒绝。
  *
- * 两个来源，缺一不可：
- * - `STORE_ADMIN_USER_IDS`：带外信任根。不在库里，任何越权写库的 bug 都无法借它提权；
- *   也解决引导问题——首次部署时库里还没有管理员可以授予第一个管理员。
- * - `users.role === 'admin'`：日常管理员，由创始人授予/回收。后台把角色改错锁死了，
- *   还能靠环境变量那份破门进来。
+ * 两个来源：
  * - `users.role === 'founder'`：系统创始人，管理员权限的超集，见 isStoreFounder。
+ *   由启动期的 seedFounderUser 播种，是首个管理员的来源，解决引导问题。
+ * - `users.role === 'admin'`：日常管理员，由创始人授予 / 回收。
  */
 export function isStoreAdmin(user: AuthUser): boolean {
-  if (isEnvStoreAdmin(user)) return true
-  // 库内角色：创始人天然是管理员，另有由创始人授予/回收的日常管理员。
   if (isStoreFounder(user) || String(user.role || '') === 'admin') return true
-  // 仅本地开发便利：未配置管理员且非生产环境时，允许任意已登录用户发布。
-  return storeAdminUserIds.length === 0 && !isProductionEnvironment
+  // 仅本地开发便利：非生产环境允许任意已登录用户发布，免去每次都要先登创始人。
+  return !isProductionEnvironment
 }
 
 /**
@@ -1459,7 +1429,7 @@ export function registerStoreRoutes(app: Express, options: StoreModuleOptions): 
         return
       }
       if (!isStoreAdmin(user)) {
-        response.status(403).json({ code: 403, message: '需要商店管理员权限（配置 STORE_ADMIN_USER_IDS）', data: null })
+        response.status(403).json({ code: 403, message: '需要商店管理员权限', data: null })
         return
       }
       const code = String(request.params.code || '').trim()
@@ -1500,7 +1470,7 @@ export function registerStoreRoutes(app: Express, options: StoreModuleOptions): 
         return
       }
       if (!isStoreAdmin(user)) {
-        response.status(403).json({ code: 403, message: '需要商店管理员权限（配置 STORE_ADMIN_USER_IDS）', data: null })
+        response.status(403).json({ code: 403, message: '需要商店管理员权限', data: null })
         return
       }
       const code = String(request.params.code || '').trim()
@@ -1545,7 +1515,7 @@ export function registerStoreRoutes(app: Express, options: StoreModuleOptions): 
         return
       }
       if (!isStoreAdmin(user)) {
-        response.status(403).json({ code: 403, message: '需要商店管理员权限（配置 STORE_ADMIN_USER_IDS）', data: null })
+        response.status(403).json({ code: 403, message: '需要商店管理员权限', data: null })
         return
       }
       const code = String(request.params.code || '').trim()
@@ -1597,7 +1567,7 @@ export function registerStoreRoutes(app: Express, options: StoreModuleOptions): 
         return
       }
       if (!isStoreAdmin(user)) {
-        response.status(403).json({ code: 403, message: '需要商店管理员权限（配置 STORE_ADMIN_USER_IDS）', data: null })
+        response.status(403).json({ code: 403, message: '需要商店管理员权限', data: null })
         return
       }
       const code = String(request.params.code || '').trim()

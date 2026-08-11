@@ -271,7 +271,7 @@ draft ──submit──→ submitted ──publish(管理员)──→ publishe
 | POST | `/api/dev/plugins/:code/reject` | 管理员 | 驳回，body `{ "reason": "..." }` |
 | DELETE | `/api/dev/plugins/:code` | 作者/管理员 | 删除记录与包文件 |
 
-管理员由服务端 `.env` 的 `STORE_ADMIN_USER_IDS=1,2` 指定。`NODE_ENV=production` 下未配置则发布/审核接口一律返回 403——商店插件会被其他用户的客户端当作远程 ESM 加载执行，等同于下发可执行代码，不能对任意登录用户开放。仅当 `NODE_ENV` 不是 `production` 且未配置管理员时，才放开给任意登录用户（本地开发便利）。
+管理员是库里 `users.role` 为 `admin` 或 `founder` 的账号，由创始人在后台「用户管理」里授予，没有任何环境变量旁路。`NODE_ENV=production` 下非管理员调发布/审核接口一律返回 403——商店插件会被其他用户的客户端当作远程 ESM 加载执行，等同于下发可执行代码，不能对任意登录用户开放。仅当 `NODE_ENV` 不是 `production` 时才放开给任意登录用户（本地开发便利）。
 
 ### 上传包载荷
 

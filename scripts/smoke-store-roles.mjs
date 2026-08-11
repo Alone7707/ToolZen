@@ -15,14 +15,21 @@ const smokeSqliteFile = join(process.cwd(), 'data', 'atoolbox-store-roles-smoke.
 // SQLite 冒烟库文件，与真实库和 smoke-store 的库都隔离。
 const smokeDataDir = join(process.cwd(), 'data', 'smoke-roles')
 // 冒烟专用数据目录：本用例会建备份，落在 <DATA_DIR>/backups 下，别混进本机开发时留的备份。
+const founderName = 'smoke_founder'
+// 播种出来的创始人用户名，与下面传给子进程的 ADMIN_USERNAME 一致。
+const founderPassword = 'founder123456'
+// 创始人密码写死：生产模式下 ADMIN_PASSWORD 留空会随机生成、只打一次日志，冒烟就登不进去了。
 
 /**
- * 角色权限冒烟：user / developer / admin 三档闸门。
+ * 角色权限冒烟：user / developer / admin / founder 四档闸门。
  *
- * 本用例验证带外管理员路径（STORE_ADMIN_USER_IDS）：
- * - 配成 '1' 以关掉「未配置 = 谁都能发」的开发便利分支，保证闸门生效
- * - 关闭自动播种（ADMIN_SEED_ENABLED=false），让第一个注册拿到 uid=1
- * - smoke-server.mjs 已覆盖创始人路径，本用例专门测试创始人失联时的恢复入口
+ * 跑在 NODE_ENV=production 下，这是本用例成立的前提：非生产环境时 isStoreAdmin 对任意
+ * 已登录用户放开（store.ts 的本地开发便利分支），根本造不出「登录了但没权限」的身份，
+ * 所有 403 断言都会失效。smoke-server / smoke-store 覆盖的是 development 那一侧。
+ *
+ * 生产模式的连带影响：没配 SMTP 时验证码不再打印到控制台，注册接口直接 500，
+ * 所以账号一律由创始人经 POST /api/admin/users 建，不走注册。注册本身的最小权限
+ * 由 smoke-server 覆盖。
  */
 
 let port = Number(process.env.SMOKE_ROLES_PORT || 3921)
@@ -103,44 +110,15 @@ async function waitForServer() {
   throw new Error('server did not become ready')
 }
 
-const verificationCodes = new Map()
-// 邮箱 → 验证码明文，从服务端控制台输出里抓取。
-
-/** 从服务端输出里抓开发模式打印的注册验证码。 */
-function captureVerificationCode(text) {
-  const pattern = /开发模式验证码直接输出：(\S+?)\s*->\s*(\d+)/g
-  // 与 server/src/email.ts 的开发模式日志格式对应。
-  let matched = pattern.exec(text)
-  // 单次匹配结果。
-  while (matched) {
-    verificationCodes.set(matched[1], matched[2])
-    matched = pattern.exec(text)
-  }
-}
-
-/** 请求验证码并等它出现在控制台输出里。 */
-async function requestVerificationCode(email) {
-  verificationCodes.delete(email)
-  await request('POST', '/api/auth/email-code', { email })
-  for (let attempt = 0; attempt < 50; attempt += 1) {
-    const code = verificationCodes.get(email)
-    // 已抓到的验证码。
-    if (code) return code
-    await delay(100)
-  }
-  throw new Error(`未能从服务端输出里抓到 ${email} 的验证码`)
-}
-
-/** 注册并登录一个账号，返回 { token, profile }。 */
-async function createAccount(username, email) {
-  const emailCode = await requestVerificationCode(email)
-  // 开发模式下从服务端控制台抓到的验证码。
-  await request('POST', '/api/auth/register', { username, password: '123456', nickname: username, email, emailCode })
+/** 用创始人权限建号并登录，返回 { token, profile }。生产模式下注册接口发不出验证码，只能走这条。 */
+async function createAccount(founderToken, username, email, role = 'user') {
+  const created = await request('POST', '/api/admin/users', { username, password: '123456', nickname: username, email, role }, founderToken)
+  // 后台建号响应。
   const login = await request('POST', '/api/auth/login', { username, password: '123456' })
   // 登录响应。
   const token = login.payload.data.token
   assert(token, username + ' login did not return token')
-  return { token, profile: login.payload.data.userInfo }
+  return { token, profile: login.payload.data.userInfo, id: created.payload.data.id }
 }
 
 /** 最小合法的插件元数据（外链模式，不必上传包）。 */
@@ -164,18 +142,22 @@ async function run() {
       DB_SQLITE_FILE: smokeSqliteFile,
       // 备份落在 <DATA_DIR>/backups 下，隔到冒烟目录里。
       DATA_DIR: smokeDataDir,
-      // 清空 SMTP：冒烟不能真的发信，逼服务端把验证码打到控制台,下面从 stdout 抓。
+      // 清空 SMTP：冒烟不能真的发信。生产模式下这也意味着验证码发不出去，
+      // 注册链路直接 500 —— 所以本用例的账号全部由创始人经后台建号接口创建。
       SMTP_HOST: '',
       SMTP_PORT: '',
       SMTP_USERNAME: '',
       SMTP_PASSWORD: '',
       SMTP_FROM: '',
       SMTP_SECURE: '',
-      // 本用例的核心前提：配上带外管理员（STORE_ADMIN_USER_IDS），关掉「未配置 = 谁都能发」的兜底分支。
-      STORE_ADMIN_USER_IDS: '1',
-      // 关闭自动播种：本用例要测试带外管理员，不需要代码生成的创始人占用 uid=1。
-      ADMIN_SEED_ENABLED: 'false',
-      NODE_ENV: 'development',
+      // 本用例的核心前提：生产模式关掉「非生产环境任意登录用户都算管理员」的便利分支，
+      // 否则下面每一条 403 断言都会变成 200。
+      NODE_ENV: 'production',
+      // 创始人是唯一的管理员来源，必须播种出来；密码写死，否则生产模式会随机生成。
+      ADMIN_SEED_ENABLED: 'true',
+      ADMIN_USERNAME: founderName,
+      ADMIN_PASSWORD: founderPassword,
+      ADMIN_EMAIL: 'smoke_founder@example.com',
       API_RATE_LIMIT_MAX: '5000',
       AUTH_RATE_LIMIT_MAX: '500'
     },
@@ -184,16 +166,10 @@ async function run() {
   // Server child process.
 
   child.stdout.on('data', (chunk) => {
-    const text = chunk.toString()
-    // 服务端输出片段。
-    captureVerificationCode(text)
-    process.stdout.write('[server] ' + text)
+    process.stdout.write('[server] ' + chunk.toString())
   })
   child.stderr.on('data', (chunk) => {
-    const text = chunk.toString()
-    // 服务端错误输出：验证码走的是 console.warn，落在 stderr。
-    captureVerificationCode(text)
-    process.stderr.write('[server] ' + text)
+    process.stderr.write('[server] ' + chunk.toString())
   })
 
   try {
@@ -201,38 +177,49 @@ async function run() {
     const suffix = String(Date.now())
     // Unique test suffix.
 
-    // 1. 第一个注册的用户拿到 uid=1，成为带外管理员（STORE_ADMIN_USER_IDS=1），第二个是普通用户。
-    const admin = await createAccount('smoke_admin_' + suffix, `smoke_admin_${suffix}@example.com`)
-    assert(admin.profile.id === 1, 'first registered user must be id 1 for STORE_ADMIN_USER_IDS=1 to apply, got ' + admin.profile.id)
-    assert(admin.profile.role === 'user', 'registration must always grant the least privilege, got ' + admin.profile.role)
-    // 注意 role 仍是 user：带外管理员身份来自 STORE_ADMIN_USER_IDS，不写库。这正是带外信任根的含义。
+    // 1. 创始人在生产模式下被播种出来：管理员身份必须来自库内 role，而不是任何旁路。
+    const founderLogin = await request('POST', '/api/auth/login', { username: founderName, password: founderPassword })
+    // 创始人登录响应。
+    const founderToken = founderLogin.payload.data.token
+    assert(founderToken, 'seeded founder could not log in')
+    const founder = founderLogin.payload.data.userInfo
+    // 创始人资料。
+    assert(founder.role === 'founder', 'seeded account must have role=founder, got ' + founder.role)
+    assert(founder.isFounder === true, 'seeded founder must be flagged isFounder')
+    assert(founder.isAdmin === true, 'founder must count as admin')
+    assert(founder.canManageAdmins === true, 'founder must be able to manage admins')
 
-    const member = await createAccount('smoke_member_' + suffix, `smoke_member_${suffix}@example.com`)
-    assert(member.profile.role === 'user', 'second user must default to role=user, got ' + member.profile.role)
+    // 生产模式 + 未配 SMTP：注册链路的验证码发不出去，接口必须 500 而不是静默放行。
+    await request('POST', '/api/auth/email-code', { email: 'smoke_nobody_' + suffix + '@example.com' }, null, [500])
+
+    // 2. 创始人建两个账号：一个普通用户，一个带 developer 初始角色。
+    const member = await createAccount(founderToken, 'smoke_member_' + suffix, `smoke_member_${suffix}@example.com`)
+    assert(member.profile.role === 'user', 'backend-created account must default to role=user, got ' + member.profile.role)
+    const dev = await createAccount(founderToken, 'smoke_dev_' + suffix, `smoke_dev_${suffix}@example.com`, 'developer')
+    assert(dev.profile.role === 'developer', 'backend-created developer account must keep role=developer, got ' + dev.profile.role)
 
     const code = 'smoke_role_' + suffix
 
-    // 2. role=user 打不开开发者接口。
+    // 3. role=user 打不开开发者接口。
     await request('POST', '/api/dev/plugins', buildDraft(code), member.token, [403])
     await request('POST', '/api/dev/plugins/' + code + '/submit', null, member.token, [403])
-    // 3. role=user 打不开后台接口。
+    // 4. role=user 打不开后台接口。
     await request('GET', '/api/admin/users', null, member.token, [403])
-    await request('PUT', '/api/admin/users/1/role', { role: 'admin' }, member.token, [403])
+    await request('PUT', `/api/admin/users/${dev.id}/role`, { role: 'admin' }, member.token, [403])
 
-    // 4. 带外管理员（STORE_ADMIN_USER_IDS）可以进后台，且列表带出 role 字段。
-    const listed = await request('GET', '/api/admin/users', null, admin.token)
-    assert(listed.payload.data.length === 2, 'admin user list should contain both accounts')
+    // 5. 创始人可以进后台，且列表带出 role 字段。
+    const listed = await request('GET', '/api/admin/users', null, founderToken)
+    assert(listed.payload.data.length === 3, 'founder user list should contain all three accounts')
     assert(listed.payload.data.every((item) => typeof item.role === 'string'), 'admin user list must expose role')
     assert(listed.payload.data.every((item) => item.password === undefined), 'admin user list must not leak password hashes')
 
-    // 5. 入参校验：不能改自己、角色必须合法、用户必须存在。
-    await request('PUT', '/api/admin/users/1/role', { role: 'user' }, admin.token, [400])
-    await request('PUT', '/api/admin/users/2/role', { role: 'superuser' }, admin.token, [400])
-    await request('PUT', '/api/admin/users/9999/role', { role: 'developer' }, admin.token, [404])
+    // 6. 入参校验：不能改自己、角色必须合法、用户必须存在。
+    await request('PUT', `/api/admin/users/${founder.id}/role`, { role: 'user' }, founderToken, [400])
+    await request('PUT', `/api/admin/users/${dev.id}/role`, { role: 'superuser' }, founderToken, [400])
+    await request('PUT', '/api/admin/users/9999/role', { role: 'developer' }, founderToken, [404])
 
-    // 6. 授予 developer 后即可创建草稿与送审，但仍不能发布。
-    const granted = await request('PUT', '/api/admin/users/2/role', { role: 'developer' }, admin.token)
-    assert(granted.payload.data.role === 'developer', 'grant response should echo the new role')
+    // 7. 授予 developer 后即可创建草稿与送审，但仍不能发布。
+    await request('PUT', `/api/admin/users/${member.id}/role`, { role: 'developer' }, founderToken)
     await request('POST', '/api/dev/plugins', buildDraft(code), member.token)
     await request('POST', '/api/dev/plugins/' + code + '/submit', null, member.token)
     await request('POST', '/api/dev/plugins/' + code + '/publish', null, member.token, [403])
@@ -241,24 +228,31 @@ async function run() {
     await request('POST', '/api/dev/plugins/' + code + '/unpublish', { reason: 'no' }, member.token, [403])
     await request('PUT', '/api/dev/plugins/' + code + '/curation', { featured: true }, member.token, [403])
 
-    // 7. 角色要能扛过一次写库往返（role 必须在 upsert 的列清单与 update 清单里）。
+    // 8. 角色要能扛过一次写库往返（role 必须在 upsert 的列清单与 update 清单里）。
     const relogin = await request('POST', '/api/auth/login', { username: member.profile.username, password: '123456' })
     assert(relogin.payload.data.userInfo.role === 'developer', 'role did not survive a write/read round trip — check the users upsert column list')
 
-    // 8. 提到 admin 后，库内角色本身就足以发布与进后台，不再依赖环境变量。
-    await request('PUT', '/api/admin/users/2/role', { role: 'admin' }, admin.token)
+    // 9. 提到 admin 后，库内角色本身就足以发布与进后台，不再依赖任何环境变量。
+    await request('PUT', `/api/admin/users/${member.id}/role`, { role: 'admin' }, founderToken)
     await request('GET', '/api/admin/users', null, member.token)
     await request('POST', '/api/dev/plugins/' + code + '/publish', null, member.token)
     const catalog = await request('GET', '/api/store/plugins', null)
     assert(catalog.payload.data.some((item) => item.code === code), 'published plugin missing from catalog')
 
-    // 8.05 运营属性：分类走白名单，推荐位与官方标记只有管理员改得动。
-    await request('PUT', '/api/dev/plugins/' + code + '/curation', { category: '不存在的分类' }, admin.token, [400])
+    // 9.05 管理员授予不出新人：普通管理员不能自己拉一个同级出来，「创始人唯一且最高」必须成立。
+    await request('PUT', `/api/admin/users/${dev.id}/role`, { role: 'admin' }, member.token, [403])
+    // 回收同理，否则管理员之间可以互相踢，一样绕开了创始人。
+    await request('PUT', `/api/admin/users/${member.id}/role`, { role: 'user' }, member.token, [400])
+    // 创始人的角色谁都动不了，包括管理员。
+    await request('PUT', `/api/admin/users/${founder.id}/role`, { role: 'user' }, member.token, [403])
+
+    // 10. 运营属性：分类走白名单，推荐位与官方标记只有管理员改得动。
+    await request('PUT', '/api/dev/plugins/' + code + '/curation', { category: '不存在的分类' }, founderToken, [400])
     const curated = await request('PUT', '/api/dev/plugins/' + code + '/curation', {
       category: '效率办公',
       featured: true,
       official: false
-    }, admin.token)
+    }, founderToken)
     assert(curated.payload.data.featured === true, '运营接口没有写入推荐位')
     assert(curated.payload.data.category === '效率办公', '运营接口没有写入分类')
 
@@ -268,25 +262,25 @@ async function run() {
     // 商店目录里的那一条。
     assert(curatedItem?.featured === true, '推荐位没有落库 — 检查 store_plugins 的 upsert 列清单')
 
-    // 8.06 下架：插件从公开目录消失，但记录还在，作者那边回到 draft 可以改版重投。
-    const unpublished = await request('POST', '/api/dev/plugins/' + code + '/unpublish', { reason: '违规' }, admin.token)
+    // 11. 下架：插件从公开目录消失，但记录还在，作者那边回到 draft 可以改版重投。
+    const unpublished = await request('POST', '/api/dev/plugins/' + code + '/unpublish', { reason: '违规' }, founderToken)
     assert(unpublished.payload.data.status === 'draft', '下架后状态应回到 draft')
     assert(!unpublished.payload.data.publishedVersion, '下架后仍留着 publishedVersion')
     const afterUnpublish = await request('GET', '/api/store/plugins', null)
     assert(!afterUnpublish.payload.data.some((item) => item.code === code), '下架后插件仍在商店目录里')
 
     // 重新发布能回来：下架不是删除。
-    await request('POST', '/api/dev/plugins/' + code + '/publish', null, admin.token)
+    await request('POST', '/api/dev/plugins/' + code + '/publish', null, founderToken)
     const republished = await request('GET', '/api/store/plugins', null)
     assert(republished.payload.data.some((item) => item.code === code), '重新发布后插件没有回到商店目录')
 
-    // 8.1 备份的权限是两档的：普通管理员能建能删，但下载要 canManageAdmins。
+    // 12. 备份的权限是两档的：普通管理员能建能删，但下载要 canManageAdmins（只有创始人）。
     //     整库副本里带着全部用户的密码哈希与库内配好的 SMTP 口令，
-    //     这是「能管用户」与「能把账号库整个拷走」的分界，smoke-server 那边只跑得到创始人一侧。
+    //     这是「能管用户」与「能把账号库整个拷走」的分界。
     const memberView = await request('GET', '/api/admin/system/backups', null, member.token)
     assert(memberView.payload.data.canDownload === false, '普通管理员不该被标记为可下载备份')
-    const adminView = await request('GET', '/api/admin/system/backups', null, admin.token)
-    assert(adminView.payload.data.canDownload === true, '带外管理员应当可以下载备份')
+    const founderView = await request('GET', '/api/admin/system/backups', null, founderToken)
+    assert(founderView.payload.data.canDownload === true, '创始人应当可以下载备份')
 
     const madeByMember = await request('POST', '/api/admin/system/backups', null, member.token)
     const backupName = madeByMember.payload.data.created.name
@@ -294,17 +288,17 @@ async function run() {
     await request('GET', `/api/admin/system/backups/${backupName}/download`, null, member.token, [403])
     await request('DELETE', `/api/admin/system/backups/${backupName}`, null, member.token)
 
-    // 9. 降回 user 后闸门立刻重新关上。
-    await request('PUT', '/api/admin/users/2/role', { role: 'user' }, admin.token)
+    // 13. 降回 user 后闸门立刻重新关上。
+    await request('PUT', `/api/admin/users/${member.id}/role`, { role: 'user' }, founderToken)
     await request('GET', '/api/admin/users', null, member.token, [403])
     await request('GET', '/api/admin/system/backups', null, member.token, [403])
     await request('POST', '/api/dev/plugins', buildDraft(code + '_again'), member.token, [403])
 
-    // 10. 后台建号与改资料同样受管理员闸门保护。
+    // 14. 后台建号与改资料同样受管理员闸门保护。
     await request('POST', '/api/admin/users', { username: 'smoke_evil_' + suffix, password: '123456' }, member.token, [403])
-    await request('PUT', '/api/admin/users/1', { nickname: 'hijacked' }, member.token, [403])
+    await request('PUT', `/api/admin/users/${founder.id}`, { nickname: 'hijacked' }, member.token, [403])
 
-    // 11. 后台建号：不需要邮箱验证码（邮箱未必在管理员手里），建完能直接登录。
+    // 15. 后台建号：不需要邮箱验证码（邮箱未必在管理员手里），建完能直接登录。
     const createdName = 'smoke_created_' + suffix
     // 后台新建的账号名。
     const created = await request('POST', '/api/admin/users', {
@@ -313,7 +307,7 @@ async function run() {
       nickname: '后台建号',
       email: `smoke_created_${suffix}@example.com`,
       role: 'developer'
-    }, admin.token)
+    }, founderToken)
     assert(created.payload.data.role === 'developer', '建号未按请求写入角色，实际为 ' + created.payload.data.role)
     assert(created.payload.data.password === undefined, '建号响应泄漏了密码哈希')
     const createdId = created.payload.data.id
@@ -321,37 +315,37 @@ async function run() {
     const createdLogin = await request('POST', '/api/auth/login', { username: createdName, password: 'init123456' })
     assert(createdLogin.payload.data.userInfo.id === createdId, '后台建的号无法用初始密码登录')
 
-    // 12. 建号接口不能造出管理员：否则它就成了绕过「创始人独占授予权」的后门。
-    await request('POST', '/api/admin/users', { username: createdName + '_a', password: '123456', role: 'admin' }, admin.token, [400])
-    await request('POST', '/api/admin/users', { username: createdName + '_f', password: '123456', role: 'founder' }, admin.token, [400])
+    // 16. 建号接口不能造出管理员：否则它就成了绕过「创始人独占授予权」的后门。
+    await request('POST', '/api/admin/users', { username: createdName + '_a', password: '123456', role: 'admin' }, founderToken, [400])
+    await request('POST', '/api/admin/users', { username: createdName + '_f', password: '123456', role: 'founder' }, founderToken, [400])
 
-    // 13. 建号入参校验与查重，口径与注册接口一致。
-    await request('POST', '/api/admin/users', { username: createdName, password: '123456' }, admin.token, [409])
-    await request('POST', '/api/admin/users', { username: createdName + '_b', password: '123', role: 'user' }, admin.token, [400])
-    await request('POST', '/api/admin/users', { username: createdName + '_c', password: '123456', email: 'not-an-email' }, admin.token, [400])
-    await request('POST', '/api/admin/users', { username: createdName + '_d', password: '123456', email: `smoke_created_${suffix}@example.com` }, admin.token, [409])
+    // 17. 建号入参校验与查重，口径与注册接口一致。
+    await request('POST', '/api/admin/users', { username: createdName, password: '123456' }, founderToken, [409])
+    await request('POST', '/api/admin/users', { username: createdName + '_b', password: '123', role: 'user' }, founderToken, [400])
+    await request('POST', '/api/admin/users', { username: createdName + '_c', password: '123456', email: 'not-an-email' }, founderToken, [400])
+    await request('POST', '/api/admin/users', { username: createdName + '_d', password: '123456', email: `smoke_created_${suffix}@example.com` }, founderToken, [409])
 
-    // 14. 改资料：只动传入的字段，未传的保持原值。
-    const renamed = await request('PUT', '/api/admin/users/' + createdId, { nickname: '改过的昵称' }, admin.token)
+    // 18. 改资料：只动传入的字段，未传的保持原值。
+    const renamed = await request('PUT', '/api/admin/users/' + createdId, { nickname: '改过的昵称' }, founderToken)
     assert(renamed.payload.data.nickname === '改过的昵称', '昵称未被改写')
     assert(renamed.payload.data.email === `smoke_created_${suffix}@example.com`, '未传的邮箱字段被清掉了')
     assert(renamed.payload.data.role === 'developer', '改资料不应动到角色')
 
-    // 15. 邮箱可清空，但不能与他人重复。
-    await request('PUT', '/api/admin/users/' + createdId, { email: `smoke_member_${suffix}@example.com` }, admin.token, [409])
-    const cleared = await request('PUT', '/api/admin/users/' + createdId, { email: '' }, admin.token)
+    // 19. 邮箱可清空，但不能与他人重复。
+    await request('PUT', '/api/admin/users/' + createdId, { email: `smoke_member_${suffix}@example.com` }, founderToken, [409])
+    const cleared = await request('PUT', '/api/admin/users/' + createdId, { email: '' }, founderToken)
     assert(cleared.payload.data.email === null, '邮箱未被清空')
 
-    // 16. 重置密码后旧密码立即失效。
-    await request('PUT', '/api/admin/users/' + createdId, { password: 'reset123456' }, admin.token)
+    // 20. 重置密码后旧密码立即失效。
+    await request('PUT', '/api/admin/users/' + createdId, { password: 'reset123456' }, founderToken)
     await request('POST', '/api/auth/login', { username: createdName, password: 'init123456' }, null, [401])
     await request('POST', '/api/auth/login', { username: createdName, password: 'reset123456' })
 
-    // 17. 改资料的边界：空请求、非法长度、不存在的用户。
-    await request('PUT', '/api/admin/users/' + createdId, {}, admin.token, [400])
-    await request('PUT', '/api/admin/users/' + createdId, { nickname: '' }, admin.token, [400])
-    await request('PUT', '/api/admin/users/' + createdId, { password: '123' }, admin.token, [400])
-    await request('PUT', '/api/admin/users/9999', { nickname: 'x' }, admin.token, [404])
+    // 21. 改资料的边界：空请求、非法长度、不存在的用户。
+    await request('PUT', '/api/admin/users/' + createdId, {}, founderToken, [400])
+    await request('PUT', '/api/admin/users/' + createdId, { nickname: '' }, founderToken, [400])
+    await request('PUT', '/api/admin/users/' + createdId, { password: '123' }, founderToken, [400])
+    await request('PUT', '/api/admin/users/9999', { nickname: 'x' }, founderToken, [404])
 
     console.log('smoke-store-roles: ok')
   } finally {

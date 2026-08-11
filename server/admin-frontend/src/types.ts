@@ -12,11 +12,11 @@ export type UserProfile = {
   role: UserRole
   /** 系统创始人：全库唯一的最高权限，不可被改角色或禁用。 */
   isFounder: boolean
-  /** 实际生效的管理员权限（含环境变量指定的带外信任根，不止看 role）。 */
+  /** 实际生效的管理员权限（非生产环境对任意登录用户放开，不止看 role）。 */
   isAdmin: boolean
   /** 实际生效的开发者权限（管理员天然含开发者）。 */
   isDeveloper: boolean
-  /** 能否授予 / 回收管理员：只有创始人与带外管理员可以，普通管理员不行。 */
+  /** 能否授予 / 回收管理员：只有创始人可以，普通管理员不行。 */
   canManageAdmins: boolean
   lastLoginTime: string | null
   /** 注册时间。用于概览的新增用户趋势；老库里可能为空，聚合时要跳过。 */
@@ -200,8 +200,6 @@ export type SystemInfo = {
   security: {
     /** JWT 密钥是否仍是默认值或未配置。为真必须整改，否则令牌可被伪造。 */
     jwtSecretWeak: boolean
-    /** 环境变量指定的带外管理员 uid：不写库，改它要改 .env 并重建容器。 */
-    storeAdminUserIds: number[]
     founderSeedEnabled: boolean
     /** 刻意只认环境变量、后台不可改的键。 */
     envOnlyKeys: string[]

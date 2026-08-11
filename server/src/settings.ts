@@ -8,8 +8,8 @@ import { upsert } from './db/sql'
  * 所以库里的每一行都能一眼对上 .env 的哪一项，排查时不必在两套命名之间翻译。
  *
  * 只收录「运行时改了立刻能生效」的配置。端口、NODE_ENV、数据库位置这些在进程启动时
- * 就绑定死了，做成可改只会给人一种改了就生效的错觉；JWT 密钥与带外管理员 uid 则是
- * 刻意留在环境变量里的信任根，见 EXCLUDED_FROM_DB 的说明。
+ * 就绑定死了，做成可改只会给人一种改了就生效的错觉；JWT 密钥则是刻意留在环境变量里的
+ * 信任根，见 EXCLUDED_FROM_DB 的说明。
  *
  * 消费方必须在**调用点**读，不能在模块顶层求值存成常量——那样后台改完要重启才生效，
  * 这一整套就白做了。
@@ -20,14 +20,11 @@ import { upsert } from './db/sql'
  *
  * - JWT_SECRET：存进库等于把令牌签名密钥一起放进数据库备份和任何一次 SQL 注入的射程内。
  *   环境变量与库是两套泄露面，密钥留在更窄的那一套里。
- * - STORE_ADMIN_USER_IDS：这是带外信任根，存在的全部意义就是「库里的角色被改坏时还能进后台」。
- *   做成库里可改，它就退化成一个普通的角色字段，破窗通道也就没了。
  * - PORT / NODE_ENV / DATA_DIR / DB_SQLITE_FILE / DB_CONNECT_*：进程启动时绑定，运行时改无意义。
  * - ADMIN_SEED_ENABLED / ADMIN_USERNAME / ADMIN_PASSWORD / ADMIN_EMAIL：只在启动播种时读一次。
  */
 export const ENV_ONLY_KEYS = [
   'JWT_SECRET',
-  'STORE_ADMIN_USER_IDS',
   'PORT',
   'NODE_ENV',
   'DATA_DIR',
@@ -299,7 +296,7 @@ const overrides = new Map<string, string>()
  * 破窗开关：设为 true 时完全忽略库内覆盖，一切按环境变量走。
  *
  * 后台把限流或跨域配坏到自己都进不去时，这是不动数据库就能恢复的唯一出路。
- * 与 STORE_ADMIN_USER_IDS 同一个思路——总要留一条不依赖库内状态的通道。
+ * 库内状态坏了还能靠环境变量绕回来，这条通道不依赖任何库内的行。
  */
 function isDbOverrideDisabled(): boolean {
   return String(process.env.SYSTEM_SETTINGS_DISABLED || '').trim().toLowerCase() === 'true'

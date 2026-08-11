@@ -29,8 +29,6 @@ services:
       SMTP_FROM: ${SMTP_FROM:-}
       EMAIL_CODE_TTL_SECONDS: ${EMAIL_CODE_TTL_SECONDS:-600}
       EMAIL_CODE_RESEND_SECONDS: ${EMAIL_CODE_RESEND_SECONDS:-60}
-      # 商店发布 = 向所有客户端下发可执行代码，生产环境必须显式指定管理员，否则接口全拒。
-      STORE_ADMIN_USER_IDS: ${STORE_ADMIN_USER_IDS:-}
       # 系统创始人播种（全系统唯一、最高权限，可授予/回收管理员）。库里已有创始人就跳过，重启不会重置密码。
       # ADMIN_PASSWORD 留空时生产环境随机生成，只在创建那次打进日志：docker compose logs server。
       ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}

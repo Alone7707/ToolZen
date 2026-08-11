@@ -13,7 +13,7 @@ import type { DbClient, DbConnection } from './db'
 import { buildInClause, buildInsert, quoteIdentifier, upsert } from './db/sql'
 import { ensureSchema } from './db/schema'
 import { dropColumn, dropTable, listTables } from './db/introspect'
-import { canManageAdmins, getStoreAdminUserIds, isStoreAdmin, isStoreDeveloper, isStoreFounder, registerStoreRoutes, seedOfficialStorePlugins } from './store'
+import { canManageAdmins, isStoreAdmin, isStoreDeveloper, isStoreFounder, registerStoreRoutes, seedOfficialStorePlugins } from './store'
 import { BackupBusyError, createBackup, deleteBackup, getBackupDir, getBackupRetention, listBackups, resolveBackupPath } from './backup'
 import {
   findOccupancy,
@@ -107,7 +107,7 @@ loadEnvFiles()
  * 创始人只在首次播种或旧库迁移时产生，任何接口都不提供授予入口，本人也不可被改角色或禁用。
  * 否则「唯一最高权限」会退化成管理员之间可以互相顶掉的位置，和 admin 就没有区别了。
  *
- * 注意这只是「日常」角色；带外信任根仍是环境变量 STORE_ADMIN_USER_IDS（见 store.ts 的 isStoreAdmin）。
+ * 权限来源只有库里这一列，没有环境变量之类的旁路，所以读代码时不必再去对照别处。
  */
 type UserRole = 'user' | 'developer' | 'admin' | 'founder'
 
@@ -648,12 +648,12 @@ function requireAuthenticatedRequest(request: Request, response: Response, next:
 /**
  * 生成用户公开资料。
  *
- * isAdmin / isDeveloper 是「实际生效」的权限，不是 role 的同义词：
- * STORE_ADMIN_USER_IDS 指定的管理员 role 仍是 user（带外信任根不写库），
- * 客户端若按 role === 'admin' 自行判断，每个部署的第一个管理员都会被挡在门外。
+ * isAdmin / isDeveloper 是「实际生效」的权限，不是 role 的同义词：非生产环境下
+ * isStoreAdmin 对任意已登录用户放开（本地调试便利），此时 role 仍是 user。
+ * 客户端若按 role === 'admin' 自行判断，就会与服务端的实际闸门对不上。
  * 这几个字段与服务端闸门共用 isStoreFounder / isStoreAdmin / isStoreDeveloper / canManageAdmins，
  * 口径不会漂。canManageAdmins 单独给出来，是因为它不等于 isAdmin：普通管理员看得到用户列表，
- * 但只有创始人（及带外管理员）能改动管理员角色，界面要据此隐藏选项而不是等接口报 403。
+ * 但只有创始人能改动管理员角色，界面要据此隐藏选项而不是等接口报 403。
  * 注意它们只用于决定界面展示什么，真正的准入判断始终在服务端。
  */
 function toUserProfile(user: User) {
@@ -753,8 +753,7 @@ function generateInitialPassword(): string {
  * 生产环境刻意不给固定默认口令：服务是裸端口暴露在公网的，而管理员能发布插件，
  * 也就是向所有客户端下发可执行代码。人尽皆知的默认密码在这里等于把这条链路敞开。
  *
- * 幂等：已有创始人，或 STORE_ADMIN_USER_IDS 指向的现存用户，就整个跳过，
- * 因此重启不会重置任何人的密码。
+ * 幂等：库里已有创始人就整个跳过，因此重启不会重置任何人的密码。
  */
 async function seedFounderUser(db: DbClient): Promise<void> {
   if (String(process.env.ADMIN_SEED_ENABLED || '').trim().toLowerCase() === 'false') return
@@ -762,17 +761,6 @@ async function seedFounderUser(db: DbClient): Promise<void> {
   const founders = await db.query<{ id: number }>("SELECT id FROM users WHERE role = 'founder' LIMIT 1")
   // 库内已有的创始人。
   if (founders.length) return
-
-  const envAdminIds = getStoreAdminUserIds()
-  // 环境变量声明的管理员 ID。
-  if (envAdminIds.length) {
-    const clause = buildInClause('id', envAdminIds)
-    // id IN (...) 条件。
-    const existing = await db.query<{ id: number }>(`SELECT id FROM users WHERE ${clause.sql} LIMIT 1`, clause.params)
-    // 这些 ID 是否已经对应真实用户。
-    // 运维已经有带外信任根可以进后台了，不再凭空造账号；这类部署可以一直没有库内创始人。
-    if (existing.length) return
-  }
 
   const username = String(process.env.ADMIN_USERNAME || 'admin').trim() || 'admin'
   // 创始人用户名。
@@ -824,8 +812,6 @@ async function seedFounderUser(db: DbClient): Promise<void> {
     generated && !isProduction
       ? '   这是开发环境的固定弱口令，公网部署前务必改掉。'
       : '   此密码只打印这一次，请立即登录后台修改。',
-    `   建议同时把 STORE_ADMIN_USER_IDS=${result.insertId} 写进环境变量，`,
-    '   这样即使角色被误改也还能从环境变量这条路进后台。',
     '  ============================================================',
     ''
   ]
@@ -837,7 +823,7 @@ async function seedFounderUser(db: DbClient): Promise<void> {
  * 旧库迁移：把既有管理员中的一个提升为系统创始人。
  *
  * founder 角色是后加的，此前部署的库里只有若干 role = 'admin'。直接放着不管的话，
- * 这些库永远没有创始人，也就没人能再授予管理员（canManageAdmins 只认 founder 与带外名单）。
+ * 这些库永远没有创始人，也就没人能再授予管理员（canManageAdmins 只认 founder）。
  *
  * 人选按「谁最像最初那个管理员」取：先认 ADMIN_USERNAME（默认 admin，即播种时创建的那个），
  * 取不到再退到 id 最小的管理员。其余管理员保持 admin 不变。
@@ -1623,7 +1609,7 @@ app.post('/api/auth/register', async (request, response) => {
     // 头像不在注册阶段设置：留空由客户端渲染默认占位头像，用户可在个人中心自行上传。
     email,
     status: 1,
-    // 注册一律给最小权限。第一个管理员靠 STORE_ADMIN_USER_IDS 带外指定，
+    // 注册一律给最小权限。管理员只能由创始人在后台授予，
     // 不做「首个注册用户自动提升为管理员」——公开注册的部署里那等于把后台送给最快的人。
     role: 'user',
     // 与库里 created_at 的默认值同义。这里显式写一份，否则本次响应的 createdAt 是 null，
@@ -2057,10 +2043,10 @@ app.put('/api/admin/users/:id/status', async (request, response) => {
  *
  * 三条约束，都不是可选的：
  * - 不允许改自己的角色：管理员手滑把自己降级会导致整个后台没人能进，
- *   只剩改 .env 重建容器一条路。要转让管理权，让创始人来操作。
+ *   只剩进服务器直接改库一条路。要转让管理权，让创始人来操作。
  * - founder 既不能被授予，也不能被改动：创始人是全库唯一的最高权限，
  *   只在播种或旧库迁移时产生，接口层不留任何入口。
- * - 涉及 admin 的授予与回收只有创始人（及带外管理员）能做：否则任意管理员都能自己拉一个同级出来，
+ * - 涉及 admin 的授予与回收只有创始人能做：否则任意管理员都能自己拉一个同级出来，
  *   「创始人唯一且最高」就名存实亡。普通管理员仍可自由调整 user / developer。
  */
 app.put('/api/admin/users/:id/role', async (request, response) => {
@@ -2379,7 +2365,7 @@ app.post('/api/admin/users/:id/restore', async (request, response) => {
 /**
  * 管理员：彻底删除回收站里的账号。
  *
- * 权限比软删除严一档，只放创始人与带外管理员：这一步不可撤销，且会连带清掉对方的插件与设置。
+ * 权限比软删除严一档，只放创始人：这一步不可撤销，且会连带清掉对方的插件与设置。
  *
  * 快照会把删掉的行复活，所以 purgeUser 之后必须同步收敛本次快照：plugins / user_plugins
  * 是无条件全量读进来的（不像 users 那样按 deleted_at 过滤），留在数组里，
@@ -2656,7 +2642,7 @@ function describeSettingItems() {
  * settings 是可改项，优先级为「后台配的 → 环境变量 → 兜底默认值」，逐项标出当前来源。
  *
  * 不是所有配置都做成可改的，刻意留在环境变量里的那批见 settings.ts 的 ENV_ONLY_KEYS：
- * JWT 密钥与带外管理员 uid 是信任根，端口 / 数据库位置在进程启动时就绑定了，
+ * JWT 密钥是信任根，端口 / 数据库位置在进程启动时就绑定了，
  * 做成可改只会给人一种改了就生效的错觉。
  *
  * 脱敏是硬约束：JWT_SECRET / SMTP_PASSWORD / IMAGE_BED_TOKEN / ADMIN_PASSWORD / 数据库口令
@@ -2715,8 +2701,6 @@ app.get('/api/admin/system', async (request, response) => {
       security: {
         // 只回「是否为弱值」，不回密钥本身。判断口径与启动时的 [security] 告警完全一致。
         jwtSecretWeak: !jwtSecretFromEnv || jwtSecretFromEnv === 'personal_tools_secret' || jwtSecretFromEnv === 'change_me',
-        // 带外信任根：这些 uid 的管理员权限不写库，改它必须改环境变量并重建容器。
-        storeAdminUserIds: getStoreAdminUserIds(),
         founderSeedEnabled: String(process.env.ADMIN_SEED_ENABLED || '').trim().toLowerCase() !== 'false',
         // 刻意不做成后台可改的键，页面上要列出来并说明原因，否则「为什么这项改不了」无从查起。
         envOnlyKeys: ENV_ONLY_KEYS
@@ -2932,7 +2916,7 @@ app.post('/api/admin/system/backups', async (request, response) => {
 /**
  * 管理员：下载备份文件。
  *
- * 这道闸比 requireAdmin 严一档，只放创始人与带外管理员（canManageAdmins）。原因是权限的形状变了：
+ * 这道闸比 requireAdmin 严一档，只放创始人（canManageAdmins）。原因是权限的形状变了：
  * 普通管理员在后台能看到用户列表，但看不到密码哈希——而整库副本里什么都有，
  * 拿到它等于拿到全站账号库的离线副本，可以慢慢跑字典。授予管理员和交出账号库不是一回事。
  *
@@ -2945,7 +2929,7 @@ app.get('/api/admin/system/backups/:name/download', async (request, response) =>
   if (!admin) return
 
   if (!canManageAdmins(admin)) {
-    response.status(403).json({ code: 403, message: '整库副本含全部用户的密码哈希，只有创始人与带外管理员可以下载', data: null })
+    response.status(403).json({ code: 403, message: '整库副本含全部用户的密码哈希，只有创始人可以下载', data: null })
     return
   }
 

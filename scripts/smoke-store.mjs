@@ -189,9 +189,8 @@ async function run() {
       SMTP_PASSWORD: '',
       SMTP_FROM: '',
       SMTP_SECURE: '',
-      // 未配置管理员 + 开发模式：走「任意登录用户可发布」的本地便利分支，本用例正是要覆盖它。
+      // 开发模式：走「任意登录用户可发布」的本地便利分支，本用例正是要覆盖它。
       // 必须显式写死 development，否则外部 shell 里的 NODE_ENV=production 会让发布接口全拒。
-      STORE_ADMIN_USER_IDS: '',
       NODE_ENV: 'development',
       API_RATE_LIMIT_MAX: '5000',
       AUTH_RATE_LIMIT_MAX: '500'

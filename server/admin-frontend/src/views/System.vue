@@ -34,7 +34,7 @@ import type { BackupFile, BackupsInfo, SaveSettingsResult, SettingGroup, Setting
  * 密钥类只显示是否已配置，原值不出服务端进程。
  *
  * 数据备份的权限是两档的：能进后台的管理员都能建备份、列列表、删文件；
- * 但下载整库副本多一道闸，只对创始人与带外管理员（STORE_ADMIN_USER_IDS）开放——
+ * 但下载整库副本多一道闸，只对创始人开放——
  * 整库副本里有全部用户的密码哈希和库内配好的 SMTP 口令 / 图床令牌，
  * 那是「能管用户」和「能把账号库整个拷走」的分界。不可下载时页面上只留一句话说明，
  * 其余关于「同盘不算异地副本」与恢复步骤的长篇说明都在部署文档 §9，不占这一页的版面。
@@ -528,7 +528,7 @@ onMounted(refreshAll)
                     存在服务器的 <span class="mono break">{{ backups?.dir || '数据目录' }}</span> 下
                   </p>
                   <p v-if="backups && !backups.canDownload" class="block-desc">
-                    整库副本等同于账号库，下载只对创始人与带外管理员开放；生成和删除不受影响
+                    整库副本等同于账号库，下载只对创始人开放；生成和删除不受影响
                   </p>
                 </div>
                 <div class="block-actions">
@@ -668,16 +668,6 @@ onMounted(refreshAll)
                   <span class="env">JWT_SECRET</span>
                   <span class="hint">令牌签名密钥。存进库等于一并进了数据库备份，所以只从环境变量读</span>
                 </a-descriptions-item>
-                <a-descriptions-item label="带外管理员">
-                  <template v-if="info.security.storeAdminUserIds.length">
-                    <a-tag v-for="uid in info.security.storeAdminUserIds" :key="uid" color="purple" class="mono">
-                      uid {{ uid }}
-                    </a-tag>
-                  </template>
-                  <span v-else class="muted">无</span>
-                  <span class="env">STORE_ADMIN_USER_IDS</span>
-                  <span class="hint">这些账号的管理员权限不写库，后台里也收不回——它存在的意义就是库里角色被改坏时还能进来</span>
-                </a-descriptions-item>
                 <a-descriptions-item label="创始账号播种">
                   <a-tag :color="info.security.founderSeedEnabled ? 'blue' : 'default'">
                     {{ info.security.founderSeedEnabled ? '开启' : '关闭' }}
@@ -688,7 +678,7 @@ onMounted(refreshAll)
                 <a-descriptions-item label="仅环境变量" :span="columnCount">
                   <a-tag v-for="key in info.security.envOnlyKeys" :key="key" class="mono">{{ key }}</a-tag>
                   <span class="hint">
-                    这些项要么是信任根（改在库里就失去了带外的意义），要么在进程启动时就绑定了，
+                    这些项要么是信任根（存进库等于一并进了数据库备份），要么在进程启动时就绑定了，
                     做成后台可改只会造成「改了就生效」的错觉
                   </span>
                 </a-descriptions-item>

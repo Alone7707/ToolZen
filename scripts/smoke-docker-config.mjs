@@ -20,7 +20,12 @@ assert(composeFile.includes('./data:/app/data'), 'compose must mount the data vo
 assert(composeFile.includes('DATA_DIR: /app/data'), 'compose must point DATA_DIR at the mounted volume')
 // 回归护栏：SQLite 是唯一存储，compose 里不允许再出现独立数据库服务。
 assert(!/\bmysql\b/i.test(composeFile), 'compose must not reference MySQL')
-assert(composeFile.includes('STORE_ADMIN_USER_IDS:'), 'compose must pass STORE_ADMIN_USER_IDS so store publishing is not open to every user')
+// 回归护栏：管理员的唯一来源是库里的 role，创始人靠播种产生。这几行漏掉等于全新部署起来后没人能进后台。
+for (const key of ['ADMIN_USERNAME', 'ADMIN_PASSWORD', 'ADMIN_SEED_ENABLED']) {
+  assert(composeFile.includes(key + ':'), 'compose must pass ' + key + ' so the founder account can be seeded')
+}
+// 带外管理员机制已拆除，权限来源只有库内 role 一处。这行回来就意味着又多了一条不写库的提权旁路。
+assert(!composeFile.includes('STORE_ADMIN_USER_IDS'), 'the out-of-band admin list was removed; admin rights now come from the users table only')
 assert(composeFile.includes('CORS_ORIGINS:'), 'compose must pass CORS_ORIGINS')
 assert(composeFile.includes('AUTH_RATE_LIMIT_MAX:'), 'compose must pass AUTH_RATE_LIMIT_MAX')
 // 回归护栏：镜像里没有 server/.env，SMTP 只能靠 compose 透传，漏一行等于生产环境注册不可用。
@@ -31,7 +36,7 @@ assert(composeFile.includes('NODE_ENV: ${NODE_ENV:-production}'), 'compose must 
 
 const envExample = readFileSync('server/.env.example', 'utf8')
 // 环境变量模板文本。
-for (const key of ['DB_SQLITE_FILE', 'DATA_DIR', 'STORE_ADMIN_USER_IDS', 'CORS_ORIGINS', 'TRUST_PROXY_HOPS', 'AUTH_RATE_LIMIT_MAX', 'API_RATE_LIMIT_MAX']) {
+for (const key of ['DB_SQLITE_FILE', 'DATA_DIR', 'CORS_ORIGINS', 'TRUST_PROXY_HOPS', 'AUTH_RATE_LIMIT_MAX', 'API_RATE_LIMIT_MAX']) {
   assert(envExample.includes(key + '='), '.env.example must document ' + key)
 }
 // 回归护栏：SQLite 只认库文件路径，不该再出现主机 / 端口 / 账号密码这类连接参数。
@@ -40,8 +45,13 @@ assert(!/^DB_(HOST|PORT|USERNAME|PASSWORD|DATABASE|CLIENT)=/m.test(envExample), 
 const storeSource = readFileSync('server/src/store.ts', 'utf8')
 // 商店服务源码文本。
 assert(
-  /storeAdminUserIds\.length === 0 && !isProductionEnvironment/.test(storeSource),
+  /return !isProductionEnvironment/.test(storeSource),
   'store admin fallback must be limited to non-production environments'
+)
+// 授予 / 回收管理员只认创始人。放宽成 isStoreAdmin，任何管理员都能自己拉一个同级出来。
+assert(
+  /export function canManageAdmins\(user: AuthUser\): boolean \{\s*return isStoreFounder\(user\)\s*\}/.test(storeSource),
+  'canManageAdmins must stay founder-only'
 )
 assert(dockerfile.includes('FROM node:18-alpine'), 'Dockerfile must use Node 18 Alpine base image')
 assert(dockerfile.includes('npm install --omit=optional'), 'Dockerfile must install production dependencies')
