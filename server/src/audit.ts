@@ -195,6 +195,8 @@ export async function clearOperationLogs(db: DbClient, userId?: number): Promise
 
 /** User-Agent 存 255 字符：库里就是这个长度，超长的部分对排查没有价值。 */
 const USER_AGENT_MAX = 255
+const IP_CHAIN_MAX = 512
+// IP 地址链的最大存储长度。
 
 /**
  * 写一条登录日志。
@@ -208,7 +210,7 @@ export async function appendLoginLog(db: DbClient, entry: LoginLogEntry): Promis
     username: String(entry.username || '').slice(0, 50),
     status: entry.success ? 1 : 0,
     reason: entry.success ? null : String(entry.reason || '').slice(0, 100) || null,
-    ip: entry.ip ? String(entry.ip).slice(0, 64) : null,
+    ip: entry.ip ? String(entry.ip).slice(0, IP_CHAIN_MAX) : null,
     user_agent: entry.userAgent ? String(entry.userAgent).slice(0, USER_AGENT_MAX) : null
   })
   // 渲染后的 INSERT。

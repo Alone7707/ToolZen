@@ -44,6 +44,7 @@ import {
   validateEmail
 } from './email'
 import { startScheduler } from './scheduler'
+import { registerAppReleaseRoutes } from './app-releases'
 import {
   ENV_ONLY_KEYS,
   SETTING_DEFINITIONS,
@@ -993,10 +994,32 @@ async function readDatabaseSnapshot(): Promise<Database> {
 type RequestScope = {
   database: Database
   baseline: SnapshotBaseline
-  /** 发起本次请求的来源 IP，写日志时用。 */
+  /** 发起本次请求的来源 IP 链，写日志时用。 */
   ip: string
   /** 客户端 User-Agent，已截到 255 字符。 */
   userAgent: string
+}
+
+/**
+ * 规范化请求地址，将 IPv4 映射的 IPv6 表示转换为普通 IPv4。
+ */
+function normalizeRequestIp(value: unknown): string {
+  return String(value || '')
+    .trim()
+    .replace(/^\[([^\]]+)]$/, '$1')
+    .replace(/^::ffff:(?=\d{1,3}(?:\.\d{1,3}){3}$)/i, '')
+}
+
+/**
+ * 收集 Express 按 trust proxy 解析后的来源地址链，并追加直接连接地址后去重。
+ */
+function collectRequestIps(request?: Request): string {
+  if (!request) return ''
+  const candidates = [request.ip, ...(request.ips || []), request.socket.remoteAddress]
+  // 经 trust proxy 解析的来源地址与直接连接地址。
+  const normalized = candidates.map(normalizeRequestIp).filter(Boolean)
+  // 清理映射前缀与空值后的地址。
+  return [...new Map(normalized.map((address) => [address.toLowerCase(), address])).values()].join(',')
 }
 
 /** 取当前请求作用域，缺失说明请求没经过快照中间件（编程错误）。 */
@@ -1026,9 +1049,9 @@ async function loadRequestScope(request?: Request): Promise<RequestScope> {
   return {
     database,
     baseline: captureBaseline(database),
-    // request.ip 已经按 trust proxy 的层数解析过（见 TRUST_PROXY_HOPS），不要自己读
-    // X-Forwarded-For：那样等于让任何人都能伪造来源。
-    ip: String(request?.ip || request?.socket?.remoteAddress || ''),
+    // request.ip / request.ips 已经按 trust proxy 的层数解析过（见 TRUST_PROXY_HOPS），
+    // 不直接读取 X-Forwarded-For，避免客户端伪造来源地址。
+    ip: collectRequestIps(request),
     userAgent: String(request?.headers['user-agent'] || '').slice(0, 255)
   }
 }
@@ -3389,6 +3412,9 @@ app.get('/api/health/db', async (_request, response) => {
 
 /** 插件商店：目录 / 第三方上传 / 审核发布（见 server/src/store.ts 与 docs/plugin-spec.md）。 */
 registerStoreRoutes(app, { ok, requireAuthenticatedRequest, port })
+
+/** 桌面应用版本：后台发布、客户端查询与安装包下载。 */
+registerAppReleaseRoutes(app, { ok, requireAdmin, getDb })
 
 // Unauthorized error handler for getRequestUserId failures.
 app.use((error: unknown, _request: Request, response: Response, next: NextFunction) => {

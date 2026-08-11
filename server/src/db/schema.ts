@@ -239,7 +239,7 @@ const operationLogsTable: TableDefinition = {
     { name: 'target', kind: 'varchar', length: 255, comment: '操作对象' },
     { name: 'detail', kind: 'varchar', length: 500, nullable: true, comment: '操作详情' },
     // 发起该操作的来源 IP。老库没有这一列，ensureColumns 会补上，历史行留空。
-    { name: 'ip', kind: 'varchar', length: 64, nullable: true, comment: '来源IP' },
+    { name: 'ip', kind: 'varchar', length: 512, nullable: true, comment: '来源IP地址链' },
     { name: 'created_at', kind: 'datetime', defaultNow: true, comment: '创建时间' }
   ],
   // created_at 上要有索引：后台按时间倒序翻页，保留期清理也按时间删。
@@ -267,7 +267,7 @@ const loginLogsTable: TableDefinition = {
     { name: 'username', kind: 'varchar', length: 50, comment: '登录时输入的用户名原值' },
     { name: 'status', kind: 'tinyint', default: 0, comment: '结果：1 成功，0 失败' },
     { name: 'reason', kind: 'varchar', length: 100, nullable: true, comment: '失败原因，成功时为空' },
-    { name: 'ip', kind: 'varchar', length: 64, nullable: true, comment: '来源IP' },
+    { name: 'ip', kind: 'varchar', length: 512, nullable: true, comment: '来源IP地址链' },
     { name: 'user_agent', kind: 'varchar', length: 255, nullable: true, comment: '客户端 User-Agent，超长截断' },
     { name: 'created_at', kind: 'datetime', defaultNow: true, comment: '发生时间' }
   ],
@@ -301,8 +301,8 @@ const storePluginsTable: TableDefinition = {
     { name: 'keywords', kind: 'text', nullable: true, comment: '关键词JSON数组' },
     { name: 'builtin', kind: 'tinyint', default: 0, comment: '是否内置' },
     { name: 'official', kind: 'tinyint', default: 0, comment: '是否官方' },
-    // 推荐位：由后台人工设置，排序权重高于 official，用来把某个插件顶到商店首屏。
-    { name: 'featured', kind: 'tinyint', default: 0, comment: '是否推荐位' },
+    // 平台推荐：由后台人工设置，仅已发布的官方插件可以开启。
+    { name: 'featured', kind: 'tinyint', default: 0, comment: '是否平台推荐' },
     { name: 'runtime', kind: 'varchar', length: 20, default: 'vue', comment: '运行时类型' },
     { name: 'package_hint', kind: 'varchar', length: 100, nullable: true, comment: '包类型提示' },
     { name: 'entry_url', kind: 'varchar', length: 500, nullable: true, comment: '远程ESM入口' },
@@ -363,6 +363,33 @@ const systemSettingsTable: TableDefinition = {
   ]
 }
 
+/** 应用版本发布表。 */
+const appReleasesTable: TableDefinition = {
+  name: 'app_releases',
+  comment: '桌面应用版本发布表',
+  columns: [
+    { name: 'id', kind: 'pk', comment: '版本发布ID' },
+    { name: 'version', kind: 'varchar', length: 50, comment: '语义化版本号' },
+    { name: 'notes', kind: 'text', default: '', comment: '更新内容' },
+    { name: 'platform', kind: 'varchar', length: 20, comment: '目标平台：win32/darwin/linux' },
+    { name: 'arch', kind: 'varchar', length: 20, comment: '目标架构：x64/arm64' },
+    { name: 'file_name', kind: 'varchar', length: 255, comment: '原始安装包文件名' },
+    { name: 'file_path', kind: 'varchar', length: 500, default: '', comment: '数据目录内的相对文件路径' },
+    { name: 'size_bytes', kind: 'bigint', default: 0, comment: '安装包字节数' },
+    { name: 'sha256', kind: 'varchar', length: 64, nullable: true, comment: '安装包SHA-256' },
+    { name: 'status', kind: 'varchar', length: 20, default: 'draft', comment: '状态：draft/published' },
+    { name: 'created_by', kind: 'bigint', nullable: true, comment: '发布管理员用户ID' },
+    { name: 'published_at', kind: 'datetime', nullable: true, comment: '发布时间' },
+    { name: 'created_at', kind: 'datetime', defaultNow: true, comment: '创建时间' },
+    { name: 'updated_at', kind: 'datetime', defaultNow: true, onUpdateNow: true, comment: '更新时间' }
+  ],
+  indexes: [
+    { name: 'uk_version_target', columns: ['version', 'platform', 'arch'], unique: true },
+    { name: 'idx_target_status', columns: ['platform', 'arch', 'status'] },
+    { name: 'idx_published_at', columns: ['published_at'] }
+  ]
+}
+
 /** 全部表定义，顺序即建表顺序。 */
 export const TABLES: TableDefinition[] = [
   usersTable,
@@ -374,7 +401,8 @@ export const TABLES: TableDefinition[] = [
   loginLogsTable,
   storePluginsTable,
   emailVerificationsTable,
-  systemSettingsTable
+  systemSettingsTable,
+  appReleasesTable
 ]
 
 /** 按表名取定义。 */

@@ -53,9 +53,9 @@ export type StoreCatalogItem = {
   tone: string
   tags: string[]
   builtin?: boolean
-  /** 官方插件：客户端默认安装，商店内不提供安装/卸载操作，仅可查看详情。 */
+  /** 官方标记；是否随客户端内置由 builtin 单独决定。 */
   official?: boolean
-  /** 推荐位：后台人工设置，排序上的权重高于 official，用来把某个插件顶到商店首屏。 */
+  /** 平台推荐：后台人工设置，仅已发布的官方插件可开启。 */
   featured?: boolean
   runtime: 'vue' | 'builtin'
   features: StoreFeatureItem[]
@@ -770,7 +770,7 @@ function validatePackageFiles(raw: unknown): Array<{ path: string; data: Buffer 
 }
 
 /**
- * 官方商店种子目录（entryUrl 为相对路径，输出时补全 origin）。
+ * 官方商店种子目录；内置插件不提供 entryUrl，远程插件入口由开发者记录提供。
  */
 function getStoreCatalogSeed(): StoreCatalogItem[] {
   return [
@@ -812,18 +812,18 @@ function getStoreCatalogSeed(): StoreCatalogItem[] {
       id: 'store-json',
       name: 'JSON',
       code: 'json_toolbox',
-      description: '官方远程 Vue 插件：支持 JSON 美化、压缩、校验及 URL Params 转换。',
+      description: '官方内置插件：支持 JSON 美化、压缩、校验及 URL Params 转换。',
       author: 'AToolBox Official',
       version: '1.1.0',
       category: '开发工具',
-      downloads: '官方',
+      downloads: '内置',
       icon: '{}',
       tone: 'violet',
       tags: ['JSON', 'URL Params', '官方'],
+      builtin: true,
       official: true,
-      runtime: 'vue',
-      packageHint: '官方远程 Vue ESM · 异步组件安装',
-      entryUrl: '/plugins/demo-json-toolbox/index.js',
+      runtime: 'builtin',
+      packageHint: '随客户端内置，无需下载',
       keywords: ['json', 'format', 'pretty', 'compress', 'url params', 'query string', 'JSON', '参数转换'],
       permissions: ['clipboard:write'],
       features: [
@@ -856,18 +856,18 @@ function getStoreCatalogSeed(): StoreCatalogItem[] {
       id: 'store-color-picker',
       name: '取色器',
       code: 'color_picker',
-      description: '官方远程 Vue 插件：打开即全屏取色，取色完成自动复制 HEX 色值。',
+      description: '官方内置插件：打开即全屏取色，取色完成自动复制 HEX 色值。',
       author: 'AToolBox Official',
       version: '1.1.0',
       category: '开发工具',
-      downloads: '官方',
+      downloads: '内置',
       icon: '🎨',
       tone: 'rose',
       tags: ['取色', '官方'],
+      builtin: true,
       official: true,
-      runtime: 'vue',
-      packageHint: '官方远程 Vue ESM · 异步组件安装',
-      entryUrl: '/plugins/demo-color-picker/index.js',
+      runtime: 'builtin',
+      packageHint: '随客户端内置，无需下载',
       keywords: ['color', 'eyedropper', 'hex', 'rgb', '取色', '拾色'],
       permissions: ['clipboard:write'],
       features: [
@@ -880,18 +880,18 @@ function getStoreCatalogSeed(): StoreCatalogItem[] {
       id: 'store-float-image',
       name: '悬浮图片',
       code: 'float_image',
-      description: '官方远程 Vue 插件：把剪贴板或粘贴的图片悬浮在屏幕最上层，可拖动、滚轮缩放，Esc 关闭。',
+      description: '官方内置插件：把剪贴板或粘贴的图片悬浮在屏幕最上层，可拖动、滚轮缩放，Esc 关闭。',
       author: 'AToolBox Official',
       version: '1.0.0',
       category: '效率办公',
-      downloads: '官方',
+      downloads: '内置',
       icon: '🖼️',
       tone: 'amber',
       tags: ['贴图', '官方'],
+      builtin: true,
       official: true,
-      runtime: 'vue',
-      packageHint: '官方远程 Vue ESM · 异步组件安装',
-      entryUrl: '/plugins/demo-float-image/index.js',
+      runtime: 'builtin',
+      packageHint: '随客户端内置，无需下载',
       keywords: ['image', 'pin', 'float', '悬浮', '图片', '贴图'],
       permissions: ['clipboard:read'],
       features: [
@@ -921,6 +921,13 @@ function getStoreCatalogSeed(): StoreCatalogItem[] {
  * 单个插件写入失败只跳过自己并告警，不影响其余插件与服务启动。
  */
 export async function seedOfficialStorePlugins(db: DbClient): Promise<void> {
+  const cleanupResult = await db.exec(
+    "UPDATE store_plugins SET featured = 0 WHERE featured <> 0 AND (COALESCE(official, 0) = 0 OR published_version IS NULL OR TRIM(published_version) = '')"
+  )
+  // 清除旧版本允许写入的非官方或未发布推荐标记。
+  if (cleanupResult.affectedRows > 0) {
+    console.log(`[store] 平台推荐历史数据：清理 ${cleanupResult.affectedRows} 个无效标记`)
+  }
   const rows = await db.query<{ code: string }>('SELECT * FROM store_plugins')
   // 库内已有记录（整行：用于比对元数据是否变化）。
   const existing = new Map(rows.map((row) => [row.code, row as Record<string, unknown>]))
@@ -938,8 +945,8 @@ export async function seedOfficialStorePlugins(db: DbClient): Promise<void> {
     const downloadCount = Number(previous?.download_count || 0)
     // 已累积的真实下载量。
     const featured = Boolean(previous?.featured)
-    // 库内的推荐位标记。与下载量同理：这一列归后台运营，种子里没有它的意见，
-    // 不带上就等于每次改动种子元数据都把运营设的推荐位悄悄抹掉。
+    // 库内的平台推荐标记。与下载量同理：这一列归后台运营，种子里没有它的意见，
+    // 不带上就等于每次改动种子元数据都把运营设的推荐状态悄悄抹掉。
     // isOfficialSeedChanged 也刻意不比对它，免得回写与运营设置来回打架。
     const changed = !previous || isOfficialSeedChanged(item, previous)
     // 元数据是否与库内不同。
@@ -989,6 +996,7 @@ function isOfficialSeedChanged(item: StoreCatalogItem, row: Record<string, unkno
     row.runtime === item.runtime &&
     row.package_hint === item.packageHint &&
     (row.entry_url || undefined) === item.entryUrl &&
+    (row.published_entry_url || undefined) === item.entryUrl &&
     (row.homepage || undefined) === item.homepage &&
     Number(row.official || 0) === (item.official ? 1 : 0) &&
     Number(row.builtin || 0) === (item.builtin ? 1 : 0) &&
@@ -1018,7 +1026,7 @@ function toPublicCatalogItem(record: DevStorePluginRecord, origin: string): Stor
   return {
     ...catalog,
     version: publishedVersion,
-    entryUrl: resolveEntryUrl(publishedEntryUrl || record.entryUrl, origin),
+    entryUrl: record.builtin ? undefined : resolveEntryUrl(publishedEntryUrl || record.entryUrl, origin),
     screenshots: resolveMediaList(record.screenshots, origin),
     // 下载量为 0 时保留展示文案（官方 / 内置），避免官方插件显示成 "0"。
     downloads: downloadCount > 0 ? String(downloadCount) : record.downloads || '0',
@@ -1046,12 +1054,12 @@ async function getMergedStoreCatalog(request: Request, port: number): Promise<St
 }
 
 /**
- * 商店目录排序：recommended（推荐位 → 官方 → 评分/下载量）/ newest（更新时间）/ hottest（下载量）。
+ * 商店目录排序：recommended（平台推荐 → 官方 → 评分/下载量）/ newest（更新时间）/ hottest（下载量）。
  *
  * 官方权重认的是 `official` / `builtin` 两个真列，**不看作者名**。
  * 早先这里写的是 `/official/i.test(item.author)`：于是任何第三方只要把作者名填成
  * «Xxx Official» 就白捡一档排序加权，而库里那个由种子与后台维护的 official 列反倒没人读。
- * 推荐位排在官方之前——它是运营的人工干预，就该压过默认规则。
+ * 平台推荐排在普通官方插件之前，由后台运营决定首屏展示优先级。
  */
 function sortStoreCatalog(items: StoreCatalogItem[], sort: string): StoreCatalogItem[] {
   const list = [...items]
@@ -1063,7 +1071,7 @@ function sortStoreCatalog(items: StoreCatalogItem[], sort: string): StoreCatalog
     return list.sort((a, b) => (b.downloadCount || 0) - (a.downloadCount || 0))
   }
   const featuredScore = (item: StoreCatalogItem): number => (item.featured ? 1 : 0)
-  // 推荐位权重。
+  // 平台推荐权重。
   const officialScore = (item: StoreCatalogItem): number => (item.official || item.builtin ? 1 : 0)
   // 官方优先权重。
   return list.sort((a, b) => {
@@ -1129,8 +1137,8 @@ function normalizeDevStorePayload(body: Record<string, unknown>, existing?: DevS
     changelog: manifest.changelog.length ? manifest.changelog : existing?.changelog,
     rating: existing?.rating,
     ratingCount: existing?.ratingCount,
-    // 推荐位与官方标记只透传旧值，刻意不从 body 里读：这个函数处理的是开发者自己提交的
-    // 元数据，让提交方能给自己挂推荐位或官方标就等于把运营决定权交给了被运营的人。
+    // 平台推荐与官方标记只透传旧值，刻意不从 body 里读：这个函数处理的是开发者自己提交的
+    // 元数据，让提交方能给自己挂推荐或官方标就等于把运营决定权交给了被运营的人。
     // 两者只能由 PUT /api/dev/plugins/:code/curation 改。
     featured: existing?.featured,
     official: existing?.official,
@@ -1288,6 +1296,7 @@ export function registerStoreRoutes(app: Express, options: StoreModuleOptions): 
         response.status(409).json({ code: 409, message: '插件 code 已被占用', data: null })
         return
       }
+      if (owned?.builtin) throw new StoreValidationError(['内置插件元数据随客户端版本维护，不能改为远程插件'])
       const catalog = normalizeDevStorePayload(body, owned)
       // 规范化目录字段。
       const now = new Date().toISOString()
@@ -1307,7 +1316,10 @@ export function registerStoreRoutes(app: Express, options: StoreModuleOptions): 
     }
   })
 
-  /** 开发者：上传插件包（manifest + 文件），写盘并回填 entryUrl；新版本回到 draft 待审。 */
+  /**
+   * 上传插件包（manifest + 文件）并写盘。
+   * 开发者上传后回到 draft 待审；管理员携带 officialUpload 时作为官方远程插件直接发布。
+   */
   app.post('/api/dev/plugins/:code/package', requireAuthenticatedRequest, async (request, response) => {
     try {
       const user = getAuthUser(request)
@@ -1316,14 +1328,20 @@ export function registerStoreRoutes(app: Express, options: StoreModuleOptions): 
         response.status(401).json({ code: 401, message: 'Unauthorized', data: null })
         return
       }
-      if (!isStoreDeveloper(user)) {
-        response.status(403).json({ code: 403, message: '需要插件开发者权限，请先向管理员申请', data: null })
+      const body = (request.body && typeof request.body === 'object' ? request.body : {}) as Record<string, unknown>
+      // 请求体。
+      const officialUpload = body.officialUpload === true
+      // 是否由管理员上传并直接发布官方远程插件。
+      if (officialUpload ? !isStoreAdmin(user) : !isStoreDeveloper(user)) {
+        response.status(403).json({
+          code: 403,
+          message: officialUpload ? '需要商店管理员权限才能上传官方插件' : '需要插件开发者权限，请先向管理员申请',
+          data: null
+        })
         return
       }
       const code = String(request.params.code || '').trim()
       // 插件编码。
-      const body = (request.body && typeof request.body === 'object' ? request.body : {}) as Record<string, unknown>
-      // 请求体。
       const files = validatePackageFiles(body.files)
       // 解码后的包文件。
       const manifestFile = files.find((file) => file.path === 'manifest.json')
@@ -1347,6 +1365,15 @@ export function registerStoreRoutes(app: Express, options: StoreModuleOptions): 
       // 已有记录。
       if (existing && existing.authorUserId !== user.id && !isStoreAdmin(user)) {
         response.status(409).json({ code: 409, message: '插件 code 已被占用', data: null })
+        return
+      }
+      if (existing?.builtin) throw new StoreValidationError(['内置插件随客户端交付，不能上传远程插件包'])
+      if (officialUpload && existing && existing.authorUserId !== 0) {
+        response.status(409).json({ code: 409, message: '插件 code 已被第三方插件占用，不能改为官方插件', data: null })
+        return
+      }
+      if (!officialUpload && existing?.authorUserId === 0) {
+        response.status(409).json({ code: 409, message: '官方插件编码只能通过后台官方插件入口更新', data: null })
         return
       }
       if (existing?.publishedVersion === manifest.version) {
@@ -1376,19 +1403,38 @@ export function registerStoreRoutes(app: Express, options: StoreModuleOptions): 
       // 包内相对截图补全为站内绝对路径（不存在的相对图片丢弃）。
       const now = new Date().toISOString()
       // 当前时间。
-      const catalog = normalizeDevStorePayload({ ...manifest, entryUrl, screenshots: resolvedScreenshots, packageHint: existing?.packageHint || '第三方远程 Vue ESM · 商店托管' } as unknown as Record<string, unknown>, existing)
+      const packageHint = officialUpload ? '官方托管远程 Vue 插件' : existing?.packageHint || '第三方远程 Vue ESM · 商店托管'
+      // 商店中展示的插件包来源说明。
+      const catalog = normalizeDevStorePayload({ ...manifest, entryUrl, screenshots: resolvedScreenshots, packageHint } as unknown as Record<string, unknown>, existing)
       // 由 manifest 驱动的目录字段。
+      const officialFeatured = officialUpload
+        ? (body.featured === undefined ? Boolean(existing?.featured) : Boolean(body.featured))
+        : Boolean(catalog.featured)
+      // 官方上传可原子设置推荐状态；未传时继承已有官方插件的运营配置。
       const next: DevStorePluginRecord = {
         ...catalog,
-        status: 'draft',
-        authorUserId: existing?.authorUserId || user.id,
+        author: officialUpload ? 'AToolBox Official' : catalog.author,
+        builtin: false,
+        official: officialUpload ? true : catalog.official,
+        featured: officialFeatured,
+        runtime: 'vue',
+        status: officialUpload ? 'published' : 'draft',
+        authorUserId: officialUpload ? 0 : existing?.authorUserId || user.id,
         createdAt: existing?.createdAt || now,
         updatedAt: now,
+        publishedAt: officialUpload ? existing?.publishedAt || now : catalog.publishedAt,
+        publishedVersion: officialUpload ? manifest.version : catalog.publishedVersion,
+        publishedEntryUrl: officialUpload ? entryUrl : catalog.publishedEntryUrl,
         reviewNote: undefined
       }
-      // 新版本回到 draft；已发布版本(publishedVersion)继续在目录可见。
+      // 官方上传立即进入公开目录；开发者新版本回到 draft，旧发布版本继续可见。
       await writeDevStorePlugin(next)
-      response.json(ok(next, `已上传 ${code}@${manifest.version}（${files.length} 个文件），当前为 draft，提交审核后由管理员发布`))
+      response.json(ok(
+        next,
+        officialUpload
+          ? `已上传并发布官方插件 ${code}@${manifest.version}（${files.length} 个文件）`
+          : `已上传 ${code}@${manifest.version}（${files.length} 个文件），当前为 draft，提交审核后由管理员发布`
+      ))
     } catch (error) {
       sendStoreError(response, error, '上传插件包失败')
     }
@@ -1409,6 +1455,7 @@ export function registerStoreRoutes(app: Express, options: StoreModuleOptions): 
       }
       const { record } = await findOwnedRecord(String(request.params.code || '').trim(), user)
       // 目标记录。
+      if (record.builtin) throw new StoreValidationError(['内置插件不参与远程插件审核'])
       if (!record.entryUrl) throw new StoreValidationError(['尚未上传插件包或登记 entryUrl，无法提交审核'])
       const next: DevStorePluginRecord = { ...record, status: 'submitted', reviewNote: undefined, updatedAt: new Date().toISOString() }
       // 送审后的记录。
@@ -1442,6 +1489,7 @@ export function registerStoreRoutes(app: Express, options: StoreModuleOptions): 
         response.status(404).json({ code: 404, message: '未找到该开发者插件', data: null })
         return
       }
+      if (record.builtin) throw new StoreValidationError(['内置插件随客户端版本发布，无需重新发布'])
       if (!record.entryUrl) throw new StoreValidationError(['该插件尚未上传包或登记 entryUrl，无法发布'])
       const next: DevStorePluginRecord = {
         ...record,
@@ -1483,6 +1531,7 @@ export function registerStoreRoutes(app: Express, options: StoreModuleOptions): 
         response.status(404).json({ code: 404, message: '未找到该开发者插件', data: null })
         return
       }
+      if (record.builtin) throw new StoreValidationError(['内置插件不参与远程插件审核'])
       const reason = readString((request.body as Record<string, unknown> | undefined)?.reason).slice(0, 300)
       // 驳回原因。
       const next: DevStorePluginRecord = { ...record, status: 'rejected', reviewNote: reason || '未通过审核', updatedAt: new Date().toISOString() }
@@ -1528,6 +1577,7 @@ export function registerStoreRoutes(app: Express, options: StoreModuleOptions): 
         response.status(404).json({ code: 404, message: '未找到该开发者插件', data: null })
         return
       }
+      if (record.builtin) throw new StoreValidationError(['内置插件随客户端交付，不能从商店单独下架'])
       if (!record.publishedVersion) throw new StoreValidationError(['该插件当前不在商店里，无需下架'])
 
       const reason = readString((request.body as Record<string, unknown> | undefined)?.reason).slice(0, 300)
@@ -1537,8 +1587,8 @@ export function registerStoreRoutes(app: Express, options: StoreModuleOptions): 
         status: 'draft',
         publishedVersion: undefined,
         publishedEntryUrl: undefined,
-        // 下架的同时撤掉推荐位：不在商店里的插件占着首屏推荐没有意义，
-        // 而重新发布时如果还想推，运营会再设一次。
+        // 下架的同时撤掉平台推荐：不在商店里的插件不能继续占用推荐位置，
+        // 重新发布后如需推荐，由运营再次开启。
         featured: false,
         reviewNote: reason || '已由管理员下架',
         updatedAt: new Date().toISOString()
@@ -1552,7 +1602,7 @@ export function registerStoreRoutes(app: Express, options: StoreModuleOptions): 
   })
 
   /**
-   * 管理员：编辑运营属性（分类 / 推荐位 / 官方标记）。
+   * 管理员：编辑运营属性（分类 / 平台推荐 / 官方标记）。
    *
    * 与 POST /api/dev/plugins 分开：那条路是作者改自己的元数据，这三项则是平台对插件的定位，
    * 不能由被运营的一方自己填（见 normalizeDevStorePayload 里的说明）。
@@ -1596,8 +1646,15 @@ export function registerStoreRoutes(app: Express, options: StoreModuleOptions): 
         }
         next.category = category
       }
+      if (record.builtin) next.official = true
+      else if (body.official !== undefined) next.official = Boolean(body.official)
       if (body.featured !== undefined) next.featured = Boolean(body.featured)
-      if (body.official !== undefined) next.official = Boolean(body.official)
+      if (next.featured && !next.official) {
+        throw new StoreValidationError(['只有官方插件可以加入平台推荐'])
+      }
+      if (next.featured && !next.publishedVersion) {
+        throw new StoreValidationError(['插件发布后才能加入平台推荐'])
+      }
 
       await writeDevStorePlugin(next)
       response.json(ok(next, '已更新运营属性'))
@@ -1619,6 +1676,7 @@ export function registerStoreRoutes(app: Express, options: StoreModuleOptions): 
       // 插件编码。
       const { record } = await findOwnedRecord(code, user)
       // 目标记录。
+      if (record.builtin) throw new StoreValidationError(['内置插件随客户端交付，不能从后台删除'])
       await deleteDevStorePlugin(code)
       rmSync(join(storePackagesDir, code), { recursive: true, force: true })
       response.json(ok(record, '已删除插件及其包文件'))
