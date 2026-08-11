@@ -82,7 +82,7 @@ type PluginRecord = {
   clipboardRules?: PluginClipboardRule[]
   /** 功能点与触发指令（安装自商店时写入）。 */
   features?: PluginFeatureItem[]
-  /** 官方插件：随客户端默认安装，不可安装/卸载。 */
+  /** 官方标记；仅 pluginType=builtin 的插件随客户端交付且不可卸载。 */
   official?: boolean
 }
 
@@ -103,8 +103,10 @@ type StoreCatalogItem = {
   tone: string
   tags: string[]
   builtin?: boolean
-  /** 官方插件：随客户端默认安装，不可安装/卸载，仅可查看详情。 */
+  /** 官方标记；是否随客户端内置由 builtin 单独决定。 */
   official?: boolean
+  /** 平台推荐标记；仅由后台运营配置。 */
+  featured?: boolean
   runtime: 'vue' | 'builtin'
   features: PluginFeatureItem[]
   clipboardRules: PluginClipboardRule[]
@@ -239,9 +241,20 @@ type SyncHealth = {
 
 type UpdateCheckResult = {
   currentVersion: string
+  latestVersion: string | null
   updateAvailable: boolean
+  notes: string
+  sizeBytes: number
+  sha256: string
+  downloadUrl: string | null
+  publishedAt: string | null
   message: string
   checkedAt: string
+}
+
+type AppUpdateState = UpdateCheckResult & {
+  phase: 'idle' | 'checking' | 'available' | 'downloading' | 'ready' | 'error'
+  progress: number
 }
 
 type EyeDropperConstructor = new () => {
@@ -285,6 +298,7 @@ type AToolBoxApi = {
     name: string
     description?: string
     entryUrl: string
+    official?: boolean
     version?: string
     author?: string
     icon?: string
@@ -341,7 +355,10 @@ type AToolBoxApi = {
   onWindowSessionReset: (callback: () => void) => () => void
   notifyWindowSessionResetDone: () => void
   onWindowFocusSearch: (callback: () => void) => () => void
+  getUpdateState: () => Promise<AppUpdateState>
   checkUpdate: () => Promise<UpdateCheckResult>
+  downloadUpdate: () => Promise<boolean>
+  onUpdateStateChanged: (callback: (state: AppUpdateState) => void) => () => void
   exportData: () => Promise<boolean>
   importData: () => Promise<AppData>
   testWebDavConnection: (settings: WebDavConnectionSettings) => Promise<{ connected: true; remotePath: string }>

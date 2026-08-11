@@ -6,14 +6,18 @@ import { ref } from 'vue'
 export function useStatusToast() {
   const statusMessage = ref('')
   // 顶部状态提示。
+  let statusTimer: number | null = null
+  // 当前提示的自动关闭定时器。
 
   /**
    * 设置短暂状态提示。
    */
   function setStatus(message: string, durationMs = 3000): void {
+    if (statusTimer !== null) window.clearTimeout(statusTimer)
     statusMessage.value = message
-    window.setTimeout(() => {
-      if (statusMessage.value === message) statusMessage.value = ''
+    statusTimer = window.setTimeout(() => {
+      statusMessage.value = ''
+      statusTimer = null
     }, durationMs)
   }
 

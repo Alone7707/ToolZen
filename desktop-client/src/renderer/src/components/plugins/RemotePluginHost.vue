@@ -19,6 +19,11 @@ const props = defineProps<{
   dark?: boolean
 }>()
 
+const emit = defineEmits<{
+  status: [message: string]
+}>()
+// 远程插件状态提示事件。
+
 /** 将 Vue 运行时挂到 window，供远程 ESM 插件使用。 */
 onMounted(() => {
   exposeVueRuntimeForPlugins()
@@ -80,7 +85,10 @@ const AsyncRemotePlugin = computed(() => {
     delay: 80,
     timeout: 20000,
     onError: (error, _retry, fail) => {
-      loadError.value = error instanceof Error ? error.message : String(error)
+      const message = error instanceof Error ? error.message : String(error)
+      // 远程插件加载失败提示。
+      loadError.value = message
+      emit('status', `加载失败：${message}`)
       fail()
     }
   })
@@ -101,17 +109,18 @@ watch(
   () => [props.entryUrl, props.version],
   () => {
     loadError.value = ''
-  }
+    if (!props.entryUrl?.trim()) emit('status', '未配置远程插件入口')
+  },
+  { immediate: true }
 )
 </script>
 
 <template>
   <div class="remote-plugin-host">
-    <p v-if="!entryUrl" class="remote-plugin-host-empty">未配置远程插件入口</p>
+    <div v-if="!entryUrl" class="remote-plugin-host-empty" aria-hidden="true"></div>
     <template v-else>
       <div v-if="loadError" class="remote-plugin-host-error">
-        <p>加载失败：{{ loadError }}</p>
-        <button type="button" class="remote-plugin-host-retry" @click="retryLoad">重试</button>
+        <button type="button" class="remote-plugin-host-retry" @click="retryLoad">重新加载插件</button>
       </div>
       <Suspense v-else>
         <component

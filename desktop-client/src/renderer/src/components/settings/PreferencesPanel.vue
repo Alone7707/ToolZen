@@ -18,8 +18,9 @@ defineProps<{
   settings: Settings
   isRecordingShortcut: boolean
   shortcutLabel: string
-  updateMessage: string
-  webDavMessage: string
+  updateAvailable: boolean
+  updateBusy: boolean
+  updateProgress: number
   isWebDavBusy: boolean
   webDavBackups: WebDavBackupFile[]
   selectedWebDavBackupPath: string
@@ -185,7 +186,7 @@ function cancelOpacity(): void {
           </label>
           <label class="settings-check toggle-setting">
             <input v-model="settings.autoUpdate" type="checkbox" />
-            <span>自动更新</span>
+            <span>自动检查更新</span>
           </label>
         </div>
       </section>
@@ -265,7 +266,6 @@ function cancelOpacity(): void {
             还原所选 ZIP
           </button>
         </div>
-        <p v-if="webDavMessage" class="settings-status-message">{{ webDavMessage }}</p>
       </section>
 
       <section class="settings-card settings-section">
@@ -279,9 +279,17 @@ function cancelOpacity(): void {
           <button type="button" @click="emit('import-data')">
             <Download :size="15" /><span>导入本地数据</span>
           </button>
-          <button type="button" @click="emit('check-update')">检查更新</button>
+          <button
+            type="button"
+            class="settings-update-check"
+            :disabled="updateBusy"
+            @click="emit('check-update')"
+          >
+            <RefreshCw :size="15" :class="{ 'action-spinner': updateBusy }" />
+            <span>{{ updateBusy ? (updateProgress > 0 ? `下载 ${updateProgress}%` : '处理中...') : '检查更新' }}</span>
+            <i v-if="updateAvailable" class="application-update-dot" aria-label="有新版本"></i>
+          </button>
         </div>
-        <p v-if="updateMessage" class="settings-status-message">{{ updateMessage }}</p>
       </section>
 
       <section class="settings-card settings-danger-card">

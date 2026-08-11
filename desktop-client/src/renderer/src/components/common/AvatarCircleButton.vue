@@ -4,6 +4,7 @@ import { Loader2, Upload } from 'lucide-vue-next'
 
 const props = withDefaults(defineProps<{
   avatarUrl?: string | null
+  fallbackLabel?: string
   title?: string
   disabled?: boolean
   size?: 'sm' | 'md' | 'lg'
@@ -11,6 +12,7 @@ const props = withDefaults(defineProps<{
   showHoverMask?: boolean
 }>(), {
   avatarUrl: '',
+  fallbackLabel: 'A',
   title: '点击上传头像',
   disabled: false,
   size: 'md',
@@ -93,6 +95,8 @@ onUnmounted(() => {
 
 const showImage = computed(() => Boolean(displayUrl.value) && !imageFailed.value)
 // 是否展示图片。
+const fallbackInitial = computed(() => Array.from(props.fallbackLabel.trim())[0]?.toLocaleUpperCase() || 'A')
+// 默认头像使用的昵称或用户名首字符。
 </script>
 
 <template>
@@ -116,13 +120,8 @@ const showImage = computed(() => Boolean(displayUrl.value) && !imageFailed.value
       referrerpolicy="no-referrer"
       @error="imageFailed = true"
     />
-    <span v-else class="avatar-person-placeholder" aria-hidden="true">
-      <!-- 头像占位：头/肩比例按圆形裁切优化，避免过扁或过大 -->
-      <svg viewBox="0 0 64 64" width="100%" height="100%" focusable="false">
-        <circle cx="32" cy="32" r="32" class="avatar-person-bg" />
-        <circle cx="32" cy="26" r="10" class="avatar-person-head" />
-        <ellipse cx="32" cy="54" rx="16" ry="12" class="avatar-person-body" />
-      </svg>
+    <span v-else class="avatar-monogram-placeholder" aria-hidden="true">
+      <span class="avatar-monogram-glyph">{{ fallbackInitial }}</span>
     </span>
     <!-- 小头像：轻量悬停遮罩，仅提示可点击 -->
     <span v-if="size === 'sm'" class="avatar-hover-mask avatar-hover-mask-compact" aria-hidden="true"></span>

@@ -5,15 +5,17 @@ const previewApplicationIcon = 'data:image/svg+xml,%3Csvg xmlns=%22http://www.w3
 
 const removedBrowserBuiltinPluginCodes = new Set(['json_formatter', 'base64_tool', 'url_codec', 'timestamp_converter', 'qrcode_generator', 'text_tool', 'calculator'])
 // Removed legacy builtin plugin codes.
+const browserBuiltinPluginCodes = new Set(['encoding_assistant', 'json_toolbox', 'color_picker', 'float_image'])
+// Official builtin plugin codes available in browser preview.
 const initialData: AppData = {
   users: [],
   currentUserId: null,
   currentUser: null,
   plugins: [
     { id: 1, name: '编码助手', code: 'encoding_assistant', description: '编码、解码、哈希与常用格式转换', keywords: ['encode', 'decode', 'base64', 'url', 'unicode', 'hash', '编码', '解码'], enabled: true, pluginType: 'builtin', official: true, version: '1.0.0', author: 'system', icon: '<>', tone: 'sky' },
-    { id: 2, name: 'JSON', code: 'json_toolbox', description: '官方远程 Vue 插件：支持 JSON 美化、压缩、校验及 URL Params 转换。', keywords: ['json', 'format', 'pretty', 'compress', 'url params', 'JSON', '参数转换'], enabled: true, pluginType: 'remote', official: true, entry: 'http://localhost:3000/plugins/demo-json-toolbox/index.js', version: '1.1.0', author: 'AToolBox Official', icon: '{}', tone: 'violet', permissions: ['clipboard:write'] },
-    { id: 3, name: '取色器', code: 'color_picker', description: '官方远程 Vue 插件：打开即全屏取色，取色完成自动复制 HEX 色值。', keywords: ['color', 'eyedropper', 'hex', 'rgb', '取色', '拾色'], enabled: true, pluginType: 'remote', official: true, entry: 'http://localhost:3000/plugins/demo-color-picker/index.js', version: '1.1.0', author: 'AToolBox Official', icon: '🎨', tone: 'rose', permissions: ['clipboard:write'] },
-    { id: 4, name: '悬浮图片', code: 'float_image', description: '官方远程 Vue 插件：把剪贴板或粘贴的图片悬浮在屏幕最上层。', keywords: ['image', 'pin', 'float', '悬浮', '图片', '贴图'], enabled: true, pluginType: 'remote', official: true, entry: 'http://localhost:3000/plugins/demo-float-image/index.js', version: '1.0.0', author: 'AToolBox Official', icon: '🖼️', tone: 'amber', permissions: ['clipboard:read'] }
+    { id: 2, name: 'JSON', code: 'json_toolbox', description: '官方内置插件：支持 JSON 美化、压缩、校验及 URL Params 转换。', keywords: ['json', 'format', 'pretty', 'compress', 'url params', 'JSON', '参数转换'], enabled: true, pluginType: 'builtin', official: true, version: '1.1.0', author: 'AToolBox Official', icon: '{}', tone: 'violet', permissions: ['clipboard:write'] },
+    { id: 3, name: '取色器', code: 'color_picker', description: '官方内置插件：打开即全屏取色，取色完成自动复制 HEX 色值。', keywords: ['color', 'eyedropper', 'hex', 'rgb', '取色', '拾色'], enabled: true, pluginType: 'builtin', official: true, version: '1.1.0', author: 'AToolBox Official', icon: '🎨', tone: 'rose', permissions: ['clipboard:write'] },
+    { id: 4, name: '悬浮图片', code: 'float_image', description: '官方内置插件：把剪贴板或粘贴的图片悬浮在屏幕最上层。', keywords: ['image', 'pin', 'float', '悬浮', '图片', '贴图'], enabled: true, pluginType: 'builtin', official: true, version: '1.0.0', author: 'AToolBox Official', icon: '🖼️', tone: 'amber', permissions: ['clipboard:read'] }
   ],
   logs: [],
   searchHistory: [],
@@ -27,7 +29,7 @@ const initialData: AppData = {
     opacity: 96,
     sessionResetSeconds: 30,
     autoLaunch: false,
-    autoUpdate: false,
+    autoUpdate: true,
     apiBaseUrl: 'http://localhost:3000',
     syncEnabled: false,
     serverToken: '',
@@ -39,7 +41,7 @@ const initialData: AppData = {
 }
 // Default browser preview data.
 
-/** Official remote plugin clipboard rules for legacy installs. */
+/** Official builtin plugin clipboard rules for legacy installs. */
 const browserOfficialClipboardRules: Record<string, PluginClipboardRule[]> = {
   json_toolbox: [
     { name: 'JSON 对象/数组', pattern: 'JSON 对象/数组', example: '{}', action: '打开 JSON', matchType: 'json' },
@@ -55,7 +57,7 @@ const browserOfficialClipboardRules: Record<string, PluginClipboardRule[]> = {
   ]
 }
 
-/** Official remote plugin tones for legacy installs (match store catalog). */
+/** Official builtin plugin tones for legacy installs (match store catalog). */
 const browserOfficialTones: Record<string, string> = { json_toolbox: 'violet', color_picker: 'rose', float_image: 'amber' }
 
 /**
@@ -66,13 +68,15 @@ function mergeBrowserPlugins(plugins: PluginRecord[]): PluginRecord[] {
   // Plugin map by code.
   for (const plugin of initialData.plugins) pluginMap.set(plugin.code, plugin)
   for (const plugin of plugins) {
-    if (plugin.pluginType === 'builtin' && plugin.code !== 'encoding_assistant') continue
+    if (plugin.pluginType === 'builtin' && !browserBuiltinPluginCodes.has(plugin.code)) continue
     pluginMap.set(plugin.code, { ...pluginMap.get(plugin.code), ...plugin })
   }
   return Array.from(pluginMap.values()).map((plugin) => {
     const officialSeed = initialData.plugins.find((item) => item.code === plugin.code && item.official)
     // Official seeds stay default-installed even if an older preview state omitted the flag.
-    const withOfficial = officialSeed ? { ...plugin, official: true, pluginType: officialSeed.pluginType, entry: officialSeed.entry } : plugin
+    const withOfficial = officialSeed
+      ? { ...plugin, ...officialSeed, id: plugin.id, config: plugin.config || {}, entry: undefined }
+      : plugin
     const withTone = !withOfficial.tone && browserOfficialTones[withOfficial.code] ? { ...withOfficial, tone: browserOfficialTones[withOfficial.code] } : withOfficial
     // Legacy installs get the official store tone.
     const defaults = browserOfficialClipboardRules[withTone.code]
@@ -262,8 +266,8 @@ function createBrowserApi(): AToolBoxApi {
     togglePlugin: async (code) => {
       const data = readBrowserData()
       // Current preview data.
-      // Official plugins ship enabled by default and cannot be toggled off.
-      if (data.plugins.some((item) => item.code === code && item.official)) return data.plugins
+      // Builtin plugins ship enabled by default and cannot be toggled off.
+      if (data.plugins.some((item) => item.code === code && item.pluginType === 'builtin')) return data.plugins
       data.plugins = data.plugins.map((item) => item.code === code ? { ...item, enabled: !item.enabled } : item)
       writeBrowserData(data)
       return data.plugins
@@ -296,6 +300,7 @@ function createBrowserApi(): AToolBoxApi {
         enabled: true,
         pluginType: 'remote',
         entry: entryUrl,
+        official: Boolean(payload.official),
         icon: payload.icon,
         version: payload.version || '1.0.0',
         author: payload.author || 'preview',
@@ -327,6 +332,7 @@ function createBrowserApi(): AToolBoxApi {
           tone: 'sky',
           tags: ['官方'],
           official: true,
+          featured: true,
           builtin: true,
           runtime: 'builtin' as const,
           features: [],
@@ -341,16 +347,17 @@ function createBrowserApi(): AToolBoxApi {
           author: 'AToolBox Official',
           version: '1.1.0',
           category: '开发工具',
-          downloads: '官方',
+          downloads: '内置',
           icon: '{}',
           tone: 'violet',
           tags: ['JSON', 'URL Params'],
           official: true,
-          runtime: 'vue' as const,
+          featured: true,
+          builtin: true,
+          runtime: 'builtin' as const,
           features: [{ name: '美化', description: '格式化 JSON' }, { name: 'URL Params 转 JSON', description: '查询参数转换为 JSON' }],
           clipboardRules: [{ name: 'JSON', pattern: 'JSON 对象/数组', example: '{}', action: '打开 JSON', matchType: 'json' as const }, { name: 'URL Params', pattern: 'key=value 参数串', example: 'id=1&tag=a', action: '打开 JSON 转换', matchType: 'regex' as const, regex: '^(?:https?:\\/\\/[^\\s]+\\?[^\\s#]+(?:#[^\\s]*)?|\\??[^\\s?&#=]+=[^\\s#]*(?:&[^\\s#]*)*)$', regexFlags: 'i' }],
-          packageHint: '远程 Vue',
-          entryUrl: 'http://localhost:3000/plugins/demo-json-toolbox/index.js',
+          packageHint: '随客户端内置，无需下载',
           keywords: ['json', 'url params', 'query string'],
           permissions: ['clipboard:write']
         },
@@ -362,16 +369,16 @@ function createBrowserApi(): AToolBoxApi {
           author: 'AToolBox Official',
           version: '1.1.0',
           category: '开发工具',
-          downloads: '官方',
+          downloads: '内置',
           icon: '🎨',
           tone: 'rose',
           tags: ['取色', '官方'],
           official: true,
-          runtime: 'vue' as const,
+          builtin: true,
+          runtime: 'builtin' as const,
           features: [{ name: '全屏取色', description: '打开插件直接开始屏幕取色' }, { name: '自动复制', description: '取色完成自动复制 HEX' }],
           clipboardRules: [],
-          packageHint: '远程 Vue',
-          entryUrl: 'http://localhost:3000/plugins/demo-color-picker/index.js',
+          packageHint: '随客户端内置，无需下载',
           keywords: ['color', 'eyedropper', 'hex', 'rgb', '取色'],
           permissions: ['clipboard:write']
         },
@@ -383,16 +390,16 @@ function createBrowserApi(): AToolBoxApi {
           author: 'AToolBox Official',
           version: '1.0.0',
           category: '效率办公',
-          downloads: '官方',
+          downloads: '内置',
           icon: '🖼️',
           tone: 'amber',
           tags: ['贴图', '官方'],
           official: true,
-          runtime: 'vue' as const,
+          builtin: true,
+          runtime: 'builtin' as const,
           features: [{ name: '置顶悬浮', description: '图片悬浮在所有窗口之上' }, { name: '拖动缩放', description: '拖动移动，滚轮缩放，Esc 关闭' }],
           clipboardRules: [{ name: '剪贴板图片', pattern: '剪贴板中的图片内容', example: '截图后唤出主窗口', action: '悬浮显示图片', matchType: 'image' as const }],
-          packageHint: '远程 Vue',
-          entryUrl: 'http://localhost:3000/plugins/demo-float-image/index.js',
+          packageHint: '随客户端内置，无需下载',
           keywords: ['image', 'pin', 'float', '悬浮', '图片', '贴图'],
           permissions: ['clipboard:read']
         }
@@ -413,6 +420,7 @@ function createBrowserApi(): AToolBoxApi {
           tone: 'sky',
           tags: ['官方'],
           official: true,
+          featured: true,
           builtin: true,
           runtime: 'builtin',
           features: [],
@@ -427,16 +435,17 @@ function createBrowserApi(): AToolBoxApi {
           author: 'AToolBox Official',
           version: '1.1.0',
           category: '开发工具',
-          downloads: '官方',
+          downloads: '内置',
           icon: '{}',
           tone: 'violet',
           tags: ['JSON', 'URL Params'],
           official: true,
-          runtime: 'vue',
+          featured: true,
+          builtin: true,
+          runtime: 'builtin',
           features: [{ name: '美化', description: '格式化 JSON' }, { name: 'URL Params 转 JSON', description: '查询参数转换为 JSON' }],
           clipboardRules: [{ name: 'JSON', pattern: 'JSON 对象/数组', example: '{}', action: '打开 JSON', matchType: 'json' }, { name: 'URL Params', pattern: 'key=value 参数串', example: 'id=1&tag=a', action: '打开 JSON 转换', matchType: 'regex', regex: '^(?:https?:\\/\\/[^\\s]+\\?[^\\s#]+(?:#[^\\s]*)?|\\??[^\\s?&#=]+=[^\\s#]*(?:&[^\\s#]*)*)$', regexFlags: 'i' }],
-          packageHint: '远程 Vue',
-          entryUrl: 'http://localhost:3000/plugins/demo-json-toolbox/index.js',
+          packageHint: '随客户端内置，无需下载',
           keywords: ['json', 'url params', 'query string'],
           permissions: ['clipboard:write']
         },
@@ -448,16 +457,16 @@ function createBrowserApi(): AToolBoxApi {
           author: 'AToolBox Official',
           version: '1.1.0',
           category: '开发工具',
-          downloads: '官方',
+          downloads: '内置',
           icon: '🎨',
           tone: 'rose',
           tags: ['取色', '官方'],
           official: true,
-          runtime: 'vue',
+          builtin: true,
+          runtime: 'builtin',
           features: [{ name: '全屏取色', description: '打开插件直接开始屏幕取色' }, { name: '自动复制', description: '取色完成自动复制 HEX' }],
           clipboardRules: [],
-          packageHint: '远程 Vue',
-          entryUrl: 'http://localhost:3000/plugins/demo-color-picker/index.js',
+          packageHint: '随客户端内置，无需下载',
           keywords: ['color', 'eyedropper', 'hex', 'rgb', '取色'],
           permissions: ['clipboard:write']
         },
@@ -469,16 +478,16 @@ function createBrowserApi(): AToolBoxApi {
           author: 'AToolBox Official',
           version: '1.0.0',
           category: '效率办公',
-          downloads: '官方',
+          downloads: '内置',
           icon: '🖼️',
           tone: 'amber',
           tags: ['贴图', '官方'],
           official: true,
-          runtime: 'vue',
+          builtin: true,
+          runtime: 'builtin',
           features: [{ name: '置顶悬浮', description: '图片悬浮在所有窗口之上' }, { name: '拖动缩放', description: '拖动移动，滚轮缩放，Esc 关闭' }],
           clipboardRules: [{ name: '剪贴板图片', pattern: '剪贴板中的图片内容', example: '截图后唤出主窗口', action: '悬浮显示图片', matchType: 'image' }],
-          packageHint: '远程 Vue',
-          entryUrl: 'http://localhost:3000/plugins/demo-float-image/index.js',
+          packageHint: '随客户端内置，无需下载',
           keywords: ['image', 'pin', 'float', '悬浮', '图片', '贴图'],
           permissions: ['clipboard:read']
         }
@@ -496,8 +505,6 @@ function createBrowserApi(): AToolBoxApi {
       const plugin = data.plugins.find((item) => item.code === code)
       // Plugin to delete.
       if (!plugin || plugin.pluginType === 'builtin') return data.plugins
-      // Official plugins are default-installed and cannot be uninstalled.
-      if (plugin.official) throw new Error('官方插件不可卸载')
       data.plugins = data.plugins.filter((item) => item.code !== code)
       data.recentLaunchers = data.recentLaunchers.filter((item) => {
         if (item.itemType !== 'plugin') return true
@@ -593,7 +600,10 @@ function createBrowserApi(): AToolBoxApi {
     onWindowSessionReset: () => () => undefined,
     notifyWindowSessionResetDone: () => undefined,
     onWindowFocusSearch: () => () => undefined,
-    checkUpdate: async () => ({ currentVersion: '1.0.0', updateAvailable: false, message: 'No preview update available', checkedAt: new Date().toISOString() }),
+    getUpdateState: async () => ({ currentVersion: '1.0.0', latestVersion: null, updateAvailable: false, notes: '', sizeBytes: 0, sha256: '', downloadUrl: null, publishedAt: null, message: '', checkedAt: '', phase: 'idle', progress: 0 }),
+    checkUpdate: async () => ({ currentVersion: '1.0.0', latestVersion: null, updateAvailable: false, notes: '', sizeBytes: 0, sha256: '', downloadUrl: null, publishedAt: null, message: '当前已是最新版本', checkedAt: new Date().toISOString() }),
+    downloadUpdate: async () => true,
+    onUpdateStateChanged: () => () => undefined,
     exportData: async () => true,
     importData: async () => readBrowserData(),
     testWebDavConnection: async (settings) => ({ connected: true, remotePath: settings.remotePath || '/AToolBox/backups' }),

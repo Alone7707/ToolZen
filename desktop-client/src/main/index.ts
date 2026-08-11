@@ -1,10 +1,12 @@
-﻿import { app, BrowserWindow, Menu, Notification, Tray, clipboard, desktopCapturer, dialog, globalShortcut, ipcMain, nativeImage, shell } from 'electron'
-import { createHash } from 'node:crypto'
+import { app, BrowserWindow, Menu, Notification, Tray, clipboard, desktopCapturer, dialog, globalShortcut, ipcMain, nativeImage, shell, type Rectangle } from 'electron'
+import { createHash, randomUUID } from 'node:crypto'
 import { screen } from 'electron'
 import { nativeTheme } from 'electron'
-import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { spawn } from 'node:child_process'
+import { chmodSync, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname, extname, join } from 'node:path'
+import { Transform } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
 import { createWebDavBackupArchive, downloadWebDavBackup, listWebDavBackups, readWebDavBackupArchive, testWebDavConnection, uploadWebDavBackup, type WebDavConnectionSettings } from './webdavBackup'
 
 type UserRecord = { id: number; username: string; nickname: string; email?: string; avatar?: string; createdAt: string; lastLoginAt?: string }
@@ -14,7 +16,7 @@ type UserProfile = { id: number; username: string; nickname: string; email?: str
 type PluginClipboardRule = { name: string; pattern: string; example: string; action: string; matchType?: 'json' | 'regex' | 'url' | 'timestamp' | 'color' | 'image'; regex?: string; regexFlags?: string }
 type PluginFeatureCmd = string | { type: 'regex'; match: string; flags?: string } | { type: 'over'; minLength?: number; maxLength?: number } | { type: 'img' }
 type PluginFeatureItem = { name: string; description: string; code?: string; cmds?: PluginFeatureCmd[] }
-type PluginRecord = { id: number; name: string; code: string; description: string; keywords: string[]; enabled: boolean; pluginType?: 'builtin' | 'local' | 'remote'; entry?: string; icon?: string; version?: string; author?: string; permissions?: string[]; config?: Record<string, string | number | boolean>; tone?: string; clipboardRules?: PluginClipboardRule[]; features?: PluginFeatureItem[]; /** 官方插件：随客户端默认安装，不可安装/卸载。 */ official?: boolean }
+type PluginRecord = { id: number; name: string; code: string; description: string; keywords: string[]; enabled: boolean; pluginType?: 'builtin' | 'local' | 'remote'; entry?: string; icon?: string; version?: string; author?: string; permissions?: string[]; config?: Record<string, string | number | boolean>; tone?: string; clipboardRules?: PluginClipboardRule[]; features?: PluginFeatureItem[]; /** 官方标记；仅 builtin 插件随客户端交付且不可卸载。 */ official?: boolean }
 type LocalApplication = { id: string; name: string; path: string; keywords: string; icon?: string; targetPath?: string; iconPath?: string }
 type ShortcutApplicationDetails = { targetPath: string; iconPath: string }
 type OperationLog = { id: number; type: string; target: string; detail: string; createdAt: string }
@@ -31,11 +33,20 @@ type ServerResponse<T> = { code: number; message: string; data: T }
 type PluginManifest = { name: string; code: string; description?: string; keywords?: string[]; entry?: string; icon?: string; version?: string; author?: string; permissions?: string[]; config?: Record<string, string | number | boolean> }
 type RendererSmokeStatus = { applicationImageCount: number; applicationLetterIconCount: number; qqImageCount: number; qqLetterIconCount: number; iconTitleWhiteSpace: string; launcherTitleWhiteSpace: string; navigationControlCount: number; profileButtonCount: number; profileButtonIsCircular: boolean; profileOpensSettings: boolean; shortcutRerecordCtrlSpace: boolean; shortcutRecordingResetAfterViewChange: boolean; webDavUrlInputPresent: boolean; webDavRemotePathDefault: boolean; webDavTestButtonPresent: boolean; webDavBackupButtonPresent: boolean; webDavBackupSelectPresent: boolean; webDavRefreshButtonPresent: boolean; webDavRestoreButtonPresent: boolean; legacySyncButtonsAbsent: boolean; bodyFontSize: number; searchInputFontSize: number; searchBoxHeight: number; recentTileCount: number; recentTitles: string[]; recentToggleVisible: boolean; recentToggleText: string; recentInitiallyExpanded: boolean; recentCollapsedHeight: number; recentScrollHeight: number; recentFirstRowHeight: number; recentTileWidth: number; recentIconWidth: number; recentColumnGap: number; recentHeightTransitionSmooth: boolean; recentExpanded: boolean; recentExpandedHeight: number; recentExpandedScrollHeight: number; recentCollapseText: string; recentCollapsedAfterToggle: boolean } & PersonalCenterSmokeStatus
 
-type PersonalCenterSmokeStatus = { personalCenterFillsWorkspace: boolean; personalCenterHasNoModalOverlay: boolean; personalCenterScrollable: boolean; personalCenterHeightTransitionSmooth: boolean; personalCenterOffsetLeft: number; personalCenterOffsetTop: number; personalCenterWidthDelta: number; personalCenterHeightDelta: number; settingsAccountDefaultVisible: boolean; accountPanelSingleColumn: boolean; accountSectionCount: number; accountSectionsDoNotOverlap: boolean; settingsSidebarNavigationWorks: boolean; settingsControlTypesGrouped: boolean; settingsToggleHeightsUniform: boolean; settingsSystemThemeFollowsOs: boolean; settingsWindowHeight: number; adaptiveWindowHeight: number }
+type PersonalCenterSmokeStatus = { personalCenterFillsWorkspace: boolean; personalCenterHasNoModalOverlay: boolean; personalCenterScrollable: boolean; personalCenterHeightTransitionSmooth: boolean; personalCenterOffsetLeft: number; personalCenterOffsetTop: number; personalCenterWidthDelta: number; personalCenterHeightDelta: number; settingsAccountDefaultVisible: boolean; accountPanelSingleColumn: boolean; accountSectionCount: number; accountSectionsDoNotOverlap: boolean; settingsSidebarNavigationWorks: boolean; settingsControlTypesGrouped: boolean; settingsToggleHeightsUniform: boolean; settingsSystemThemeFollowsOs: boolean; settingsUpdateEntryDotVisible: boolean; settingsUpdateCheckDotVisible: boolean; manualUpdateConfirmVisible: boolean; manualUpdateConfirmHasDetails: boolean; availableWindowHeight: number; settingsWindowHeight: number; adaptiveWindowHeight: number }
 type WindowHeightPayload = { height: number; minimumHeight?: number; animate?: boolean; durationMs?: number }
+type MainWindowShowOptions = { followCursorDisplay?: boolean; inspectClipboard?: boolean }
+type AppReleaseInfo = { id: number; version: string; notes: string; platform: string; arch: string; fileName: string; sizeBytes: number; sha256: string; status: 'draft' | 'published'; downloadUrl: string | null; publishedAt: string | null }
+type UpdateCheckResult = { currentVersion: string; latestVersion: string | null; updateAvailable: boolean; notes: string; sizeBytes: number; sha256: string; downloadUrl: string | null; publishedAt: string | null; message: string; checkedAt: string }
+type AppUpdatePhase = 'idle' | 'checking' | 'available' | 'downloading' | 'ready' | 'error'
+type AppUpdateState = UpdateCheckResult & { phase: AppUpdatePhase; progress: number }
 
 let mainWindow: BrowserWindow | null = null
 // 主窗口实例。
+let mainWindowPresented = false
+// 主窗口当前是否以用户可见、可交互状态呈现。
+let mainWindowTargetOpacity = 1
+// 主窗口显示时应恢复的用户配置透明度。
 let tray: Tray | null = null
 // 系统托盘实例。
 // 最近一次采集的剪贴板文本。
@@ -43,6 +54,8 @@ let lastShortcutClipboardCandidate = ''
 // 最近一次因快捷键唤出而推送给渲染层的剪贴板候选（相同内容只推一次）。
 let lastShortcutClipboardImageHash = ''
 // 最近一次推送的剪贴板图片指纹（相同图片只推一次）。
+let shortcutClipboardImageTimer: NodeJS.Timeout | null = null
+// 窗口稳定显示后再检查剪贴板图片的延迟定时器。
 // 剪贴板轮询定时器。
 let windowHeightAnimationTimer: NodeJS.Timeout | null = null
 // 主窗口高度过渡动画定时器。
@@ -50,11 +63,13 @@ let windowVisibilityLockCount = 0
 // 需要保持主窗口显示的活动锁数量。
 let windowVisibilityGuardUntil = 0
 // 可见性锁释放后继续忽略失焦隐藏的截止时间。
+let mainWindowFocusGuardTimer: NodeJS.Timeout | null = null
+// 主窗口唤出后等待系统焦点交接完成的保护定时器。
 let mainWindowHiddenAt = 0
 // 主窗口最近一次隐藏的时间戳（0 表示当前可见或尚未隐藏过）。
 let mainWindowSessionClean = true
 // 渲染层是否已确认界面处于初始态（隐藏期间完成重置后由渲染层回执置真）。
-let pendingShowOptions: { followCursorDisplay?: boolean } | null = null
+let pendingShowOptions: MainWindowShowOptions | null = null
 // 等待渲染层完成会话重置后再执行的显示动作参数。
 let pendingShowTimer: NodeJS.Timeout | null = null
 // 会话重置回执超时兜底定时器。
@@ -68,6 +83,71 @@ let activeRegisteredShortcut = ''
 // 当前已注册的全局快捷键。
 let trayMenuLabels: string[] = []
 // 系统托盘菜单标签。
+let applicationUpdateTimer: NodeJS.Timeout | null = null
+// 每日静默检查应用更新的定时器。
+let applicationUpdateStartupTimer: NodeJS.Timeout | null = null
+// 启动后首次静默检查的延迟定时器。
+let availableApplicationRelease: AppReleaseInfo | null = null
+// 当前检测到且高于本地版本的发布记录。
+let applicationUpdateDownloadTask: Promise<boolean> | null = null
+// 正在执行的安装包下载与启动任务，避免重复点击并发下载。
+const applicationUpdateIntervalMs = 24 * 60 * 60 * 1000
+// 静默更新检查周期：24 小时。
+const applicationUpdateStartupDelayMs = 6000
+// 启动后延迟检查，避免与首屏数据加载争抢网络。
+const initialApplicationUpdateState: AppUpdateState = {
+  currentVersion: app.getVersion(),
+  latestVersion: null,
+  updateAvailable: false,
+  notes: '',
+  sizeBytes: 0,
+  sha256: '',
+  downloadUrl: null,
+  publishedAt: null,
+  message: '',
+  checkedAt: '',
+  phase: 'idle',
+  progress: 0
+}
+// 主进程启动时的更新状态。
+let applicationUpdateState: AppUpdateState = initialApplicationUpdateState
+// 当前应用更新状态，通过 IPC 向渲染层广播。
+
+/** 在桌面冒烟环境注入一个可用版本，覆盖红点与手动确认框。 */
+function seedSmokeApplicationUpdate(): void {
+  if (process.env.ATOOLBOX_SMOKE_UPDATE_AVAILABLE !== '1') return
+  const release: AppReleaseInfo = {
+    id: 9001,
+    version: '9.9.9',
+    notes: '桌面冒烟更新内容',
+    platform: process.platform,
+    arch: process.arch,
+    fileName: 'AToolBox-Setup-9.9.9-x64.exe',
+    sizeBytes: 12 * 1024 * 1024,
+    sha256: '0'.repeat(64),
+    status: 'published',
+    downloadUrl: '/api/app/releases/9001/download',
+    publishedAt: new Date().toISOString()
+  }
+  // 冒烟测试使用的虚拟已发布版本。
+  availableApplicationRelease = release
+  applicationUpdateState = {
+    currentVersion: app.getVersion(),
+    latestVersion: release.version,
+    updateAvailable: true,
+    notes: release.notes,
+    sizeBytes: release.sizeBytes,
+    sha256: release.sha256,
+    downloadUrl: release.downloadUrl,
+    publishedAt: release.publishedAt,
+    message: `发现新版本 ${release.version}`,
+    checkedAt: new Date().toISOString(),
+    phase: 'available',
+    progress: 0
+  }
+}
+
+seedSmokeApplicationUpdate()
 const iconCache = new Map<string, string>()
 // 应用图标内存缓存。
 const mainWindowSkipsTaskbar = true
@@ -78,8 +158,14 @@ const mainWindowMinimumHeight = 140
 // 普通内容场景允许的最小窗口高度（高度以内容自适应为准，此值仅为硬下限）。
 const mainWindowMaximumHeight = 720
 // 主窗口自适应高度上限。
-const mainWindowVerticalOffset = 100
-// 主窗口相对当前显示器工作区中心向上的偏移距离。
+const mainWindowTopOffsetRatio = 0.12
+// 主窗口顶部距离占当前显示器工作区高度的比例。
+const mainWindowMinimumTopOffset = 48
+// 低分辨率屏幕使用的最小顶部距离。
+const mainWindowMaximumTopOffset = 120
+// 高分辨率屏幕使用的最大顶部距离。
+const mainWindowBottomMargin = 16
+// 主窗口与当前显示器工作区底部保留的最小距离。
 const mainWindowHeightAnimationDuration = 120
 // 主窗口高度过渡动画默认时长（内容增删等轻微变化）。
 const mainWindowHeightAnimationMaxDuration = 600
@@ -87,6 +173,10 @@ const mainWindowHeightAnimationMaxDuration = 600
 const mainWindowSessionResetTimeout = 400
 // 等待渲染层完成隐藏态会话重置的最长毫秒数，超时直接显示窗口。
 // 正常路径只需一次 nextTick + 高度同步（数毫秒），此值仅用于渲染层卡死时不阻塞唤出。
+const shortcutClipboardImageDelayMs = 180
+// 快捷键唤出稳定后再读取图片，快速反向隐藏时直接取消重型编码。
+const mainWindowFocusGuardMs = 160
+// Windows 显示窗口时完成焦点交接的保护时长。
 const mainWindowHeightAnimationFrameMs = 16
 // 高度动画帧间隔（约 60fps，与渲染层 CSS 过渡同频，避免窗口边框比内容明显跳帧）。
 const mainWindowHeightAnimationMinDelta = 4
@@ -96,8 +186,8 @@ const defaultPlugins: PluginRecord[] = [
   { id: 1, name: '编码助手', code: 'encoding_assistant', description: '编码、解码、哈希与常用格式转换', keywords: ['encode', 'decode', 'base64', 'url', 'unicode', 'hash', '编码', '解码'], enabled: true, pluginType: 'builtin', official: true, version: '1.0.0', author: 'system', icon: '<>', tone: 'sky' }
 ]
 // 内置插件清单。
-const builtinPluginCodes = new Set(['encoding_assistant'])
-// 当前允许保留的内置插件编码。
+const builtinPluginCodes = new Set(['encoding_assistant', 'json_toolbox', 'color_picker', 'float_image'])
+// 随客户端交付并允许保留的官方内置插件编码。
 const removedBuiltinPluginCodes = new Set(['json_formatter', 'base64_tool', 'url_codec', 'timestamp_converter', 'qrcode_generator', 'text_tool', 'calculator'])
 // 已删除的旧版内置插件编码。
 const devApiBaseUrl = 'http://127.0.0.1:3000'
@@ -116,7 +206,7 @@ function resolveDefaultApiBaseUrl(): string {
   return (process.env.ATOOLBOX_API_BASE_URL || (app.isPackaged ? prodApiBaseUrl : devApiBaseUrl)).replace(/\/+$/, '')
 }
 
-const defaultSettings: Settings = { shortcut: 'CommandOrControl+Space', theme: 'system', searchHistoryEnabled: true, maxSearchHistory: 100, opacity: 96, sessionResetSeconds: 30, autoLaunch: false, autoUpdate: false, apiBaseUrl: resolveDefaultApiBaseUrl(), syncEnabled: false, serverToken: '', webdavUrl: '', webdavUsername: '', webdavPassword: '', webdavRemotePath: '/AToolBox/backups' }
+const defaultSettings: Settings = { shortcut: 'CommandOrControl+Space', theme: 'system', searchHistoryEnabled: true, maxSearchHistory: 100, opacity: 96, sessionResetSeconds: 30, autoLaunch: false, autoUpdate: true, apiBaseUrl: resolveDefaultApiBaseUrl(), syncEnabled: false, serverToken: '', webdavUrl: '', webdavUsername: '', webdavPassword: '', webdavRemotePath: '/AToolBox/backups' }
 // 默认设置。
 const defaultData: AppData = { users: [], currentUserId: null, plugins: defaultPlugins, logs: [], searchHistory: [], recentLaunchers: [], pinnedLaunchers: [], settings: defaultSettings }
 // 默认应用数据。
@@ -350,25 +440,23 @@ async function loginAgainstServer(data: AppData, payload: { username: string; pa
  */
 function getDataPath(): string { return process.env.ATOOLBOX_DATA_PATH || join(app.getPath('userData'), 'atoolbox-data.json') }
 /**
- * 合并编码助手与用户导入插件，并清理旧版内置插件。
+ * 合并官方内置插件与用户导入插件，并清理旧版内置插件。
  */
 /**
- * 官方远程插件种子（与服务端商店目录一致）：
- * 这些插件随客户端默认安装，不可安装/卸载；entry 由「设置 - 服务端地址」拼出，
- * 服务端地址变化后自动跟随，无需重新安装。
+ * 官方内置插件种子（与服务端商店目录一致）：
+ * 这些插件随客户端交付，不依赖服务端入口，不可安装或卸载。
  */
-type OfficialRemotePluginSeed = Omit<PluginRecord, 'id' | 'entry'> & { entryPath: string }
+type OfficialBuiltinPluginSeed = Omit<PluginRecord, 'id' | 'entry'>
 
-const officialRemotePluginSeeds: OfficialRemotePluginSeed[] = [
+const officialBuiltinPluginSeeds: OfficialBuiltinPluginSeed[] = [
   {
     name: 'JSON',
     code: 'json_toolbox',
-    description: '官方远程 Vue 插件：支持 JSON 美化、压缩、校验及 URL Params 转换。',
+    description: '官方内置插件：支持 JSON 美化、压缩、校验及 URL Params 转换。',
     keywords: ['json', 'format', 'pretty', 'compress', 'url params', 'query string', 'JSON', '参数转换'],
     enabled: true,
-    pluginType: 'remote',
+    pluginType: 'builtin',
     official: true,
-    entryPath: '/plugins/demo-json-toolbox/index.js',
     version: '1.1.0',
     author: 'AToolBox Official',
     icon: '{}',
@@ -403,12 +491,11 @@ const officialRemotePluginSeeds: OfficialRemotePluginSeed[] = [
   {
     name: '取色器',
     code: 'color_picker',
-    description: '官方远程 Vue 插件：打开即全屏取色，取色完成自动复制 HEX 色值。',
+    description: '官方内置插件：打开即全屏取色，取色完成自动复制 HEX 色值。',
     keywords: ['color', 'eyedropper', 'hex', 'rgb', '取色', '拾色'],
     enabled: true,
-    pluginType: 'remote',
+    pluginType: 'builtin',
     official: true,
-    entryPath: '/plugins/demo-color-picker/index.js',
     version: '1.1.0',
     author: 'AToolBox Official',
     icon: '🎨',
@@ -423,12 +510,11 @@ const officialRemotePluginSeeds: OfficialRemotePluginSeed[] = [
   {
     name: '悬浮图片',
     code: 'float_image',
-    description: '官方远程 Vue 插件：把剪贴板或粘贴的图片悬浮在屏幕最上层，可拖动、滚轮缩放，Esc 关闭。',
+    description: '官方内置插件：把剪贴板或粘贴的图片悬浮在屏幕最上层，可拖动、滚轮缩放，Esc 关闭。',
     keywords: ['image', 'pin', 'float', '悬浮', '图片', '贴图'],
     enabled: true,
-    pluginType: 'remote',
+    pluginType: 'builtin',
     official: true,
-    entryPath: '/plugins/demo-float-image/index.js',
     version: '1.0.0',
     author: 'AToolBox Official',
     icon: '🖼️',
@@ -452,8 +538,8 @@ const officialRemotePluginSeeds: OfficialRemotePluginSeed[] = [
   }
 ]
 
-/** 官方插件编码：内置编码助手 + 官方远程插件，均不可安装/卸载。 */
-const officialPluginCodes = new Set<string>([...builtinPluginCodes, ...officialRemotePluginSeeds.map((seed) => seed.code)])
+/** 官方插件编码：全部随客户端内置，均不可安装或卸载。 */
+const officialPluginCodes = new Set<string>(builtinPluginCodes)
 
 /**
  * 是否为官方插件（默认安装、不可卸载）。
@@ -463,34 +549,34 @@ function isOfficialPluginCode(code: string): boolean {
 }
 
 /**
- * 官方远程插件默认剪贴板规则（升级旧安装缺失规则）。
+ * 官方内置插件默认剪贴板规则（升级旧安装缺失规则）。
  */
-const officialRemoteClipboardRules: Record<string, PluginClipboardRule[]> = Object.fromEntries(
-  officialRemotePluginSeeds.map((seed) => [seed.code, seed.clipboardRules || []])
+const officialBuiltinClipboardRules: Record<string, PluginClipboardRule[]> = Object.fromEntries(
+  officialBuiltinPluginSeeds.map((seed) => [seed.code, seed.clipboardRules || []])
 )
 
 /**
- * 官方远程插件默认主题色（升级旧安装缺失 tone，与商店 tone 一致）。
+ * 官方内置插件默认主题色（升级旧安装缺失 tone，与商店 tone 一致）。
  */
-const officialRemoteTones: Record<string, string> = Object.fromEntries(
-  officialRemotePluginSeeds.filter((seed) => seed.tone).map((seed) => [seed.code, String(seed.tone)])
+const officialBuiltinTones: Record<string, string> = Object.fromEntries(
+  officialBuiltinPluginSeeds.filter((seed) => seed.tone).map((seed) => [seed.code, String(seed.tone)])
 )
 
 /**
- * 补齐已安装官方远程插件缺失的主题色。
+ * 补齐官方内置插件缺失的主题色。
  */
 function ensureOfficialTone(plugin: PluginRecord): PluginRecord {
   if (plugin.tone) return plugin
-  const tone = officialRemoteTones[plugin.code]
+  const tone = officialBuiltinTones[plugin.code]
   // 该编码的官方主题色。
   return tone ? { ...plugin, tone } : plugin
 }
 
 /**
- * 合并官方默认剪贴板规则到已安装远程插件。
+ * 合并官方默认剪贴板规则到内置插件。
  */
 function ensureOfficialClipboardRules(plugin: PluginRecord): PluginRecord {
-  const defaults = officialRemoteClipboardRules[plugin.code]
+  const defaults = officialBuiltinClipboardRules[plugin.code]
   // 该编码的官方默认规则。
   if (!defaults?.length) return plugin
   const existing = plugin.clipboardRules || []
@@ -504,15 +590,9 @@ function ensureOfficialClipboardRules(plugin: PluginRecord): PluginRecord {
 }
 
 /**
- * 官方远程插件入口地址：服务端地址 + 种子相对路径。
+ * 合并官方内置插件种子并迁移旧版远程官方记录。
  */
-function resolveOfficialEntryUrl(entryPath: string, apiBaseUrl?: string): string {
-  const baseUrl = String(apiBaseUrl || defaultSettings.apiBaseUrl).replace(/\/+$/, '')
-  // 服务端地址（去掉尾部斜杠）。
-  return baseUrl + entryPath
-}
-
-function mergeDefaultPlugins(plugins: PluginRecord[], apiBaseUrl?: string): PluginRecord[] {
+function mergeDefaultPlugins(plugins: PluginRecord[]): PluginRecord[] {
   const pluginMap = new Map<string, PluginRecord>()
   // 按插件编码去重的插件映射。
   for (const plugin of defaultPlugins) pluginMap.set(plugin.code, plugin)
@@ -520,16 +600,13 @@ function mergeDefaultPlugins(plugins: PluginRecord[], apiBaseUrl?: string): Plug
     if (plugin.pluginType === 'builtin' && !builtinPluginCodes.has(plugin.code)) continue
     pluginMap.set(plugin.code, { ...pluginMap.get(plugin.code), ...plugin })
   }
-  // 官方远程插件按种子补齐/校正：默认安装、元数据与入口以官方为准，仅保留用户的插件配置。
-  for (const seed of officialRemotePluginSeeds) {
-    const { entryPath, ...seedRecord } = seed
-    // 去掉相对入口后的种子记录。
+  // 官方插件按内置种子校正：清除旧远程入口，仅保留用户配置与稳定 ID。
+  for (const seed of officialBuiltinPluginSeeds) {
     const existing = pluginMap.get(seed.code)
-    // 本地已有记录（历史安装或上一次种子）。
+    // 本地已有记录（可能是旧版远程插件）。
     pluginMap.set(seed.code, {
-      ...seedRecord,
+      ...seed,
       id: existing?.id || nextId(Array.from(pluginMap.values())),
-      entry: resolveOfficialEntryUrl(entryPath, apiBaseUrl),
       config: existing?.config || {}
     })
   }
@@ -654,7 +731,7 @@ function readData(): AppData {
   if (!existsSync(dataPath)) {
     const initialData = structuredClone(defaultData)
     // 首次启动的初始数据（官方插件默认已安装）。
-    initialData.plugins = mergeDefaultPlugins(initialData.plugins, initialData.settings.apiBaseUrl)
+    initialData.plugins = mergeDefaultPlugins(initialData.plugins)
     return initialData
   }
   const parsedData = JSON.parse(readFileSync(dataPath, 'utf-8')) as Partial<AppData>
@@ -663,7 +740,7 @@ function readData(): AppData {
   // 是否检测到旧版本地账号。
   const settings = normalizeSettings(parsedData.settings)
   // 规范化后的设置（官方插件入口按服务端地址拼接）。
-  const plugins = mergeDefaultPlugins(parsedData.plugins || [], settings.apiBaseUrl)
+  const plugins = mergeDefaultPlugins(parsedData.plugins || [])
   // 合并官方插件后的插件列表。
   const recentLaunchers = normalizeRecentLaunchers(parsedData.recentLaunchers || [], plugins)
   // 清理旧版最近记录中的输入内容及重复插件项。
@@ -911,7 +988,7 @@ async function readApplicationIcon(filePath: string, targetPath: string, shortcu
 /**
  * 批量通过 Windows Shell 提取应用真实图标。
  */
-function readApplicationIconsByWindowsShell(iconSourcePaths: string[], maxExtractions: number): Map<string, string> {
+async function readApplicationIconsByWindowsShell(iconSourcePaths: string[], maxExtractions: number): Promise<Map<string, string>> {
   const iconMap = new Map<string, string>()
   // 提取到的图标映射。
   // 缓存键版本：正方形画布导出后旧缓存失效，避免继续使用非规范图标。
@@ -960,10 +1037,51 @@ function readApplicationIconsByWindowsShell(iconSourcePaths: string[], maxExtrac
     '$result | ConvertTo-Json -Compress'
   ].join('; ')
   // PowerShell 批量图标提取脚本。
-  const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], { encoding: 'utf-8', input: JSON.stringify(missingPaths), windowsHide: true, timeout: 15000, maxBuffer: 32 * 1024 * 1024 })
-  // PowerShell 执行结果。
-  if (result.status !== 0 || !result.stdout.trim()) return iconMap
-  const parsedIcons = JSON.parse(result.stdout) as Record<string, string>
+  const output = await new Promise<string>((resolve) => {
+    const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] })
+    // 异步图标提取子进程，避免阻塞全局快捷键所在的主进程事件循环。
+    const outputChunks: Buffer[] = []
+    // PowerShell 标准输出分块。
+    let outputSize = 0
+    // 已接收的输出字节数。
+    let settled = false
+    // 本次提取是否已经完成。
+    let timeoutTimer: NodeJS.Timeout | null = null
+    // 图标提取超时定时器。
+
+    /**
+     * 结束本次图标提取并释放超时定时器。
+     */
+    function finish(value: string): void {
+      if (settled) return
+      settled = true
+      if (timeoutTimer) clearTimeout(timeoutTimer)
+      resolve(value)
+    }
+
+    timeoutTimer = setTimeout(() => {
+      child.kill()
+      finish('')
+    }, 15000)
+    child.stdout.on('data', (chunk: Buffer) => {
+      const outputChunk = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+      // 当前标准输出分块。
+      outputSize += outputChunk.length
+      if (outputSize > 32 * 1024 * 1024) {
+        child.kill()
+        finish('')
+        return
+      }
+      outputChunks.push(outputChunk)
+    })
+    child.on('error', () => finish(''))
+    child.on('close', (code) => finish(code === 0 ? Buffer.concat(outputChunks).toString('utf8') : ''))
+    child.stdin.on('error', () => finish(''))
+    child.stdin.end(JSON.stringify(missingPaths))
+  })
+  // PowerShell 图标提取输出。
+  if (!output.trim()) return iconMap
+  const parsedIcons = JSON.parse(output) as Record<string, string>
   // 解析后的图标数据。
   for (const [iconSourcePath, iconDataUrl] of Object.entries(parsedIcons)) {
     const cacheKey = iconCacheVersion + createHash('sha1').update(iconSourcePath.toLowerCase()).digest('hex')
@@ -975,10 +1093,8 @@ function readApplicationIconsByWindowsShell(iconSourcePaths: string[], maxExtrac
 }
 
 /** 单次扫描最多提取的图标数量。
- *  实测：路径扫描 144 条约 15ms（几乎免费），而图标提取是 PowerShell
- *  同步调用（约 500ms 固定启动 + 约 18ms/个），会阻塞主进程。
- *  故只对图标限量：单次最坏约 500ms + 60×18ms ≈ 1.6s，未提取的在后续
- *  唤出时分批补齐，且命中 iconCache 后不再起 PowerShell。 */
+ *  路径扫描开销很低，PowerShell 图标提取则有明显的进程启动与 CPU 开销。
+ *  提取已放到异步子进程中以保持快捷键响应；这里继续限量，避免一次刷新占用过多资源。 */
 const applicationIconExtractionBudget = 60
 
 /**
@@ -1017,7 +1133,7 @@ async function scanLocalApplications(): Promise<LocalApplication[]> {
   // 去重后的应用列表。
   const iconSourcePaths = applications.map((applicationItem) => applicationItem.iconPath || applicationItem.targetPath || applicationItem.path)
   // 应用图标来源路径列表。
-  const shellIconMap = readApplicationIconsByWindowsShell(iconSourcePaths, applicationIconExtractionBudget)
+  const shellIconMap = await readApplicationIconsByWindowsShell(iconSourcePaths, applicationIconExtractionBudget)
   // Windows Shell 批量提取的图标映射；每次只提取预算内的未缓存图标，已缓存的全量返回。
   return Promise.all(applications
     .map(async (applicationItem, index) => {
@@ -1107,23 +1223,94 @@ async function launchApplicationAndHideWindow(action: () => Promise<boolean>): P
 }
 
 /**
+ * 判断主窗口是否正在向用户呈现，不使用原生 isVisible 判断常驻透明表面。
+ */
+function isMainWindowPresented(): boolean {
+  return Boolean(mainWindow && mainWindowPresented)
+}
+
+/**
+ * 将主窗口停放为不可见、不可聚焦且鼠标穿透，同时保持 DWM 表面常驻。
+ */
+function parkMainWindowSurface(): void {
+  if (!mainWindow) return
+  mainWindow.setOpacity(0)
+  mainWindow.setIgnoreMouseEvents(true)
+  mainWindow.setFocusable(false)
+  if (!mainWindow.isVisible()) mainWindow.showInactive()
+}
+
+/**
+ * 取消主窗口焦点交接保护检查。
+ */
+function clearMainWindowFocusGuard(): void {
+  if (!mainWindowFocusGuardTimer) return
+  clearTimeout(mainWindowFocusGuardTimer)
+  mainWindowFocusGuardTimer = null
+}
+
+/**
+ * 在系统完成窗口激活前忽略瞬时失焦，保护结束后补查真实焦点状态。
+ */
+function armMainWindowFocusGuard(): void {
+  clearMainWindowFocusGuard()
+  windowVisibilityGuardUntil = Math.max(windowVisibilityGuardUntil, Date.now() + mainWindowFocusGuardMs)
+  const focusGuardDelay = Math.max(0, windowVisibilityGuardUntil - Date.now())
+  // 当前实际需要等待的焦点保护时长。
+  mainWindowFocusGuardTimer = setTimeout(() => {
+    mainWindowFocusGuardTimer = null
+    windowVisibilityGuardUntil = 0
+    if (!isMainWindowPresented() || mainWindow?.isFocused() || windowVisibilityLockCount > 0) return
+    hideMainWindow()
+  }, focusGuardDelay)
+}
+
+/**
  * 隐藏主窗口，并通知渲染层进入隐藏态。
  */
 function hideMainWindow(): void {
+  const wasPresented = isMainWindowPresented()
+  // 隐藏前主窗口是否处于用户可见状态。
+  mainWindowPresented = false
   stopWindowHeightAnimation()
+  clearMainWindowFocusGuard()
+  windowVisibilityGuardUntil = 0
+  clearShortcutClipboardImageInspection()
   clearPendingShow()
-  if (!mainWindow || !mainWindow.isVisible()) {
-    mainWindow?.hide()
-    return
-  }
+  if (!mainWindow || !wasPresented) return
   mainWindowHiddenAt = Date.now()
   mainWindowSessionClean = false
-  mainWindow.hide()
+  mainWindow.blur()
+  parkMainWindowSurface()
   mainWindow.webContents.send('window:hidden')
 }
 
 /**
- * 将主窗口移动到鼠标所在屏幕的工作区中央上方 100px（多屏适配）。
+ * 计算主窗口在指定工作区内的固定顶部坐标。
+ */
+function getMainWindowFixedTop(workArea: Rectangle): number {
+  const responsiveTopOffset = Math.round(workArea.height * mainWindowTopOffsetRatio)
+  // 按当前屏幕工作区高度计算的顶部距离。
+  const preferredTopOffset = Math.min(mainWindowMaximumTopOffset, Math.max(mainWindowMinimumTopOffset, responsiveTopOffset))
+  // 经过最小值和最大值限制后的顶部距离。
+  const maximumTopOffset = Math.max(0, workArea.height - mainWindowMinimumHeight - mainWindowBottomMargin)
+  // 小屏幕仍能容纳最小窗口高度时允许使用的最大顶部距离。
+  return workArea.y + Math.min(preferredTopOffset, maximumTopOffset)
+}
+
+/**
+ * 计算固定顶部坐标下可使用的最大窗口高度。
+ */
+function getMainWindowAvailableMaximumHeight(workArea: Rectangle): number {
+  const fixedTop = getMainWindowFixedTop(workArea)
+  // 当前工作区对应的主窗口固定顶部坐标。
+  const availableHeight = workArea.y + workArea.height - fixedTop - mainWindowBottomMargin
+  // 固定顶部坐标到工作区底部安全边距之间的可用高度。
+  return Math.max(mainWindowMinimumHeight, Math.min(mainWindowMaximumHeight, availableHeight))
+}
+
+/**
+ * 将主窗口移动到鼠标所在屏幕的固定顶部位置，并保持水平居中。
  */
 function positionMainWindowOnCursorDisplay(): void {
   if (!mainWindow) return
@@ -1135,11 +1322,16 @@ function positionMainWindowOnCursorDisplay(): void {
   // 主窗口当前边界。
   const targetX = Math.round(workArea.x + (workArea.width - currentBounds.width) / 2)
   // 目标水平居中坐标。
-  const targetY = Math.round(workArea.y + (workArea.height - currentBounds.height) / 2 - mainWindowVerticalOffset)
-  // 相对工作区中心向上偏移后的目标坐标。
-  if (currentBounds.x === targetX && currentBounds.y === targetY) return
+  const targetY = getMainWindowFixedTop(workArea)
+  // 相对工作区顶部固定的目标坐标。
+  const targetHeight = Math.min(currentBounds.height, getMainWindowAvailableMaximumHeight(workArea))
+  // 当前屏幕固定位置下允许保留的窗口高度。
+  if (currentBounds.x === targetX && currentBounds.y === targetY && currentBounds.height === targetHeight) return
   stopWindowHeightAnimation()
-  mainWindow.setBounds({ x: targetX, y: targetY, width: currentBounds.width, height: currentBounds.height }, false)
+  const currentMinimumHeight = mainWindow.getMinimumSize()[1]
+  // 当前主窗口最小高度限制。
+  if (targetHeight < currentMinimumHeight) mainWindow.setMinimumSize(mainWindowMinimumWidth, targetHeight)
+  mainWindow.setBounds({ x: targetX, y: targetY, width: currentBounds.width, height: targetHeight }, false)
 }
 
 /**
@@ -1180,17 +1372,23 @@ function flushPendingShow(): void {
 /**
  * 执行窗口显示与聚焦。
  */
-function applyMainWindowShow(options: { followCursorDisplay?: boolean }): void {
+function applyMainWindowShow(options: MainWindowShowOptions): void {
   if (!mainWindow) return
   if (options.followCursorDisplay) positionMainWindowOnCursorDisplay()
-  const wasVisible = mainWindow.isVisible()
-  // 显示前窗口是否已经可见。
+  const wasPresented = isMainWindowPresented()
+  // 显示前窗口是否已经向用户呈现。
+  mainWindowPresented = true
   mainWindowHiddenAt = 0
-  mainWindow.show()
+  armMainWindowFocusGuard()
+  mainWindow.setFocusable(true)
+  mainWindow.setIgnoreMouseEvents(false)
+  if (!mainWindow.isVisible()) mainWindow.showInactive()
+  mainWindow.setOpacity(mainWindowTargetOpacity)
   mainWindow.focus()
-  if (!wasVisible) mainWindow.webContents.send('window:shown')
-  // 快捷键/托盘唤出时始终请求搜索框聚焦（含窗口已显示但未聚焦的情况）。
-  if (options.followCursorDisplay) mainWindow.webContents.send('window:focus-search')
+  if (!wasPresented) mainWindow.webContents.send('window:shown')
+  // 已显示窗口被重新置前时单独请求聚焦；首次显示由 window:shown 处理，避免重复排队。
+  if (options.followCursorDisplay && wasPresented) mainWindow.webContents.send('window:focus-search')
+  if (options.inspectClipboard) scheduleShortcutClipboardInspection()
 }
 
 /**
@@ -1198,9 +1396,9 @@ function applyMainWindowShow(options: { followCursorDisplay?: boolean }): void {
  * 若本次隐藏已超过会话重置时长，先让渲染层在隐藏状态下重置界面并回执，再显示窗口，
  * 避免用户看到上次的界面闪一下再跳回初始态。
  */
-function showMainWindow(options: { followCursorDisplay?: boolean } = {}): void {
+function showMainWindow(options: MainWindowShowOptions = {}): void {
   if (!mainWindow) return
-  if (mainWindow.isVisible() || !isSessionResetDue()) {
+  if (isMainWindowPresented() || !isSessionResetDue()) {
     clearPendingShow()
     applyMainWindowShow(options)
     return
@@ -1337,7 +1535,7 @@ function finishScreenPick(hex: string | null): void {
  */
 async function pickScreenColorFromScreen(): Promise<{ sRGBHex: string } | null> {
   if (screenPickResolver) return null
-  if (mainWindow?.isVisible()) {
+  if (isMainWindowPresented()) {
     hideMainWindow()
     // 等待窗口真正从屏幕消失后再截屏，避免截图中出现本应用。
     await new Promise((resolve) => setTimeout(resolve, 160))
@@ -1369,6 +1567,7 @@ async function pickScreenColorFromScreen(): Promise<{ sRGBHex: string } | null> 
         frame: false,
         show: false,
         transparent: true,
+        backgroundColor: '#00000000',
         skipTaskbar: true,
         resizable: false,
         movable: false,
@@ -1782,16 +1981,11 @@ function stopWindowHeightAnimation(): void {
 }
 
 /**
- * 主窗口底色跟随当前主题：
- * 高度变化瞬间新暴露区域由系统先用窗口底色填充，颜色一致可避免闪色块。
+ * 保持主窗口原生表面透明，由渲染层统一绘制并裁切窗口圆角。
  */
 function syncMainWindowBackgroundColor(): void {
   if (!mainWindow) return
-  const theme = readData().settings.theme
-  // 用户主题设置。
-  const isDark = theme === 'dark' || (theme !== 'light' && nativeTheme.shouldUseDarkColors)
-  // 是否按深色渲染。
-  mainWindow.setBackgroundColor(isDark ? '#0d1114' : '#f4f6fb')
+  mainWindow.setBackgroundColor('#00000000')
 }
 
 /**
@@ -1869,7 +2063,7 @@ function resizeMainWindowHeight(payload: WindowHeightPayload): number {
   // 主窗口当前边界。
   const workArea = screen.getDisplayMatching(currentBounds).workArea
   // 主窗口所在屏幕的可用工作区。
-  const availableMaximumHeight = Math.max(mainWindowMinimumHeight, Math.min(mainWindowMaximumHeight, workArea.height - 32))
+  const availableMaximumHeight = getMainWindowAvailableMaximumHeight(workArea)
   // 当前屏幕允许的最大窗口高度。
   const requestedMinimumHeight = Math.max(mainWindowMinimumHeight, Math.round(payload.minimumHeight || mainWindowMinimumHeight))
   // 当前内容场景请求的最小窗口高度。
@@ -1877,12 +2071,8 @@ function resizeMainWindowHeight(payload: WindowHeightPayload): number {
   // 受屏幕工作区限制后的最小窗口高度。
   const targetHeight = Math.min(availableMaximumHeight, Math.max(effectiveMinimumHeight, Math.round(payload.height)))
   // 最终应用的窗口高度。
-  let targetY = currentBounds.y
-  // 默认保持顶部固定，仅改变高度。
-  if (targetY + targetHeight > workArea.y + workArea.height) {
-    targetY = workArea.y + workArea.height - targetHeight
-  }
-  if (targetY < workArea.y) targetY = workArea.y
+  const targetY = getMainWindowFixedTop(workArea)
+  // 始终保持相对工作区顶部固定，不让窗口高度参与纵向定位。
   const targetBounds = { x: currentBounds.x, y: targetY, width: currentBounds.width, height: targetHeight }
   // 主窗口目标边界（不每帧水平重居中）。
   if (Math.abs(currentBounds.height - targetHeight) < 1 && Math.abs(currentBounds.y - targetY) < 1) {
@@ -1925,20 +2115,46 @@ function emitShortcutClipboardCandidate(candidateText = clipboard.readText()): v
 }
 
 /**
+ * 取消尚未开始的快捷键剪贴板图片检查。
+ */
+function clearShortcutClipboardImageInspection(): void {
+  if (!shortcutClipboardImageTimer) return
+  clearTimeout(shortcutClipboardImageTimer)
+  shortcutClipboardImageTimer = null
+}
+
+/**
+ * 文本候选立即读取，图片候选等待窗口稳定后再处理。
+ */
+function scheduleShortcutClipboardInspection(): void {
+  emitShortcutClipboardCandidate()
+  clearShortcutClipboardImageInspection()
+  shortcutClipboardImageTimer = setTimeout(() => {
+    shortcutClipboardImageTimer = null
+    if (!isMainWindowPresented()) return
+    emitShortcutClipboardImageCandidate()
+  }, shortcutClipboardImageDelayMs)
+}
+
+/**
  * 将快捷键唤出时的剪贴板图片发送给渲染层识别（悬浮图片等插件）。
- * 相同图片只发送一次。
+ * 相同图片先通过低分辨率指纹拦截，避免重复编码整张 PNG。
  */
 function emitShortcutClipboardImageCandidate(): void {
   const image = clipboard.readImage()
   // 快捷键唤出时读取的剪贴板图片。
   if (image.isEmpty()) return
-  const pngBuffer = image.toPNG()
-  // 图片 PNG 字节。
-  if (!pngBuffer.length || pngBuffer.length > 16 * 1024 * 1024) return
-  const imageHash = createHash('sha1').update(pngBuffer).digest('hex')
+  const imageSize = image.getSize()
+  // 原始图片尺寸，参与指纹以区分相同缩略图的不同比例图片。
+  const fingerprintBuffer = image.resize({ width: 16, height: 16, quality: 'good' }).toBitmap()
+  // 用于快速比对的低分辨率像素数据。
+  const imageHash = createHash('sha1').update(`${imageSize.width}x${imageSize.height}:`).update(fingerprintBuffer).digest('hex')
   // 图片内容指纹。
   if (imageHash === lastShortcutClipboardImageHash) return
   lastShortcutClipboardImageHash = imageHash
+  const pngBuffer = image.toPNG()
+  // 首次出现的新图片才执行完整 PNG 编码。
+  if (!pngBuffer.length || pngBuffer.length > 16 * 1024 * 1024) return
   mainWindow?.webContents.send('shortcut:clipboard-image-candidate', 'data:image/png;base64,' + pngBuffer.toString('base64'))
 }
 
@@ -1947,17 +2163,13 @@ function emitShortcutClipboardImageCandidate(): void {
  */
 function toggleWindow(inspectClipboard = false): void {
   if (!mainWindow) return
-  const shouldHide = mainWindow.isVisible() && mainWindow.isFocused()
+  const shouldHide = isMainWindowPresented() || pendingShowOptions !== null
   // 当前快捷键动作是否应隐藏窗口。
   if (shouldHide) {
     hideMainWindow()
     return
   }
-  showMainWindow({ followCursorDisplay: true })
-  if (inspectClipboard) {
-    emitShortcutClipboardCandidate()
-    emitShortcutClipboardImageCandidate()
-  }
+  showMainWindow({ followCursorDisplay: true, inspectClipboard })
 }
 /**
  * 判断是否为页面刷新类快捷键（Ctrl/Cmd+R、Ctrl/Cmd+Shift+R、F5 等）。
@@ -1984,14 +2196,15 @@ function disableWindowReloadShortcuts(window: BrowserWindow): void {
  * 创建主窗口。
  */
 function createWindow(): void {
-  // backgroundThrottling 必须关闭：主窗口长期处于隐藏态，默认节流会挂起渲染层的定时器与动画帧，
-  // 隐藏后的会话重置就不会按时执行，等到再次唤出才补跑，用户会先看到上次的界面再突然跳回初始态。
-  mainWindow = new BrowserWindow({ width: 860, height: 580, minWidth: mainWindowMinimumWidth, minHeight: mainWindowMinimumHeight, resizable: false, maximizable: false, show: false, skipTaskbar: mainWindowSkipsTaskbar, frame: false, title: 'AToolBox', backgroundColor: '#11181c', webPreferences: { preload: join(__dirname, '../preload/index.js'), contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } })
+  // backgroundThrottling 必须关闭：主窗口隐藏时以透明表面常驻，重置计时仍需准时执行。
+  mainWindow = new BrowserWindow({ width: 860, height: 580, minWidth: mainWindowMinimumWidth, minHeight: mainWindowMinimumHeight, resizable: false, maximizable: false, show: false, skipTaskbar: mainWindowSkipsTaskbar, frame: false, transparent: true, roundedCorners: false, title: 'AToolBox', backgroundColor: '#00000000', webPreferences: { preload: join(__dirname, '../preload/index.js'), contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } })
   const data = readData()
   // 当前窗口设置数据。
-  mainWindow.setOpacity(data.settings.opacity / 100)
+  mainWindowTargetOpacity = data.settings.opacity / 100
+  mainWindowPresented = false
   syncMainWindowBackgroundColor()
   mainWindow.on('blur', handleMainWindowBlur)
+  parkMainWindowSurface()
   disableWindowReloadShortcuts(mainWindow)
   if (process.env.ELECTRON_RENDERER_URL) void mainWindow.loadURL(process.env.ELECTRON_RENDERER_URL)
   else void mainWindow.loadFile(join(__dirname, '../renderer/index.html'))
@@ -2069,11 +2282,11 @@ function runWindowToggleSmoke(): boolean {
   // 显示可能在等待渲染层重置回执，烟测同步断言前先落地。
   flushPendingShow()
   toggleWindow()
-  const hidden = !mainWindow.isVisible()
+  const hidden = !isMainWindowPresented()
   // 首次切换后是否隐藏。
   toggleWindow()
   flushPendingShow()
-  return hidden && mainWindow.isVisible()
+  return hidden && isMainWindowPresented()
 }
 
 /**
@@ -2098,15 +2311,31 @@ async function runShortcutClipboardSearchSmoke(): Promise<boolean> {
  */
 async function runPluginFixedHeightSmoke(): Promise<{ passed: boolean; opened: boolean; initialHeight: number; changedHeight: number }> {
   if (!mainWindow) return { passed: false, opened: false, initialHeight: 0, changedHeight: 0 }
+  const workArea = screen.getDisplayMatching(mainWindow.getBounds()).workArea
+  // 主窗口所在屏幕的可用工作区。
+  const availableMaximumHeight = getMainWindowAvailableMaximumHeight(workArea)
+  // 与窗口缩放逻辑一致的实际可用高度上限。
+  const expectedHeight = Math.min(640, availableMaximumHeight)
+  // 插件工作区经过屏幕上限裁剪后的预期固定高度。
   const pluginState = await mainWindow.webContents.executeJavaScript(`
     (async () => {
       const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
       // 渲染等待方法。
+      /**
+       * 等待插件工作区完成渲染并达到目标窗口高度。
+       */
+      const waitForPluginHeight = async (remainingAttempts = 30) => {
+        if (document.querySelector('.encoding-workspace') && window.innerHeight === ${expectedHeight}) return;
+        if (remainingAttempts <= 1) return;
+        await wait(100);
+        return waitForPluginHeight(remainingAttempts - 1);
+      };
+      // 插件工作区高度条件等待方法。
       const launcher = Array.from(document.querySelectorAll('.launcher-tile')).find((item) => item.textContent?.includes('Smoke Recent 1'));
       // 不新增最近记录的插件测试启动项。
       if (!launcher) return { opened: false, initialHeight: 0, changedHeight: 0 };
       launcher.click();
-      await wait(320);
+      await waitForPluginHeight();
       const opened = Boolean(document.querySelector('.encoding-workspace'));
       // 编码助手插件是否成功打开。
       const initialHeight = window.innerHeight;
@@ -2120,6 +2349,7 @@ async function runPluginFixedHeightSmoke(): Promise<{ passed: boolean; opened: b
         pluginInput.dispatchEvent(new Event('input', { bubbles: true }));
       }
       await wait(180);
+      await waitForPluginHeight(10);
       const changedHeight = window.innerHeight;
       // 插件内容变化后的窗口高度。
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
@@ -2128,7 +2358,7 @@ async function runPluginFixedHeightSmoke(): Promise<{ passed: boolean; opened: b
     })()
   `) as { opened: boolean; initialHeight: number; changedHeight: number }
   // 插件固定高度烟测状态。
-  return { ...pluginState, passed: pluginState.opened && pluginState.initialHeight === 640 && pluginState.changedHeight === 640 }
+  return { ...pluginState, passed: pluginState.opened && pluginState.initialHeight === expectedHeight && pluginState.changedHeight === expectedHeight }
 }
 
 /**
@@ -2139,7 +2369,7 @@ async function runApplicationLaunchHideSmoke(): Promise<boolean> {
   showMainWindow()
   flushPendingShow()
   await launchApplicationAndHideWindow(async () => true)
-  const hidden = !mainWindow.isVisible()
+  const hidden = !isMainWindowPresented()
   // 模拟应用启动后主窗口是否隐藏。
   showMainWindow()
   flushPendingShow()
@@ -2153,12 +2383,13 @@ async function runWindowRecallAfterBlurSmoke(): Promise<boolean> {
   if (!mainWindow) return false
   showMainWindow()
   flushPendingShow()
+  await new Promise((resolve) => setTimeout(resolve, mainWindowFocusGuardMs + 20))
   handleMainWindowBlur()
-  const hiddenAfterBlur = !mainWindow.isVisible()
+  const hiddenAfterBlur = !isMainWindowPresented()
   // 主窗口失焦后是否隐藏。
   toggleWindow()
   flushPendingShow()
-  return hiddenAfterBlur && mainWindow.isVisible()
+  return hiddenAfterBlur && isMainWindowPresented()
 }
 
 /**
@@ -2169,10 +2400,10 @@ async function runNativeDialogVisibilitySmoke(): Promise<boolean> {
   showMainWindow()
   const remainedVisible = await runWithVisibleNativeDialog(async () => {
     handleMainWindowBlur()
-    return Boolean(mainWindow?.isVisible())
+    return isMainWindowPresented()
   })
   // 模拟文件对话框触发失焦后主窗口是否仍然显示。
-  return remainedVisible && mainWindow.isVisible()
+  return remainedVisible && isMainWindowPresented()
 }
 
 /**
@@ -2183,15 +2414,17 @@ function runRestoreVisibilitySmoke(): boolean {
   showMainWindow()
   acquireMainWindowVisibilityLock()
   handleMainWindowBlur()
-  const remainedVisible = mainWindow.isVisible()
+  const remainedVisible = isMainWindowPresented()
   // 模拟还原期间失焦后的主窗口可见状态。
   releaseMainWindowVisibilityLock()
-  return remainedVisible && mainWindow.isVisible()
+  return remainedVisible && isMainWindowPresented()
 }
 /**
  * 验证本地账号、剪贴板和日志数据持久化。
  */
 async function runLocalDataSmoke(): Promise<boolean> {
+  const originalData = readData()
+  // 桌面烟测启动时的完整本地数据快照。
   const smokeUser: UserRecord = { id: 1, username: 'local_smoke', nickname: 'Local Smoke', email: 'local@smoke.test', createdAt: new Date().toISOString() }
   // 本地烟测用户（服务端账号的本地缓存，不含任何凭据）。
   const oldDate = new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString()
@@ -2206,7 +2439,7 @@ async function runLocalDataSmoke(): Promise<boolean> {
   // 非法备份烟测文件路径。
   const manifestPayload: PluginManifest = { name: 'Local Smoke Plugin', code: 'local_smoke_plugin', description: 'Local smoke plugin', keywords: ['local', 'smoke'], entry: 'index.html', version: '1.0.0', author: 'smoke', permissions: ['clipboard:read', 'file:open'], config: { autoCopy: true } }
   // 本地插件烟测清单。
-  const existingRecentLaunchers = readData().recentLaunchers
+  const existingRecentLaunchers = originalData.recentLaunchers
   // 运行态界面烟测预置的最近启动记录。
   const nextData: AppData = {
     ...structuredClone(defaultData),
@@ -2287,7 +2520,23 @@ async function runLocalDataSmoke(): Promise<boolean> {
   if (migratedData.pinnedLaunchers.length) throw new Error('legacy pinned launchers bound to local user ids were not cleared')
   if (migratedData.settings.serverToken || migratedData.settings.syncEnabled) throw new Error('legacy server token was not cleared')
   if (/"passwordHash"|"salt"/.test(readFileSync(getDataPath(), 'utf-8'))) throw new Error('legacy credentials were left on disk')
+  writeData(originalData)
+  // 恢复后续渲染烟测依赖的账号、设置、插件和最近记录。
   return true
+}
+
+/**
+ * 本地数据烟测恢复快照后重载渲染层，避免界面保留烟测过程中的瞬时数据。
+ */
+async function reloadRendererAfterLocalDataSmoke(): Promise<void> {
+  if (!mainWindow) return
+  const webContents = mainWindow.webContents
+  // 当前主窗口渲染进程。
+  await new Promise<void>((resolvePromise) => {
+    webContents.once('did-finish-load', resolvePromise)
+    webContents.reload()
+  })
+  await webContents.executeJavaScript('new Promise((resolve) => setTimeout(resolve, 300))')
 }
 
 /**
@@ -2296,6 +2545,7 @@ async function runLocalDataSmoke(): Promise<boolean> {
 async function emitSmokeStatus(): Promise<void> {
   const localDataSmoke = process.env.ATOOLBOX_SMOKE_LOCAL_DATA === '1' ? await runLocalDataSmoke() : undefined
   // 本地数据烟测结果。
+  if (localDataSmoke) await reloadRendererAfterLocalDataSmoke()
   const shortcutClipboardSearchSmoke = await runShortcutClipboardSearchSmoke()
   // 快捷键唤出剪贴板自动搜索烟测结果。
   const pluginFixedHeightSmoke = await runPluginFixedHeightSmoke()
@@ -2334,9 +2584,13 @@ async function emitSmokeStatus(): Promise<void> {
     ? Math.round(windowBounds.y + windowBounds.height / 2 - (windowWorkArea.y + windowWorkArea.height / 2))
     : null
   // 主窗口中心相对显示器工作区中心的垂直偏移。
+  const windowTopOffset = windowBounds && windowWorkArea ? Math.round(windowBounds.y - windowWorkArea.y) : null
+  // 主窗口顶部相对显示器工作区顶部的实际距离。
+  const expectedWindowTopOffset = windowWorkArea ? Math.round(getMainWindowFixedTop(windowWorkArea) - windowWorkArea.y) : null
+  // 当前显示器尺寸下预期使用的固定顶部距离。
   const configuredShortcut = readData().settings.shortcut
   // 当前配置的全局快捷键。
-  const status = { windowVisible: Boolean(mainWindow?.isVisible()), windowBounds, windowVerticalCenterOffset, taskbarHidden: mainWindowSkipsTaskbar, configuredShortcut, windowToggleSmoke, shortcutClipboardSearchSmoke, pluginFixedHeightSmoke, applicationLaunchHideSmoke, windowRecallAfterBlurSmoke, nativeDialogVisibilitySmoke, restoreVisibilitySmoke, trayReady: Boolean(tray), trayMenuLabels, shortcutRegistered, applicationCount: applications.length, applicationIconCount, qqApplicationCount, qqApplicationIconCount, qqApplicationPngIconCount, uninstallApplicationCount, rendererSmoke, localDataSmoke }
+  const status = { windowVisible: isMainWindowPresented(), windowBounds, windowVerticalCenterOffset, windowTopOffset, expectedWindowTopOffset, taskbarHidden: mainWindowSkipsTaskbar, configuredShortcut, windowToggleSmoke, shortcutClipboardSearchSmoke, pluginFixedHeightSmoke, applicationLaunchHideSmoke, windowRecallAfterBlurSmoke, nativeDialogVisibilitySmoke, restoreVisibilitySmoke, trayReady: Boolean(tray), trayMenuLabels, shortcutRegistered, applicationCount: applications.length, applicationIconCount, qqApplicationCount, qqApplicationIconCount, qqApplicationPngIconCount, uninstallApplicationCount, rendererSmoke, localDataSmoke }
   // 桌面烟测状态。
   const serializedStatus = JSON.stringify(status)
   // 序列化后的烟测状态。
@@ -2388,9 +2642,27 @@ async function getRendererSmokeStatus(applicationSearchTerm: string): Promise<Re
         return waitForElements(selector, predicate, remainingAttempts - 1);
       };
       // 渲染元素等待方法。
+      /**
+       * 等待个人中心卸载且窗口恢复到低于设置页的高度。
+       */
+      const waitForPersonalCenterClosed = async (settingsHeight, remainingAttempts = 20) => {
+        if (!document.querySelector('.personal-center-page') && window.innerHeight < settingsHeight) return;
+        if (remainingAttempts <= 1) return;
+        await wait(100);
+        return waitForPersonalCenterClosed(settingsHeight, remainingAttempts - 1);
+      };
+      // 个人中心关闭条件等待方法。
+      /**
+       * 等待设置页窗口完成高度动画并达到目标值。
+       */
+      async function waitForWindowHeightAtLeast(minimumHeight, remainingAttempts = 20) {
+        if (window.innerHeight >= minimumHeight || remainingAttempts <= 1) return;
+        await wait(100);
+        return waitForWindowHeightAtLeast(minimumHeight, remainingAttempts - 1);
+      }
       const navigationControlCount = document.querySelectorAll('.top-nav, .window-actions, .nav-button').length;
       // 已移除顶部工具栏的残留控件数量。
-      const profileButtons = Array.from(document.querySelectorAll('.search-box > .search-profile-button'));
+      const profileButtons = Array.from(document.querySelectorAll('.search-actions > .search-profile-button'));
       // 搜索框内的账号与设置头像按钮。
       const profileButtonCount = profileButtons.length;
       // 账号与设置头像按钮数量。
@@ -2424,8 +2696,8 @@ async function getRendererSmokeStatus(applicationSearchTerm: string): Promise<Re
       // 个人中心页面边界。
       const workspaceBounds = document.querySelector('.workspace')?.getBoundingClientRect();
       // 应用工作区边界。
-      const personalCenterBody = document.querySelector('.settings-center-content');
-      // 个人中心内容滚动区域。
+      const personalCenterScrollArea = personalCenterPage?.querySelector('.settings-account-view > .account-panel, .settings-account-view > .settings-auth, .settings-content-scroll');
+      // 当前个人中心页面真正承载滚动的内容区域。
       const profileOpensSettings = Boolean(personalCenterPage);
       // 头像按钮是否打开应用内个人中心页面。
       const personalCenterFillsWorkspace = Boolean(personalCenterBounds && workspaceBounds && Math.abs(personalCenterBounds.left - workspaceBounds.left) <= 1 && Math.abs(personalCenterBounds.top - workspaceBounds.top) <= 1 && Math.abs(personalCenterBounds.width - workspaceBounds.width) <= 1 && Math.abs(personalCenterBounds.height - workspaceBounds.height) <= 1);
@@ -2440,10 +2712,10 @@ async function getRendererSmokeStatus(applicationSearchTerm: string): Promise<Re
       // 个人中心页面与视口高度差。
       const personalCenterHasNoModalOverlay = !document.querySelector('.settings-modal-overlay');
       // 个人中心是否不再使用模态遮罩层。
-      const personalCenterScrollable = Boolean(personalCenterBody && getComputedStyle(personalCenterBody).overflowY === 'auto');
+      const personalCenterScrollable = Boolean(personalCenterScrollArea && getComputedStyle(personalCenterScrollArea).overflowY === 'auto');
       // 个人中心内容是否可独立滚动。
-      const personalCenterHeightTransitionSmooth = window.innerHeight > launcherWindowHeight && new Set(personalCenterHeightSamples).size >= 2;
-      // 打开个人中心时窗口高度是否从启动器高度过渡到设置高度。
+      const personalCenterHeightTransitionSmooth = Math.abs(window.innerHeight - launcherWindowHeight) <= 1 || new Set(personalCenterHeightSamples).size >= 2;
+      // 打开个人中心时若高度需要变化则必须经过中间帧；目标同高时无需动画。
       const settingsAccountDefaultVisible = Boolean(document.querySelector('.settings-account-view') && document.querySelector('.settings-sidebar-settings'));
       // 点击头像后是否默认展示账号页和左下角设置入口。
       const accountPanel = document.querySelector('.settings-account-view .account-panel');
@@ -2462,9 +2734,11 @@ async function getRendererSmokeStatus(applicationSearchTerm: string): Promise<Re
       // 登录态账号页各区块边界。
       const accountSectionsDoNotOverlap = accountBlockBounds.length === 4 && accountBlockBounds.every((bounds, index) => index === 0 || accountBlockBounds[index - 1].bottom <= bounds.top + 1);
       // 登录态账号页各区块是否保持纵向独立且无重叠。
+      const settingsUpdateEntryDotVisible = Boolean(document.querySelector('.settings-sidebar-settings .application-update-dot'));
+      // 个人中心设置入口是否显示新版本红点。
       document.querySelector('.settings-sidebar-settings')?.click();
       await wait(120);
-      const settingsSidebarNavigationWorks = Boolean(document.querySelector('.settings-preferences-view') && document.querySelector('.shortcut-recorder'));
+      const settingsSidebarNavigationWorks = Boolean(document.querySelector('.settings-preferences-view') && document.querySelector('.settings-shortcut-chip'));
       // 左下角设置入口是否切换到相关设置页面。
       const webDavUrlInput = document.querySelector('[data-testid="webdav-url"]');
       // WebDAV 地址输入框。
@@ -2492,14 +2766,32 @@ async function getRendererSmokeStatus(applicationSearchTerm: string): Promise<Re
       // 设置页面所有开关项高度。
       const settingsToggleHeightsUniform = settingsToggleHeights.length > 0 && Math.max(...settingsToggleHeights) - Math.min(...settingsToggleHeights) <= 1;
       // 设置页面所有开关项高度是否一致。
-      const settingsInputGroup = document.querySelector('.settings-input-group');
-      // 设置页面输入控件分组。
+      const settingsPreferenceCard = document.querySelector('.settings-preferences-view .settings-card');
+      // 设置页面偏好设置卡片。
       const settingsToggleGroup = document.querySelector('.settings-toggle-group');
       // 设置页面复选框分组。
       const settingsToggleItems = settingsToggleGroup ? Array.from(settingsToggleGroup.querySelectorAll('.toggle-setting')) : [];
       // 功能开关分组中的开关项。
-      const settingsControlTypesGrouped = Boolean(settingsInputGroup && settingsToggleGroup && !settingsInputGroup.querySelector('input[type="checkbox"]') && !settingsToggleGroup.querySelector('input:not([type="checkbox"])') && settingsToggleItems.length > 0 && settingsToggleItems.every((node) => Boolean(node.querySelector('input[type="checkbox"]'))));
+      const settingsInputControls = settingsPreferenceCard ? Array.from(settingsPreferenceCard.querySelectorAll('input:not([type="checkbox"]), select')) : [];
+      // 偏好设置卡片中的非复选框控件。
+      const settingsControlTypesGrouped = Boolean(settingsPreferenceCard && settingsToggleGroup && settingsInputControls.length > 0 && !settingsToggleGroup.querySelector('input:not([type="checkbox"])') && settingsToggleItems.length > 0 && settingsToggleItems.every((node) => Boolean(node.querySelector('input[type="checkbox"]'))));
       // 输入控件和复选框是否分别归入独立分组。
+      const settingsUpdateCheckButton = document.querySelector('.settings-update-check');
+      // 设置页检查更新按钮。
+      const settingsUpdateCheckDotVisible = Boolean(settingsUpdateCheckButton?.querySelector('.application-update-dot'));
+      // 检查更新按钮是否显示新版本红点。
+      settingsUpdateCheckButton?.click();
+      await wait(180);
+      const updateConfirm = document.querySelector('.application-update-confirm .confirm-dialog');
+      // 手动检查后出现的更新确认框。
+      const updateConfirmText = updateConfirm?.textContent || '';
+      // 更新确认框完整文本。
+      const manualUpdateConfirmVisible = Boolean(updateConfirm);
+      // 手动检查发现新版后是否弹出确认框。
+      const manualUpdateConfirmHasDetails = updateConfirmText.includes('9.9.9') && updateConfirmText.includes('桌面冒烟更新内容');
+      // 更新确认框是否包含版本号和更新内容。
+      document.querySelector('.application-update-confirm .confirm-dialog-cancel')?.click();
+      await wait(80);
       const settingsThemeSelect = Array.from(document.querySelectorAll('.settings-modal select')).find((node) => Array.from(node.options).some((option) => option.value === 'system'));
       // 设置模态主题选择框。
       const originalSettingsTheme = settingsThemeSelect?.value || 'light';
@@ -2518,44 +2810,47 @@ async function getRendererSmokeStatus(applicationSearchTerm: string): Promise<Re
         settingsThemeSelect.dispatchEvent(new Event('change', { bubbles: true }));
       }
       await wait(100);
+      const availableWindowHeight = ${getMainWindowAvailableMaximumHeight(screen.getDisplayMatching(mainWindow.getBounds()).workArea)};
+      // 当前显示器固定顶部位置下允许的窗口高度。
+      await waitForWindowHeightAtLeast(Math.min(580, availableWindowHeight));
       const settingsWindowHeight = window.innerHeight;
       // 设置模态打开后的窗口高度。
       const input = document.querySelector('.search-box input');
       // 全局搜索输入框。
-      const initialShortcutInput = document.querySelector('.shortcut-recorder input');
-      // 首次快捷键录制输入框。
-      initialShortcutInput?.click();
+      const initialShortcutControl = document.querySelector('.settings-shortcut-chip');
+      // 首次快捷键录制按钮。
+      initialShortcutControl?.click();
       await wait(120);
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', code: 'KeyK', ctrlKey: true, altKey: true, bubbles: true }));
       await wait(400);
-      const alternativeShortcutInput = document.querySelector('.shortcut-recorder input');
-      // 录制其他组合键后的输入框。
-      const alternativeShortcutRecorded = alternativeShortcutInput?.value === 'Ctrl+Alt+K';
+      const alternativeShortcutControl = document.querySelector('.settings-shortcut-chip');
+      // 录制其他组合键后的按钮。
+      const alternativeShortcutRecorded = alternativeShortcutControl?.textContent?.trim() === 'Ctrl+Alt+K';
       // 是否成功录制其他组合键。
-      alternativeShortcutInput?.click();
+      alternativeShortcutControl?.click();
       await wait(120);
       window.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', code: 'Space', ctrlKey: true, bubbles: true }));
       await wait(400);
-      const ctrlSpaceShortcutInput = document.querySelector('.shortcut-recorder input');
-      // 重新录制 Ctrl+Space 后的输入框。
-      const shortcutRerecordCtrlSpace = Boolean(alternativeShortcutRecorded && ctrlSpaceShortcutInput?.value === 'Ctrl+Space');
+      const ctrlSpaceShortcutControl = document.querySelector('.settings-shortcut-chip');
+      // 重新录制 Ctrl+Space 后的按钮。
+      const shortcutRerecordCtrlSpace = Boolean(alternativeShortcutRecorded && ctrlSpaceShortcutControl?.textContent?.trim() === 'Ctrl+Space');
       // 是否可从其他组合键重新录制为 Ctrl+Space。
-      ctrlSpaceShortcutInput?.click();
+      ctrlSpaceShortcutControl?.click();
       await wait(120);
-      const shortcutRecordingStarted = document.querySelector('.shortcut-recorder input')?.value === '请按下组合键...';
+      const shortcutRecordingStarted = document.querySelector('.settings-shortcut-chip')?.textContent?.trim() === '请按下组合键...';
       // 第三次录制是否已开始。
       document.querySelector('.settings-modal-close')?.click();
-      await wait(220);
+      await waitForPersonalCenterClosed(settingsWindowHeight);
       profileButton?.click();
       await wait(220);
       document.querySelector('.settings-sidebar-settings')?.click();
       await wait(120);
-      const resetShortcutInput = document.querySelector('.shortcut-recorder input');
-      // 关闭后重新打开设置模态窗口的快捷键输入框。
-      const shortcutRecordingResetAfterViewChange = Boolean(shortcutRecordingStarted && resetShortcutInput?.value !== '请按下组合键...');
+      const resetShortcutControl = document.querySelector('.settings-shortcut-chip');
+      // 关闭后重新打开设置模态窗口的快捷键按钮。
+      const shortcutRecordingResetAfterViewChange = Boolean(shortcutRecordingStarted && resetShortcutControl?.textContent?.trim() !== '请按下组合键...');
       // 关闭设置模态窗口后录制状态是否已重置。
       document.querySelector('.settings-modal-close')?.click();
-      await wait(220);
+      await waitForPersonalCenterClosed(settingsWindowHeight);
       const adaptiveWindowHeight = window.innerHeight;
       // 关闭设置模态窗口后的自适应窗口高度。
       input?.blur();
@@ -2598,12 +2893,12 @@ async function getRendererSmokeStatus(applicationSearchTerm: string): Promise<Re
       // 最近使用启动项数量。
       const recentTitles = recentTiles.map((node) => node.querySelector('strong')?.textContent?.trim() || '');
       // 最近使用启动项标题。
-      const recentToggle = Array.from(document.querySelectorAll('.launcher-toolbar button')).find((node) => /^(展开|收起)/.test(node.textContent?.trim() || ''));
+      const recentToggle = document.querySelector('.launcher-toolbar .launcher-expand-button');
       // 最近使用展开按钮。
       const recentToggleVisible = Boolean(recentToggle);
       // 最近使用展开按钮是否显示。
-      const recentToggleText = recentToggle?.textContent?.trim() || '';
-      // 最近使用展开按钮初始文本。
+      const recentToggleText = recentToggle?.getAttribute('aria-label')?.trim() || '';
+      // 最近使用展开按钮初始无障碍名称。
       const recentInitiallyExpanded = Boolean(recentGrid?.classList.contains('expanded'));
       // 最近使用列表初始展开状态。
       const recentCollapsedHeight = recentGrid?.clientHeight || 0;
@@ -2620,20 +2915,21 @@ async function getRendererSmokeStatus(applicationSearchTerm: string): Promise<Re
       // 最近使用图标宽度。
       const recentColumnGap = recentTileBounds.length > 1 ? Math.max(0, recentTileBounds[1].left - recentTileBounds[0].right) : 0;
       // 最近使用相邻列的水平间距。
-      const recentGridStyle = recentGrid ? getComputedStyle(recentGrid) : null;
-      // 最近使用网格的计算样式。
-      const recentHeightTransitionSmooth = Boolean(recentGridStyle && recentGridStyle.transitionProperty.split(',').some((property) => ['all', 'max-height'].includes(property.trim())) && recentGridStyle.transitionDuration.split(',').some((duration) => Number.parseFloat(duration) > 0));
-      // 最近使用高度是否配置了有效过渡。
       recentToggle?.click();
-      await wait(360);
+      await wait(40);
+      const recentGridStyle = recentGrid ? getComputedStyle(recentGrid) : null;
+      // 最近使用网格展开过程中的计算样式。
+      const recentHeightTransitionSmooth = Boolean(recentGridStyle && recentGridStyle.transitionProperty.split(',').some((property) => ['all', 'max-height'].includes(property.trim())) && recentGridStyle.transitionDuration.split(',').some((duration) => Number.parseFloat(duration) > 0));
+      // 最近使用高度是否在交互时配置了有效过渡。
+      await wait(320);
       const recentExpanded = Boolean(recentGrid?.classList.contains('expanded'));
       // 最近使用列表点击后的展开状态。
       const recentExpandedHeight = recentGrid?.clientHeight || 0;
       // 最近使用列表展开高度。
       const recentExpandedScrollHeight = recentGrid?.scrollHeight || 0;
       // 最近使用列表展开后的完整内容高度。
-      const recentCollapseText = recentToggle?.textContent?.trim() || '';
-      // 最近使用列表展开后的按钮文本。
+      const recentCollapseText = recentToggle?.getAttribute('aria-label')?.trim() || '';
+      // 最近使用列表展开后的按钮无障碍名称。
       recentToggle?.click();
       await wait(360);
       const recentCollapsedAfterToggle = Boolean(recentGrid && !recentGrid.classList.contains('expanded'));
@@ -2642,7 +2938,7 @@ async function getRendererSmokeStatus(applicationSearchTerm: string): Promise<Re
       // 最近使用启动项标题。
       const launcherTitleWhiteSpace = launcherTitle ? getComputedStyle(launcherTitle).whiteSpace : '';
       // 最近使用标题换行方式。
-      return { applicationImageCount, applicationLetterIconCount, qqImageCount, qqLetterIconCount, iconTitleWhiteSpace, launcherTitleWhiteSpace, navigationControlCount, profileButtonCount, profileButtonIsCircular, profileOpensSettings, personalCenterFillsWorkspace, personalCenterHasNoModalOverlay, personalCenterScrollable, personalCenterHeightTransitionSmooth, personalCenterOffsetLeft, personalCenterOffsetTop, personalCenterWidthDelta, personalCenterHeightDelta, settingsAccountDefaultVisible, accountPanelSingleColumn, accountSectionCount, accountSectionsDoNotOverlap, settingsSidebarNavigationWorks, settingsControlTypesGrouped, settingsToggleHeightsUniform, settingsSystemThemeFollowsOs, settingsWindowHeight, adaptiveWindowHeight, shortcutRerecordCtrlSpace, shortcutRecordingResetAfterViewChange, webDavUrlInputPresent, webDavRemotePathDefault, webDavTestButtonPresent, webDavBackupButtonPresent, webDavBackupSelectPresent, webDavRefreshButtonPresent, webDavRestoreButtonPresent, legacySyncButtonsAbsent, bodyFontSize, searchInputFontSize, searchBoxHeight, recentTileCount, recentTitles, recentToggleVisible, recentToggleText, recentInitiallyExpanded, recentCollapsedHeight, recentScrollHeight, recentFirstRowHeight, recentTileWidth, recentIconWidth, recentColumnGap, recentHeightTransitionSmooth, recentExpanded, recentExpandedHeight, recentExpandedScrollHeight, recentCollapseText, recentCollapsedAfterToggle };
+      return { applicationImageCount, applicationLetterIconCount, qqImageCount, qqLetterIconCount, iconTitleWhiteSpace, launcherTitleWhiteSpace, navigationControlCount, profileButtonCount, profileButtonIsCircular, profileOpensSettings, personalCenterFillsWorkspace, personalCenterHasNoModalOverlay, personalCenterScrollable, personalCenterHeightTransitionSmooth, personalCenterOffsetLeft, personalCenterOffsetTop, personalCenterWidthDelta, personalCenterHeightDelta, settingsAccountDefaultVisible, accountPanelSingleColumn, accountSectionCount, accountSectionsDoNotOverlap, settingsSidebarNavigationWorks, settingsControlTypesGrouped, settingsToggleHeightsUniform, settingsSystemThemeFollowsOs, settingsUpdateEntryDotVisible, settingsUpdateCheckDotVisible, manualUpdateConfirmVisible, manualUpdateConfirmHasDetails, availableWindowHeight, settingsWindowHeight, adaptiveWindowHeight, shortcutRerecordCtrlSpace, shortcutRecordingResetAfterViewChange, webDavUrlInputPresent, webDavRemotePathDefault, webDavTestButtonPresent, webDavBackupButtonPresent, webDavBackupSelectPresent, webDavRefreshButtonPresent, webDavRestoreButtonPresent, legacySyncButtonsAbsent, bodyFontSize, searchInputFontSize, searchBoxHeight, recentTileCount, recentTitles, recentToggleVisible, recentToggleText, recentInitiallyExpanded, recentCollapsedHeight, recentScrollHeight, recentFirstRowHeight, recentTileWidth, recentIconWidth, recentColumnGap, recentHeightTransitionSmooth, recentExpanded, recentExpandedHeight, recentExpandedScrollHeight, recentCollapseText, recentCollapsedAfterToggle };
     })()
   `) as Promise<RendererSmokeStatus>
 }
@@ -2820,10 +3116,288 @@ function createTray(): void {
   tray.setToolTip('AToolBox')
   tray.setContextMenu(Menu.buildFromTemplate(menuTemplate))
 }
-/**
- * 检查应用更新状态。
- */
-async function checkApplicationUpdate(settings: Settings) { const currentVersion = app.getVersion(); if (!settings.autoUpdate) return { currentVersion, updateAvailable: false, message: 'Auto update disabled', checkedAt: new Date().toISOString() }; try { await requestServer(settings, '/api/health/db'); return { currentVersion, updateAvailable: false, message: 'Connected to server, no update available', checkedAt: new Date().toISOString() } } catch (error) { return { currentVersion, updateAvailable: false, message: error instanceof Error ? 'Update check failed: ' + error.message : 'Update check failed', checkedAt: new Date().toISOString() } } }
+/** 将应用版本拆成用于比较的核心数字与预发布标识。 */
+function parseApplicationVersion(version: string): { core: number[]; prerelease: string[] } {
+  const normalized = String(version || '').trim().replace(/^v/i, '').split('+', 1)[0]
+  // 去掉常见 v 前缀与构建元数据后的版本号。
+  const [coreText, prereleaseText = ''] = normalized.split('-', 2)
+  // 核心版本与预发布标识原文。
+  const core = coreText.split('.').slice(0, 3).map((item) => Number(item) || 0)
+  // 核心版本数字段。
+  while (core.length < 3) core.push(0)
+  return { core, prerelease: prereleaseText ? prereleaseText.split('.') : [] }
+}
+
+/** 按语义化版本规则比较两个应用版本，左侧较新时返回正数。 */
+function compareApplicationVersions(left: string, right: string): number {
+  const leftVersion = parseApplicationVersion(left)
+  // 左侧结构化版本。
+  const rightVersion = parseApplicationVersion(right)
+  // 右侧结构化版本。
+  for (let index = 0; index < 3; index += 1) {
+    const difference = leftVersion.core[index] - rightVersion.core[index]
+    // 当前核心版本段差值。
+    if (difference) return difference
+  }
+  if (!leftVersion.prerelease.length && !rightVersion.prerelease.length) return 0
+  if (!leftVersion.prerelease.length) return 1
+  if (!rightVersion.prerelease.length) return -1
+  const length = Math.max(leftVersion.prerelease.length, rightVersion.prerelease.length)
+  // 需要比较的预发布标识段数。
+  for (let index = 0; index < length; index += 1) {
+    const leftPart = leftVersion.prerelease[index]
+    // 左侧当前预发布标识。
+    const rightPart = rightVersion.prerelease[index]
+    // 右侧当前预发布标识。
+    if (leftPart === undefined) return -1
+    if (rightPart === undefined) return 1
+    if (leftPart === rightPart) continue
+    const leftNumeric = /^\d+$/.test(leftPart)
+    // 左侧标识是否为纯数字。
+    const rightNumeric = /^\d+$/.test(rightPart)
+    // 右侧标识是否为纯数字。
+    if (leftNumeric && rightNumeric) return Number(leftPart) - Number(rightPart)
+    if (leftNumeric) return -1
+    if (rightNumeric) return 1
+    return leftPart.localeCompare(rightPart)
+  }
+  return 0
+}
+
+/** 向渲染层广播当前应用更新状态。 */
+function emitApplicationUpdateState(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return
+  mainWindow.webContents.send('settings:update-state-changed', applicationUpdateState)
+}
+
+/** 从完整状态中提取手动检查接口的稳定返回字段。 */
+function toUpdateCheckResult(state: AppUpdateState): UpdateCheckResult {
+  return {
+    currentVersion: state.currentVersion,
+    latestVersion: state.latestVersion,
+    updateAvailable: state.updateAvailable,
+    notes: state.notes,
+    sizeBytes: state.sizeBytes,
+    sha256: state.sha256,
+    downloadUrl: state.downloadUrl,
+    publishedAt: state.publishedAt,
+    message: state.message,
+    checkedAt: state.checkedAt
+  }
+}
+
+/** 查询当前平台与架构的最高发布版本，并更新全局状态。 */
+async function checkApplicationUpdate(settings: Settings): Promise<UpdateCheckResult> {
+  const currentVersion = app.getVersion()
+  // 当前安装版本。
+  const checkedAt = new Date().toISOString()
+  // 本次检查时间。
+  if (process.env.ATOOLBOX_SMOKE_UPDATE_AVAILABLE === '1' && availableApplicationRelease) {
+    applicationUpdateState = {
+      ...applicationUpdateState,
+      currentVersion,
+      checkedAt,
+      phase: 'available',
+      message: `发现新版本 ${availableApplicationRelease.version}`
+    }
+    emitApplicationUpdateState()
+    return toUpdateCheckResult(applicationUpdateState)
+  }
+  applicationUpdateState = {
+    ...applicationUpdateState,
+    currentVersion,
+    phase: 'checking',
+    progress: 0,
+    message: '正在检查更新'
+  }
+  emitApplicationUpdateState()
+  try {
+    const query = new URLSearchParams({ platform: process.platform, arch: process.arch })
+    // 当前运行目标查询参数。
+    const release = await requestServer<AppReleaseInfo | null>(settings, `/api/app/releases/latest?${query.toString()}`)
+    // 服务端返回的最高已发布版本。
+    const updateAvailable = Boolean(release && compareApplicationVersions(release.version, currentVersion) > 0)
+    // 最高发布版本是否高于当前版本。
+    availableApplicationRelease = updateAvailable ? release : null
+    applicationUpdateState = {
+      currentVersion,
+      latestVersion: release?.version || null,
+      updateAvailable,
+      notes: updateAvailable ? release?.notes || '' : '',
+      sizeBytes: updateAvailable ? Number(release?.sizeBytes || 0) : 0,
+      sha256: updateAvailable ? release?.sha256 || '' : '',
+      downloadUrl: updateAvailable ? release?.downloadUrl || null : null,
+      publishedAt: updateAvailable ? release?.publishedAt || null : null,
+      message: updateAvailable ? `发现新版本 ${release?.version}` : '当前已是最新版本',
+      checkedAt,
+      phase: updateAvailable ? 'available' : 'idle',
+      progress: 0
+    }
+    emitApplicationUpdateState()
+    return toUpdateCheckResult(applicationUpdateState)
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : '未知错误'
+    // 更新检查失败原因。
+    applicationUpdateState = {
+      ...applicationUpdateState,
+      currentVersion,
+      checkedAt,
+      phase: applicationUpdateState.updateAvailable ? 'available' : 'error',
+      message: `检查更新失败：${reason}`
+    }
+    emitApplicationUpdateState()
+    return toUpdateCheckResult(applicationUpdateState)
+  }
+}
+
+/** 停止启动延迟与每日更新检查定时器。 */
+function stopApplicationUpdateScheduler(): void {
+  if (applicationUpdateStartupTimer) clearTimeout(applicationUpdateStartupTimer)
+  if (applicationUpdateTimer) clearInterval(applicationUpdateTimer)
+  applicationUpdateStartupTimer = null
+  applicationUpdateTimer = null
+}
+
+/** 按当前设置启动每日静默更新检查。 */
+function startApplicationUpdateScheduler(): void {
+  stopApplicationUpdateScheduler()
+  if (!readData().settings.autoUpdate) return
+  const runSilentCheck = (): void => {
+    void checkApplicationUpdate(readData().settings)
+  }
+  // 静默检查入口；只更新状态，不触发任何渲染层弹窗。
+  applicationUpdateStartupTimer = setTimeout(runSilentCheck, applicationUpdateStartupDelayMs)
+  applicationUpdateTimer = setInterval(runSilentCheck, applicationUpdateIntervalMs)
+}
+
+/** 根据服务端相对地址生成同源安装包下载 URL。 */
+function resolveApplicationUpdateUrl(settings: Settings, downloadPath: string): string {
+  const baseUrl = new URL((settings.apiBaseUrl || defaultSettings.apiBaseUrl).replace(/\/+$/, '') + '/')
+  // 当前应用服务端基址。
+  const downloadUrl = new URL(downloadPath, baseUrl)
+  // 解析后的安装包 URL。
+  if (downloadUrl.origin !== baseUrl.origin || !downloadUrl.pathname.startsWith('/api/app/releases/')) {
+    throw new Error('服务端返回了无效的安装包地址')
+  }
+  return downloadUrl.toString()
+}
+
+/** 启动已下载的安装包，并在安装器成功拉起后退出当前应用。 */
+async function launchApplicationInstaller(filePath: string): Promise<void> {
+  const extension = extname(filePath).toLowerCase()
+  // 安装包扩展名。
+  if (process.platform === 'win32' || (process.platform === 'linux' && extension === '.appimage')) {
+    if (process.platform === 'linux') chmodSync(filePath, 0o755)
+    const child = spawn(filePath, [], { detached: true, stdio: 'ignore', windowsHide: false })
+    // 独立安装器进程。
+    await new Promise<void>((resolvePromise, rejectPromise) => {
+      child.once('spawn', resolvePromise)
+      child.once('error', rejectPromise)
+    })
+    child.unref()
+  } else {
+    const openError = await shell.openPath(filePath)
+    // 系统默认安装器返回的错误文本。
+    if (openError) throw new Error(openError)
+  }
+  setTimeout(() => app.quit(), 300)
+}
+
+/** 流式下载安装包、校验 SHA-256 并启动系统安装流程。 */
+async function performApplicationUpdate(): Promise<boolean> {
+  const release = availableApplicationRelease
+  // 用户确认安装的当前候选版本。
+  if (!release || !release.downloadUrl) throw new Error('没有可安装的新版本，请重新检查更新')
+  if (!/^[a-f0-9]{64}$/i.test(release.sha256)) throw new Error('服务端未提供有效的安装包校验值')
+  const settings = readData().settings
+  // 当前服务端连接设置。
+  const downloadUrl = resolveApplicationUpdateUrl(settings, release.downloadUrl)
+  // 受控的安装包下载地址。
+  const updateDirectory = join(app.getPath('temp'), 'AToolBox', 'updates')
+  // 应用更新临时目录。
+  mkdirSync(updateDirectory, { recursive: true })
+  const installerName = basename(release.fileName) || `AToolBox-${release.version}${process.platform === 'win32' ? '.exe' : ''}`
+  // 去除路径成分后的安装包文件名。
+  const installerPath = join(updateDirectory, installerName)
+  // 校验通过后的安装包路径。
+  const temporaryPath = `${installerPath}.${randomUUID()}.download`
+  // 下载中的临时文件路径。
+
+  applicationUpdateState = {
+    ...applicationUpdateState,
+    phase: 'downloading',
+    progress: 0,
+    message: `正在下载 ${release.version}`
+  }
+  emitApplicationUpdateState()
+  try {
+    const response = await fetch(downloadUrl)
+    // 安装包下载响应。
+    if (!response.ok || !response.body) throw new Error(`安装包下载失败（HTTP ${response.status}）`)
+    const declaredSize = Number(response.headers.get('content-length') || release.sizeBytes || 0)
+    // 用于计算下载进度的总字节数。
+    const digest = createHash('sha256')
+    // 安装包 SHA-256 计算器。
+    let downloadedBytes = 0
+    // 已下载字节数。
+    let emittedProgress = -1
+    // 最近一次广播的整数进度，避免每个数据块都刷新界面。
+    const verifier = new Transform({
+      transform: (chunk: Buffer, _encoding, callback) => {
+        const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+        // 当前下载数据块。
+        downloadedBytes += buffer.length
+        digest.update(buffer)
+        const progress = declaredSize > 0 ? Math.min(99, Math.floor((downloadedBytes / declaredSize) * 100)) : 0
+        // 当前整数下载进度；完成校验前最多显示 99%。
+        if (progress !== emittedProgress) {
+          emittedProgress = progress
+          applicationUpdateState = { ...applicationUpdateState, progress }
+          emitApplicationUpdateState()
+        }
+        callback(null, buffer)
+      }
+    })
+    // 同步计算哈希与下载进度的透传流。
+    await pipeline(response.body as never, verifier, createWriteStream(temporaryPath, { flags: 'wx' }))
+    if (release.sizeBytes > 0 && downloadedBytes !== release.sizeBytes) throw new Error('安装包下载不完整')
+    const actualSha256 = digest.digest('hex')
+    // 下载文件的实际 SHA-256。
+    if (actualSha256.toLowerCase() !== release.sha256.toLowerCase()) throw new Error('安装包校验失败，文件可能损坏')
+    if (existsSync(installerPath)) rmSync(installerPath, { force: true })
+    renameSync(temporaryPath, installerPath)
+    applicationUpdateState = {
+      ...applicationUpdateState,
+      phase: 'ready',
+      progress: 100,
+      message: `新版本 ${release.version} 已下载，正在启动安装程序`
+    }
+    emitApplicationUpdateState()
+    await launchApplicationInstaller(installerPath)
+    return true
+  } catch (error) {
+    if (existsSync(temporaryPath)) rmSync(temporaryPath, { force: true })
+    const reason = error instanceof Error ? error.message : '更新安装失败'
+    // 下载或安装失败原因。
+    applicationUpdateState = {
+      ...applicationUpdateState,
+      phase: 'error',
+      progress: 0,
+      message: reason
+    }
+    emitApplicationUpdateState()
+    throw new Error(reason)
+  }
+}
+
+/** 复用正在进行的下载任务，防止确认按钮被连续点击后启动多个安装器。 */
+function downloadAndInstallApplicationUpdate(): Promise<boolean> {
+  if (applicationUpdateDownloadTask) return applicationUpdateDownloadTask
+  applicationUpdateDownloadTask = performApplicationUpdate().finally(() => {
+    applicationUpdateDownloadTask = null
+  })
+  return applicationUpdateDownloadTask
+}
 /**
  * 校验导入备份数据。
  */
@@ -3091,9 +3665,9 @@ function registerIpc(): void {
   })
   ipcMain.handle('plugin:import', async () => { const result = await dialog.showOpenDialog({ title: 'Select plugin manifest', filters: [{ name: 'Plugin Manifest', extensions: ['json'] }], properties: ['openFile'] }); if (result.canceled || !result.filePaths[0]) return readData().plugins; const manifest = readPluginManifest(result.filePaths[0]); const data = readData(); const plugin: PluginRecord = { id: nextId(data.plugins), name: manifest.name, code: manifest.code, description: manifest.description || 'Local plugin', keywords: manifest.keywords || [manifest.code], enabled: true, pluginType: 'local', entry: manifest.entry, icon: manifest.icon, version: manifest.version || '1.0.0', author: manifest.author, permissions: manifest.permissions || [], config: manifest.config || {} }; data.plugins = data.plugins.filter((item) => item.code !== plugin.code); data.plugins.push(plugin); appendLog(data, 'plugin', plugin.code, 'Import local plugin'); writeData(data); return data.plugins })
   /**
-   * 从官方商店安装远程 Vue 插件（仅写入元数据 + entryUrl，运行时异步组件加载）。
+   * 从商店安装远程 Vue 插件（仅写入元数据 + entryUrl，运行时异步组件加载）。
    */
-  ipcMain.handle('plugin:install-remote', (_event, payload: { code: string; name: string; description?: string; entryUrl: string; version?: string; author?: string; icon?: string; keywords?: string[]; permissions?: string[]; config?: Record<string, string | number | boolean>; tone?: string; clipboardRules?: PluginClipboardRule[]; features?: PluginFeatureItem[] }) => {
+  ipcMain.handle('plugin:install-remote', (_event, payload: { code: string; name: string; description?: string; entryUrl: string; official?: boolean; version?: string; author?: string; icon?: string; keywords?: string[]; permissions?: string[]; config?: Record<string, string | number | boolean>; tone?: string; clipboardRules?: PluginClipboardRule[]; features?: PluginFeatureItem[] }) => {
     try {
       const data = readData()
       // 当前应用数据。
@@ -3140,6 +3714,7 @@ function registerIpc(): void {
         enabled: true,
         pluginType: 'remote',
         entry: entryUrl,
+        official: plain.official === undefined ? Boolean(existing?.official) : Boolean(plain.official),
         icon: plain.icon != null ? String(plain.icon) : existing?.icon,
         tone: plain.tone != null ? String(plain.tone) : existing?.tone,
         version: String(plain.version || existing?.version || '1.0.0'),
@@ -3156,7 +3731,7 @@ function registerIpc(): void {
       writeData(data)
       return data.plugins
     } catch (error) {
-      throw new Error(error instanceof Error ? error.message : '安装官方插件失败')
+      throw new Error(error instanceof Error ? error.message : '安装商店插件失败')
     }
   })
   /**
@@ -3238,7 +3813,8 @@ function registerIpc(): void {
     if (!mainWindow || mainWindow.isDestroyed()) return false
     const normalized = Math.min(100, Math.max(30, Math.round(Number(opacity) || defaultSettings.opacity)))
     // 规范化后的透明度百分比。
-    mainWindow.setOpacity(normalized / 100)
+    mainWindowTargetOpacity = normalized / 100
+    if (isMainWindowPresented()) mainWindow.setOpacity(mainWindowTargetOpacity)
     return true
   })
   ipcMain.handle('settings:save', async (_event, settings: Settings) => {
@@ -3249,14 +3825,16 @@ function registerIpc(): void {
     data.settings = normalizeSettings(settings)
     appendLog(data, 'settings', 'preferences', 'Save settings')
     writeData(data)
-    mainWindow?.setOpacity(data.settings.opacity / 100)
+    mainWindowTargetOpacity = data.settings.opacity / 100
+    if (isMainWindowPresented()) mainWindow?.setOpacity(mainWindowTargetOpacity)
     syncMainWindowBackgroundColor()
     shortcutSuspendedForRecording = false
     registerShortcut()
     if (!shortcutRegistered) {
       data.settings = previousSettings
       writeData(data)
-      mainWindow?.setOpacity(previousSettings.opacity / 100)
+      mainWindowTargetOpacity = previousSettings.opacity / 100
+      if (isMainWindowPresented()) mainWindow?.setOpacity(mainWindowTargetOpacity)
       registerShortcut()
       throw new Error('快捷键已被系统或其他应用占用')
     }
@@ -3272,6 +3850,7 @@ function registerIpc(): void {
       }
       throw error instanceof Error ? error : new Error('开机自启配置失败')
     }
+    startApplicationUpdateScheduler()
     if (data.settings.syncEnabled && data.settings.serverToken) await requestServer(data.settings, '/api/user/settings', { method: 'PUT', body: JSON.stringify({ settings: data.settings }) })
     return data.settings
   })
@@ -3288,7 +3867,9 @@ function registerIpc(): void {
       isPackaged: app.isPackaged
     }
   })
+  ipcMain.handle('settings:update-state', () => applicationUpdateState)
   ipcMain.handle('settings:check-update', async () => checkApplicationUpdate(readData().settings))
+  ipcMain.handle('settings:download-update', async () => downloadAndInstallApplicationUpdate())
   ipcMain.handle('data:export', async () => runWithVisibleNativeDialog(async (ownerWindow) => {
     const result = ownerWindow
       ? await dialog.showSaveDialog(ownerWindow, { title: 'Export AToolBox data', defaultPath: 'atoolbox-backup-' + new Date().toISOString().slice(0, 10) + '.json', filters: [{ name: 'JSON', extensions: ['json'] }] })
@@ -3324,7 +3905,7 @@ function registerIpc(): void {
   ipcMain.handle('webdav:restore', async (_event, payload: { settings: WebDavConnectionSettings; remoteFilePath: string }) => restoreWebDavBackup(payload.settings, payload.remoteFilePath))
   ipcMain.handle('sync:test', async () => requestServer<{ connected: boolean; storageMode: string; database: string }>(readData().settings, '/api/health/db'))
   ipcMain.handle('sync:login', async (_event, payload: { username: string; password: string }) => { const data = readData(); const user = await loginAgainstServer(data, payload); appendLog(data, 'auth', user.username, 'Login from sync settings'); writeData(data); return data.settings })
-  ipcMain.handle('sync:pull', async () => { const data = readData(); const plugins = await requestServer<PluginRecord[]>(data.settings, '/api/plugins'); const nextData = { ...data, plugins: mergeDefaultPlugins(plugins, data.settings.apiBaseUrl) }; writeData(nextData); return { ...nextData, users: [], currentUser: toUserProfile(nextData.users.find((user) => user.id === nextData.currentUserId)) } })
+  ipcMain.handle('sync:pull', async () => { const data = readData(); const plugins = await requestServer<PluginRecord[]>(data.settings, '/api/plugins'); const nextData = { ...data, plugins: mergeDefaultPlugins(plugins) }; writeData(nextData); return { ...nextData, users: [], currentUser: toUserProfile(nextData.users.find((user) => user.id === nextData.currentUserId)) } })
   ipcMain.handle('application:list', () => listLocalApplicationsDeduped())
   ipcMain.handle('application:open', async (_event, applicationPath: string) => launchApplicationAndHideWindow(() => openLocalApplication(applicationPath)))
   ipcMain.handle('application:show-item-in-folder', (_event, applicationPath: string) => showLocalApplicationInFolder(applicationPath))
@@ -3400,6 +3981,7 @@ app.whenReady().then(() => {
   createTray()
   registerIpc()
   registerShortcut()
+  startApplicationUpdateScheduler()
   try {
     applyAutoLaunch(readData().settings.autoLaunch)
   } catch (error) {
@@ -3417,5 +3999,5 @@ app.whenReady().then(() => {
   }
 })
 app.on('window-all-closed', () => { hideMainWindow() })
-app.on('will-quit', () => { globalShortcut.unregisterAll(); stopWindowHeightAnimation() })
+app.on('will-quit', () => { globalShortcut.unregisterAll(); stopWindowHeightAnimation(); stopApplicationUpdateScheduler() })
 

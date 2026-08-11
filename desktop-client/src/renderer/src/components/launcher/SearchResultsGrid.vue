@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Search } from 'lucide-vue-next'
 import type { SearchResult } from '../../types/ui'
 import LauncherTileButton from './LauncherTileButton.vue'
 
@@ -12,14 +13,17 @@ const emit = defineEmits<{
   run: [result: SearchResult]
   contextmenu: [event: MouseEvent, result: SearchResult]
 }>()
+// 搜索结果执行与右键事件。
 </script>
 
 <template>
   <div class="search-results-panel">
-    <!-- 与「最近使用」同一套标题栏样式，让搜索态和主页保持一致的分区感 -->
     <div class="launcher-toolbar">
-      <strong>{{ title }}</strong>
-      <span v-if="results.length > 0">{{ results.length }} 项</span>
+      <div class="launcher-section-heading">
+        <span class="launcher-section-icon"><Search :size="15" /></span>
+        <strong>{{ title }}</strong>
+        <span v-if="results.length > 0" class="launcher-section-count">{{ results.length }}</span>
+      </div>
     </div>
     <div v-if="results.length > 0" class="icon-result-grid">
       <LauncherTileButton

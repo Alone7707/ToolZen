@@ -104,7 +104,15 @@ const api = {
     ipcRenderer.on('theme:system-changed', listener)
     return () => ipcRenderer.removeListener('theme:system-changed', listener)
   },
+  getUpdateState: () => invoke('settings:update-state'),
   checkUpdate: () => invoke('settings:check-update'),
+  downloadUpdate: () => invoke('settings:download-update'),
+  onUpdateStateChanged: (callback: (state: unknown) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, state: unknown) => callback(state)
+    // 应用更新状态变化事件监听器。
+    ipcRenderer.on('settings:update-state-changed', listener)
+    return () => ipcRenderer.removeListener('settings:update-state-changed', listener)
+  },
   exportData: () => invoke('data:export'),
   importData: () => invoke('data:import'),
   testWebDavConnection: (settings: unknown) => invoke('webdav:test', settings),

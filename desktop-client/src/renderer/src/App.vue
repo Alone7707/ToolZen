@@ -1,7 +1,7 @@
 <script setup lang='ts'>
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import type { Ref } from 'vue'
-import { CodeXml, MoreVertical, Search, Settings as SettingsIcon, Store, UserRound, X } from 'lucide-vue-next'
+import { ArrowLeft, Boxes, CodeXml, LoaderCircle, MoreVertical, Search, Settings as SettingsIcon, Store, UserRound, X } from 'lucide-vue-next'
 import StatusToast from './components/common/StatusToast.vue'
 import AvatarCircleButton from './components/common/AvatarCircleButton.vue'
 import AvatarCropDialog from './components/common/AvatarCropDialog.vue'
@@ -13,6 +13,7 @@ import AccountAuthPanel from './components/account/AccountAuthPanel.vue'
 import AccountProfilePanel from './components/account/AccountProfilePanel.vue'
 import PreferencesPanel from './components/settings/PreferencesPanel.vue'
 import PluginStorePage from './components/plugins/PluginStorePage.vue'
+import BuiltinPluginHost from './components/plugins/BuiltinPluginHost.vue'
 import RemotePluginHost from './components/plugins/RemotePluginHost.vue'
 import { createAuthForm, createProfileForm, useAvatarUpload } from './composables/useAvatarUpload'
 import { useAsyncAction } from './composables/useAsyncAction'
@@ -51,6 +52,12 @@ const keyword = ref('')
 // 全局搜索关键词。
 const imageCandidate = ref('')
 // 剪贴板 / 粘贴识别到的图片候选（data URL），供悬浮图片等声明 image 规则的插件使用。
+const isImageCandidateLoading = ref(false)
+// 粘贴图片是否正在读取或等待缩略图解码。
+let imageCandidateReader: FileReader | null = null
+// 当前图片读取器，用于重复粘贴或取消时中断上一轮读取。
+let imageCandidateReadVersion = 0
+// 图片读取版本号，防止旧读取结果覆盖最新一次粘贴。
 const currentUser = ref<UserProfile | null>(null)
 // 当前登录用户。
 const activeView = ref<ViewKey>('search')
@@ -116,6 +123,8 @@ const recentGridElement = ref<HTMLElement | null>(null)
 	// 当前账号固定启动项。
 const selectedPluginCode = ref('encoding_assistant')
 // 当前选中插件编码。
+const builtinWorkspacePluginCodes = new Set(['json_toolbox', 'color_picker', 'float_image'])
+// 使用独立内置组件工作区的官方插件编码。
 const encodingOperation = ref<EncodingOperation>('base64_decode')
 // 当前编码助手操作。
 const pluginInput = ref('')
@@ -128,10 +137,23 @@ const remotePluginSeedText = ref('')
 const remotePluginEnterAction = ref<PluginEnterAction | null>(null)
 // 远程插件本次打开的进入动作（feature cmds 命中信息，供 onPluginEnter）。
 // 打开远程插件时带入的剪贴板/搜索文本（粘贴自动格式化由插件自行处理）。
-const updateMessage = ref('')
-// 更新检查结果。
-const webDavMessage = ref('')
-// WebDAV 连接与备份状态。
+const applicationUpdateState = ref<AppUpdateState>({
+  currentVersion: '',
+  latestVersion: null,
+  updateAvailable: false,
+  notes: '',
+  sizeBytes: 0,
+  sha256: '',
+  downloadUrl: null,
+  publishedAt: null,
+  message: '',
+  checkedAt: '',
+  phase: 'idle',
+  progress: 0
+})
+// 主进程维护的应用更新状态。
+const applicationUpdateConfirmOpen = ref(false)
+// 手动检查发现新版本后的确认框状态。
 const isWebDavBusy = ref(false)
 // WebDAV 操作是否正在执行。
 const webDavBackups = ref<WebDavBackupFile[]>([])
@@ -140,7 +162,7 @@ const selectedWebDavBackupPath = ref('')
 // 当前选择的 WebDAV 备份文件路径。
 const isRecordingShortcut = ref(false)
 // 快捷键录制状态。
-const settings = reactive<Settings>({ shortcut: 'CommandOrControl+Space', theme: 'system', searchHistoryEnabled: true, maxSearchHistory: 100, opacity: 96, sessionResetSeconds: 30, autoLaunch: false, autoUpdate: false, apiBaseUrl: import.meta.env.DEV ? 'http://127.0.0.1:3000' : 'http://192.3.90.246:3000', syncEnabled: false, serverToken: '', webdavUrl: '', webdavUsername: '', webdavPassword: '', webdavRemotePath: '/AToolBox/backups' })
+const settings = reactive<Settings>({ shortcut: 'CommandOrControl+Space', theme: 'system', searchHistoryEnabled: true, maxSearchHistory: 100, opacity: 96, sessionResetSeconds: 30, autoLaunch: false, autoUpdate: true, apiBaseUrl: import.meta.env.DEV ? 'http://127.0.0.1:3000' : 'http://192.3.90.246:3000', syncEnabled: false, serverToken: '', webdavUrl: '', webdavUsername: '', webdavPassword: '', webdavRemotePath: '/AToolBox/backups' })
 // 应用设置。首屏占位值，主进程 loadData 后会被真实设置覆盖，这里也按环境区分免得闪一下错地址。
 const contextMenu = reactive<ContextMenuState>({ visible: false, x: 0, y: 0, item: null })
 // 启动项右键菜单状态。
@@ -156,6 +178,8 @@ let removeShortcutClipboardImageCandidateListener: (() => void) | null = null
 // 快捷键唤出剪贴板候选事件清理方法。
 let removeSystemThemeChangedListener: (() => void) | null = null
 // 主进程系统主题变化事件清理方法。
+let removeApplicationUpdateStateListener: (() => void) | null = null
+// 主进程应用更新状态事件清理方法。
 let removeWindowHiddenListener: (() => void) | null = null
 // 主窗口隐藏事件清理方法。
 let removeWindowShownListener: (() => void) | null = null
@@ -230,6 +254,18 @@ const contextMenuStyle = computed(() => ({ left: contextMenu.x + 'px', top: cont
 // 右键菜单定位样式。
 const hasSearchKeyword = computed(() => keyword.value.trim().length > 0)
 // 是否正在搜索。
+const hasApplicationUpdate = computed(() => applicationUpdateState.value.updateAvailable)
+// 是否存在高于当前版本的新版本，用于两处红点。
+const isApplicationUpdateBusy = computed(() => applicationUpdateState.value.phase === 'checking' || applicationUpdateState.value.phase === 'downloading' || applicationUpdateState.value.phase === 'ready')
+// 更新检查、下载或启动安装器是否正在进行。
+const applicationUpdateDescription = computed(() => {
+  const state = applicationUpdateState.value
+  // 当前待确认的更新状态。
+  const packageText = state.sizeBytes > 0 ? formatApplicationUpdateSize(state.sizeBytes) : '未知大小'
+  // 安装包大小文案。
+  return `当前版本：${state.currentVersion || '未知'}\n目标版本：${state.latestVersion || '未知'}\n安装包：${packageText}\n\n更新内容\n${state.notes || '本次未填写更新内容'}`
+})
+// 新版本确认框的版本、大小与更新内容。
 const shouldShowSearchResults = computed(() => hasSearchKeyword.value || hasImageCandidate.value)
 // 是否应该显示搜索结果网格：输入了关键词或有图片候选。
 const searchResultsTitle = computed(() => hasSearchKeyword.value ? '搜索结果' : '剪贴板图片')
@@ -383,11 +419,11 @@ async function runLauncherTile(tile: LauncherTile): Promise<void> {
 /** 最近使用/已固定网格展开后最多显示的行数，超出则在网格内滚动。 */
 const maxExpandedLauncherRows = 3
 /** 网格高度过渡时长（毫秒），与 style.css 中的 transition 保持同一来源。 */
-const launcherGridTransitionMs = 300
+const launcherGridTransitionMs = 200
 /** 网格高度过渡曲线。 */
-const launcherGridTransitionEasing = 'cubic-bezier(0.22, 1, 0.36, 1)'
+const launcherGridTransitionEasing = 'cubic-bezier(0.23, 1, 0.32, 1)'
 /** 收起态单行高度回退值，与 style.css 中 .recent-grid/.pinned-grid 的 max-height 对应。 */
-const collapsedLauncherRowFallback = 88
+const collapsedLauncherRowFallback = 95
 
 /**
  * 主窗口当前实际可用的高度上限。
@@ -563,7 +599,7 @@ function resolveLauncherGridState(gridElement: HTMLElement, expanded: boolean): 
  * 窗口高度由调用方在同一帧按终点一次调到位。
  */
 function syncLauncherGridHeight(gridElement: HTMLElement | null, expanded: boolean, animate = false): boolean | null {
-  if (!gridElement) return false
+  if (!gridElement) return null
   const state = resolveLauncherGridState(gridElement, expanded)
   // 目标高度与滚动状态。
   if (!state) return null
@@ -627,6 +663,40 @@ function updateLauncherOverflow(section: LauncherGridSection): void {
 }
 
 /**
+ * 记录最近使用网格元素，并在子组件模板引用完成后刷新溢出状态。
+ */
+function handleRecentGridElement(element: HTMLElement | null): void {
+  recentGridElement.value = element
+  if (!element) return
+  void nextTick(() => {
+    if (recentGridElement.value !== element) return
+    updateLauncherOverflow(recentGridSection)
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => {
+        if (recentGridElement.value === element) updateLauncherOverflow(recentGridSection)
+      })
+    })
+  })
+}
+
+/**
+ * 记录已固定网格元素，并在子组件模板引用完成后刷新溢出状态。
+ */
+function handlePinnedGridElement(element: HTMLElement | null): void {
+  pinnedGridElement.value = element
+  if (!element) return
+  void nextTick(() => {
+    if (pinnedGridElement.value !== element) return
+    updateLauncherOverflow(pinnedGridSection)
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => {
+        if (pinnedGridElement.value === element) updateLauncherOverflow(pinnedGridSection)
+      })
+    })
+  })
+}
+
+/**
  * 切换网格展开状态。只翻转状态，动画交给 expanded 的 watch 统一播放，
  * 避免这里和 watch 各触发一次过渡导致动画被重启。
  */
@@ -657,7 +727,7 @@ function collapseAllLauncherGrids(): void {
 
 /**
  * 过渡中的网格「终点高度 − 当前高度」之和（带符号，可为负）。
- * 网格过渡 300ms，而窗口高度同步在过渡刚起步时执行，直接量到的必然是中间帧：
+ * 网格过渡期间窗口高度同步在刚起步时执行，直接量到的必然是中间帧：
  * 展开时窗口偏矮会切掉末行；收起时窗口偏高，于是先缩到一个比一行高二十来像素的
  * 高度、等动画结束再缩一次。两个方向都按终点折算，窗口高度才会一次到位。
  * excludedGrid 用于排除调用方自身（算行数上限时只关心别的网格造成的开销）。
@@ -1131,6 +1201,11 @@ function handleGlobalKeydown(event: KeyboardEvent): void {
     if (!isAvatarUploading.value) closeAvatarCrop()
     return
   }
+  // 应用更新确认框只关闭自身，不连带退出个人中心。
+  if (applicationUpdateConfirmOpen.value) {
+    cancelApplicationUpdate()
+    return
+  }
   // 放弃修改确认框优先响应 Esc（等同「取消」，保留草稿）。
   if (discardProfileConfirmOpen.value) {
     cancelDiscardProfileChanges()
@@ -1149,7 +1224,7 @@ function handleGlobalKeydown(event: KeyboardEvent): void {
     switchView('search')
     return
   }
-  if (imageCandidate.value) {
+  if (imageCandidate.value || isImageCandidateLoading.value) {
     dismissImageCandidate()
     return
   }
@@ -1485,9 +1560,9 @@ const imageCandidatePlugins = computed<PluginRecord[]>(() =>
 const hasImageCandidate = computed(() => Boolean(imageCandidate.value) && imageCandidatePlugins.value.length > 0)
 // 图片候选是否真正可用（有图片且有可处理它的插件）。
 
-const searchPlaceholder = computed(() =>
-  hasImageCandidate.value ? '已取到剪贴板图片，选择下方插件处理' : '搜索功能 / 粘贴文件、图片'
-)
+const searchPlaceholder = computed(() => isImageCandidateLoading.value
+  ? '正在读取粘贴的图片...'
+  : hasImageCandidate.value ? '已取到剪贴板图片，选择下方插件处理' : '搜索功能 / 粘贴文件、图片')
 // 搜索框占位提示：图片候选期间说明操作，可处理图片的插件以普通结果形式排在下方网格。
 
 /**
@@ -1496,6 +1571,10 @@ const searchPlaceholder = computed(() =>
 function handleShortcutClipboardImageCandidate(dataUrl: string): void {
   if (!/^data:image\//i.test(dataUrl)) return
   if (!imageCandidatePlugins.value.length) return
+  imageCandidateReadVersion += 1
+  imageCandidateReader?.abort()
+  imageCandidateReader = null
+  isImageCandidateLoading.value = false
   hideContextMenu()
   switchView('search')
   imageCandidate.value = dataUrl
@@ -1510,14 +1589,51 @@ function handleSearchPaste(event: ClipboardEvent): void {
   // 粘贴内容中的图片文件。
   if (!imageFile || !imageCandidatePlugins.value.length) return
   event.preventDefault()
+  imageCandidateReadVersion += 1
+  imageCandidateReader?.abort()
+  const readVersion = imageCandidateReadVersion
+  // 本次读取版本，用于忽略已经被后续粘贴替代的回调。
   const reader = new FileReader()
   // 图片读取器。
+  imageCandidateReader = reader
+  imageCandidate.value = ''
+  isImageCandidateLoading.value = true
   reader.onload = () => {
+    if (readVersion !== imageCandidateReadVersion) return
+    imageCandidateReader = null
     const dataUrl = String(reader.result || '')
     // 图片 data URL。
-    if (/^data:image\//i.test(dataUrl)) imageCandidate.value = dataUrl
+    if (/^data:image\//i.test(dataUrl)) {
+      imageCandidate.value = dataUrl
+      return
+    }
+    isImageCandidateLoading.value = false
+    setStatus('图片读取失败，请重新粘贴')
+  }
+  reader.onerror = () => {
+    if (readVersion !== imageCandidateReadVersion) return
+    imageCandidateReader = null
+    isImageCandidateLoading.value = false
+    setStatus('图片读取失败，请重新粘贴')
   }
   reader.readAsDataURL(imageFile)
+}
+
+/**
+ * 在粘贴图片缩略图完成解码后结束加载反馈。
+ */
+function handleImageCandidateThumbnailLoad(): void {
+  if (!imageCandidate.value) return
+  isImageCandidateLoading.value = false
+}
+
+/**
+ * 处理粘贴图片缩略图解码失败并清理不可用候选。
+ */
+function handleImageCandidateThumbnailError(): void {
+  imageCandidate.value = ''
+  isImageCandidateLoading.value = false
+  setStatus('图片预览失败，请重新粘贴')
 }
 
 /**
@@ -1526,6 +1642,10 @@ function handleSearchPaste(event: ClipboardEvent): void {
 function openImageCandidatePlugin(plugin: PluginRecord): void {
   const seed = imageCandidate.value
   // 本次传给插件的图片内容。
+  imageCandidateReadVersion += 1
+  imageCandidateReader?.abort()
+  imageCandidateReader = null
+  isImageCandidateLoading.value = false
   imageCandidate.value = ''
   const imgFeature = (plugin.features || []).find((feature) => (feature.cmds || []).some((cmd) => typeof cmd === 'object' && cmd.type === 'img'))
   // 声明 img 指令的功能。
@@ -1536,6 +1656,10 @@ function openImageCandidatePlugin(plugin: PluginRecord): void {
  * Esc 移除搜索框内的图片候选，并把焦点交回输入框继续输入。
  */
 function dismissImageCandidate(): void {
+  imageCandidateReadVersion += 1
+  imageCandidateReader?.abort()
+  imageCandidateReader = null
+  isImageCandidateLoading.value = false
   imageCandidate.value = ''
   focusSearchInput()
 }
@@ -1589,11 +1713,14 @@ function resetWindowSessionState(): void {
   // 会话重置后再唤出，登录面板应回到干净的登录态。
   activeView.value = 'search'
   keyword.value = ''
+  imageCandidateReadVersion += 1
+  imageCandidateReader?.abort()
+  imageCandidateReader = null
+  isImageCandidateLoading.value = false
   imageCandidate.value = ''
   selectedLauncherIndex.value = -1
   statusMessage.value = ''
-  updateMessage.value = ''
-  webDavMessage.value = ''
+  applicationUpdateConfirmOpen.value = false
   isWebDavBusy.value = false
   selectedWebDavBackupPath.value = ''
   selectedPluginCode.value = 'encoding_assistant'
@@ -1680,8 +1807,6 @@ function handleWindowSessionReset(): void {
 function handleWindowShown(): void {
   clearWindowSessionResetTimer()
   focusSearchInput()
-  // 后台静默刷新应用列表，确保新安装的软件能被搜到。
-  window.atoolbox.listApplications().then((list) => { applications.value = list }).catch(() => {})
 }
 
 /**
@@ -1918,13 +2043,13 @@ async function openInstalledPluginFromStore(code: string): Promise<void> {
  * 仅写入元数据 + entryUrl；打开时 defineAsyncComponent 加载。
  */
 async function downloadOfficialPluginFromStore(item: StoreCatalogItem): Promise<void> {
-  // 官方插件随客户端默认安装：直接打开，不走安装流程（也无需登录）。
-  if (item.official || item.builtin || item.code === 'encoding_assistant' || plugins.value.some((plugin) => plugin.code === item.code && plugin.official)) {
+  // 只有客户端内置插件直接打开；官方托管远程插件仍需安装。
+  if (item.builtin || item.runtime === 'builtin' || plugins.value.some((plugin) => plugin.code === item.code && plugin.pluginType === 'builtin')) {
     await openInstalledPluginFromStore(item.code)
     return
   }
   if (!currentUser.value) {
-    setStatus('请先登录账号再安装官方插件')
+    setStatus('请先登录账号再安装插件')
     openPersonalCenter()
     return
   }
@@ -1945,6 +2070,7 @@ async function downloadOfficialPluginFromStore(item: StoreCatalogItem): Promise<
       name: String(item.name || '').trim(),
       description: String(item.description || ''),
       entryUrl,
+      official: Boolean(item.official),
       version: String(item.version || '1.0.0'),
       author: String(item.author || 'AToolBox Official'),
       icon: item.icon != null ? String(item.icon) : undefined,
@@ -1979,13 +2105,13 @@ async function downloadOfficialPluginFromStore(item: StoreCatalogItem): Promise<
       void window.atoolbox.reportStoreDownload(payload.code)
       // 上报下载计数（失败静默）。
     }
-    setStatus('已安装官方插件「' + payload.name + '」')
+    setStatus('已安装插件「' + payload.name + '」')
   } catch (error) {
     const message = error instanceof Error
       ? error.message
       : (typeof error === 'object' && error && 'message' in error)
         ? String((error as { message: unknown }).message)
-        : String(error || '安装官方插件失败')
+        : String(error || '安装插件失败')
     // 归一化 IPC 错误文案。
     setStatus(message.includes('No handler') || message.includes('plugin:install-remote')
       ? '安装通道未注册：请完全退出后重启应用'
@@ -2000,6 +2126,15 @@ function isSelectedRemoteVuePlugin(): boolean {
   const plugin = selectedPlugin.value
   // 当前插件。
   return Boolean(plugin && plugin.pluginType === 'remote' && plugin.entry && /^https?:\/\//i.test(plugin.entry))
+}
+
+/**
+ * 当前选中插件是否使用客户端内置组件工作区。
+ */
+function isSelectedBuiltinWorkspacePlugin(): boolean {
+  const plugin = selectedPlugin.value
+  // 当前插件。
+  return Boolean(plugin && plugin.pluginType === 'builtin' && builtinWorkspacePluginCodes.has(plugin.code))
 }
 
 /**
@@ -2239,8 +2374,6 @@ function canDeleteSelectedPlugin(): boolean {
   const plugin = selectedPlugin.value
   // 当前插件。
   if (!plugin) return false
-  // 官方插件随客户端默认安装，不提供卸载入口。
-  if (plugin.official) return false
   return plugin.pluginType === 'local' || plugin.pluginType === 'remote'
 }
 
@@ -2325,7 +2458,7 @@ function getPluginIconUrl(plugin: PluginRecord): string | undefined {
 }
 
 /**
- * 打开插件并记录插件本身；seedText 仅传给本次打开的远程插件；
+ * 打开插件并记录插件本身；seedText 传给本次打开的组件插件；
  * enterAction 为 feature cmds 命中信息（省略时按纯打开/文本进入构造）。
  */
 async function openPlugin(code: string, seedText = '', enterAction?: PluginEnterAction): Promise<void> {
@@ -2462,10 +2595,6 @@ async function deletePlugin(code: string) {
   }
   if (plugin.pluginType === 'builtin' || code === 'encoding_assistant') {
     setStatus('内置插件不可卸载')
-    return
-  }
-  if (plugin.official) {
-    setStatus('官方插件默认安装，不可卸载')
     return
   }
   try {
@@ -2771,7 +2900,7 @@ const defaultPreferences = {
   opacity: 96,
   sessionResetSeconds: 30,
   autoLaunch: false,
-  autoUpdate: false
+  autoUpdate: true
 }
 
 /**
@@ -2829,9 +2958,58 @@ async function saveSettings(): Promise<void> {
  * 检查更新。
  */
 async function checkUpdate(): Promise<void> {
-  const result = await window.atoolbox.checkUpdate()
-  // 更新检查结果。
-  updateMessage.value = result.message + '（' + result.currentVersion + '）'
+  if (isApplicationUpdateBusy.value) return
+  setStatus('正在检查更新...')
+  try {
+    const result = await window.atoolbox.checkUpdate()
+    // 更新检查结果。
+    applicationUpdateState.value = {
+      ...applicationUpdateState.value,
+      ...result,
+      phase: result.updateAvailable ? 'available' : (result.message.startsWith('检查更新失败') ? 'error' : 'idle'),
+      progress: 0
+    }
+    setStatus(`${result.message}（当前版本 ${result.currentVersion}）`, 5000)
+    if (result.updateAvailable) applicationUpdateConfirmOpen.value = true
+  } catch (error) {
+    setStatus(error instanceof Error ? error.message : '检查更新失败', 6000)
+  }
+}
+
+/** 把安装包字节数格式化为紧凑的可读文本。 */
+function formatApplicationUpdateSize(sizeBytes: number): string {
+  const bytes = Math.max(0, Number(sizeBytes) || 0)
+  // 规范化后的安装包字节数。
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`
+  return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`
+}
+
+/** 接收静默检查或下载阶段的主进程状态，不主动打开确认框。 */
+function handleApplicationUpdateState(state: AppUpdateState): void {
+  applicationUpdateState.value = state
+  if (state.phase === 'downloading') {
+    setStatus(`${state.message}${state.progress > 0 ? ` ${state.progress}%` : ''}`)
+  } else if (state.phase === 'ready' || state.phase === 'error') {
+    setStatus(state.message, 6000)
+  }
+}
+
+/** 取消本次手动更新确认，保留红点供稍后处理。 */
+function cancelApplicationUpdate(): void {
+  applicationUpdateConfirmOpen.value = false
+}
+
+/** 确认更新后交给主进程下载安装包、校验并启动安装器。 */
+async function confirmApplicationUpdate(): Promise<void> {
+  applicationUpdateConfirmOpen.value = false
+  setStatus(`正在下载 ${applicationUpdateState.value.latestVersion || '新版本'}...`)
+  try {
+    await window.atoolbox.downloadUpdate()
+  } catch (error) {
+    setStatus(error instanceof Error ? error.message : '更新安装失败', 6000)
+  }
 }
 
 /**
@@ -2872,13 +3050,13 @@ function getWebDavConnectionSettings(): WebDavConnectionSettings {
 async function testWebDav(): Promise<void> {
   if (isWebDavBusy.value) return
   isWebDavBusy.value = true
-  webDavMessage.value = '正在连接 WebDAV...'
+  setStatus('正在连接 WebDAV...')
   try {
     const result = await window.atoolbox.testWebDavConnection(getWebDavConnectionSettings())
     // WebDAV 连接测试结果。
-    webDavMessage.value = '连接正常：' + result.remotePath
+    setStatus('连接正常：' + result.remotePath, 5000)
   } catch (error) {
-    webDavMessage.value = error instanceof Error ? error.message : 'WebDAV 连接失败'
+    setStatus(error instanceof Error ? error.message : 'WebDAV 连接失败', 6000)
   } finally {
     isWebDavBusy.value = false
   }
@@ -2890,15 +3068,15 @@ async function testWebDav(): Promise<void> {
 async function backupToWebDav(): Promise<void> {
   if (isWebDavBusy.value) return
   isWebDavBusy.value = true
-  webDavMessage.value = '正在压缩并上传备份...'
+  setStatus('正在压缩并上传备份...')
   try {
     const result = await window.atoolbox.backupToWebDav(getWebDavConnectionSettings())
     // WebDAV 备份上传结果。
     webDavBackups.value = await window.atoolbox.listWebDavBackups(getWebDavConnectionSettings())
     selectedWebDavBackupPath.value = result.remotePath
-    webDavMessage.value = `备份完成：${result.fileName}（${Math.max(1, Math.round(result.size / 1024))} KB）`
+    setStatus(`备份完成：${result.fileName}（${Math.max(1, Math.round(result.size / 1024))} KB）`, 6000)
   } catch (error) {
-    webDavMessage.value = error instanceof Error ? error.message : 'WebDAV 备份失败'
+    setStatus(error instanceof Error ? error.message : 'WebDAV 备份失败', 6000)
   } finally {
     isWebDavBusy.value = false
   }
@@ -2910,15 +3088,15 @@ async function backupToWebDav(): Promise<void> {
 async function loadWebDavBackups(): Promise<void> {
   if (isWebDavBusy.value) return
   isWebDavBusy.value = true
-  webDavMessage.value = '正在读取 WebDAV 备份列表...'
+  setStatus('正在读取 WebDAV 备份列表...')
   try {
     webDavBackups.value = await window.atoolbox.listWebDavBackups(getWebDavConnectionSettings())
     const selectedBackupExists = webDavBackups.value.some((item) => item.remotePath === selectedWebDavBackupPath.value)
     // 当前选择的备份是否仍存在。
     if (!selectedBackupExists) selectedWebDavBackupPath.value = webDavBackups.value[0]?.remotePath || ''
-    webDavMessage.value = webDavBackups.value.length > 0 ? `已找到 ${webDavBackups.value.length} 个 ZIP 备份` : '远程目录中暂无 ZIP 备份'
+    setStatus(webDavBackups.value.length > 0 ? `已找到 ${webDavBackups.value.length} 个 ZIP 备份` : '远程目录中暂无 ZIP 备份')
   } catch (error) {
-    webDavMessage.value = error instanceof Error ? error.message : '读取 WebDAV 备份列表失败'
+    setStatus(error instanceof Error ? error.message : '读取 WebDAV 备份列表失败', 6000)
   } finally {
     isWebDavBusy.value = false
   }
@@ -2935,17 +3113,15 @@ async function restoreSelectedWebDavBackup(): Promise<void> {
   try {
     if (!window.confirm(`确定使用 ${selectedBackup?.fileName || '所选 ZIP 备份'} 覆盖当前应用数据吗？`)) return
     isWebDavBusy.value = true
-    webDavMessage.value = '正在下载并还原 ZIP 备份...'
+    setStatus('正在下载并还原 ZIP 备份...')
     try {
       await window.atoolbox.restoreWebDavBackup({ settings: getWebDavConnectionSettings(), remoteFilePath: selectedWebDavBackupPath.value })
       await loadData()
       await loadAuxiliaryData()
-      webDavMessage.value = `还原完成：${selectedBackup?.fileName || selectedWebDavBackupPath.value}`
       setStatus(`ZIP 备份还原成功：${selectedBackup?.fileName || selectedWebDavBackupPath.value}`, 6000)
     } catch (error) {
       const restoreErrorMessage = error instanceof Error ? error.message : 'WebDAV ZIP 备份还原失败'
       // WebDAV ZIP 备份还原错误提示。
-      webDavMessage.value = restoreErrorMessage
       setStatus(restoreErrorMessage, 6000)
     } finally {
       isWebDavBusy.value = false
@@ -2982,7 +3158,11 @@ watch([() => pinnedLauncherTiles.value.length, activeView, shouldShowSearchResul
 // 展开状态是过渡的唯一触发点：按钮只翻状态，网格动画与窗口高度都由这里同帧发起。
 launcherGridSections.forEach((section) => {
   watch(section.expanded, () => {
-    const animate = !section.skipNextAnimation
+    const activeElement = document.activeElement
+    // 当前获得焦点的界面元素。
+    const triggeredByKeyboard = activeElement instanceof HTMLElement && activeElement.classList.contains('launcher-expand-button') && activeElement.matches(':focus-visible')
+    // 展开操作是否来自键盘，键盘高频操作保持即时响应。
+    const animate = !section.skipNextAnimation && !triggeredByKeyboard && !window.matchMedia('(prefers-reduced-motion: reduce)').matches
     // 本次是否播放过渡（会话重置等非交互场景直接落地）。
     section.skipNextAnimation = false
     syncLauncherGridHeight(section.element.value, section.expanded.value, animate)
@@ -3014,10 +3194,12 @@ onMounted(async () => {
   removeShortcutRecordingCapturedListener = window.atoolbox.onShortcutRecordingCaptured(handleShortcutRecordingCaptured)
   removeShortcutClipboardCandidateListener = window.atoolbox.onShortcutClipboardCandidate(handleShortcutClipboardCandidate)
   removeShortcutClipboardImageCandidateListener = window.atoolbox.onShortcutClipboardImageCandidate(handleShortcutClipboardImageCandidate)
+  removeApplicationUpdateStateListener = window.atoolbox.onUpdateStateChanged(handleApplicationUpdateState)
   removeWindowHiddenListener = window.atoolbox.onWindowHidden(handleWindowHidden)
   removeWindowShownListener = window.atoolbox.onWindowShown(handleWindowShown)
   removeWindowSessionResetListener = window.atoolbox.onWindowSessionReset(handleWindowSessionReset)
   removeWindowFocusSearchListener = window.atoolbox.onWindowFocusSearch(handleWindowFocusSearch)
+  applicationUpdateState.value = await window.atoolbox.getUpdateState()
   await loadData()
   await loadAuxiliaryData()
   await nextTick()
@@ -3043,6 +3225,8 @@ onUnmounted(() => {
   removeShortcutClipboardCandidateListener = null
   removeShortcutClipboardImageCandidateListener?.()
   removeShortcutClipboardImageCandidateListener = null
+  removeApplicationUpdateStateListener?.()
+  removeApplicationUpdateStateListener = null
   removeWindowHiddenListener?.()
   removeWindowHiddenListener = null
   removeWindowShownListener?.()
@@ -3071,31 +3255,52 @@ onUnmounted(() => {
     <section class='workspace'
       :class='{ "personal-center-active": personalCenterOpen, "plugin-store-active": pluginStoreOpen, "plugin-active": isPluginsView() }'>
       <header v-if='!isPluginsView() && !pluginStoreOpen' class='titlebar'>
-        <div class='search-box' :class='{ "has-image-candidate": hasImageCandidate && isSearchView() }'>
-          <Search :size='28' class='search-mark' />
-          <!-- 剪贴板图片以缩略图挂件的形式停在输入框内，不再单独占一条提示栏 -->
-          <span v-if='hasImageCandidate && isSearchView()' class='search-image-chip'>
-            <img class='search-image-chip-thumb' :src='imageCandidate' alt='' draggable='false' />
-            <button type='button' class='search-image-chip-dismiss' title='移除图片（Esc）' aria-label='移除图片' @click='dismissImageCandidate'>✕</button>
-          </span>
-          <input v-model='keyword' :placeholder='searchPlaceholder' @focus='openSearchView' @paste='handleSearchPaste' />
-          <span v-if='statusMessage' class='search-status'>{{ statusMessage }}</span>
-          <button
-            type='button'
-            class='titlebar-store-button'
-            title='插件商店'
-            aria-label='插件商店'
-            @click='openPluginStore'
-          >
-            <Store :size='20' :stroke-width='2.25' />
-          </button>
-          <AvatarCircleButton
-            size='sm'
-            :avatar-url='currentUser?.avatar'
-            :title='currentUser ? (currentUser.nickname || currentUser.username) : "账号与设置"'
-            :show-hover-mask='false'
-            @click='switchView("settings")'
-          />
+        <div class='search-box' :class='{ "has-image-candidate": (hasImageCandidate || isImageCandidateLoading) && isSearchView() }'>
+          <div class='launcher-brand' role='img' aria-label='AToolBox'>
+            <span class='launcher-brand-mark' aria-hidden='true'>
+              <Boxes :size='21' :stroke-width='2' />
+            </span>
+          </div>
+          <div class='search-field' :aria-busy='isImageCandidateLoading'>
+            <Search :size='20' class='search-mark' />
+            <!-- 剪贴板图片以缩略图挂件的形式停在输入框内，不再单独占一条提示栏 -->
+            <span v-if='(hasImageCandidate || isImageCandidateLoading) && isSearchView()' class='search-image-chip' :class='{ "is-loading": isImageCandidateLoading }'>
+              <img
+                v-if='imageCandidate'
+                class='search-image-chip-thumb'
+                :class='{ "is-loading": isImageCandidateLoading }'
+                :src='imageCandidate'
+                alt=''
+                draggable='false'
+                @load='handleImageCandidateThumbnailLoad'
+                @error='handleImageCandidateThumbnailError'
+              />
+              <span v-if='isImageCandidateLoading' class='search-image-loading-indicator' role='status' aria-label='正在读取粘贴的图片'>
+                <LoaderCircle :size='16' :stroke-width='2.2' class='search-image-loading-spinner' aria-hidden='true' />
+              </span>
+              <button v-if='hasImageCandidate && !isImageCandidateLoading' type='button' class='search-image-chip-dismiss' title='移除图片（Esc）' aria-label='移除图片' @click='dismissImageCandidate'>✕</button>
+            </span>
+            <input v-model='keyword' :placeholder='searchPlaceholder' @focus='openSearchView' @paste='handleSearchPaste' />
+          </div>
+          <div class='search-actions'>
+            <button
+              type='button'
+              class='titlebar-store-button'
+              title='插件商店'
+              aria-label='插件商店'
+              @click='openPluginStore'
+            >
+              <Store :size='19' :stroke-width='2' />
+            </button>
+            <AvatarCircleButton
+              size='sm'
+              :avatar-url='currentUser?.avatar'
+              :fallback-label='currentUser ? (currentUser.nickname || currentUser.username) : "A"'
+              :title='currentUser ? (currentUser.nickname || currentUser.username) : "账号与设置"'
+              :show-hover-mask='false'
+              @click='switchView("settings")'
+            />
+          </div>
         </div>
       </header>
 
@@ -3116,8 +3321,8 @@ onUnmounted(() => {
           @toggle-pinned='toggleLauncherExpanded(pinnedGridSection)'
           @run-tile='runLauncherTile'
           @context-menu='(event, tile) => showLauncherContextMenu(event, tile)'
-          @set-recent-grid='(el) => { recentGridElement = el }'
-          @set-pinned-grid='(el) => { pinnedGridElement = el }'
+          @set-recent-grid='handleRecentGridElement'
+          @set-pinned-grid='handlePinnedGridElement'
         />
         <SearchResultsGrid
           v-else
@@ -3145,7 +3350,7 @@ onUnmounted(() => {
       </section>
 
       <section v-else-if='isPluginsView()' class='plugin-page'
-        :class='{ "encoding-page": selectedPlugin?.code === "encoding_assistant" || isSelectedRemoteVuePlugin() }'>
+        :class='{ "encoding-page": selectedPlugin?.code === "encoding_assistant" || isSelectedBuiltinWorkspacePlugin() || isSelectedRemoteVuePlugin() }'>
         <div v-if='selectedPlugin?.code === "encoding_assistant"' class='encoding-workspace'>
           <header class='encoding-workspace-head'>
             <div class='encoding-tabs'>
@@ -3177,6 +3382,13 @@ onUnmounted(() => {
             <pre :class='{ empty: !pluginOutput }'>{{ pluginOutput || '结果将在这里显示' }}</pre>
           </section>
         </div>
+        <BuiltinPluginHost
+          v-else-if='isSelectedBuiltinWorkspacePlugin() && selectedPlugin'
+          class='builtin-plugin-page-host'
+          :plugin-code='selectedPlugin.code'
+          :initial-text='remotePluginSeedText'
+          @status='setStatus'
+        />
         <RemotePluginHost
           v-else-if='isSelectedRemoteVuePlugin() && selectedPlugin'
           class='remote-plugin-page-host'
@@ -3188,6 +3400,7 @@ onUnmounted(() => {
           :initial-text='remotePluginSeedText'
           :enter-action='remotePluginEnterAction'
           :dark='themeClass === "dark"'
+          @status='setStatus'
         />
         <template v-else>
           <div class='plugin-list'>
@@ -3243,85 +3456,103 @@ onUnmounted(() => {
 
       <section v-if='personalCenterOpen' class='settings-modal settings-center-modal personal-center-page'
         :class='themeClass' aria-label='个人中心'>
-        <header class='settings-modal-header personal-center-header'>
-          <div><strong>个人中心</strong><span>{{ personalCenterView === 'account' ? '账号信息' : '偏好设置' }}</span></div>
-          <button type='button' class='settings-modal-close personal-center-close' title='关闭'
-            @click='requestClosePersonalCenter'>
-            <X :size='18' />
-          </button>
-        </header>
-
         <div class='settings-center-layout'>
           <aside class='settings-sidebar'>
-            <button type='button' class='settings-sidebar-button' :class='{ active: personalCenterView === "account" }'
-              @click='requestSelectPersonalCenterView("account")'>
-              <UserRound :size='19' /><span>我的账号</span>
-            </button>
-            <button type='button' class='settings-sidebar-button settings-sidebar-settings'
-              :class='{ active: personalCenterView === "settings" }' @click='requestSelectPersonalCenterView("settings")'>
-              <SettingsIcon :size='19' /><span>设置</span>
+            <div class='settings-sidebar-brand'>
+              <strong>个人中心</strong>
+              <span>{{ personalCenterView === 'account' ? '账号信息' : '偏好设置' }}</span>
+            </div>
+            <nav class='settings-sidebar-nav' aria-label='个人中心导航'>
+              <button type='button' class='settings-sidebar-button' :class='{ active: personalCenterView === "account" }'
+                @click='requestSelectPersonalCenterView("account")'>
+                <UserRound :size='18' /><span>我的账号</span>
+              </button>
+              <button type='button' class='settings-sidebar-button settings-sidebar-settings'
+                :class='{ active: personalCenterView === "settings" }' @click='requestSelectPersonalCenterView("settings")'>
+                <SettingsIcon :size='18' /><span>设置</span>
+                <i v-if='hasApplicationUpdate' class='application-update-dot' aria-label='有新版本'></i>
+              </button>
+            </nav>
+            <button type='button' class='settings-sidebar-back' @click='requestClosePersonalCenter'>
+              <ArrowLeft :size='16' /><span>返回启动器</span>
             </button>
           </aside>
 
-          <main class='settings-center-content'>
-            <section v-if='personalCenterView === "account"' class='settings-view settings-account-view'>
-              <header class='settings-view-header'>
-                <h2>我的账号</h2>
-                <p>{{ currentUser ? '管理服务端账号资料和安全信息' : '登录后可安装插件并同步账号数据' }}</p>
-              </header>
-              <AccountAuthPanel
-                v-if='!currentUser'
-                :auth-mode='authMode'
-                :auth-form='authForm'
-                :is-submitting='isAuthSubmitting'
-                :is-sending-email-code='isSendingEmailCode'
-                :email-code-countdown='emailCodeCountdown'
-                @set-login='setLoginMode'
-                @set-register='setRegisterMode'
-                @submit='submitAuth'
-                @send-email-code='sendEmailCode'
-              />
-              <AccountProfilePanel
-                v-else
-                :current-user='currentUser'
-                :profile-form='profileForm'
-                :is-avatar-uploading='isAvatarUploading'
-                :is-profile-saving='isProfileSaving'
-                :is-password-saving='isPasswordSaving'
-                :is-logging-out='isLoggingOut'
-                @pick-avatar='openAvatarPicker()'
-                @save-profile='saveProfile'
-                @save-password='savePassword'
-                @logout='logout'
-              />
-            </section>
+          <div class='settings-center-main'>
+            <header class='settings-modal-header personal-center-header'>
+              <div>
+                <strong>{{ personalCenterView === 'account' ? '我的账号' : '设置' }}</strong>
+                <span>{{ personalCenterView === 'account'
+                  ? (currentUser ? '管理账号资料和安全信息' : '登录后可安装插件并同步账号数据')
+                  : '调整启动、主题和同步选项' }}</span>
+              </div>
+              <button type='button' class='settings-modal-close personal-center-close' title='关闭'
+                @click='requestClosePersonalCenter'>
+                <X :size='18' />
+              </button>
+            </header>
 
-            <PreferencesPanel
-              v-else
-              :settings='settings'
-              :is-recording-shortcut='isRecordingShortcut'
-              :shortcut-label='formatShortcutLabel(settings.shortcut)'
-              :update-message='updateMessage'
-              :web-dav-message='webDavMessage'
-              :is-web-dav-busy='isWebDavBusy'
-              :web-dav-backups='webDavBackups'
-              :selected-web-dav-backup-path='selectedWebDavBackupPath'
-              @update:selected-web-dav-backup-path='selectedWebDavBackupPath = $event'
-              @start-shortcut-recording='startShortcutRecording'
-              @save-settings='saveSettings'
-              @preview-opacity='previewWindowOpacity'
-              @end-opacity-preview='endWindowOpacityPreview'
-              @apply-opacity='applyWindowOpacity'
-              @reset-preferences='openResetPreferencesConfirm'
-              @test-webdav='testWebDav'
-              @backup-webdav='backupToWebDav'
-              @refresh-webdav='loadWebDavBackups'
-              @restore-webdav='restoreSelectedWebDavBackup'
-              @export-data='exportData'
-              @import-data='importData'
-              @check-update='checkUpdate'
-            />
-          </main>
+            <main class='settings-center-content'>
+              <section v-if='personalCenterView === "account"' class='settings-view settings-account-view'>
+                <header class='settings-view-header'>
+                  <h2>我的账号</h2>
+                  <p>{{ currentUser ? '管理账号资料和安全信息' : '登录后可安装插件并同步账号数据' }}</p>
+                </header>
+                <AccountAuthPanel
+                  v-if='!currentUser'
+                  :auth-mode='authMode'
+                  :auth-form='authForm'
+                  :is-submitting='isAuthSubmitting'
+                  :is-sending-email-code='isSendingEmailCode'
+                  :email-code-countdown='emailCodeCountdown'
+                  @set-login='setLoginMode'
+                  @set-register='setRegisterMode'
+                  @submit='submitAuth'
+                  @send-email-code='sendEmailCode'
+                />
+                <AccountProfilePanel
+                  v-else
+                  :current-user='currentUser'
+                  :profile-form='profileForm'
+                  :is-avatar-uploading='isAvatarUploading'
+                  :is-profile-saving='isProfileSaving'
+                  :is-password-saving='isPasswordSaving'
+                  :is-logging-out='isLoggingOut'
+                  @pick-avatar='openAvatarPicker()'
+                  @save-profile='saveProfile'
+                  @save-password='savePassword'
+                  @logout='logout'
+                />
+              </section>
+
+              <PreferencesPanel
+                v-else
+                :settings='settings'
+                :is-recording-shortcut='isRecordingShortcut'
+                :shortcut-label='formatShortcutLabel(settings.shortcut)'
+                :update-available='hasApplicationUpdate'
+                :update-busy='isApplicationUpdateBusy'
+                :update-progress='applicationUpdateState.progress'
+                :is-web-dav-busy='isWebDavBusy'
+                :web-dav-backups='webDavBackups'
+                :selected-web-dav-backup-path='selectedWebDavBackupPath'
+                @update:selected-web-dav-backup-path='selectedWebDavBackupPath = $event'
+                @start-shortcut-recording='startShortcutRecording'
+                @save-settings='saveSettings'
+                @preview-opacity='previewWindowOpacity'
+                @end-opacity-preview='endWindowOpacityPreview'
+                @apply-opacity='applyWindowOpacity'
+                @reset-preferences='openResetPreferencesConfirm'
+                @test-webdav='testWebDav'
+                @backup-webdav='backupToWebDav'
+                @refresh-webdav='loadWebDavBackups'
+                @restore-webdav='restoreSelectedWebDavBackup'
+                @export-data='exportData'
+                @import-data='importData'
+                @check-update='checkUpdate'
+              />
+            </main>
+          </div>
         </div>
 
         <ConfirmDialog
@@ -3343,6 +3574,17 @@ onUnmounted(() => {
           @confirm='confirmResetPreferences'
           @cancel='cancelResetPreferences'
         />
+
+        <ConfirmDialog
+          class='application-update-confirm'
+          :open='applicationUpdateConfirmOpen'
+          :title='`更新到 ${applicationUpdateState.latestVersion || "新版本"}？`'
+          :description='applicationUpdateDescription'
+          confirm-label='立即更新'
+          cancel-label='稍后'
+          @confirm='confirmApplicationUpdate'
+          @cancel='cancelApplicationUpdate'
+        />
       </section>
 
       <PluginStorePage
@@ -3353,6 +3595,7 @@ onUnmounted(() => {
         @download='downloadOfficialPluginFromStore'
         @open-installed='openInstalledPluginFromStore'
         @uninstall='uninstallPluginFromStore'
+        @status='setStatus'
       />
 
       <ContextMenuPanel

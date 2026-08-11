@@ -31,6 +31,7 @@ const isBusy = computed(
     <div class="account-hero">
       <AvatarCircleButton
         :avatar-url="profileForm.avatar || currentUser.avatar"
+        :fallback-label="currentUser.nickname || currentUser.username"
         size="lg"
         :uploading="isAvatarUploading"
         :disabled="isProfileSaving || isPasswordSaving || isLoggingOut"
@@ -46,6 +47,13 @@ const isBusy = computed(
           <i class="account-plan-dot" aria-hidden="true"></i>
           已登录
         </span>
+      </div>
+      <div class="account-hero-actions">
+        <button type="button" class="account-logout-button" :disabled="isBusy" @click="emit('logout')">
+          <Loader2 v-if="isLoggingOut" :size="16" class="action-spinner" />
+          <LogOut v-else :size="16" />
+          <span>{{ isLoggingOut ? '退出中...' : '退出登录' }}</span>
+        </button>
       </div>
     </div>
 
@@ -120,11 +128,6 @@ const isBusy = computed(
     </section>
 
     <footer class="account-footer">
-      <button type="button" class="account-logout-button" :disabled="isBusy" @click="emit('logout')">
-        <Loader2 v-if="isLoggingOut" :size="16" class="action-spinner" />
-        <LogOut v-else :size="16" />
-        <span>{{ isLoggingOut ? '退出中...' : '退出登录' }}</span>
-      </button>
       <button type="button" class="account-save-button" :disabled="isBusy" @click="emit('save-profile')">
         <Loader2 v-if="isProfileSaving" :size="14" class="action-spinner" />
         <span>{{ isProfileSaving ? '保存中...' : '保存修改' }}</span>

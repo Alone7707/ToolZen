@@ -1,16 +1,16 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { ArrowLeft, ArrowRight, ClipboardList, Clock, Compass, Download, ExternalLink, History, Images, ListChecks, Package, Search, ShieldCheck, Sparkles, Star, Store, TrendingUp, UploadCloud, X } from 'lucide-vue-next'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { ArrowLeft, ArrowRight, ChevronLeft, ChevronRight, ClipboardList, Clock, Compass, Download, ExternalLink, History, Images, ListChecks, Package, Search, ShieldCheck, Sparkles, Star, Store, TrendingUp, X } from 'lucide-vue-next'
 import { resolvePluginIconSource } from '../../utils/pluginIcon'
 
 /** 商店展示用插件条目（接口 + 本地安装态）。 */
 export type StorePluginItem = StoreCatalogItem & {
   installed: boolean
-  /** 官方插件：默认安装，不提供安装/卸载入口，仅可查看详情。 */
+  /** 官方标记；是否默认安装由 builtin 单独决定。 */
   isOfficial: boolean
 }
 
-/** 侧栏导航模式：发现（含精选）/ 全部 / 已安装。 */
+/** 侧栏导航模式：发现（含平台推荐）/ 全部 / 已安装。 */
 type StoreNavMode = 'discover' | 'all' | 'installed'
 
 const props = defineProps<{
@@ -24,7 +24,9 @@ const emit = defineEmits<{
   download: [item: StoreCatalogItem]
   openInstalled: [code: string]
   uninstall: [code: string]
+  status: [message: string]
 }>()
+// 插件商店交互与状态提示事件。
 
 const keyword = ref('')
 // 商店搜索关键词。
@@ -42,11 +44,10 @@ const loading = ref(false)
 // 目录加载中。
 const loadError = ref('')
 // 目录加载错误。
-const ctaCopied = ref(false)
-// 发布 CTA 的“已复制”瞬时态。
-
-let ctaCopyTimer: number | null = null
-// CTA 复制提示的复位定时器。
+const storeScrollElement = ref<HTMLElement | null>(null)
+// 商店右侧列表滚动容器。
+const featuredCarouselElement = ref<HTMLElement | null>(null)
+// 平台推荐横向轮播容器。
 
 /** 侧栏导航项（对齐原型的 商店 / 发现 / 我的插件 三段式）。 */
 const navItems = [
@@ -105,7 +106,10 @@ async function loadCatalog(): Promise<void> {
   try {
     catalog.value = await window.atoolbox.listStorePlugins()
   } catch (error) {
-    loadError.value = error instanceof Error ? error.message : '商店目录加载失败'
+    const message = error instanceof Error ? error.message : '商店目录加载失败'
+    // 商店目录加载失败提示。
+    loadError.value = message
+    emit('status', message)
     catalog.value = []
   } finally {
     loading.value = false
@@ -115,15 +119,13 @@ async function loadCatalog(): Promise<void> {
 const storeItems = computed<StorePluginItem[]>(() => {
   const installedCodes = new Set(props.installedPlugins.map((item) => item.code))
   // 已安装插件编码集合。
-  const officialCodes = new Set(props.installedPlugins.filter((item) => item.official).map((item) => item.code))
-  // 本机识别为官方（默认安装）的插件编码。
   return catalog.value.map((item) => {
-    const isOfficial = Boolean(item.official || item.builtin || officialCodes.has(item.code))
-    // 官方插件：默认安装，不可安装/卸载。
+    const isOfficial = Boolean(item.official || item.builtin)
+    // 商店官方标记。
     return {
       ...item,
       isOfficial,
-      installed: isOfficial || installedCodes.has(item.code)
+      installed: Boolean(item.builtin || installedCodes.has(item.code))
     }
   })
 })
@@ -144,7 +146,12 @@ const filteredPlugins = computed(() => {
 
 /** 官方优先权重（推荐排序用）。 */
 function officialWeight(item: StorePluginItem): number {
-  return item.isOfficial || /official/i.test(item.author) ? 1 : 0
+  return item.isOfficial ? 1 : 0
+}
+
+/** 平台推荐权重（推荐排序用）。 */
+function featuredWeight(item: StorePluginItem): number {
+  return item.featured && item.isOfficial ? 1 : 0
 }
 
 /** 按当前排序方式排序后的列表（客户端排序，切换即时生效）。 */
@@ -158,22 +165,17 @@ const sortedPlugins = computed<StorePluginItem[]>(() => {
     return list.sort((a, b) => (b.downloadCount || 0) - (a.downloadCount || 0))
   }
   return list.sort((a, b) => {
+    if (featuredWeight(a) !== featuredWeight(b)) return featuredWeight(b) - featuredWeight(a)
     if (officialWeight(a) !== officialWeight(b)) return officialWeight(b) - officialWeight(a)
     return (b.rating || 0) * 1000 + (b.downloadCount || 0) - ((a.rating || 0) * 1000 + (a.downloadCount || 0))
   })
 })
 
-/** 精选区：仅在“发现”默认态展示；优先未安装官方远程插件，不足时补位。 */
+/** 平台推荐区：仅展示后台运营明确开启推荐的官方插件，不自动补位。 */
 const featuredPlugins = computed(() => {
   if (navMode.value !== 'discover') return []
   if (keyword.value.trim() || activeCategory.value !== '全部' || activeSort.value !== 'recommended') return []
-  const items = storeItems.value
-  // 全量商店项。
-  const remote = items.filter((item) => item.runtime === 'vue' && !item.installed)
-  // 未安装远程插件。
-  const rest = items.filter((item) => !remote.some((entry) => entry.code === item.code))
-  // 其余补位。
-  return [...remote, ...rest].slice(0, 6)
+  return storeItems.value.filter((item) => item.featured && item.isOfficial)
 })
 
 const selectedPlugin = computed(() => {
@@ -218,7 +220,7 @@ watch(keyword, () => {
 })
 
 /**
- * 切换侧栏导航；离开“发现”时不再保留精选区。
+ * 切换侧栏导航，离开“发现”时移除平台推荐区，并将右侧列表滚动回顶部。
  */
 function selectNavMode(mode: StoreNavMode): void {
   navMode.value = mode
@@ -226,6 +228,23 @@ function selectNavMode(mode: StoreNavMode): void {
     activeCategory.value = '全部'
     activeSort.value = 'recommended'
   }
+  void nextTick(() => storeScrollElement.value?.scrollTo({ top: 0, behavior: 'auto' }))
+}
+
+/**
+ * 按一张推荐卡片的宽度切换轮播，减少动态效果时立即定位。
+ */
+function scrollFeaturedCarousel(direction: -1 | 1): void {
+  const carousel = featuredCarouselElement.value
+  // 当前平台推荐轮播容器。
+  if (!carousel) return
+  const card = carousel.querySelector<HTMLElement>('.plugin-store-featured-card')
+  // 用于计算单次移动距离的首张推荐卡片。
+  const distance = (card?.offsetWidth || carousel.clientWidth) + 12
+  // 单次轮播移动距离，包含卡片间距。
+  const behavior: ScrollBehavior = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'
+  // 根据系统动态效果偏好选择滚动方式。
+  carousel.scrollBy({ left: direction * distance, behavior })
 }
 
 /**
@@ -252,19 +271,6 @@ function openHomepage(url?: string): void {
 }
 
 /**
- * 发布 CTA：把插件脚手架命令复制到剪贴板（对应 scripts/create-plugin.mjs）。
- */
-async function copyCreateCommand(): Promise<void> {
-  await window.atoolbox.copyClipboard('npm run create-plugin')
-  ctaCopied.value = true
-  if (ctaCopyTimer !== null) window.clearTimeout(ctaCopyTimer)
-  ctaCopyTimer = window.setTimeout(() => {
-    ctaCopied.value = false
-    ctaCopyTimer = null
-  }, 1600)
-}
-
-/**
  * Esc：详情打开时仅关闭详情（捕获阶段拦截，避免关闭整个商店）。
  */
 function handleStoreEscape(event: KeyboardEvent): void {
@@ -281,7 +287,6 @@ onMounted(() => {
 
 onUnmounted(() => {
   window.removeEventListener('keydown', handleStoreEscape, true)
-  if (ctaCopyTimer !== null) window.clearTimeout(ctaCopyTimer)
 })
 
 /**
@@ -305,10 +310,10 @@ function primaryLabel(item: StorePluginItem): string {
 }
 
 /**
- * 是否可卸载（第三方且本地已安装；官方插件默认安装不可卸载）。
+ * 是否可卸载（已安装的非内置插件均可卸载，包含官方托管远程插件）。
  */
 function canUninstall(item: StorePluginItem): boolean {
-  return Boolean(item.installed && !item.builtin && !item.isOfficial)
+  return Boolean(item.installed && !item.builtin)
 }
 
 /**
@@ -352,7 +357,7 @@ function featureCmdLabels(feature: PluginFeatureItem): string[] {
     <aside class="plugin-store-sidebar">
       <div class="plugin-store-brand">
         <span class="plugin-store-brand-icon" aria-hidden="true">
-          <Store :size="17" :stroke-width="2.25" absolute-stroke-width />
+          <Package :size="20" :stroke-width="2.1" absolute-stroke-width />
         </span>
         <span class="plugin-store-brand-name">插件商店</span>
       </div>
@@ -371,6 +376,10 @@ function featureCmdLabels(feature: PluginFeatureItem): string[] {
           <em v-if="item.mode === 'installed' && installedCount > 0">{{ installedCount }}</em>
         </button>
       </nav>
+      <button type="button" class="plugin-store-back-home" @click="emit('close')">
+        <ArrowLeft :size="16" />
+        <span>返回启动器</span>
+      </button>
     </aside>
 
     <div class="plugin-store-shell">
@@ -423,28 +432,38 @@ function featureCmdLabels(feature: PluginFeatureItem): string[] {
             </div>
           </div>
 
-          <div class="plugin-store-scroll">
+          <div ref="storeScrollElement" class="plugin-store-scroll">
             <div class="plugin-store-canvas">
-              <!-- 精选：竖版卡片网格 -->
-              <section v-if="showFeatured" class="plugin-store-section">
+              <!-- 平台推荐：保留下一张预览的横向轮播 -->
+              <section v-if="showFeatured" class="plugin-store-section plugin-store-featured-section">
                 <div class="plugin-store-section-head">
                   <div class="plugin-store-section-heading">
                     <h2>
                       <span class="plugin-store-section-accent" aria-hidden="true"></span>
-                      官方精选
+                      平台推荐
                     </h2>
-                    <p>由官方维护、开箱即用的高频工具，安装后立即出现在启动器里。</p>
+                    <p>由后台运营选出的官方插件，安装后立即出现在启动器里。</p>
                   </div>
-                  <button type="button" class="plugin-store-section-link" @click="selectNavMode('all')">
-                    查看全部
-                    <ArrowRight :size="14" />
-                  </button>
+                  <div class="plugin-store-featured-head-actions">
+                    <button type="button" class="plugin-store-section-link" @click="selectNavMode('all')">
+                      查看全部
+                      <ArrowRight :size="14" />
+                    </button>
+                    <div class="plugin-store-carousel-controls" role="group" aria-label="切换平台推荐">
+                      <button type="button" title="上一个推荐插件" aria-label="上一个推荐插件" @click="scrollFeaturedCarousel(-1)">
+                        <ChevronLeft :size="16" />
+                      </button>
+                      <button type="button" title="下一个推荐插件" aria-label="下一个推荐插件" @click="scrollFeaturedCarousel(1)">
+                        <ChevronRight :size="16" />
+                      </button>
+                    </div>
+                  </div>
                 </div>
-                <div class="plugin-store-grid">
+                <div ref="featuredCarouselElement" class="plugin-store-featured-carousel" aria-label="平台推荐插件">
                   <article
                     v-for="item in featuredPlugins"
                     :key="'featured-' + item.id"
-                    class="plugin-store-card"
+                    class="plugin-store-card plugin-store-featured-card"
                     role="button"
                     tabindex="0"
                     @click="openDetail(item)"
@@ -454,37 +473,44 @@ function featureCmdLabels(feature: PluginFeatureItem): string[] {
                     <div class="plugin-store-card-inner">
                       <div class="plugin-store-card-head">
                         <img class="plugin-store-card-icon" :src="iconSource(item)" :alt="item.name" draggable="false" decoding="async" />
-                        <div class="plugin-store-card-actions">
-                          <!-- 官方插件默认安装，不提供安装/卸载入口，点击卡片查看详情。 -->
-                          <span v-if="item.isOfficial" class="plugin-store-official-hint">官方内置</span>
-                          <button
-                            v-else
-                            type="button"
-                            :class="item.installed ? 'plugin-store-secondary' : 'plugin-store-primary'"
-                            @click.stop="handlePrimaryAction(item)"
-                          >{{ primaryLabel(item) }}</button>
+                        <div class="plugin-store-card-heading">
+                          <h3 class="plugin-store-card-title">
+                            <strong>{{ item.name }}</strong>
+                            <em v-if="item.isOfficial" class="plugin-store-badge">官方</em>
+                            <em v-else-if="item.installed" class="plugin-store-badge installed">已安装</em>
+                          </h3>
+                          <p class="plugin-store-card-author">{{ item.author }}</p>
                         </div>
                       </div>
+                      <p class="plugin-store-card-desc">{{ item.description }}</p>
                       <div class="plugin-store-card-tags">
                         <em>{{ item.category }}</em>
                         <em v-for="tag in item.tags.slice(0, 1)" :key="tag">{{ tag }}</em>
                       </div>
-                      <h3 class="plugin-store-card-title">
-                        <strong>{{ item.name }}</strong>
-                        <em v-if="item.isOfficial" class="plugin-store-badge">官方</em>
-                        <em v-else-if="item.installed" class="plugin-store-badge installed">已安装</em>
-                      </h3>
-                      <p class="plugin-store-card-desc">{{ item.description }}</p>
                       <div class="plugin-store-card-foot">
-                        <span v-if="item.rating" class="plugin-store-card-stat rating">
-                          <Star :size="14" fill="currentColor" />
-                          <strong>{{ item.rating?.toFixed(1) }}</strong>
-                          <span v-if="item.ratingCount">({{ item.ratingCount }})</span>
-                        </span>
-                        <span v-else class="plugin-store-card-stat">v{{ item.version }}</span>
-                        <span class="plugin-store-card-stat">
-                          <Download :size="13" />{{ formatDownloads(item) }}
-                        </span>
+                        <div class="plugin-store-card-meta">
+                          <span class="plugin-store-card-stat">v{{ item.version }}</span>
+                          <span class="plugin-store-card-stat">
+                            <Download :size="13" />{{ formatDownloads(item) }}
+                          </span>
+                        </div>
+                        <div class="plugin-store-card-actions">
+                          <!-- 客户端内置插件不提供安装/卸载入口，点击卡片查看详情。 -->
+                          <span v-if="item.builtin" class="plugin-store-official-hint">官方内置</span>
+                          <template v-else>
+                            <button
+                              type="button"
+                              :class="item.installed ? 'plugin-store-secondary' : 'plugin-store-primary'"
+                              @click.stop="handlePrimaryAction(item)"
+                            >{{ primaryLabel(item) }}</button>
+                            <button
+                              v-if="canUninstall(item)"
+                              type="button"
+                              class="plugin-store-ghost plugin-store-uninstall"
+                              @click.stop="handleUninstall(item)"
+                            >卸载</button>
+                          </template>
+                        </div>
                       </div>
                     </div>
                   </article>
@@ -506,8 +532,7 @@ function featureCmdLabels(feature: PluginFeatureItem): string[] {
 
                 <div v-if="loading" class="plugin-store-empty">正在加载商店目录…</div>
                 <div v-else-if="loadError" class="plugin-store-empty">
-                  {{ loadError }}
-                  <button type="button" class="plugin-store-secondary" style="margin-top: 12px" @click="loadCatalog">重试</button>
+                  <button type="button" class="plugin-store-secondary" @click="loadCatalog">重新加载商店目录</button>
                 </div>
                 <div v-else-if="sortedPlugins.length === 0" class="plugin-store-empty">没有匹配的插件</div>
                 <div v-else class="plugin-store-grid wide">
@@ -521,18 +546,33 @@ function featureCmdLabels(feature: PluginFeatureItem): string[] {
                     @keydown.enter.prevent="openDetail(item)"
                   >
                     <span class="plugin-store-card-glow" aria-hidden="true"></span>
-                    <div class="plugin-store-card-art" aria-hidden="true">
-                      <img :src="iconSource(item)" :alt="''" draggable="false" decoding="async" />
-                    </div>
                     <div class="plugin-store-card-inner">
                       <div class="plugin-store-card-head">
-                        <div class="plugin-store-card-tags">
-                          <em>{{ item.category }}</em>
-                          <em v-for="tag in item.tags.slice(0, 1)" :key="tag">{{ tag }}</em>
+                        <img class="plugin-store-card-icon" :src="iconSource(item)" :alt="item.name" draggable="false" decoding="async" />
+                        <div class="plugin-store-card-heading">
+                          <h3 class="plugin-store-card-title">
+                            <strong>{{ item.name }}</strong>
+                            <em v-if="item.isOfficial" class="plugin-store-badge">官方</em>
+                            <em v-else-if="item.installed" class="plugin-store-badge installed">已安装</em>
+                          </h3>
+                          <p class="plugin-store-card-author">{{ item.author }}</p>
+                        </div>
+                      </div>
+                      <p class="plugin-store-card-desc">{{ item.description }}</p>
+                      <div class="plugin-store-card-tags">
+                        <em>{{ item.category }}</em>
+                        <em v-for="tag in item.tags.slice(0, 1)" :key="tag">{{ tag }}</em>
+                      </div>
+                      <div class="plugin-store-card-foot">
+                        <div class="plugin-store-card-meta">
+                          <span class="plugin-store-card-stat">v{{ item.version }}</span>
+                          <span class="plugin-store-card-stat">
+                            <Download :size="13" />{{ formatDownloads(item) }}
+                          </span>
                         </div>
                         <div class="plugin-store-card-actions">
-                          <!-- 官方插件默认安装，不提供安装/卸载入口，点击卡片查看详情。 -->
-                          <span v-if="item.isOfficial" class="plugin-store-official-hint">官方内置</span>
+                          <!-- 客户端内置插件不提供安装/卸载入口，点击卡片查看详情。 -->
+                          <span v-if="item.builtin" class="plugin-store-official-hint">官方内置</span>
                           <template v-else>
                             <button
                               type="button"
@@ -548,41 +588,10 @@ function featureCmdLabels(feature: PluginFeatureItem): string[] {
                           </template>
                         </div>
                       </div>
-                      <h3 class="plugin-store-card-title">
-                        <strong>{{ item.name }}</strong>
-                        <em v-if="item.isOfficial" class="plugin-store-badge">官方</em>
-                        <em v-else-if="item.installed" class="plugin-store-badge installed">已安装</em>
-                      </h3>
-                      <p class="plugin-store-card-desc">{{ item.description }}</p>
-                      <div class="plugin-store-card-foot">
-                        <span v-if="item.rating" class="plugin-store-card-stat rating">
-                          <Star :size="14" fill="currentColor" />
-                          <strong>{{ item.rating?.toFixed(1) }}</strong>
-                          <span v-if="item.ratingCount">({{ item.ratingCount }})</span>
-                        </span>
-                        <span v-else class="plugin-store-card-stat">{{ item.author }}</span>
-                        <span class="plugin-store-card-stat">
-                          <Download :size="13" />{{ formatDownloads(item) }}
-                        </span>
-                      </div>
                     </div>
                   </article>
                 </div>
               </section>
-
-              <!-- 发布 CTA -->
-              <div v-if="!loading && !loadError" class="plugin-store-cta">
-                <div class="plugin-store-cta-body">
-                  <h3>发布您的插件</h3>
-                  <p>加入开发者社区，把你的工具分享给所有人。用脚手架创建模板，一条命令即可开始。</p>
-                  <button type="button" class="plugin-store-cta-button" @click="copyCreateCommand">
-                    {{ ctaCopied ? '已复制到剪贴板' : '复制创建命令' }}
-                  </button>
-                </div>
-                <div class="plugin-store-cta-art" aria-hidden="true">
-                  <UploadCloud :size="104" :stroke-width="1.25" absolute-stroke-width />
-                </div>
-              </div>
             </div>
           </div>
         </div>
@@ -612,7 +621,8 @@ function featureCmdLabels(feature: PluginFeatureItem): string[] {
                   <div class="plugin-store-detail-hero-meta">
                     <div class="plugin-store-detail-title-row">
                       <h2>{{ selectedPlugin.name }}</h2>
-                      <em v-if="selectedPlugin.isOfficial" class="plugin-store-badge">官方 · 默认安装</em>
+                      <em v-if="selectedPlugin.builtin" class="plugin-store-badge">官方 · 默认安装</em>
+                      <em v-else-if="selectedPlugin.isOfficial" class="plugin-store-badge">官方</em>
                       <em v-else-if="selectedPlugin.installed" class="plugin-store-badge installed">已安装</em>
                       <em v-else class="plugin-store-badge">未安装</em>
                     </div>
@@ -634,7 +644,7 @@ function featureCmdLabels(feature: PluginFeatureItem): string[] {
                     <Clock :size="14" />{{ formatDate(selectedPlugin.updatedAt) }}
                   </span>
                   <a
-                    v-if="selectedPlugin.homepage && !selectedPlugin.isOfficial"
+                    v-if="selectedPlugin.homepage && !selectedPlugin.builtin"
                     class="plugin-store-stat plugin-store-homepage"
                     href="#"
                     @click.prevent="openHomepage(selectedPlugin.homepage)"

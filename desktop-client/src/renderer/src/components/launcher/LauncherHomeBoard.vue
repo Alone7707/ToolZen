@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { ChevronDown, Clock3, Pin } from 'lucide-vue-next'
+import type { ComponentPublicInstance } from 'vue'
 import type { LauncherTile } from '../../types/ui'
 import LauncherTileButton from './LauncherTileButton.vue'
 
@@ -23,21 +25,48 @@ const emit = defineEmits<{
   'set-recent-grid': [element: HTMLElement | null]
   'set-pinned-grid': [element: HTMLElement | null]
 }>()
+// 主界面启动项交互事件。
+
+/**
+ * 向父级同步最近使用网格的稳定 DOM 引用。
+ */
+function setRecentGridElement(element: Element | ComponentPublicInstance | null): void {
+  emit('set-recent-grid', element instanceof HTMLElement ? element : null)
+}
+
+/**
+ * 向父级同步已固定网格的稳定 DOM 引用。
+ */
+function setPinnedGridElement(element: Element | ComponentPublicInstance | null): void {
+  emit('set-pinned-grid', element instanceof HTMLElement ? element : null)
+}
 </script>
 
 <template>
   <div class="launcher-board">
     <div class="launcher-toolbar">
-      <strong>最近使用</strong>
-      <button v-if="hasRecentOverflow" type="button" @click="emit('toggle-recent')">
-        {{ isRecentExpanded ? '收起' : '展开（' + recentCount + '）' }}
+      <div class="launcher-section-heading">
+        <span class="launcher-section-icon"><Clock3 :size="15" /></span>
+        <strong>最近使用</strong>
+        <span class="launcher-section-count">{{ recentCount }}</span>
+      </div>
+      <button
+        v-if="hasRecentOverflow"
+        type="button"
+        class="launcher-expand-button"
+        :class="{ expanded: isRecentExpanded }"
+        :title="isRecentExpanded ? '收起最近使用' : '展开最近使用'"
+        :aria-label="isRecentExpanded ? '收起最近使用' : '展开最近使用'"
+        @click="emit('toggle-recent')"
+      >
+        <ChevronDown :size="15" />
       </button>
     </div>
     <section class="launcher-section recent-section">
       <div
         class="tile-grid recent-grid"
         :class="{ expanded: isRecentExpanded }"
-        :ref="(el) => emit('set-recent-grid', el as HTMLElement | null)"
+        :ref="setRecentGridElement"
       >
         <LauncherTileButton
           v-for="(tile, index) in recentTiles"
@@ -53,19 +82,27 @@ const emit = defineEmits<{
     </section>
     <section v-if="showPinned" class="launcher-section pinned-section">
       <div class="section-title">
-        <strong>已固定</strong>
+        <div class="launcher-section-heading">
+          <span class="launcher-section-icon"><Pin :size="15" /></span>
+          <strong>已固定</strong>
+          <span class="launcher-section-count">{{ pinnedCount }}</span>
+        </div>
         <button
           v-if="hasPinnedOverflow"
           type="button"
+          class="launcher-expand-button"
+          :class="{ expanded: isPinnedExpanded }"
+          :title="isPinnedExpanded ? '收起固定项' : '展开固定项'"
+          :aria-label="isPinnedExpanded ? '收起固定项' : '展开固定项'"
           @click="emit('toggle-pinned')"
         >
-          {{ isPinnedExpanded ? '收起' : '展开（' + pinnedCount + '）' }}
+          <ChevronDown :size="15" />
         </button>
       </div>
       <div
         class="tile-grid compact pinned-grid"
         :class="{ expanded: isPinnedExpanded }"
-        :ref="(el) => emit('set-pinned-grid', el as HTMLElement | null)"
+        :ref="setPinnedGridElement"
       >
         <LauncherTileButton
           v-for="(tile, index) in pinnedTiles"
