@@ -49,8 +49,8 @@ const DESKTOP_COLUMNS = [
   { title: 'ID', key: 'id', dataIndex: 'id', width: 80 },
   { title: '用户', key: 'user', dataIndex: 'username', width: 140 },
   { title: '类型', key: 'type', dataIndex: 'type', width: 110 },
-  { title: '目标', key: 'target', dataIndex: 'target' },
-  { title: '详情', key: 'detail', dataIndex: 'detail' },
+  { title: '目标', key: 'target', dataIndex: 'target', width: 220 },
+  { title: '详情', key: 'detail', dataIndex: 'detail', width: 320 },
   { title: 'IP', key: 'ip', dataIndex: 'ip', width: 130 },
   { title: '时间', key: 'createdAt', dataIndex: 'createdAt', width: 150 }
 ]
@@ -262,7 +262,8 @@ onMounted(load)
 
               <div class="field">
                 <span class="field-key">目标</span>
-                <span class="field-value">{{ record.target || '—' }}</span>
+                <img v-if="record.type === 'avatar' && record.target" :src="record.target" alt="头像" class="avatar-target" />
+                <span v-else class="field-value">{{ record.target || '—' }}</span>
               </div>
               <!-- 详情在手机上完整换行显示：桌面端靠 tooltip 看全文，触屏没有 hover。 -->
               <div class="field">
@@ -289,7 +290,8 @@ onMounted(load)
           </template>
 
           <template v-else-if="column.key === 'target'">
-            <span class="muted">{{ record.target || '—' }}</span>
+            <img v-if="record.type === 'avatar' && record.target" :src="record.target" alt="头像" class="avatar-target" />
+            <span v-else class="muted">{{ record.target || '—' }}</span>
           </template>
 
           <template v-else-if="column.key === 'detail'">
@@ -455,10 +457,18 @@ onMounted(load)
 }
 
 .detail-cell {
-  max-width: 280px;
+  max-width: 300px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.avatar-target {
+  display: block;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  object-fit: cover;
 }
 
 .alert {

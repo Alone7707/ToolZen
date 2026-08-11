@@ -69,12 +69,12 @@ const DESKTOP_COLUMNS = [
   { title: 'ID', key: 'id', dataIndex: 'id', width: 72 },
   { title: '用户名', key: 'username', dataIndex: 'username' },
   { title: '昵称', key: 'nickname', dataIndex: 'nickname' },
-  { title: '邮箱', key: 'email', dataIndex: 'email' },
-  { title: '当前角色', key: 'role', dataIndex: 'role', width: 168 },
+  { title: '邮箱', key: 'email', dataIndex: 'email', width: 200 },
+  { title: '当前角色', key: 'role', dataIndex: 'role', width: 104 },
   { title: '状态', key: 'status', dataIndex: 'status', width: 108 },
-  { title: '最后登录', key: 'lastLoginTime', dataIndex: 'lastLoginTime', width: 148 },
-  { title: '修改角色', key: 'assign', width: 152 },
-  { title: '操作', key: 'actions', width: 88 }
+  { title: '最后登录', key: 'lastLoginTime', dataIndex: 'lastLoginTime', width: 140 },
+  { title: '修改角色', key: 'assign', width: 150 },
+  { title: '操作', key: 'actions', width: 170 }
 ]
 
 /**
@@ -241,11 +241,6 @@ function lockHints(user: UserProfile): string[] {
   return hints
 }
 
-/** 管理员权限是否来自 STORE_ADMIN_USER_IDS 而非数据库里的 role。 */
-function isOutOfBandAdmin(user: UserProfile): boolean {
-  return user.isAdmin && user.role !== 'admin' && !user.isFounder
-}
-
 // ---- 用户详情 ----
 
 const detailTarget = ref<UserProfile | null>(null)
@@ -340,7 +335,7 @@ const recycleBusyId = ref<number | null>(null)
 const purgeTarget = ref<DeletedUser | null>(null)
 // 待确认彻底删除的账号。
 
-/** 当前登录者能否彻底删除账号。与服务端一致：只有创始人与带外管理员可以。 */
+/** 当前登录者能否彻底删除账号。与服务端一致：只有创始人可以。 */
 const canPurge = computed(() => Boolean(session.user?.canManageAdmins))
 
 /** 拉取回收站。 */
@@ -691,7 +686,6 @@ onMounted(load)
               <a-tag :color="ROLE_TAG_COLORS[record.role as UserRole]" class="card-role">
                 {{ ROLE_LABELS[record.role as UserRole] }}
               </a-tag>
-              <a-tag v-if="isOutOfBandAdmin(record)" color="red" class="card-role">带外管理员</a-tag>
             </div>
           </template>
 
@@ -706,10 +700,6 @@ onMounted(load)
           <div class="field">
             <span class="field-key">最后登录</span>
             <span class="field-value">{{ formatTime(record.lastLoginTime) }}</span>
-          </div>
-          <!-- 桌面端这条挂在标签的 tooltip 上，手机上改成明写。 -->
-          <div v-if="isOutOfBandAdmin(record)" class="hint">
-            管理员身份来自服务端 STORE_ADMIN_USER_IDS 环境变量，未写入数据库。
           </div>
 
           <template #actions>
@@ -759,17 +749,13 @@ onMounted(load)
 
       <template v-else-if="column.key === 'nickname'">{{ record.nickname || '—' }}</template>
 
+      <!-- 邮箱定宽 200：长地址省略而不是把列撑开，完整值挂 title 供悬停查看。 -->
       <template v-else-if="column.key === 'email'">
-        <span class="muted">{{ record.email || '—' }}</span>
+        <span class="muted email-cell" :title="record.email || ''">{{ record.email || '—' }}</span>
       </template>
 
       <template v-else-if="column.key === 'role'">
         <a-tag :color="ROLE_TAG_COLORS[record.role as UserRole]">{{ ROLE_LABELS[record.role as UserRole] }}</a-tag>
-        <!-- role 非 admin/founder 但实际有管理员权限，说明来自 STORE_ADMIN_USER_IDS，标注出来免得看着像 bug。 -->
-        <a-tooltip v-if="isOutOfBandAdmin(record)">
-          <template #title>管理员身份来自服务端 STORE_ADMIN_USER_IDS 环境变量，未写入数据库</template>
-          <a-tag color="red">带外管理员</a-tag>
-        </a-tooltip>
       </template>
 
       <template v-else-if="column.key === 'status'">
@@ -786,7 +772,7 @@ onMounted(load)
       </template>
 
       <template v-else-if="column.key === 'lastLoginTime'">
-        <span class="muted">{{ formatTime(record.lastLoginTime) }}</span>
+        <span class="muted nowrap">{{ formatTime(record.lastLoginTime) }}</span>
       </template>
 
       <template v-else-if="column.key === 'assign'">
@@ -808,23 +794,25 @@ onMounted(load)
       </template>
 
       <template v-else-if="column.key === 'actions'">
-        <a-button size="small" type="link" class="detail-btn" @click="openDetail(record)">详情</a-button>
-        <a-tooltip :title="editLockReason(record)">
-          <a-button size="small" :disabled="Boolean(editLockReason(record))" @click="openEdit(record)">
-            编辑
-          </a-button>
-        </a-tooltip>
-        <a-tooltip :title="deleteLockReason(record)">
-          <a-button
-            size="small"
-            danger
-            class="delete-btn"
-            :disabled="Boolean(deleteLockReason(record))"
-            @click="deleteTarget = record"
-          >
-            删除
-          </a-button>
-        </a-tooltip>
+        <div class="actions-cell">
+          <a-button size="small" type="link" class="detail-btn" @click="openDetail(record)">详情</a-button>
+          <a-tooltip :title="editLockReason(record)">
+            <a-button size="small" :disabled="Boolean(editLockReason(record))" @click="openEdit(record)">
+              编辑
+            </a-button>
+          </a-tooltip>
+          <a-tooltip :title="deleteLockReason(record)">
+            <a-button
+              size="small"
+              danger
+              class="delete-btn"
+              :disabled="Boolean(deleteLockReason(record))"
+              @click="deleteTarget = record"
+            >
+              删除
+            </a-button>
+          </a-tooltip>
+        </div>
       </template>
     </template>
   </a-table>
@@ -1087,7 +1075,29 @@ onMounted(load)
 }
 
 .role-select {
-  width: 128px;
+  width: 112px;
+}
+
+/*
+ * 操作列三个按钮钉死在一行。a-table 的单元格默认允许换行，列宽 170 只是
+ * 建议值，碰上容器挤压仍可能把按钮挤断；white-space: nowrap 让它们宁可
+ * 撑出列宽走横向滚动，也不折行。
+ */
+.actions-cell {
+  white-space: nowrap;
+}
+
+/* 「2026-08-11 14:30」这种中间带空格的时间戳，不加约束会在空格处断成两行。 */
+.nowrap {
+  white-space: nowrap;
+}
+
+/* 定宽列里的长邮箱：省略号收尾，完整值靠 title 提示。 */
+.email-cell {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .alert {

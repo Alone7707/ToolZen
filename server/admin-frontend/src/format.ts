@@ -26,7 +26,8 @@ export const LOG_TYPE_LABELS: Record<string, string> = {
   auth: '账号',
   plugin: '插件',
   admin: '后台操作',
-  search: '搜索'
+  search: '搜索',
+  avatar: '头像'
 }
 
 /** 取日志类型的展示名，未知类型原样返回。 */
