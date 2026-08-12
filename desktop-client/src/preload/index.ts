@@ -63,10 +63,23 @@ const api = {
   deletePlugin: (code: string) => invoke('plugin:delete', code),
   savePluginConfig: (payload: unknown) => invoke('plugin:save-config', payload),
   hashText: (payload: { algorithm: string; text: string }) => invoke('encoding:hash', payload),
+  /** 为已安装且启用的插件打开受控独立窗口。 */
+  openPluginWindow: (payload: unknown) => invoke('plugin-window:open', payload),
+  /** 获取当前独立插件窗口的可信上下文。 */
+  getPluginWindowContext: () => invoke('plugin-window:context'),
+  /** 关闭当前独立插件窗口。 */
+  closePluginWindow: () => invoke('plugin-window:close'),
   /** 全屏取色（主进程 desktopCapturer 抓屏 + 覆盖窗点选）。 */
   pickScreenColor: () => invoke('screen:pick-color'),
-  /** 取色覆盖窗读取本屏截图。 */
-  getScreenPickImage: () => invoke('screen-pick:image'),
+  /** 读取取色覆盖窗当前光标附近的小块像素。 */
+  sampleScreenPick: (payload: { x: number; y: number }) => invoke('screen-pick:sample', payload),
+  /** 接收取色截图就绪、清理状态与首帧光标位置。 */
+  onScreenPickState: (callback: (state: { ready: boolean; x?: number; y?: number }) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, state: { ready: boolean; x?: number; y?: number }) => callback(state)
+    // 取色覆盖窗截图状态事件监听器。
+    ipcRenderer.on('screen-pick:state', listener)
+    return () => ipcRenderer.removeListener('screen-pick:state', listener)
+  },
   /** 取色覆盖窗回传取色结果（null 表示取消）。 */
   completeScreenPick: (hex: string | null) => { ipcRenderer.send('screen-pick:complete', hex) },
   /** 发送系统通知。 */
@@ -98,6 +111,12 @@ const api = {
   previewWindowOpacity: (opacity: number) => invoke('window:set-opacity', opacity),
   getAutoLaunchStatus: () => invoke('settings:auto-launch-status'),
   getSystemTheme: () => invoke('theme:system'),
+  onThemeSettingChanged: (callback: (theme: 'light' | 'dark' | 'system') => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, theme: 'light' | 'dark' | 'system') => callback(theme)
+    // 应用主题设置变化事件监听器。
+    ipcRenderer.on('theme:setting-changed', listener)
+    return () => ipcRenderer.removeListener('theme:setting-changed', listener)
+  },
   onSystemThemeChanged: (callback: (theme: 'light' | 'dark') => void) => {
     const listener = (_event: Electron.IpcRendererEvent, theme: 'light' | 'dark') => callback(theme)
     // 系统主题变化事件监听器。

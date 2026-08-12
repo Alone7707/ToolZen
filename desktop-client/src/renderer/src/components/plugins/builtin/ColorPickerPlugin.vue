@@ -1,13 +1,19 @@
 <script setup lang="ts">
-import { onMounted } from 'vue'
+import { onMounted, ref } from 'vue'
+import { ArrowLeft, Pipette } from 'lucide-vue-next'
 
 type EyeDropperResult = { sRGBHex: string }
 type EyeDropperConstructor = new () => { open: () => Promise<EyeDropperResult> }
 
+const props = withDefaults(defineProps<{ detached?: boolean }>(), { detached: false })
+// 当前取色器所在的窗口形态。
 const emit = defineEmits<{
+  close: []
   status: [message: string]
 }>()
-// 取色器状态提示事件。
+// 取色器关闭与状态提示事件。
+const pickerUnavailable = ref(false)
+// 当前运行环境是否缺少屏幕取色能力。
 
 /**
  * 规范化取色结果为六位大写 HEX。
@@ -34,6 +40,13 @@ function closeWorkspace(): void {
 }
 
 /**
+ * 请求关闭当前取色器视图。
+ */
+function requestClose(): void {
+  emit('close')
+}
+
+/**
  * 将取色结果复制到系统剪贴板。
  */
 async function copyHex(hex: string): Promise<void> {
@@ -41,16 +54,16 @@ async function copyHex(hex: string): Promise<void> {
 }
 
 /**
- * 隐藏主窗口并执行全屏取色，成功后复制结果并发送系统通知。
+ * 执行全屏取色，成功后复制结果并发送系统通知。
  */
 async function pickAndCopy(): Promise<void> {
   const hostWindow = window as Window & { EyeDropper?: EyeDropperConstructor }
   // 带 EyeDropper 能力的宿主窗口。
   if (typeof hostWindow.EyeDropper !== 'function') {
+    pickerUnavailable.value = true
     emit('status', '当前环境不支持屏幕取色（需要 Chromium EyeDropper）')
     return
   }
-  void window.atoolbox.minimizeWindow()
   try {
     const result = await new hostWindow.EyeDropper().open()
     // 取色结果。
@@ -72,11 +85,23 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="builtin-plugin-placeholder" aria-hidden="true"></div>
+  <div class="plugin-tool-workspace color-picker-workspace">
+    <header class="plugin-tool-header">
+      <div class="plugin-tool-tabs" aria-label="取色器">
+        <span class="plugin-tool-tab plugin-tool-tab-active">
+          <span class="plugin-tool-tab-icon" aria-hidden="true"><Pipette :size="15" :stroke-width="2.2" /></span>
+          取色器
+        </span>
+        <span class="plugin-tool-tab plugin-tool-tab-muted">屏幕取色</span>
+      </div>
+      <button type="button" class="plugin-tool-return" @click="requestClose">
+        <ArrowLeft :size="15" :stroke-width="2.2" />
+        {{ props.detached ? '关闭窗口' : '返回启动器' }}
+      </button>
+    </header>
+    <section class="plugin-code-card color-picker-launch-state" role="status">
+      <span class="color-picker-launch-icon" aria-hidden="true"><Pipette :size="24" /></span>
+      <strong>{{ pickerUnavailable ? '无法启动屏幕取色' : '正在启动屏幕取色…' }}</strong>
+    </section>
+  </div>
 </template>
-
-<style scoped>
-.builtin-plugin-placeholder {
-  min-height: 120px;
-}
-</style>

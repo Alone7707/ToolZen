@@ -1,16 +1,33 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { ArrowLeft, Braces } from 'lucide-vue-next'
 import { convertUrlParamsToJson } from '../../../utils/urlParams'
 
 type SeededContent = { value: string; status: string }
 
-const props = withDefaults(defineProps<{ initialText?: string }>(), { initialText: '' })
-// 宿主传入的初始文本。
+const props = withDefaults(defineProps<{ initialText?: string; detached?: boolean }>(), { initialText: '', detached: false })
+// 宿主传入的初始文本及窗口形态。
 
 const emit = defineEmits<{
+  close: []
   status: [message: string]
+  detach: [options: { featureCode: string; initialText: string }]
 }>()
-// JSON 工具状态提示事件。
+// JSON 工具关闭、状态提示与分离事件。
+
+/**
+ * 请求关闭当前 JSON 工具视图。
+ */
+function requestClose(): void {
+  emit('close')
+}
+
+/**
+ * 双击工具栏时请求将 JSON 插件分离为独立窗口。
+ */
+function requestDetach(): void {
+  if (!props.detached) emit('detach', { featureCode: 'main', initialText: content.value })
+}
 
 /**
  * 尝试格式化 JSON，解析失败时返回 null。
@@ -78,6 +95,9 @@ const gutterWidth = computed(() => {
   return Math.max(36, 12 + digits * 9)
 })
 // 随行号位数扩展的行号栏宽度。
+
+const contentStats = computed(() => `${lineNumbers.value.length} 行 · ${content.value.length} 字符`)
+// 当前 JSON 内容的行数与字符数摘要。
 
 onMounted(() => {
   if (initialSeed.status) emit('status', initialSeed.status)
@@ -240,21 +260,22 @@ function handleKeydown(event: KeyboardEvent): void {
 </script>
 
 <template>
-  <div class="encoding-workspace remote-json-workspace remote-json-single">
-    <header class="encoding-workspace-head">
-      <div class="encoding-tabs">
-        <span class="encoding-parent-tab">
-          <span class="remote-json-tab-icon" aria-hidden="true">{}</span>
+  <div class="plugin-tool-workspace remote-json-workspace remote-json-single">
+    <header class="plugin-tool-header plugin-detachable-titlebar" @dblclick="requestDetach">
+      <div class="plugin-tool-tabs" aria-label="JSON 工具">
+        <span class="plugin-tool-tab plugin-tool-tab-active">
+          <span class="plugin-tool-tab-icon" aria-hidden="true"><Braces :size="15" :stroke-width="2.2" /></span>
           JSON
         </span>
-        <span class="encoding-current-tab">格式化</span>
+        <span class="plugin-tool-tab plugin-tool-tab-muted">格式化与转换</span>
       </div>
-      <div class="encoding-head-actions">
-        <span class="encoding-brand-icon remote-json-brand-icon" aria-hidden="true">{}</span>
-      </div>
+      <button type="button" class="plugin-tool-return" @click.stop="requestClose" @dblclick.stop>
+        <ArrowLeft :size="15" :stroke-width="2.2" />
+        {{ detached ? '关闭窗口' : '返回启动器' }}
+      </button>
     </header>
 
-    <section class="encoding-input-panel remote-json-single-panel">
+    <section class="plugin-code-card remote-json-single-panel">
       <div class="remote-json-editor">
         <div ref="gutterRef" class="remote-json-gutter" :style="{ width: `${gutterWidth}px` }" aria-hidden="true">
           <span v-for="line in lineNumbers" :key="line" class="remote-json-line-no">{{ line }}</span>
@@ -272,14 +293,18 @@ function handleKeydown(event: KeyboardEvent): void {
           @keydown="handleKeydown"
         ></textarea>
       </div>
-      <div class="encoding-panel-actions">
-        <button type="button" @click="formatInPlace">格式化</button>
-        <button type="button" class="remote-json-secondary-btn" @click="convertUrlParamsInPlace">URL Params 转 JSON</button>
-        <button type="button" class="remote-json-secondary-btn" @click="compressInPlace">压缩</button>
-        <button type="button" class="remote-json-secondary-btn" @click="validateOnly">校验</button>
-        <button type="button" class="remote-json-secondary-btn" :disabled="!content" @click="copyContent">复制</button>
-        <button type="button" class="remote-json-secondary-btn" :disabled="!content" @click="clearContent">清空</button>
-      </div>
     </section>
+
+    <footer class="plugin-tool-footer">
+      <span class="plugin-tool-status">{{ contentStats }}</span>
+      <div class="plugin-tool-actions">
+        <button type="button" class="plugin-tool-button" @click="convertUrlParamsInPlace">URL Params 转 JSON</button>
+        <button type="button" class="plugin-tool-button" @click="compressInPlace">压缩</button>
+        <button type="button" class="plugin-tool-button" @click="validateOnly">校验</button>
+        <button type="button" class="plugin-tool-button" :disabled="!content" @click="copyContent">复制</button>
+        <button type="button" class="plugin-tool-button" :disabled="!content" @click="clearContent">清空</button>
+        <button type="button" class="plugin-tool-button plugin-tool-button-primary" @click="formatInPlace">格式化</button>
+      </div>
+    </footer>
   </div>
 </template>

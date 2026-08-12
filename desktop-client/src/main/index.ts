@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Menu, Notification, Tray, clipboard, desktopCapturer, dialog, globalShortcut, ipcMain, nativeImage, shell, type Rectangle } from 'electron'
+import { app, BrowserWindow, Menu, Notification, Tray, clipboard, desktopCapturer, dialog, globalShortcut, ipcMain, nativeImage, shell, type DesktopCapturerSource, type Display, type Rectangle } from 'electron'
 import { createHash, randomUUID } from 'node:crypto'
 import { screen } from 'electron'
 import { nativeTheme } from 'electron'
@@ -36,6 +36,9 @@ type RendererSmokeStatus = { applicationImageCount: number; applicationLetterIco
 type PersonalCenterSmokeStatus = { personalCenterFillsWorkspace: boolean; personalCenterHasNoModalOverlay: boolean; personalCenterScrollable: boolean; personalCenterHeightTransitionSmooth: boolean; personalCenterOffsetLeft: number; personalCenterOffsetTop: number; personalCenterWidthDelta: number; personalCenterHeightDelta: number; settingsAccountDefaultVisible: boolean; accountPanelSingleColumn: boolean; accountSectionCount: number; accountSectionsDoNotOverlap: boolean; settingsSidebarNavigationWorks: boolean; settingsControlTypesGrouped: boolean; settingsToggleHeightsUniform: boolean; settingsSystemThemeFollowsOs: boolean; settingsUpdateEntryDotVisible: boolean; settingsUpdateCheckDotVisible: boolean; manualUpdateConfirmVisible: boolean; manualUpdateConfirmHasDetails: boolean; availableWindowHeight: number; settingsWindowHeight: number; adaptiveWindowHeight: number }
 type WindowHeightPayload = { height: number; minimumHeight?: number; animate?: boolean; durationMs?: number }
 type MainWindowShowOptions = { followCursorDisplay?: boolean; inspectClipboard?: boolean }
+type PluginWindowOpenPayload = { pluginCode?: unknown; title?: unknown; featureCode?: unknown; initialText?: unknown; initialOutput?: unknown; width?: unknown; height?: unknown }
+type PluginWindowContext = { pluginCode: string; pluginName: string; pluginType: 'builtin' | 'local' | 'remote'; entry?: string; version?: string; config: Record<string, string | number | boolean>; featureCode: string; initialText: string; initialOutput: string; title: string; theme: 'light' | 'dark' | 'system' }
+type ResolvedPluginWindowRequest = { key: string; context: PluginWindowContext; width: number; height: number }
 type AppReleaseInfo = { id: number; version: string; notes: string; platform: string; arch: string; fileName: string; sizeBytes: number; sha256: string; status: 'draft' | 'published'; downloadUrl: string | null; publishedAt: string | null }
 type UpdateCheckResult = { currentVersion: string; latestVersion: string | null; updateAvailable: boolean; notes: string; sizeBytes: number; sha256: string; downloadUrl: string | null; publishedAt: string | null; message: string; checkedAt: string }
 type AppUpdatePhase = 'idle' | 'checking' | 'available' | 'downloading' | 'ready' | 'error'
@@ -43,6 +46,10 @@ type AppUpdateState = UpdateCheckResult & { phase: AppUpdatePhase; progress: num
 
 let mainWindow: BrowserWindow | null = null
 // 主窗口实例。
+const pluginWindows = new Map<string, BrowserWindow>()
+// 按插件与功能编码去重的独立窗口集合。
+const pluginWindowContexts = new Map<number, PluginWindowContext>()
+// 按 webContents 标识隔离的独立插件窗口可信上下文。
 let mainWindowPresented = false
 // 主窗口当前是否以用户可见、可交互状态呈现。
 let mainWindowTargetOpacity = 1
@@ -152,6 +159,8 @@ const iconCache = new Map<string, string>()
 // 应用图标内存缓存。
 const mainWindowSkipsTaskbar = true
 // 主窗口是否从系统任务栏隐藏。
+const applicationIconPath = join(__dirname, '../../build', process.platform === 'win32' ? 'icon.ico' : 'icon.png')
+// 开发与打包运行时统一使用的应用图标资源路径。
 const mainWindowMinimumWidth = 680
 // 主窗口最小宽度。
 const mainWindowMinimumHeight = 140
@@ -177,10 +186,26 @@ const shortcutClipboardImageDelayMs = 180
 // 快捷键唤出稳定后再读取图片，快速反向隐藏时直接取消重型编码。
 const mainWindowFocusGuardMs = 160
 // Windows 显示窗口时完成焦点交接的保护时长。
+const screenPickCaptureSettleDelayMs = 24
+// 主窗口透明停放后等待 DWM 完成一帧合成再抓屏的时长。
 const mainWindowHeightAnimationFrameMs = 16
 // 高度动画帧间隔（约 60fps，与渲染层 CSS 过渡同频，避免窗口边框比内容明显跳帧）。
 const mainWindowHeightAnimationMinDelta = 4
 // 小于该像素差时跳过动画，直接落地。
+const pluginWindowMinimumWidth = 640
+// 独立插件窗口最小宽度。
+const pluginWindowMinimumHeight = 480
+// 独立插件窗口最小高度。
+const pluginWindowMaximumWidth = 1920
+// 插件可请求的最大初始宽度。
+const pluginWindowMaximumHeight = 1200
+// 插件可请求的最大初始高度。
+const pluginWindowMaximumInitialTextLength = 4 * 1024 * 1024
+// 独立窗口允许携带的最大初始文本长度。
+const detachableBuiltinPluginCodes = new Set(['encoding_assistant', 'json_toolbox'])
+// 当前提供独立窗口视图的内置插件编码。
+const encodingAssistantFeatureCodes = new Set(['date', 'uuid', 'guid', 'md5', 'sha1', 'sha224', 'sha256', 'sha384', 'sha512', 'base64_encode', 'base64_decode', 'url_encode', 'url_decode', 'unicode_encode', 'unicode_decode', 'number_convert', 'html_encode', 'html_decode'])
+// 编码助手允许作为独立窗口功能标识的编码。
 
 const defaultPlugins: PluginRecord[] = [
   { id: 1, name: '编码助手', code: 'encoding_assistant', description: '编码、解码、哈希与常用格式转换', keywords: ['encode', 'decode', 'base64', 'url', 'unicode', 'hash', '编码', '解码'], enabled: true, pluginType: 'builtin', official: true, version: '1.0.0', author: 'system', icon: '<>', tone: 'sky' }
@@ -1443,45 +1468,107 @@ async function runWithVisibleNativeDialog<T>(action: (ownerWindow: BrowserWindow
 let screenPickResolver: ((result: { sRGBHex: string } | null) => void) | null = null
 // 屏幕取色完成回调（非空表示取色进行中）。
 let screenPickOverlays: BrowserWindow[] = []
-// 屏幕取色全屏覆盖窗口列表（每个显示器一个）。
-const screenPickImages = new Map<number, string>()
-// 覆盖窗口 webContents.id → 对应显示器截图 data URL。
+// 本次屏幕取色正在使用的覆盖窗口列表。
+const screenPickOverlayPool = new Map<number, BrowserWindow>()
+// 显示器 ID → 可复用的全屏取色覆盖窗口。
+const screenPickSources = new Map<number, ScreenPickSource>()
+// 覆盖窗口 webContents.id → 当前取色会话对应的屏幕截图。
+let screenPickOverlayWarmup: Promise<BrowserWindow[]> | null = null
+// 当前正在进行的取色覆盖窗口预热任务。
+let screenPickCaptureWarmup: Promise<void> | null = null
+// 当前正在进行的系统屏幕捕获后端预热任务。
+let screenPickCapturePrimed = false
+// 系统屏幕捕获后端是否已经完成首次轻量初始化。
+let screenPickStarting = false
+// 覆盖窗口或屏幕截图仍在准备时阻止重复启动取色。
+
+type ScreenPickSource = {
+  /** 当前显示器截图来源。 */
+  source: DesktopCapturerSource
+  /** 覆盖窗口使用的逻辑宽度。 */
+  viewportWidth: number
+  /** 覆盖窗口使用的逻辑高度。 */
+  viewportHeight: number
+}
+
+type ScreenPickTarget = {
+  /** 取色目标显示器。 */
+  display: Display
+  /** 目标显示器对应的覆盖窗口。 */
+  overlay: BrowserWindow
+  /** 目标显示器对应的无损截图。 */
+  source: DesktopCapturerSource
+}
+
+type ScreenPickState = {
+  /** 当前覆盖窗口是否可以开始采样。 */
+  ready: boolean
+  /** 光标在覆盖窗口内的初始横坐标。 */
+  x?: number
+  /** 光标在覆盖窗口内的初始纵坐标。 */
+  y?: number
+}
 
 /**
  * 生成屏幕取色覆盖窗页面：窗口全透明（用户看到的是真实屏幕），
- * 截图仅在隐藏画布中用于采样像素；可见元素只有跟随鼠标的放大镜。
+ * 截图保留在主进程，覆盖层仅按需请求光标附近的局部像素。
  * 左键取色、右键 / Esc 取消。
  */
 function buildScreenPickOverlayHtml(): string {
   const script = [
-    "const shot=document.getElementById('shot');",
-    "const ctx=shot.getContext('2d',{willReadFrequently:true});",
     "const loupe=document.getElementById('loupe');",
     "const zoom=document.getElementById('zoom');",
     "const zctx=zoom.getContext('2d');",
+    'const sampleCanvas=document.createElement("canvas");',
+    '/* 放大镜复用的局部像素画布。 */',
+    'const sampleContext=sampleCanvas.getContext("2d");',
+    '/* 局部像素画布的绘制上下文。 */',
     "const hexLabel=document.getElementById('hex');",
     "let currentHex='';",
-    "const toHex=(value)=>value.toString(16).padStart(2,'0').toUpperCase();",
-    'function sample(clientX,clientY){',
-    'const x=Math.min(shot.width-1,Math.max(0,Math.round(clientX*shot.width/window.innerWidth)));',
-    'const y=Math.min(shot.height-1,Math.max(0,Math.round(clientY*shot.height/window.innerHeight)));',
-    'const data=ctx.getImageData(x,y,1,1).data;',
-    "return {x,y,hex:'#'+toHex(data[0])+toHex(data[1])+toHex(data[2])};",
-    '}',
-    "document.addEventListener('mousemove',(event)=>{",
-    "if(!document.body.classList.contains('ready'))return;",
-    'const point=sample(event.clientX,event.clientY);',
-    'currentHex=point.hex;',
-    'hexLabel.textContent=point.hex;',
+    'let latestPointer=null;',
+    'let sampleScheduled=false;',
+    'let sampleInFlight=false;',
+    'let sampleSequence=0;',
+    'function drawSample(sample,clientX,clientY){',
+    'if(!sample||!sample.rgba)return;',
+    'const raw=sample.rgba;',
+    'const rgba=raw instanceof Uint8ClampedArray?raw:new Uint8ClampedArray(raw.data||raw);',
+    'const imageData=new ImageData(rgba,sample.width,sample.height);',
+    'if(sampleCanvas.width!==sample.width||sampleCanvas.height!==sample.height){sampleCanvas.width=sample.width;sampleCanvas.height=sample.height;}',
+    'sampleContext.putImageData(imageData,0,0);',
+    'currentHex=sample.hex;',
+    'hexLabel.textContent=sample.hex;',
     'zctx.imageSmoothingEnabled=false;',
     'zctx.clearRect(0,0,110,110);',
-    'zctx.drawImage(shot,point.x-5,point.y-5,11,11,0,0,110,110);',
+    'zctx.drawImage(sampleCanvas,0,0,sample.width,sample.height,0,0,110,110);',
     "zctx.strokeStyle='rgba(255,255,255,.9)';",
     'zctx.strokeRect(50,50,10,10);',
-    'const left=event.clientX+150>window.innerWidth?event.clientX-134:event.clientX+24;',
-    'const top=event.clientY+160>window.innerHeight?event.clientY-150:event.clientY+24;',
+    'const left=clientX+150>window.innerWidth?clientX-134:clientX+24;',
+    'const top=clientY+160>window.innerHeight?clientY-150:clientY+24;',
     "loupe.style.transform='translate('+left+'px,'+top+'px)';",
     "loupe.style.display='block';",
+    '}',
+    'async function requestSample(){',
+    'sampleScheduled=false;',
+    'if(!latestPointer||sampleInFlight)return;',
+    'const point=latestPointer;',
+    'const sequence=++sampleSequence;',
+    'sampleInFlight=true;',
+    'let sample=null;',
+    '/* 当前光标位置返回的局部像素。 */',
+    'try{sample=await window.atoolbox.sampleScreenPick({x:point.x,y:point.y});}catch{}',
+    'sampleInFlight=false;',
+    'if(sequence===sampleSequence&&sample)drawSample(sample,point.x,point.y);',
+    'if(latestPointer&&(latestPointer.x!==point.x||latestPointer.y!==point.y))scheduleSample();',
+    '}',
+    'function scheduleSample(){',
+    'if(sampleScheduled||sampleInFlight)return;',
+    'sampleScheduled=true;',
+    'requestAnimationFrame(requestSample);',
+    '}',
+    "document.addEventListener('mousemove',(event)=>{",
+    'latestPointer={x:event.clientX,y:event.clientY};',
+    'scheduleSample();',
     '});',
     "document.addEventListener('mousedown',(event)=>{",
     'if(event.button===0&&currentHex){window.atoolbox.completeScreenPick(currentHex);return;}',
@@ -1489,43 +1576,246 @@ function buildScreenPickOverlayHtml(): string {
     '});',
     "document.addEventListener('contextmenu',(event)=>event.preventDefault());",
     "document.addEventListener('keydown',(event)=>{if(event.key==='Escape')window.atoolbox.completeScreenPick(null);});",
-    'window.atoolbox.getScreenPickImage().then((dataUrl)=>{',
-    'if(!dataUrl){window.atoolbox.completeScreenPick(null);return;}',
-    'const img=new Image();',
-    "img.onload=()=>{shot.width=img.naturalWidth;shot.height=img.naturalHeight;ctx.drawImage(img,0,0);document.body.classList.add('ready');};",
-    'img.onerror=()=>window.atoolbox.completeScreenPick(null);',
-    'img.src=dataUrl;',
+    'window.atoolbox.onScreenPickState((state)=>{',
+    'const payload=typeof state==="boolean"?{ready:state}:state;',
+    '/* 当前取色会话状态。 */',
+    'if(payload&&payload.ready){',
+    'if(Number.isFinite(payload.x)&&Number.isFinite(payload.y))latestPointer={x:payload.x,y:payload.y};',
+    'scheduleSample();return;',
+    '}',
+    "loupe.style.display='none';currentHex='';latestPointer=null;sampleSequence+=1;",
     '});'
   ].join('')
   // 覆盖窗内联脚本。
   return [
     '<!DOCTYPE html><html><head><meta charset="utf-8"><style>',
     'html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:transparent;cursor:crosshair;}',
-    '#shot{display:none;}',
     '#loupe{position:fixed;left:0;top:0;display:none;pointer-events:none;border:2px solid rgba(255,255,255,.9);border-radius:10px;overflow:hidden;box-shadow:0 4px 16px rgba(0,0,0,.45);}',
     '#zoom{display:block;width:110px;height:110px;image-rendering:pixelated;background:#000;}',
     '#hex{position:absolute;left:0;right:0;bottom:0;padding:2px 0;font:12px/16px monospace;text-align:center;color:#fff;background:rgba(0,0,0,.6);}',
     '</style></head><body>',
-    '<canvas id="shot"></canvas>',
     '<div id="loupe"><canvas id="zoom" width="110" height="110"></canvas><span id="hex">#000000</span></div>',
     `<script>${script}</script></body></html>`
   ].join('')
 }
 
 /**
- * 结束屏幕取色：关闭全部覆盖窗并回传结果（主窗口保持隐藏，不打断用户粘贴）。
+ * 为指定显示器创建并预加载可复用的透明取色覆盖窗口。
+ */
+async function createScreenPickOverlay(display: Display): Promise<BrowserWindow> {
+  const overlay = new BrowserWindow({
+    x: display.bounds.x,
+    y: display.bounds.y,
+    width: display.bounds.width,
+    height: display.bounds.height,
+    frame: false,
+    show: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    skipTaskbar: true,
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    fullscreenable: false,
+    hasShadow: false,
+    roundedCorners: false,
+    webPreferences: { preload: join(__dirname, '../preload/index.js'), contextIsolation: true, nodeIntegration: false, backgroundThrottling: false }
+  })
+  // 当前显示器对应的常驻透明取色覆盖窗口。
+  overlay.setAlwaysOnTop(true, 'screen-saver')
+  screenPickOverlayPool.set(display.id, overlay)
+  overlay.on('closed', () => {
+    if (screenPickOverlayPool.get(display.id) === overlay) screenPickOverlayPool.delete(display.id)
+    if (screenPickOverlays.includes(overlay)) finishScreenPick(null)
+  })
+  try {
+    await overlay.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(buildScreenPickOverlayHtml()))
+    return overlay
+  } catch (error) {
+    screenPickOverlayPool.delete(display.id)
+    if (!overlay.isDestroyed()) overlay.destroy()
+    throw error
+  }
+}
+
+/**
+ * 建立或同步所有显示器对应的取色覆盖窗口池。
+ */
+async function buildScreenPickOverlayPool(): Promise<BrowserWindow[]> {
+  const displays = screen.getAllDisplays()
+  // 当前系统显示器列表。
+  const displayIds = new Set(displays.map((display) => display.id))
+  // 当前仍然有效的显示器 ID 集合。
+  for (const [displayId, overlay] of screenPickOverlayPool) {
+    if (displayIds.has(displayId) && !overlay.isDestroyed()) continue
+    screenPickOverlayPool.delete(displayId)
+    if (!overlay.isDestroyed()) overlay.destroy()
+  }
+  return Promise.all(displays.map(async (display) => {
+    const existing = screenPickOverlayPool.get(display.id)
+    // 已经预热的显示器覆盖窗口。
+    if (existing && !existing.isDestroyed()) {
+      existing.setBounds(display.bounds, false)
+      return existing
+    }
+    return createScreenPickOverlay(display)
+  }))
+}
+
+/**
+ * 获取已经预热的取色覆盖窗口，并合并并发预热请求。
+ */
+async function ensureScreenPickOverlayPool(): Promise<BrowserWindow[]> {
+  if (!screenPickOverlayWarmup) screenPickOverlayWarmup = buildScreenPickOverlayPool()
+  const warmup = screenPickOverlayWarmup
+  // 当前调用复用的覆盖窗口预热任务。
+  try {
+    return await warmup
+  } finally {
+    if (screenPickOverlayWarmup === warmup) screenPickOverlayWarmup = null
+  }
+}
+
+/**
+ * 在后台预热取色覆盖窗口，不阻塞应用启动和显示器变更流程。
+ */
+function warmScreenPickOverlays(): void {
+  void ensureScreenPickOverlayPool().catch((error) => {
+    console.warn('[AToolBox] Failed to warm screen picker overlays:', error)
+  })
+}
+
+/**
+ * 使用最小缩略图初始化系统屏幕捕获后端，避免首次正式抓屏承担冷启动开销。
+ */
+async function ensureScreenPickCaptureWarm(): Promise<void> {
+  if (screenPickCapturePrimed) return
+  if (!screenPickCaptureWarmup) {
+    screenPickCaptureWarmup = desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 1, height: 1 } }).then(() => {
+      screenPickCapturePrimed = true
+    })
+  }
+  const warmup = screenPickCaptureWarmup
+  // 当前调用复用的屏幕捕获后端预热任务。
+  try {
+    await warmup
+  } finally {
+    if (screenPickCaptureWarmup === warmup) screenPickCaptureWarmup = null
+  }
+}
+
+/**
+ * 在应用空闲启动阶段预热系统屏幕捕获后端。
+ */
+function warmScreenPickCapture(): void {
+  void ensureScreenPickCaptureWarm().catch((error) => {
+    console.warn('[AToolBox] Failed to warm screen capture backend:', error)
+  })
+}
+
+/**
+ * 等待主窗口退出桌面合成画面后，按显示器物理尺寸抓取最新屏幕内容。
+ */
+async function captureScreenPickSources(displays: Display[], hideSettled: Promise<void>): Promise<DesktopCapturerSource[]> {
+  await Promise.all([hideSettled, ensureScreenPickCaptureWarm().catch(() => undefined)])
+  const captureWidth = Math.max(...displays.map((display) => Math.round(display.size.width * display.scaleFactor)))
+  // 截图请求宽度（按最大显示器物理像素）。
+  const captureHeight = Math.max(...displays.map((display) => Math.round(display.size.height * display.scaleFactor)))
+  // 截图请求高度。
+  const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: captureWidth, height: captureHeight } })
+  // 各显示器最新的屏幕截图来源。
+  screenPickCapturePrimed = true
+  return sources
+}
+
+/**
+ * 读取覆盖窗光标附近的像素块，返回放大镜图像与中心颜色。
+ */
+function sampleScreenPick(contentsId: number, payload: { x?: unknown; y?: unknown }): { width: number; height: number; rgba: Buffer; hex: string } | null {
+  const target = screenPickSources.get(contentsId)
+  // 当前覆盖窗口对应的屏幕截图来源。
+  if (!target) return null
+  const imageSize = target.source.thumbnail.getSize()
+  // 当前屏幕截图的物理像素尺寸。
+  if (imageSize.width <= 0 || imageSize.height <= 0) return null
+  const clientX = Number(payload?.x)
+  // 覆盖窗口内的逻辑横坐标。
+  const clientY = Number(payload?.y)
+  // 覆盖窗口内的逻辑纵坐标。
+  if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) return null
+  const centerX = Math.min(imageSize.width - 1, Math.max(0, Math.round(clientX * imageSize.width / target.viewportWidth)))
+  // 映射到截图物理像素的中心横坐标。
+  const centerY = Math.min(imageSize.height - 1, Math.max(0, Math.round(clientY * imageSize.height / target.viewportHeight)))
+  // 映射到截图物理像素的中心纵坐标。
+  const cropX = Math.min(Math.max(0, centerX - 5), Math.max(0, imageSize.width - 11))
+  // 采样块左上角横坐标。
+  const cropY = Math.min(Math.max(0, centerY - 5), Math.max(0, imageSize.height - 11))
+  // 采样块左上角纵坐标。
+  const cropWidth = Math.min(11, imageSize.width)
+  // 采样块宽度。
+  const cropHeight = Math.min(11, imageSize.height)
+  // 采样块高度。
+  const crop = target.source.thumbnail.crop({ x: cropX, y: cropY, width: cropWidth, height: cropHeight })
+  // 当前光标周围的原生像素块。
+  const bitmap = crop.toBitmap()
+  // 平台原生 BGRA 位图，仅包含最多 11 × 11 个像素。
+  const rgba = Buffer.allocUnsafe(bitmap.length)
+  // 传给覆盖窗口 Canvas 的 RGBA 像素块。
+  for (let offset = 0; offset < bitmap.length; offset += 4) {
+    rgba[offset] = bitmap[offset + 2]
+    rgba[offset + 1] = bitmap[offset + 1]
+    rgba[offset + 2] = bitmap[offset]
+    rgba[offset + 3] = bitmap[offset + 3]
+  }
+  const sampleX = Math.min(cropWidth - 1, Math.max(0, centerX - cropX))
+  // 中心像素在采样块中的横坐标。
+  const sampleY = Math.min(cropHeight - 1, Math.max(0, centerY - cropY))
+  // 中心像素在采样块中的纵坐标。
+  const centerOffset = (sampleY * cropWidth + sampleX) * 4
+  // 中心像素在 RGBA 数组中的偏移量。
+  const hex = `#${rgba[centerOffset].toString(16).padStart(2, '0')}${rgba[centerOffset + 1].toString(16).padStart(2, '0')}${rgba[centerOffset + 2].toString(16).padStart(2, '0')}`.toUpperCase()
+  // 中心像素对应的六位 HEX 色值。
+  return { width: cropWidth, height: cropHeight, rgba, hex }
+}
+
+/**
+ * 销毁所有预热的取色覆盖窗口并释放截图相关资源。
+ */
+function disposeScreenPickOverlays(): void {
+  finishScreenPick(null)
+  screenPickSources.clear()
+  const overlays = Array.from(screenPickOverlayPool.values())
+  // 当前需要销毁的全部预热覆盖窗口。
+  screenPickOverlayPool.clear()
+  for (const overlay of overlays) {
+    if (!overlay.isDestroyed()) overlay.destroy()
+  }
+}
+
+/**
+ * 清理当前取色会话并隐藏全部正在使用的覆盖窗口。
+ */
+function clearScreenPickSession(): void {
+  screenPickStarting = false
+  screenPickResolver = null
+  screenPickSources.clear()
+  const overlays = screenPickOverlays
+  // 本次需要隐藏和清理截图的覆盖窗口。
+  screenPickOverlays = []
+  for (const overlay of overlays) {
+    if (overlay.isDestroyed()) continue
+    overlay.hide()
+    overlay.webContents.send('screen-pick:state', { ready: false } satisfies ScreenPickState)
+  }
+}
+
+/**
+ * 结束屏幕取色：隐藏并清理覆盖窗后回传结果（主窗口保持隐藏，不打断用户粘贴）。
  */
 function finishScreenPick(hex: string | null): void {
   const resolver = screenPickResolver
   // 本次取色的完成回调。
-  screenPickResolver = null
-  const overlays = screenPickOverlays
-  // 待关闭的覆盖窗口。
-  screenPickOverlays = []
-  screenPickImages.clear()
-  for (const overlay of overlays) {
-    if (!overlay.isDestroyed()) overlay.destroy()
-  }
+  clearScreenPickSession()
   resolver?.(hex ? { sRGBHex: hex } : null)
 }
 
@@ -1534,69 +1824,84 @@ function finishScreenPick(hex: string | null): void {
  * Electron 未实现 Chromium 系统级 EyeDropper（原生只能取本窗口内容），故由主进程代理。
  */
 async function pickScreenColorFromScreen(): Promise<{ sRGBHex: string } | null> {
-  if (screenPickResolver) return null
-  if (isMainWindowPresented()) {
-    hideMainWindow()
-    // 等待窗口真正从屏幕消失后再截屏，避免截图中出现本应用。
-    await new Promise((resolve) => setTimeout(resolve, 160))
-  } else {
-    // 调用方可能刚隐藏主窗口，稍等合成器移除后再截屏。
-    await new Promise((resolve) => setTimeout(resolve, 60))
-  }
+  if (screenPickResolver || screenPickStarting) return null
+  screenPickStarting = true
+  const overlayWarmup = ensureScreenPickOverlayPool()
+  // 当前取色复用或创建覆盖窗口的异步任务。
   const displays = screen.getAllDisplays()
   // 全部显示器。
-  const captureWidth = Math.max(...displays.map((display) => Math.round(display.size.width * display.scaleFactor)))
-  // 截图请求宽度（按最大显示器物理像素）。
-  const captureHeight = Math.max(...displays.map((display) => Math.round(display.size.height * display.scaleFactor)))
-  // 截图请求高度。
-  const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: captureWidth, height: captureHeight } })
-  // 各显示器屏幕截图来源。
-  if (!sources.length) throw new Error('无法捕获屏幕内容，请检查系统屏幕录制权限')
   const cursorPoint = screen.getCursorScreenPoint()
   // 取色开始时的鼠标位置（用于聚焦对应覆盖窗）。
-  return new Promise((resolve) => {
-    screenPickResolver = resolve
-    displays.forEach((display, index) => {
-      const source = sources.find((item) => item.display_id === String(display.id)) || sources[index] || sources[0]
-      // 该显示器对应的截图来源。
-      const overlay = new BrowserWindow({
-        x: display.bounds.x,
-        y: display.bounds.y,
-        width: display.bounds.width,
-        height: display.bounds.height,
-        frame: false,
-        show: false,
-        transparent: true,
-        backgroundColor: '#00000000',
-        skipTaskbar: true,
-        resizable: false,
-        movable: false,
-        minimizable: false,
-        fullscreenable: false,
-        hasShadow: false,
-        roundedCorners: false,
-        webPreferences: { preload: join(__dirname, '../preload/index.js'), contextIsolation: true, nodeIntegration: false, backgroundThrottling: false }
-      })
-      // 该显示器的取色覆盖窗（全透明，仅放大镜可见）。
-      overlay.setAlwaysOnTop(true, 'screen-saver')
-      screenPickImages.set(overlay.webContents.id, source.thumbnail.toDataURL())
-      overlay.on('closed', () => {
-        if (screenPickOverlays.includes(overlay)) finishScreenPick(null)
-      })
-      overlay.once('ready-to-show', () => {
-        if (!screenPickResolver || overlay.isDestroyed()) return
-        // 透明窗显示时用户不可见，直接显示即可；鼠标所在屏聚焦以响应 Esc。
-        if (screen.getDisplayNearestPoint(cursorPoint).id === display.id) {
-          overlay.show()
-          overlay.focus()
-        } else {
-          overlay.showInactive()
-        }
-      })
-      screenPickOverlays.push(overlay)
-      void overlay.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(buildScreenPickOverlayHtml()))
+  const wasMainWindowPresented = isMainWindowPresented()
+  // 启动取色前主窗口是否仍在屏幕上呈现。
+  if (wasMainWindowPresented) {
+    hideMainWindow()
+  }
+  const hideSettled = wasMainWindowPresented
+    ? new Promise<void>((resolve) => setTimeout(resolve, screenPickCaptureSettleDelayMs))
+    : Promise.resolve()
+  // 主窗体透明停放后留出约一帧给 Windows 桌面合成器。
+  const captureTask = captureScreenPickSources(displays, hideSettled)
+  // 与覆盖窗口准备并行执行的最新屏幕抓取任务。
+  void captureTask.catch(() => undefined)
+  try {
+    const overlays = await overlayWarmup
+    // 已经加载完成、可直接显示的取色覆盖窗口。
+    const activeOverlays = displays.flatMap((display, index): Array<{ display: Display; overlay: BrowserWindow }> => {
+      const overlay = screenPickOverlayPool.get(display.id) || overlays[index]
+      // 当前显示器已经预热的覆盖窗口。
+      return overlay && !overlay.isDestroyed() ? [{ display, overlay }] : []
     })
-  })
+    // 本次立即启用的显示器与覆盖窗口组合。
+    if (!activeOverlays.length) throw new Error('无法创建屏幕取色窗口')
+    return await new Promise((resolve, reject) => {
+      screenPickResolver = resolve
+      screenPickStarting = false
+      screenPickOverlays = activeOverlays.map((target) => target.overlay)
+      const cursorDisplayId = screen.getDisplayNearestPoint(cursorPoint).id
+      // 启动取色时鼠标所在的显示器 ID。
+      for (const target of activeOverlays) {
+        target.overlay.setBounds(target.display.bounds, false)
+        if (target.display.id === cursorDisplayId) {
+          target.overlay.show()
+          target.overlay.focus()
+        } else {
+          target.overlay.showInactive()
+        }
+      }
+      void captureTask.then((sources) => {
+        // 各显示器屏幕截图来源。
+        if (!sources.length) throw new Error('无法捕获屏幕内容，请检查系统屏幕录制权限')
+        if (screenPickResolver !== resolve) return
+        const targets = activeOverlays.map((target, index): ScreenPickTarget => {
+          const source = sources.find((item) => item.display_id === String(target.display.id)) || sources[index] || sources[0]
+          // 当前显示器对应的屏幕截图来源。
+          return { ...target, source }
+        }).sort((left, right) => Number(right.display.id === cursorDisplayId) - Number(left.display.id === cursorDisplayId))
+        // 本次实际参与采样的显示器、覆盖窗口与截图组合，鼠标所在屏优先解码。
+        for (const target of targets) {
+          screenPickSources.set(target.overlay.webContents.id, {
+            source: target.source,
+            viewportWidth: target.display.bounds.width,
+            viewportHeight: target.display.bounds.height
+          })
+          const initialPoint = target.display.id === cursorDisplayId
+            ? { x: cursorPoint.x - target.display.bounds.x, y: cursorPoint.y - target.display.bounds.y }
+            : {}
+          // 鼠标所在覆盖窗用于立即绘制首帧放大镜的初始坐标。
+          target.overlay.webContents.send('screen-pick:state', { ready: true, ...initialPoint } satisfies ScreenPickState)
+        }
+      }).catch((error) => {
+        if (screenPickResolver !== resolve) return
+        clearScreenPickSession()
+        reject(error instanceof Error ? error : new Error('无法捕获屏幕内容'))
+      })
+    })
+  } catch (error) {
+    screenPickStarting = false
+    clearScreenPickSession()
+    throw error
+  }
 }
 
 /**
@@ -2184,9 +2489,10 @@ function isPageReloadShortcut(input: Electron.Input): boolean {
 }
 
 /**
- * 禁用窗口刷新快捷键与默认菜单中的 Reload。
+ * 生产环境禁用窗口刷新快捷键；开发环境保留 Ctrl+R / F5 调试能力。
  */
 function disableWindowReloadShortcuts(window: BrowserWindow): void {
+  if (!app.isPackaged) return
   window.webContents.on('before-input-event', (event, input) => {
     if (isPageReloadShortcut(input)) event.preventDefault()
   })
@@ -2197,7 +2503,7 @@ function disableWindowReloadShortcuts(window: BrowserWindow): void {
  */
 function createWindow(): void {
   // backgroundThrottling 必须关闭：主窗口隐藏时以透明表面常驻，重置计时仍需准时执行。
-  mainWindow = new BrowserWindow({ width: 860, height: 580, minWidth: mainWindowMinimumWidth, minHeight: mainWindowMinimumHeight, resizable: false, maximizable: false, show: false, skipTaskbar: mainWindowSkipsTaskbar, frame: false, transparent: true, roundedCorners: false, title: 'AToolBox', backgroundColor: '#00000000', webPreferences: { preload: join(__dirname, '../preload/index.js'), contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } })
+  mainWindow = new BrowserWindow({ width: 860, height: 580, minWidth: mainWindowMinimumWidth, minHeight: mainWindowMinimumHeight, resizable: false, maximizable: false, show: false, skipTaskbar: mainWindowSkipsTaskbar, frame: false, transparent: true, roundedCorners: false, title: 'AToolBox', icon: applicationIconPath, backgroundColor: '#00000000', webPreferences: { preload: join(__dirname, '../preload/index.js'), contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } })
   const data = readData()
   // 当前窗口设置数据。
   mainWindowTargetOpacity = data.settings.opacity / 100
@@ -2208,6 +2514,207 @@ function createWindow(): void {
   disableWindowReloadShortcuts(mainWindow)
   if (process.env.ELECTRON_RENDERER_URL) void mainWindow.loadURL(process.env.ELECTRON_RENDERER_URL)
   else void mainWindow.loadFile(join(__dirname, '../renderer/index.html'))
+}
+
+/**
+ * 将插件请求的初始尺寸限制在可用窗口范围内。
+ */
+function normalizePluginWindowDimension(value: unknown, minimum: number, maximum: number, fallback: number): number {
+  const numericValue = Number(value)
+  // 插件请求的原始尺寸数值。
+  if (!Number.isFinite(numericValue)) return fallback
+  return Math.min(maximum, Math.max(minimum, Math.round(numericValue)))
+}
+
+/**
+ * 规范化独立窗口标题，移除换行并限制长度。
+ */
+function normalizePluginWindowTitle(value: unknown, fallback: string): string {
+  const title = String(value || fallback).replace(/[\r\n\t]+/g, ' ').trim()
+  // 去除控制空白后的窗口标题。
+  return (title || fallback).slice(0, 96)
+}
+
+/**
+ * 从已安装插件记录构建独立窗口可信上下文。
+ */
+function resolvePluginWindowRequest(senderId: number, payload: PluginWindowOpenPayload | null | undefined): ResolvedPluginWindowRequest {
+  const senderContext = pluginWindowContexts.get(senderId)
+  // 发起请求的独立插件窗口上下文；存在时只允许再次分离自身。
+  const requestedPluginCode = String(payload?.pluginCode || '').trim()
+  // 主窗体插件宿主传入的插件编码。
+  const pluginCode = senderContext?.pluginCode || requestedPluginCode
+  // 最终允许打开的插件编码。
+  if (!pluginCode || pluginCode.length > 128) throw new Error('无效的插件编码')
+  const data = readData()
+  // 当前应用数据与插件安装状态。
+  const plugin = data.plugins.find((item) => item.code === pluginCode)
+  // 已安装插件记录。
+  if (!plugin) throw new Error('插件不存在或已卸载')
+  if (!plugin.enabled) throw new Error('插件已停用，无法打开独立窗口')
+  const isBuiltinSupported = plugin.pluginType === 'builtin' && detachableBuiltinPluginCodes.has(plugin.code)
+  // 当前插件是否具有客户端内置独立视图。
+  const isRemoteSupported = plugin.pluginType === 'remote' && Boolean(plugin.entry && /^https?:\/\//i.test(plugin.entry))
+  // 当前插件是否为可加载的第三方远程插件。
+  if (!isBuiltinSupported && !isRemoteSupported) throw new Error('该插件暂不支持独立窗口')
+  const defaultFeatureCode = pluginCode === 'encoding_assistant' ? 'base64_decode' : 'main'
+  // 未指定功能时使用的默认功能编码。
+  const featureCode = String(payload?.featureCode || defaultFeatureCode).trim().slice(0, 128) || defaultFeatureCode
+  // 用于独立窗口去重和插件进入动作的功能编码。
+  if (pluginCode === 'encoding_assistant' && !encodingAssistantFeatureCodes.has(featureCode)) throw new Error('无效的编码助手功能')
+  const initialText = String(payload?.initialText ?? '').slice(0, pluginWindowMaximumInitialTextLength)
+  // 独立窗口首次打开时携带的文本。
+  const initialOutput = String(payload?.initialOutput ?? '').slice(0, pluginWindowMaximumInitialTextLength)
+  // 内置编码助手分离时携带的现有输出。
+  const title = normalizePluginWindowTitle(payload?.title, plugin.name)
+  // 独立窗口原生标题栏文本。
+  const context: PluginWindowContext = {
+    pluginCode,
+    pluginName: plugin.name,
+    pluginType: plugin.pluginType || 'local',
+    entry: plugin.entry,
+    version: plugin.version,
+    config: { ...(plugin.config || {}) },
+    featureCode,
+    initialText,
+    initialOutput,
+    title,
+    theme: data.settings.theme
+  }
+  // 由主进程从安装记录生成、供目标窗口读取的上下文。
+  const key = JSON.stringify([pluginCode, featureCode])
+  // 同一插件同一功能只保留一个独立窗口。
+  const width = normalizePluginWindowDimension(payload?.width, pluginWindowMinimumWidth, pluginWindowMaximumWidth, 920)
+  // 规范化后的初始宽度。
+  const height = normalizePluginWindowDimension(payload?.height, pluginWindowMinimumHeight, pluginWindowMaximumHeight, 720)
+  // 规范化后的初始高度。
+  return { key, context, width, height }
+}
+
+/**
+ * 根据应用主题解析独立插件窗口的原生背景色。
+ */
+function getPluginWindowBackgroundColor(theme: Settings['theme']): string {
+  const useDarkColors = theme === 'dark' || (theme === 'system' && nativeTheme.shouldUseDarkColors)
+  // 当前独立窗口是否使用深色表面。
+  return useDarkColors ? '#111417' : '#f4f4f3'
+}
+
+/**
+ * 将新的应用主题设置同步到所有已打开的独立插件窗口。
+ */
+function syncPluginWindowThemeSetting(theme: Settings['theme']): void {
+  for (const [contentsId, context] of pluginWindowContexts) {
+    // 当前独立插件窗口标识与上下文。
+    context.theme = theme
+    const pluginWindow = BrowserWindow.getAllWindows().find((candidate) => candidate.webContents.id === contentsId)
+    // 与上下文对应的独立插件窗口。
+    if (!pluginWindow || pluginWindow.isDestroyed()) continue
+    pluginWindow.setBackgroundColor(getPluginWindowBackgroundColor(theme))
+    pluginWindow.webContents.send('theme:setting-changed', theme)
+  }
+}
+
+/**
+ * 加载独立插件窗口专用的渲染入口。
+ */
+async function loadPluginWindow(pluginWindow: BrowserWindow): Promise<void> {
+  if (process.env.ELECTRON_RENDERER_URL) {
+    const rendererUrl = new URL(process.env.ELECTRON_RENDERER_URL)
+    // 开发环境渲染服务地址。
+    rendererUrl.searchParams.set('window', 'plugin')
+    await pluginWindow.loadURL(rendererUrl.toString())
+    return
+  }
+  await pluginWindow.loadFile(join(__dirname, '../renderer/index.html'), { query: { window: 'plugin' } })
+}
+
+/**
+ * 创建或聚焦独立插件窗口；窗口不设置 parent，也不绑定主窗体失焦处理。
+ */
+async function openPluginWindow(senderId: number, payload: PluginWindowOpenPayload | null | undefined): Promise<boolean> {
+  const request = resolvePluginWindowRequest(senderId, payload)
+  // 校验并规范化后的独立窗口请求。
+  const existingWindow = pluginWindows.get(request.key)
+  // 同一插件功能已经存在的独立窗口。
+  if (existingWindow && !existingWindow.isDestroyed()) {
+    if (existingWindow.isMinimized()) existingWindow.restore()
+    existingWindow.show()
+    existingWindow.focus()
+    return true
+  }
+  if (existingWindow?.isDestroyed()) pluginWindows.delete(request.key)
+  const pluginWindow = new BrowserWindow({
+    width: request.width,
+    height: request.height,
+    minWidth: pluginWindowMinimumWidth,
+    minHeight: pluginWindowMinimumHeight,
+    resizable: true,
+    maximizable: true,
+    minimizable: true,
+    show: false,
+    skipTaskbar: false,
+    frame: true,
+    title: request.context.title,
+    icon: applicationIconPath,
+    backgroundColor: getPluginWindowBackgroundColor(request.context.theme),
+    webPreferences: {
+      preload: join(__dirname, '../preload/index.js'),
+      contextIsolation: true,
+      nodeIntegration: false
+    }
+  })
+  // 与主窗体没有父子关系的独立插件窗口。
+  const contentsId = pluginWindow.webContents.id
+  // 独立窗口渲染进程标识，用于关闭后的上下文清理。
+  pluginWindows.set(request.key, pluginWindow)
+  pluginWindowContexts.set(contentsId, request.context)
+  pluginWindow.center()
+  disableWindowReloadShortcuts(pluginWindow)
+  pluginWindow.webContents.on('page-title-updated', (event) => {
+    event.preventDefault()
+    pluginWindow.setTitle(request.context.title)
+  })
+  pluginWindow.once('ready-to-show', () => {
+    if (!pluginWindow.isDestroyed()) pluginWindow.show()
+  })
+  pluginWindow.on('closed', () => {
+    pluginWindows.delete(request.key)
+    pluginWindowContexts.delete(contentsId)
+  })
+  try {
+    await loadPluginWindow(pluginWindow)
+    if (!pluginWindow.isDestroyed() && !pluginWindow.isVisible()) pluginWindow.show()
+    return true
+  } catch (error) {
+    if (!pluginWindow.isDestroyed()) pluginWindow.destroy()
+    throw error
+  }
+}
+
+/**
+ * 关闭发起请求的独立插件窗口，主窗体调用时保持不变。
+ */
+function closePluginWindow(senderId: number): boolean {
+  if (!pluginWindowContexts.has(senderId)) return false
+  const pluginWindow = BrowserWindow.getAllWindows().find((candidate) => candidate.webContents.id === senderId)
+  // 与 IPC 发送者对应的独立窗口。
+  if (!pluginWindow || pluginWindow.isDestroyed()) return false
+  pluginWindow.close()
+  return true
+}
+
+/**
+ * 关闭指定插件已经打开的全部独立窗口。
+ */
+function closePluginWindowsByCode(pluginCode: string): void {
+  for (const [contentsId, context] of pluginWindowContexts) {
+    // 当前独立插件窗口标识与上下文。
+    if (context.pluginCode !== pluginCode) continue
+    const pluginWindow = BrowserWindow.getAllWindows().find((candidate) => candidate.webContents.id === contentsId)
+    // 指定插件对应的独立窗口。
+    if (pluginWindow && !pluginWindow.isDestroyed()) pluginWindow.close()
+  }
 }
 /**
  * 注册全局快捷键。
@@ -3090,8 +3597,8 @@ function reloadApplicationResources(): void {
  * 创建系统托盘（中文右键菜单）。
  */
 function createTray(): void {
-  const trayIcon = nativeImage.createEmpty()
-  // 托盘图标（空图时系统仍可显示占位，后续可换正式图标）。
+  const trayIcon = nativeImage.createFromPath(applicationIconPath)
+  // 由正式应用图标生成的系统托盘图标。
   const menuTemplate = [
     {
       label: '显示 / 隐藏',
@@ -3637,7 +4144,20 @@ function registerIpc(): void {
     return true
   })
   ipcMain.handle('clipboard:copy', (_event, text: string) => { clipboard.writeText(text); return true })
-  ipcMain.handle('plugin:toggle', (_event, code: string) => { const data = readData(); const target = data.plugins.find((item) => item.code === code); if (!target || target.pluginType === 'builtin' || isOfficialPluginCode(code)) return data.plugins; data.plugins = data.plugins.map((item) => item.code === code ? { ...item, enabled: !item.enabled } : item); appendLog(data, 'plugin', code, 'Toggle plugin'); writeData(data); return data.plugins })
+  ipcMain.handle('plugin:toggle', (_event, code: string) => {
+    const data = readData()
+    // 当前应用数据。
+    const target = data.plugins.find((item) => item.code === code)
+    // 准备切换状态的插件。
+    if (!target || target.pluginType === 'builtin' || isOfficialPluginCode(code)) return data.plugins
+    const enabled = !target.enabled
+    // 插件切换后的启用状态。
+    data.plugins = data.plugins.map((item) => item.code === code ? { ...item, enabled } : item)
+    appendLog(data, 'plugin', code, 'Toggle plugin')
+    writeData(data)
+    if (!enabled) closePluginWindowsByCode(code)
+    return data.plugins
+  })
   ipcMain.handle('plugin:delete', (_event, code: string) => {
     const data = readData()
     // 当前应用数据。
@@ -3652,6 +4172,7 @@ function registerIpc(): void {
     purgePluginRelatedRecords(data, code, pluginName)
     appendLog(data, 'plugin', code, 'Delete local plugin')
     writeData(data)
+    closePluginWindowsByCode(code)
     return data.plugins
   })
   ipcMain.handle('plugin:save-config', (_event, payload: { code: string; config: Record<string, string | number | boolean> }) => { const data = readData(); data.plugins = data.plugins.map((item) => item.code === payload.code ? { ...item, config: payload.config } : item); appendLog(data, 'plugin', payload.code, 'Save plugin config'); writeData(data); return data.plugins })
@@ -3663,6 +4184,9 @@ function registerIpc(): void {
     if (!supportedAlgorithms.has(algorithm)) throw new Error('不支持的哈希算法')
     return createHash(algorithm).update(payload.text, 'utf8').digest('hex')
   })
+  ipcMain.handle('plugin-window:open', (event, payload: PluginWindowOpenPayload) => openPluginWindow(event.sender.id, payload))
+  ipcMain.handle('plugin-window:context', (event) => pluginWindowContexts.get(event.sender.id) || null)
+  ipcMain.handle('plugin-window:close', (event) => closePluginWindow(event.sender.id))
   ipcMain.handle('plugin:import', async () => { const result = await dialog.showOpenDialog({ title: 'Select plugin manifest', filters: [{ name: 'Plugin Manifest', extensions: ['json'] }], properties: ['openFile'] }); if (result.canceled || !result.filePaths[0]) return readData().plugins; const manifest = readPluginManifest(result.filePaths[0]); const data = readData(); const plugin: PluginRecord = { id: nextId(data.plugins), name: manifest.name, code: manifest.code, description: manifest.description || 'Local plugin', keywords: manifest.keywords || [manifest.code], enabled: true, pluginType: 'local', entry: manifest.entry, icon: manifest.icon, version: manifest.version || '1.0.0', author: manifest.author, permissions: manifest.permissions || [], config: manifest.config || {} }; data.plugins = data.plugins.filter((item) => item.code !== plugin.code); data.plugins.push(plugin); appendLog(data, 'plugin', plugin.code, 'Import local plugin'); writeData(data); return data.plugins })
   /**
    * 从商店安装远程 Vue 插件（仅写入元数据 + entryUrl，运行时异步组件加载）。
@@ -3850,6 +4374,7 @@ function registerIpc(): void {
       }
       throw error instanceof Error ? error : new Error('开机自启配置失败')
     }
+    syncPluginWindowThemeSetting(data.settings.theme)
     startApplicationUpdateScheduler()
     if (data.settings.syncEnabled && data.settings.serverToken) await requestServer(data.settings, '/api/user/settings', { method: 'PUT', body: JSON.stringify({ settings: data.settings }) })
     return data.settings
@@ -3953,7 +4478,7 @@ function registerIpc(): void {
   })
   ipcMain.handle('theme:system', () => nativeTheme.shouldUseDarkColors ? 'dark' : 'light')
   ipcMain.handle('screen:pick-color', () => pickScreenColorFromScreen())
-  ipcMain.handle('screen-pick:image', (event) => screenPickImages.get(event.sender.id) || '')
+  ipcMain.handle('screen-pick:sample', (event, payload: { x?: unknown; y?: unknown }) => sampleScreenPick(event.sender.id, payload))
   ipcMain.on('screen-pick:complete', (_event, hex: unknown) => finishScreenPick(typeof hex === 'string' && /^#[0-9A-Fa-f]{6}$/.test(hex) ? hex.toUpperCase() : null))
   ipcMain.handle('float-image:show', (_event, dataUrl: string) => showFloatImageWindow(dataUrl))
   ipcMain.handle('float-image:data', (event) => floatImageSources.get(event.sender.id) || '')
@@ -3980,6 +4505,11 @@ app.whenReady().then(() => {
   createWindow()
   createTray()
   registerIpc()
+  warmScreenPickOverlays()
+  warmScreenPickCapture()
+  screen.on('display-added', warmScreenPickOverlays)
+  screen.on('display-removed', warmScreenPickOverlays)
+  screen.on('display-metrics-changed', warmScreenPickOverlays)
   registerShortcut()
   startApplicationUpdateScheduler()
   try {
@@ -3990,6 +4520,14 @@ app.whenReady().then(() => {
   nativeTheme.on('updated', () => {
     syncMainWindowBackgroundColor()
     mainWindow?.webContents.send('theme:system-changed', nativeTheme.shouldUseDarkColors ? 'dark' : 'light')
+    for (const [contentsId, context] of pluginWindowContexts) {
+      // 当前独立插件窗口标识与主题上下文。
+      const pluginWindow = BrowserWindow.getAllWindows().find((candidate) => candidate.webContents.id === contentsId)
+      // 当前主题变化需要同步的独立插件窗口。
+      if (!pluginWindow || pluginWindow.isDestroyed()) continue
+      pluginWindow.setBackgroundColor(getPluginWindowBackgroundColor(context.theme))
+      pluginWindow.webContents.send('theme:system-changed', nativeTheme.shouldUseDarkColors ? 'dark' : 'light')
+    }
   })
   const shouldShowForSmoke = process.env.ATOOLBOX_SMOKE === '1'
   // 烟测环境是否需要主动显示主窗口。
@@ -3999,5 +4537,5 @@ app.whenReady().then(() => {
   }
 })
 app.on('window-all-closed', () => { hideMainWindow() })
-app.on('will-quit', () => { globalShortcut.unregisterAll(); stopWindowHeightAnimation(); stopApplicationUpdateScheduler() })
+app.on('will-quit', () => { globalShortcut.unregisterAll(); disposeScreenPickOverlays(); stopWindowHeightAnimation(); stopApplicationUpdateScheduler() })
 

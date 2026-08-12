@@ -61,6 +61,32 @@ type PluginEnterAction = {
   payload: string
 }
 
+/** 插件请求分离为独立窗口时允许传入的受控参数。 */
+type PluginWindowOpenPayload = {
+  pluginCode: string
+  title?: string
+  featureCode?: string
+  initialText?: string
+  initialOutput?: string
+  width?: number
+  height?: number
+}
+
+/** 主进程为独立插件窗口绑定的可信上下文。 */
+type PluginWindowContext = {
+  pluginCode: string
+  pluginName: string
+  pluginType: 'builtin' | 'local' | 'remote'
+  entry?: string
+  version?: string
+  config: Record<string, string | number | boolean>
+  featureCode: string
+  initialText: string
+  initialOutput: string
+  title: string
+  theme: 'light' | 'dark' | 'system'
+}
+
 type PluginRecord = {
   id: number
   name: string
@@ -318,10 +344,18 @@ type AToolBoxApi = {
   deletePlugin: (code: string) => Promise<PluginRecord[]>
   savePluginConfig: (payload: { code: string; config: Record<string, string | number | boolean> }) => Promise<PluginRecord[]>
   hashText: (payload: { algorithm: string; text: string }) => Promise<string>
+  /** 为已安装且启用的插件打开受控独立窗口。 */
+  openPluginWindow: (payload: PluginWindowOpenPayload) => Promise<boolean>
+  /** 获取主进程绑定到当前独立窗口的插件上下文。 */
+  getPluginWindowContext: () => Promise<PluginWindowContext | null>
+  /** 关闭当前独立插件窗口；主窗体调用时不执行关闭。 */
+  closePluginWindow: () => Promise<boolean>
   /** 全屏取色（Electron 内替代原生 EyeDropper；null 表示取消）。 */
   pickScreenColor: () => Promise<{ sRGBHex: string } | null>
-  /** 取色覆盖窗读取本屏截图（仅覆盖窗使用）。 */
-  getScreenPickImage: () => Promise<string>
+  /** 读取取色覆盖窗当前光标附近的小块像素（仅覆盖窗使用）。 */
+  sampleScreenPick: (payload: { x: number; y: number }) => Promise<{ width: number; height: number; rgba: Uint8Array; hex: string } | null>
+  /** 接收取色截图就绪、清理状态与首帧光标位置（仅覆盖窗使用）。 */
+  onScreenPickState: (callback: (state: { ready: boolean; x?: number; y?: number }) => void) => () => void
   /** 取色覆盖窗回传取色结果（仅覆盖窗使用）。 */
   completeScreenPick: (hex: string | null) => void
   /** 发送系统通知。 */
@@ -349,6 +383,7 @@ type AToolBoxApi = {
   previewWindowOpacity: (opacity: number) => Promise<boolean>
   getAutoLaunchStatus: () => Promise<{ configured: boolean; openAtLogin: boolean; executableWillLaunchAtLogin: boolean; wasOpenedAtLogin: boolean; isPackaged: boolean }>
   getSystemTheme: () => Promise<'light' | 'dark'>
+  onThemeSettingChanged: (callback: (theme: 'light' | 'dark' | 'system') => void) => () => void
   onSystemThemeChanged: (callback: (theme: 'light' | 'dark') => void) => () => void
   onWindowHidden: (callback: () => void) => () => void
   onWindowShown: (callback: () => void) => () => void

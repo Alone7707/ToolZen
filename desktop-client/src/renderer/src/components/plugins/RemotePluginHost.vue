@@ -17,6 +17,8 @@ const props = defineProps<{
   enterAction?: PluginEnterAction | null
   /** 宿主当前是否深色主题。 */
   dark?: boolean
+  /** 是否运行在已分离的独立插件窗口中。 */
+  detached?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -46,7 +48,8 @@ const apiContext = computed<PluginApiContext | null>(() => {
     pluginCode: code,
     pluginName: props.pluginName,
     getEnterAction: () => resolvedEnterAction.value,
-    isDarkColors: () => Boolean(props.dark)
+    isDarkColors: () => Boolean(props.dark),
+    closeCurrentPlugin: props.detached ? () => { void window.atoolbox.closePluginWindow() } : undefined
   })
 })
 

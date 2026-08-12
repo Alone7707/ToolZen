@@ -4,13 +4,15 @@ import ColorPickerPlugin from './builtin/ColorPickerPlugin.vue'
 import FloatImagePlugin from './builtin/FloatImagePlugin.vue'
 import JsonToolboxPlugin from './builtin/JsonToolboxPlugin.vue'
 
-const props = withDefaults(defineProps<{ pluginCode: string; initialText?: string }>(), { initialText: '' })
-// 当前内置插件及其初始文本。
+const props = withDefaults(defineProps<{ pluginCode: string; initialText?: string; detached?: boolean }>(), { initialText: '', detached: false })
+// 当前内置插件、初始文本及窗口形态。
 
 const emit = defineEmits<{
+  close: []
   status: [message: string]
+  detach: [options: { featureCode: string; initialText: string }]
 }>()
-// 内置插件状态提示事件。
+// 内置插件关闭、状态提示与分离事件。
 
 const builtinPluginComponents: Record<string, Component> = {
   json_toolbox: JsonToolboxPlugin,
@@ -33,7 +35,15 @@ watch(
 
 <template>
   <div class="builtin-plugin-host">
-    <component :is="selectedComponent" v-if="selectedComponent" :initial-text="initialText" @status="emit('status', $event)" />
+    <component
+      :is="selectedComponent"
+      v-if="selectedComponent"
+      :initial-text="initialText"
+      :detached="detached"
+      @close="emit('close')"
+      @status="emit('status', $event)"
+      @detach="emit('detach', $event)"
+    />
     <div v-else class="builtin-plugin-host-empty" aria-hidden="true"></div>
   </div>
 </template>

@@ -1,7 +1,7 @@
 <script setup lang='ts'>
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import type { Ref } from 'vue'
-import { ArrowLeft, Boxes, CodeXml, LoaderCircle, MoreVertical, Search, Settings as SettingsIcon, Store, UserRound, X } from 'lucide-vue-next'
+import { ArrowLeft, LoaderCircle, Search, Settings as SettingsIcon, Store, UserRound, X } from 'lucide-vue-next'
 import StatusToast from './components/common/StatusToast.vue'
 import AvatarCircleButton from './components/common/AvatarCircleButton.vue'
 import AvatarCropDialog from './components/common/AvatarCropDialog.vue'
@@ -15,13 +15,13 @@ import PreferencesPanel from './components/settings/PreferencesPanel.vue'
 import PluginStorePage from './components/plugins/PluginStorePage.vue'
 import BuiltinPluginHost from './components/plugins/BuiltinPluginHost.vue'
 import RemotePluginHost from './components/plugins/RemotePluginHost.vue'
+import EncodingAssistantPlugin from './components/plugins/builtin/EncodingAssistantPlugin.vue'
 import { createAuthForm, createProfileForm, useAvatarUpload } from './composables/useAvatarUpload'
 import { useAsyncAction } from './composables/useAsyncAction'
 import { useStatusToast } from './composables/useStatusToast'
 import type {
   ContextMenuState,
   EncodingOperation,
-  EncodingOperationDefinition,
   LauncherContextItem,
   LauncherTile,
   PersonalCenterView,
@@ -45,6 +45,7 @@ import {
 } from './utils/launcher'
 import { PLUGIN_REDIRECT_EVENT, type PluginRedirectDetail } from './utils/pluginApi'
 import { resolvePluginIconSource } from './utils/pluginIcon'
+import { detectEncodingOperation, encodingOperations, executeEncodingOperation } from './utils/encoding'
 
 const { statusMessage, setStatus } = useStatusToast()
 // 全局状态提示。
@@ -207,35 +208,10 @@ const mainWindowMaximumHeight = 720
 // 超出部分会被主进程直接裁掉，网格末行会被从标签中间切断。
 const defaultSessionResetSeconds = 30
 // 窗口隐藏后重置为初始状态的默认秒数。
-const encodingOperations: EncodingOperationDefinition[] = [
-  { code: 'date', label: 'Date time(日期时间转换)', keywords: ['date', 'time', 'timestamp', '时间戳', '日期', '编码助手'], inputPlaceholder: '输入日期、秒时间戳或毫秒时间戳', outputPlaceholder: '转换结果' },
-  { code: 'uuid', label: 'UUID generate(UUID生成)', keywords: ['uuid', 'random', '唯一值', '生成', '编码助手'], inputPlaceholder: '无需输入，直接生成 UUID', outputPlaceholder: 'UUID 结果' },
-  { code: 'guid', label: 'GUID generate(GUID生成)', keywords: ['guid', 'random', '唯一值', '生成', '编码助手'], inputPlaceholder: '无需输入，直接生成 GUID', outputPlaceholder: 'GUID 结果' },
-  { code: 'md5', label: 'MD5 encrypt(MD5加密)', keywords: ['md5', 'hash', '哈希', '加密', '编码助手'], inputPlaceholder: '输入需要计算 MD5 的字符串', outputPlaceholder: 'MD5 结果' },
-  { code: 'sha1', label: 'SHA1 encrypt(SHA1加密)', keywords: ['sha1', 'hash', '哈希', '加密', '编码助手'], inputPlaceholder: '输入需要计算 SHA1 的字符串', outputPlaceholder: 'SHA1 结果' },
-  { code: 'sha224', label: 'SHA224 encrypt(SHA224加密)', keywords: ['sha224', 'hash', '哈希', '加密', '编码助手'], inputPlaceholder: '输入需要计算 SHA224 的字符串', outputPlaceholder: 'SHA224 结果' },
-  { code: 'sha256', label: 'SHA256 encrypt(SHA256加密)', keywords: ['sha256', 'hash', '哈希', '加密', '编码助手'], inputPlaceholder: '输入需要计算 SHA256 的字符串', outputPlaceholder: 'SHA256 结果' },
-  { code: 'sha384', label: 'SHA384 encrypt(SHA384加密)', keywords: ['sha384', 'hash', '哈希', '加密', '编码助手'], inputPlaceholder: '输入需要计算 SHA384 的字符串', outputPlaceholder: 'SHA384 结果' },
-  { code: 'sha512', label: 'SHA512 encrypt(SHA512加密)', keywords: ['sha512', 'hash', '哈希', '加密', '编码助手'], inputPlaceholder: '输入需要计算 SHA512 的字符串', outputPlaceholder: 'SHA512 结果' },
-  { code: 'base64_encode', label: 'Base64 encode(编码)', keywords: ['base64', 'encode', '编码', '编码助手'], inputPlaceholder: '输入需要进行 Base64 编码的字符串', outputPlaceholder: 'Base64 编码结果' },
-  { code: 'base64_decode', label: 'Base64 decode(解码)', keywords: ['base64', 'decode', '解码', '编码助手'], inputPlaceholder: '输入需要进行 Base64 解码的字符串', outputPlaceholder: 'Base64 解码结果' },
-  { code: 'url_encode', label: 'URL encode(编码)', keywords: ['url', 'encode', 'uri', '网址编码', '编码助手'], inputPlaceholder: '输入需要进行 URL 编码的字符串', outputPlaceholder: 'URL 编码结果' },
-  { code: 'url_decode', label: 'URL decode(解码)', keywords: ['url', 'decode', 'uri', '网址解码', '编码助手'], inputPlaceholder: '输入需要进行 URL 解码的字符串', outputPlaceholder: 'URL 解码结果' },
-  { code: 'unicode_encode', label: 'Unicode encode(编码)', keywords: ['unicode', 'encode', '万国码', '编码助手'], inputPlaceholder: '输入需要转换为 Unicode 的字符串', outputPlaceholder: 'Unicode 编码结果' },
-  { code: 'unicode_decode', label: 'Unicode decode(解码)', keywords: ['unicode', 'decode', '万国码', '编码助手'], inputPlaceholder: '输入需要还原的 Unicode 转义字符串', outputPlaceholder: 'Unicode 解码结果' },
-  { code: 'number_convert', label: 'Number convert(进制转换)', keywords: ['number', 'binary', 'hex', '进制', '二进制', '十六进制', '编码助手'], inputPlaceholder: '输入整数或带 0x、0o、0b 前缀的数字', outputPlaceholder: '进制转换结果' },
-  { code: 'html_encode', label: 'HTML entity encode(实体编码)', keywords: ['html', 'entity', 'encode', '实体编码', '编码助手'], inputPlaceholder: '输入需要转换为 HTML 实体的字符串', outputPlaceholder: 'HTML 实体编码结果' },
-  { code: 'html_decode', label: 'HTML entity decode(实体解码)', keywords: ['html', 'entity', 'decode', '实体解码', '编码助手'], inputPlaceholder: '输入需要还原的 HTML 实体字符串', outputPlaceholder: 'HTML 实体解码结果' }
-]
-// 可独立搜索和运行的编码助手功能。
-
-
 const enabledPlugins = computed(() => plugins.value.filter((plugin) => plugin.enabled))
 // 已启用插件。
 const selectedPlugin = computed(() => plugins.value.find((plugin) => plugin.code === selectedPluginCode.value) || plugins.value[0])
 // 当前插件。
-const selectedEncodingOperation = computed(() => encodingOperations.find((operation) => operation.code === encodingOperation.value) || encodingOperations[0])
-// 当前打开的编码助手独立功能。
 const filteredApplications = computed(() => filterByKeyword(applications.value, [keyword.value], (item) => [item.name, item.path, item.keywords]))
 // 过滤后的本机应用。
 const filteredLogs = computed(() => filterByKeyword(logs.value, [keyword.value], (item) => [item.type, item.target, item.detail]))
@@ -1470,57 +1446,6 @@ function detectPluginClipboardMatch(value: string): { plugin: PluginRecord; rule
   return null
 }
 
-/**
- * 判断字符串是否包含可读文本。
- */
-function isReadableDecodedText(value: string): boolean {
-  if (!value || value.length > 10000) return false
-  const controlCharacterCount = Array.from(value).filter((character) => character.charCodeAt(0) < 9 || (character.charCodeAt(0) > 13 && character.charCodeAt(0) < 32)).length
-  // 解码结果中的控制字符数量。
-  return controlCharacterCount <= Math.max(1, Math.floor(value.length * 0.02))
-}
-
-/**
- * 使用 UTF-8 规则解码 Base64 文本。
- */
-function decodeBase64(value: string): string {
-  const binary = atob(value)
-  // Base64 解码后的二进制字符串。
-  const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0))
-  // UTF-8 字节数组。
-  return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
-}
-
-/**
- * 识别输入内容对应的编码助手快捷操作。
- */
-function detectEncodingOperation(value: string): { operation: EncodingOperation; title: string; description: string } | null {
-  const trimmedValue = value.trim()
-  // 去除首尾空白后的输入。
-  if (!trimmedValue) return null
-  if (/\\u[0-9a-f]{4}/i.test(trimmedValue)) return { operation: 'unicode_decode', title: 'Unicode 解码', description: '识别到 Unicode 转义字符串' }
-  if (/&#(?:x[0-9a-f]+|[0-9]+);|&(amp|lt|gt|quot|apos|nbsp);/i.test(trimmedValue)) return { operation: 'html_decode', title: 'HTML 实体解码', description: '识别到 HTML 实体字符串' }
-  if (/%[0-9a-f]{2}/i.test(trimmedValue)) {
-    try {
-      const decodedValue = decodeURIComponent(trimmedValue)
-      // URL 解码后的文本。
-      if (decodedValue !== trimmedValue) return { operation: 'url_decode', title: 'URL 解码', description: '识别到 URL 编码字符串' }
-    } catch {
-      return null
-    }
-  }
-  if (trimmedValue.length >= 8 && trimmedValue.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(trimmedValue)) {
-    try {
-      const decodedValue = decodeBase64(trimmedValue)
-      // Base64 解码后的文本。
-      if (isReadableDecodedText(decodedValue) && decodedValue !== trimmedValue) return { operation: 'base64_decode', title: 'Base64 解码', description: '识别到 Base64 编码字符串' }
-    } catch {
-      return null
-    }
-  }
-  return null
-}
-
 let lastHandledClipboardCandidate = ''
 // 最近一次已自动填入搜索框的剪贴板候选，避免相同内容反复呼出时重复粘贴。
 
@@ -2551,6 +2476,59 @@ function closeEncodingAssistant(): void {
 }
 
 /**
+ * 关闭当前内置插件并返回启动器。
+ */
+function closeBuiltinPlugin(): void {
+  switchView('search')
+}
+
+/**
+ * 将当前编码助手功能分离为不随主窗体失焦隐藏的独立窗口。
+ */
+async function detachEncodingAssistant(options: { featureCode: string; initialText: string; initialOutput: string }): Promise<void> {
+  const operationDefinition = getEncodingDefinition(encodingOperation.value)
+  // 当前编码助手功能定义。
+  try {
+    const opened = await window.atoolbox.openPluginWindow({
+      pluginCode: 'encoding_assistant',
+      featureCode: options.featureCode,
+      initialText: options.initialText,
+      initialOutput: options.initialOutput,
+      title: `编码助手 · ${operationDefinition.label}`,
+      width: 920,
+      height: 720
+    })
+    // 独立窗口是否已创建或聚焦。
+    if (opened) closeEncodingAssistant()
+  } catch (error) {
+    setStatus(error instanceof Error ? error.message : '编码助手分离失败')
+  }
+}
+
+/**
+ * 将当前内置插件分离为独立窗口。
+ */
+async function detachBuiltinPlugin(options: { featureCode: string; initialText: string }): Promise<void> {
+  const plugin = selectedPlugin.value
+  // 当前准备分离的内置插件。
+  if (!plugin) return
+  try {
+    const opened = await window.atoolbox.openPluginWindow({
+      pluginCode: plugin.code,
+      featureCode: options.featureCode || remotePluginEnterAction.value?.code || 'main',
+      initialText: options.initialText,
+      title: plugin.name,
+      width: 960,
+      height: 720
+    })
+    // 独立窗口是否已创建或聚焦。
+    if (opened) switchView('search')
+  } catch (error) {
+    setStatus(error instanceof Error ? error.message : '插件分离失败')
+  }
+}
+
+/**
  * 切换插件启用状态。
  */
 async function togglePlugin(code: string) {
@@ -2636,121 +2614,10 @@ async function savePluginConfig() {
 }
 
 /**
- * 使用 UTF-8 规则编码 Base64 文本。
- */
-function encodeBase64(value: string): string {
-  const bytes = new TextEncoder().encode(value)
-  // UTF-8 字节数组。
-  const chunks: string[] = []
-  // 分块组装二进制字符串，避免长文本展开参数过多。
-  for (let offset = 0; offset < bytes.length; offset += 0x8000) {
-    chunks.push(String.fromCharCode(...bytes.subarray(offset, offset + 0x8000)))
-  }
-  return btoa(chunks.join(''))
-}
-
-/**
- * 将文本转换为 Unicode 转义序列。
- */
-function encodeUnicode(value: string): string {
-  const codeUnits = Array.from(value, (_, index) => value.charCodeAt(index))
-  // 按 UTF-16 代码单元读取字符，兼容补充平面字符。
-  return codeUnits.map((codeUnit) => `\\u${codeUnit.toString(16).padStart(4, '0')}`).join('')
-}
-
-/**
- * 解码 Unicode 转义序列。
- */
-function decodeUnicode(value: string): string {
-  return value.replace(/\\u([0-9a-f]{4})/gi, (_match, code: string) => String.fromCharCode(Number.parseInt(code, 16)))
-}
-
-/**
- * 将文本编码为 HTML 实体。
- */
-function encodeHtml(value: string): string {
-  return value.replace(/[&<>"']/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[character] || character))
-}
-
-/**
- * 将 HTML 实体还原为普通文本。
- */
-function decodeHtml(value: string): string {
-  const element = document.createElement('textarea')
-  // 用于解析 HTML 实体的临时元素。
-  element.innerHTML = value
-  return element.value
-}
-
-/**
- * 将常见进制数字转换为二、八、十、十六进制。
- */
-function convertNumberBases(value: string): string {
-  const normalizedValue = value.trim().replace(/_/g, '')
-  // 标准化后的数字输入。
-  const numberValue = Number(normalizedValue)
-  // 解析后的数字值。
-  if (!normalizedValue || !Number.isInteger(numberValue) || !Number.isSafeInteger(numberValue)) throw new Error('请输入有效的整数或 0x、0o、0b 前缀数字')
-  return [`二进制：${numberValue.toString(2)}`, `八进制：${numberValue.toString(8)}`, `十进制：${numberValue}`, `十六进制：${numberValue.toString(16).toUpperCase()}`].join('\n')
-}
-
-/**
  * 执行编码助手当前操作。
  */
 async function runEncodingAssistant(): Promise<void> {
-  const input = pluginInput.value
-  // 当前输入文本。
-  if (!input && !['uuid', 'guid', 'date'].includes(encodingOperation.value)) throw new Error('请输入要处理的内容')
-  switch (encodingOperation.value) {
-    case 'date': {
-      const numericValue = Number(input.trim())
-      // 可能存在的时间戳。
-      const dateValue = input.trim() && Number.isFinite(numericValue) ? new Date(numericValue > 9999999999 ? numericValue : numericValue * 1000) : new Date(input || Date.now())
-      // 转换后的日期对象。
-      if (Number.isNaN(dateValue.getTime())) throw new Error('无法识别日期或时间戳')
-      pluginOutput.value = [`本地时间：${dateValue.toLocaleString()}`, `ISO：${dateValue.toISOString()}`, `Unix 秒：${Math.floor(dateValue.getTime() / 1000)}`, `Unix 毫秒：${dateValue.getTime()}`].join('\n')
-      return
-    }
-    case 'uuid':
-    case 'guid':
-      pluginOutput.value = crypto.randomUUID()
-      return
-    case 'md5':
-    case 'sha1':
-    case 'sha224':
-    case 'sha256':
-    case 'sha384':
-    case 'sha512':
-      pluginOutput.value = await window.atoolbox.hashText({ algorithm: encodingOperation.value, text: input })
-      return
-    case 'base64_encode':
-      pluginOutput.value = encodeBase64(input)
-      return
-    case 'base64_decode':
-      pluginOutput.value = decodeBase64(input.trim())
-      return
-    case 'url_encode':
-      pluginOutput.value = encodeURIComponent(input)
-      return
-    case 'url_decode':
-      pluginOutput.value = decodeURIComponent(input)
-      return
-    case 'unicode_encode':
-      pluginOutput.value = encodeUnicode(input)
-      return
-    case 'unicode_decode':
-      pluginOutput.value = decodeUnicode(input)
-      return
-    case 'number_convert':
-      pluginOutput.value = convertNumberBases(input)
-      return
-    case 'html_encode':
-      pluginOutput.value = encodeHtml(input)
-      return
-    case 'html_decode':
-      pluginOutput.value = decodeHtml(input)
-      return
-  }
+  pluginOutput.value = await executeEncodingOperation(encodingOperation.value, pluginInput.value, (payload) => window.atoolbox.hashText(payload))
 }
 
 /**
@@ -3258,7 +3125,7 @@ onUnmounted(() => {
         <div class='search-box' :class='{ "has-image-candidate": (hasImageCandidate || isImageCandidateLoading) && isSearchView() }'>
           <div class='launcher-brand' role='img' aria-label='AToolBox'>
             <span class='launcher-brand-mark' aria-hidden='true'>
-              <Boxes :size='21' :stroke-width='2' />
+              <img src='./assets/app-icon.png' alt='' draggable='false' />
             </span>
           </div>
           <div class='search-field' :aria-busy='isImageCandidateLoading'>
@@ -3351,42 +3218,23 @@ onUnmounted(() => {
 
       <section v-else-if='isPluginsView()' class='plugin-page'
         :class='{ "encoding-page": selectedPlugin?.code === "encoding_assistant" || isSelectedBuiltinWorkspacePlugin() || isSelectedRemoteVuePlugin() }'>
-        <div v-if='selectedPlugin?.code === "encoding_assistant"' class='encoding-workspace'>
-          <header class='encoding-workspace-head'>
-            <div class='encoding-tabs'>
-              <span class='encoding-parent-tab'>
-                <CodeXml :size='18' />编码助手
-              </span>
-              <span class='encoding-current-tab'>{{ selectedEncodingOperation.label }}<button type='button'
-                  title='关闭当前功能' @click='closeEncodingAssistant'>
-                  <X :size='18' />
-                </button></span>
-            </div>
-            <div class='encoding-head-actions'>
-              <button type='button' title='更多'>
-                <MoreVertical :size='22' />
-              </button>
-              <span class='encoding-brand-icon'>
-                <CodeXml :size='28' />
-              </span>
-            </div>
-          </header>
-          <section class='encoding-input-panel'>
-            <textarea v-model='pluginInput' :placeholder='selectedEncodingOperation.inputPlaceholder'
-              @keydown.ctrl.enter.prevent='runPlugin'></textarea>
-            <div class='encoding-panel-actions'><button type='button' @click='runPlugin'>执行转换</button></div>
-          </section>
-          <section class='encoding-result-panel'>
-            <div class='encoding-result-head'><span>{{ selectedEncodingOperation.outputPlaceholder }}</span><button
-                type='button' :disabled='!pluginOutput' @click='copyPluginOutput'>复制结果</button></div>
-            <pre :class='{ empty: !pluginOutput }'>{{ pluginOutput || '结果将在这里显示' }}</pre>
-          </section>
-        </div>
+        <EncodingAssistantPlugin
+          v-if='selectedPlugin?.code === "encoding_assistant"'
+          v-model:input='pluginInput'
+          v-model:output='pluginOutput'
+          :operation='encodingOperation'
+          :initial-text='pluginInput'
+          @close='closeEncodingAssistant'
+          @detach='detachEncodingAssistant'
+          @status='setStatus'
+        />
         <BuiltinPluginHost
           v-else-if='isSelectedBuiltinWorkspacePlugin() && selectedPlugin'
           class='builtin-plugin-page-host'
           :plugin-code='selectedPlugin.code'
           :initial-text='remotePluginSeedText'
+          @close='closeBuiltinPlugin'
+          @detach='detachBuiltinPlugin'
           @status='setStatus'
         />
         <RemotePluginHost
@@ -3459,8 +3307,13 @@ onUnmounted(() => {
         <div class='settings-center-layout'>
           <aside class='settings-sidebar'>
             <div class='settings-sidebar-brand'>
-              <strong>个人中心</strong>
-              <span>{{ personalCenterView === 'account' ? '账号信息' : '偏好设置' }}</span>
+              <span class='settings-sidebar-brand-icon' aria-hidden='true'>
+                <UserRound :size='20' :stroke-width='2.1' absolute-stroke-width />
+              </span>
+              <span class='settings-sidebar-brand-copy'>
+                <strong>个人中心</strong>
+                <small>{{ personalCenterView === 'account' ? '账号信息' : '偏好设置' }}</small>
+              </span>
             </div>
             <nav class='settings-sidebar-nav' aria-label='个人中心导航'>
               <button type='button' class='settings-sidebar-button' :class='{ active: personalCenterView === "account" }'

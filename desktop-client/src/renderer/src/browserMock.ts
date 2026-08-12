@@ -535,6 +535,9 @@ function createBrowserApi(): AToolBoxApi {
       // Web Crypto 返回的哈希字节。
       return Array.from(new Uint8Array(digest)).map((byte) => byte.toString(16).padStart(2, '0')).join('')
     },
+    openPluginWindow: async () => false,
+    getPluginWindowContext: async () => null,
+    closePluginWindow: async () => false,
     /** Browser preview keeps the native Chromium EyeDropper. */
     pickScreenColor: async () => {
       if (typeof window.EyeDropper !== 'function') return null
@@ -546,7 +549,8 @@ function createBrowserApi(): AToolBoxApi {
         return null
       }
     },
-    getScreenPickImage: async () => '',
+    sampleScreenPick: async () => null,
+    onScreenPickState: (_callback) => () => undefined,
     completeScreenPick: () => undefined,
     /** Browser preview uses the Web Notification API when granted. */
     showNotification: async (payload) => {
@@ -594,6 +598,7 @@ function createBrowserApi(): AToolBoxApi {
       }
     },
     getSystemTheme: async () => window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light',
+    onThemeSettingChanged: () => () => undefined,
     onSystemThemeChanged: () => () => undefined,
     onWindowHidden: () => () => undefined,
     onWindowShown: () => () => undefined,

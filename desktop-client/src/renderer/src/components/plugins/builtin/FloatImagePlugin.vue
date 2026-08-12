@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { ImageIcon } from 'lucide-vue-next'
+import { ArrowLeft, ImageIcon } from 'lucide-vue-next'
 
-const props = withDefaults(defineProps<{ initialText?: string }>(), { initialText: '' })
-// 宿主传入的图片数据。
+const props = withDefaults(defineProps<{ initialText?: string; detached?: boolean }>(), { initialText: '', detached: false })
+// 宿主传入的图片数据及窗口形态。
 const emit = defineEmits<{
+  close: []
   status: [message: string]
 }>()
-// 悬浮图片状态提示事件。
+// 悬浮图片关闭与状态提示事件。
 const fileInput = ref<HTMLInputElement | null>(null)
 // 隐藏的图片文件选择框。
 const isDragOver = ref(false)
@@ -61,6 +62,13 @@ async function releaseWindow(): Promise<void> {
  */
 function closeWorkspace(): void {
   window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+}
+
+/**
+ * 请求关闭当前悬浮图片视图。
+ */
+function requestClose(): void {
+  emit('close')
 }
 
 /**
@@ -205,9 +213,23 @@ onUnmounted(() => {
 
 <template>
   <div v-if="seededImage" class="float-image-placeholder" aria-hidden="true"></div>
-  <div v-else class="float-image-plugin">
-    <div
-      class="float-image-drop-zone"
+  <div v-else class="plugin-tool-workspace float-image-plugin">
+    <header class="plugin-tool-header">
+      <div class="plugin-tool-tabs" aria-label="悬浮图片">
+        <span class="plugin-tool-tab plugin-tool-tab-active">
+          <span class="plugin-tool-tab-icon" aria-hidden="true"><ImageIcon :size="15" :stroke-width="2.2" /></span>
+          悬浮图片
+        </span>
+        <span class="plugin-tool-tab plugin-tool-tab-muted">图片置顶</span>
+      </div>
+      <button type="button" class="plugin-tool-return" @click="requestClose">
+        <ArrowLeft :size="15" :stroke-width="2.2" />
+        {{ detached ? '关闭窗口' : '返回启动器' }}
+      </button>
+    </header>
+
+    <section
+      class="plugin-code-card float-image-drop-zone"
       :class="{ active: isDragOver }"
       @dragenter="handleDragEnter"
       @dragover="handleDragOver"
@@ -217,115 +239,14 @@ onUnmounted(() => {
       <span class="float-image-icon" aria-hidden="true"><ImageIcon :size="27" /></span>
       <h2>{{ isDragOver ? '松开即可悬浮这张图片' : '把图片拖到这里' }}</h2>
       <p>也可以按 Ctrl+V 粘贴，或从本地选择一张</p>
-      <button type="button" @click="openFilePicker">选择图片</button>
-      <input ref="fileInput" type="file" accept="image/*" hidden @change="handleFileChange" />
-    </div>
-    <footer>
-      <p>面板打开期间窗口保持可见</p>
+    </section>
+
+    <footer class="plugin-tool-footer float-image-footer">
       <div class="float-image-hints">
         <span v-for="hint in pinHints" :key="hint">{{ hint }}</span>
       </div>
+      <button type="button" class="plugin-tool-button plugin-tool-button-primary" @click="openFilePicker">选择图片</button>
+      <input ref="fileInput" type="file" accept="image/*" hidden @change="handleFileChange" />
     </footer>
   </div>
 </template>
-
-<style scoped>
-.float-image-plugin {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  height: 100%;
-  min-height: 0;
-  padding: 4px;
-}
-
-.float-image-drop-zone {
-  display: flex;
-  flex: 1 1 auto;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  min-height: 208px;
-  padding: 28px 24px;
-  color: var(--ps-on-surface, #141b2b);
-  background: var(--ps-surface-low, #f7f8fd);
-  border: 2px dashed var(--ps-outline-variant, #c8c5d3);
-  border-radius: 8px;
-  transition: background 0.15s ease, border-color 0.15s ease;
-}
-
-.float-image-drop-zone.active {
-  background: color-mix(in srgb, var(--ps-primary, #4f86ef) 8%, transparent);
-  border-color: var(--ps-primary, #4f86ef);
-}
-
-.float-image-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 52px;
-  height: 52px;
-  margin-bottom: 4px;
-  color: var(--ps-on-primary-container, #1a146b);
-  background: var(--ps-primary-container, #e8efff);
-  border-radius: 8px;
-}
-
-.active .float-image-icon {
-  color: var(--ps-on-primary, #ffffff);
-  background: var(--ps-primary, #4f86ef);
-}
-
-.float-image-drop-zone h2 {
-  margin: 0;
-  font-size: 15px;
-  font-weight: 600;
-}
-
-.float-image-drop-zone p,
-.float-image-plugin footer p {
-  margin: 8px 0 0;
-  color: var(--ps-on-surface-variant, #474651);
-  font-size: 12px;
-}
-
-.float-image-drop-zone button {
-  margin-top: 14px;
-  padding: 8px 20px;
-  color: var(--ps-on-primary, #ffffff);
-  font-size: 13px;
-  font-weight: 500;
-  background: var(--ps-primary, #4f86ef);
-  border: 0;
-  border-radius: 6px;
-  cursor: pointer;
-}
-
-.float-image-plugin footer {
-  display: flex;
-  flex: 0 0 auto;
-  flex-direction: column;
-  gap: 10px;
-  align-items: center;
-  padding-bottom: 2px;
-}
-
-.float-image-hints {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  justify-content: center;
-}
-
-.float-image-hints span {
-  padding: 3px 9px;
-  color: var(--ps-on-surface-variant, #474651);
-  font-size: 11.5px;
-  background: var(--ps-surface-container, #e9edff);
-  border-radius: 6px;
-}
-
-.float-image-placeholder {
-  min-height: 120px;
-}
-</style>

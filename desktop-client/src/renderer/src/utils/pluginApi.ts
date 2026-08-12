@@ -8,6 +8,7 @@
  *   copyText            ← utools.copyText
  *   hideMainWindow      ← utools.hideMainWindow
  *   outPlugin           ← utools.outPlugin
+ *   detachWindow        ← AToolBox 独立插件窗口
  *   redirect            ← utools.redirect
  *   showNotification    ← utools.showNotification
  *   onPluginEnter/Out   ← utools.onPluginEnter / onPluginOut
@@ -26,6 +27,15 @@ export const PLUGIN_REDIRECT_EVENT = 'atoolbox:plugin-redirect'
 /** 跨插件跳转事件载荷。 */
 export type PluginRedirectDetail = { code: string; payload?: string }
 
+/** 插件请求分离窗口时可配置的受控参数。 */
+export type PluginDetachWindowOptions = {
+  title?: string
+  featureCode?: string
+  initialText?: string
+  width?: number
+  height?: number
+}
+
 /** 插件本地存储 key 前缀（按插件 code 隔离）。 */
 const PLUGIN_DB_PREFIX = 'atoolbox-plugin-db:'
 
@@ -41,6 +51,10 @@ export type AToolBoxPluginApi = {
   hideMainWindow: () => void
   /** 退出当前插件（返回搜索首页）。 */
   outPlugin: () => void
+  /** 将当前插件分离为可调整尺寸且不随主窗体失焦隐藏的独立窗口。 */
+  detachWindow: (options?: PluginDetachWindowOptions) => Promise<boolean>
+  /** 当前插件实例是否已经运行在独立窗口中。 */
+  isDetachedWindow: () => boolean
   /** 跳转到另一个已安装插件，payload 作为其 initialText。 */
   redirect: (code: string, payload?: string) => void
   /** 当前进入动作（等价 onPluginEnter 首次参数）。 */
@@ -93,6 +107,7 @@ export function createPluginApiContext(options: {
   pluginName?: string
   getEnterAction: () => PluginApiEnterAction
   isDarkColors?: () => boolean
+  closeCurrentPlugin?: () => void
 }): PluginApiContext {
   const { pluginCode } = options
   // 目标插件编码。
@@ -118,9 +133,33 @@ export function createPluginApiContext(options: {
       void window.atoolbox.minimizeWindow()
     },
     outPlugin: () => {
+      if (options.closeCurrentPlugin) {
+        options.closeCurrentPlugin()
+        return
+      }
       // 宿主全局监听 Escape 关闭插件工作区（与官方取色器一致的退出方式）。
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
     },
+    detachWindow: async (windowOptions = {}) => {
+      const action = options.getEnterAction()
+      // 当前插件进入动作，用于补齐独立窗口上下文。
+      const request: PluginWindowOpenPayload = {
+        pluginCode,
+        title: windowOptions.title,
+        featureCode: windowOptions.featureCode || action.code,
+        initialText: windowOptions.initialText ?? action.payload,
+        width: windowOptions.width,
+        height: windowOptions.height
+      }
+      // 仅包含当前插件身份与受控窗口参数的分离请求。
+      const opened = await window.atoolbox.openPluginWindow(request)
+      // 独立窗口是否已创建或聚焦。
+      if (opened && !options.closeCurrentPlugin) {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      }
+      return opened
+    },
+    isDetachedWindow: () => Boolean(options.closeCurrentPlugin),
     redirect: (code, payload) => {
       const detail: PluginRedirectDetail = { code: String(code || '').trim(), payload: payload == null ? undefined : String(payload) }
       // 跳转载荷。
