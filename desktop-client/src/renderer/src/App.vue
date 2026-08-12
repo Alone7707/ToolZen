@@ -22,6 +22,7 @@ import { useStatusToast } from './composables/useStatusToast'
 import type {
   ContextMenuState,
   EncodingOperation,
+  EncodingOperationDefinition,
   LauncherContextItem,
   LauncherTile,
   PersonalCenterView,
