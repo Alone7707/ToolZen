@@ -357,7 +357,7 @@ function featureCmdLabels(feature: PluginFeatureItem): string[] {
     <aside class="plugin-store-sidebar">
       <div class="plugin-store-brand">
         <span class="plugin-store-brand-icon" aria-hidden="true">
-          <Package :size="20" :stroke-width="2.1" absolute-stroke-width />
+          <img src="../../assets/app-icon.png" alt="" draggable="false" />
         </span>
         <span class="plugin-store-brand-name">插件商店</span>
       </div>

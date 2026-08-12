@@ -25,7 +25,16 @@
     "publish-plugin": "node scripts/publish-plugin.mjs",
     "package": "pnpm --filter desktop-client package",
     "package:dir": "pnpm --filter desktop-client package:dir",
-    "package:zip": "pnpm --filter desktop-client package:zip"
+    "package:zip": "pnpm --filter desktop-client package:zip",
+    "package:win": "pnpm --filter desktop-client package:win",
+    "package:win:x64": "pnpm --filter desktop-client package:win:x64",
+    "package:win:arm64": "pnpm --filter desktop-client package:win:arm64",
+    "package:mac": "pnpm --filter desktop-client package:mac",
+    "package:mac:x64": "pnpm --filter desktop-client package:mac:x64",
+    "package:mac:arm64": "pnpm --filter desktop-client package:mac:arm64",
+    "package:linux": "pnpm --filter desktop-client package:linux",
+    "package:linux:x64": "pnpm --filter desktop-client package:linux:x64",
+    "package:linux:arm64": "pnpm --filter desktop-client package:linux:arm64"
   },
   "workspaces": [
     "desktop-client",
