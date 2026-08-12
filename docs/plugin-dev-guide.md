@@ -249,7 +249,9 @@ setup(props) {
 | `api.copyText(text)` | `utools.copyText` | 复制文本（需声明 `clipboard:write`） |
 | `api.showNotification(body, title?)` | `utools.showNotification` | 系统通知 |
 | `api.hideMainWindow()` | `utools.hideMainWindow` | 最小化主窗口 |
-| `api.outPlugin()` | `utools.outPlugin` | 退出插件返回搜索页 |
+| `api.outPlugin()` | `utools.outPlugin` | 主窗体内返回搜索页；独立窗口内关闭当前窗口 |
+| `api.detachWindow(options?)` | — | 分离为可缩放、失焦不隐藏的独立插件窗口，返回是否成功 |
+| `api.isDetachedWindow()` | — | 当前插件实例是否已位于独立窗口 |
 | `api.redirect(code, payload?)` | `utools.redirect` | 跳转到其他插件并携带文本 |
 | `api.getEnterAction()` | — | 当前进入动作 |
 | `api.onPluginEnter(cb)` / `api.onPluginOut(cb)` | `utools.onPluginEnter/Out` | 进入/退出回调，返回取消函数 |
@@ -274,6 +276,7 @@ setup(props) {
 - **剪贴板**：优先 `api.copyText` 而不是 `navigator.clipboard.writeText`——后者在应用窗口隐藏/失焦时会失败（浏览器安全策略）。
 - **取色**：桌面端已把 `window.EyeDropper` 替换为全屏实现（原生 Electron 只能取本窗口内像素），按标准 API 调用即可取全屏任意位置颜色；取消时抛 `AbortError`。
 - **通知**：Electron 系统通知；浏览器预览环境降级为 Web Notification（需用户授权）。
+- **独立窗口**：`await api.detachWindow({ title, featureCode, initialText, width, height })`；插件身份和入口由宿主从安装记录绑定，同一功能重复调用只聚焦已有窗口。独立窗口内调用 `api.outPlugin()` 会关闭当前窗口。
 
 ---
 
@@ -377,7 +380,7 @@ draft ──submit──→ submitted ──publish(管理员)──→ publishe
 
 - 上传新版本后状态回到 `draft`，**旧的已发布版本继续在商店可见**，直到新版本再次 publish；
 - 已发布过的版本号不可覆盖上传，必须递增 `version`；
-- 管理员是库里 `users.role` 为 `admin` / `founder` 的账号，由创始人在后台授予；`NODE_ENV=production` 下非管理员调发布/审核接口全部 403，只有非生产环境才放开给任意登录用户。
+- 管理员是库里 `users.role` 为 `admin` / `founder` 的账号，由创始人在后台授予；普通用户与开发者在任何环境下调用发布、审核或运营接口都会返回 403。
 
 ### 10.2 一键上传脚本
 

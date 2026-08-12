@@ -252,7 +252,7 @@ sudo journalctl -u atoolbox -f
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `PORT` | `3000` | HTTP 监听端口 |
-| `NODE_ENV` | 空 | 设为 `production` 才会启用全部安全闸门 |
+| `NODE_ENV` | 空 | 生产部署必须设为 `production`，用于生产配置、密钥与邮件策略；角色权限始终按数据库角色执行 |
 | `DATA_DIR` | `<cwd>/data` | 数据目录；Docker 里必须指向挂载卷 |
 | `DB_SQLITE_FILE` | `<DATA_DIR>/atoolbox.db` | 库文件路径，相对路径按启动目录解析 |
 | `DB_CONNECT_RETRIES` | `1` | 库文件被独占时的重试次数 |
@@ -272,7 +272,7 @@ sudo journalctl -u atoolbox -f
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `RATE_LIMIT_WINDOW_MS` | `60000` | 窗口长度，下限 1000 |
-| `AUTH_RATE_LIMIT_MAX` | `30` | `/api/auth/*` 单 IP 配额（防撞库，单独更严）。**下限 3**：一个窗口只许试一次登录等于把自己也关在门外 |
+| `AUTH_RATE_LIMIT_MAX` | `30` | `/api/auth/*` 与 `/api/admin/auth/*` 共享的单 IP 配额（防撞库，单独更严）。**下限 3**：一个窗口只许试一次登录等于把自己也关在门外 |
 | `API_RATE_LIMIT_MAX` | `600` | `/api/*` 单 IP 配额 |
 | `RATE_LIMIT_DISABLED` | 空 | 设为 `true` 关闭限流，**仅限本地调试** |
 
@@ -358,7 +358,7 @@ docker compose exec server sh -c "sqlite3 /app/data/atoolbox.db \"UPDATE users S
 | `PUT /api/admin/users/:id/role` | admin | 授予 / 回收角色；**创始人不可改角色、不能改自己、授予 / 回收 admin 需 `canManageAdmins`**（只有创始人能做） |
 | `PUT /api/admin/users/:id/status` | admin | 禁用 / 启用；**创始人不可禁用、不能改自己** |
 
-开发环境（`NODE_ENV != production`）下任意登录用户拥有全部权限——这是本地调试便利分支，生产环境不会走到。回归护栏见 `pnpm smoke:store-roles`（它专门跑在 `NODE_ENV=production` 下，否则所有 403 断言都会失效）。
+后台登录仅允许 `founder`、`admin`、`developer`。开发者进入后台后只有本人插件的上传与送审模块；管理菜单和管理接口仅对创始人、管理员开放。该规则不受 `NODE_ENV` 影响。
 
 ---
 

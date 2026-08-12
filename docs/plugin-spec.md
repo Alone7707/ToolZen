@@ -174,7 +174,9 @@ const { defineComponent, ref, h } = window.Vue
 | `copyText` | `(text) => Promise<boolean>` | `utools.copyText` | 走主进程复制，窗口失焦可用；需声明 `clipboard:write` |
 | `showNotification` | `(body, title?) => Promise<boolean>` | `utools.showNotification` | 系统通知，title 默认插件名 |
 | `hideMainWindow` | `() => void` | `utools.hideMainWindow` | 最小化主窗口 |
-| `outPlugin` | `() => void` | `utools.outPlugin` | 退出插件返回搜索页 |
+| `outPlugin` | `() => void` | `utools.outPlugin` | 主窗体内返回搜索页；独立窗口内关闭当前窗口 |
+| `detachWindow` | `(options?) => Promise<boolean>` | — | 将当前插件分离为可缩放的独立窗口；不随主窗体失焦隐藏 |
+| `isDetachedWindow` | `() => boolean` | — | 当前插件实例是否已位于独立窗口 |
 | `redirect` | `(code, payload?) => void` | `utools.redirect` | 跳转到另一个已安装插件，payload 作为其进入文本 |
 | `getEnterAction` | `() => enterAction` | — | 当前进入动作 |
 | `onPluginEnter` | `(cb) => 取消函数` | `utools.onPluginEnter` | 挂载与再次进入触发 |
@@ -186,6 +188,8 @@ const { defineComponent, ref, h } = window.Vue
 | `isDarkColors` | `() => boolean` | `utools.isDarkColors` | 宿主当前是否深色主题 |
 
 `api` 由 `RemotePluginHost` 创建（实现见 `desktop-client/src/renderer/src/utils/pluginApi.ts`），存储命名空间为 `atoolbox-plugin-db:<code>:`。
+
+`detachWindow` 的 `options` 支持 `{ title?, featureCode?, initialText?, width?, height? }`。插件编码由宿主自动绑定，第三方插件不能替换自身身份或指定任意页面地址；同一 `pluginCode + featureCode` 重复调用时聚焦已有窗口。
 
 4. **多文件**：入口内用相对路径 `import('./helper.mjs')`，同版本目录下解析。
 5. **样式**：可复用宿主 class（如 `encoding-workspace`），自建样式请用 `plugin-` 前缀类名，禁止覆盖宿主全局样式。
@@ -271,7 +275,7 @@ draft ──submit──→ submitted ──publish(管理员)──→ publishe
 | POST | `/api/dev/plugins/:code/reject` | 管理员 | 驳回，body `{ "reason": "..." }` |
 | DELETE | `/api/dev/plugins/:code` | 作者/管理员 | 删除记录与包文件 |
 
-管理员是库里 `users.role` 为 `admin` 或 `founder` 的账号，由创始人在后台「用户管理」里授予，没有任何环境变量旁路。`NODE_ENV=production` 下非管理员调发布/审核接口一律返回 403——商店插件会被其他用户的客户端当作远程 ESM 加载执行，等同于下发可执行代码，不能对任意登录用户开放。仅当 `NODE_ENV` 不是 `production` 时才放开给任意登录用户（本地开发便利）。
+管理员是库里 `users.role` 为 `admin` 或 `founder` 的账号，由创始人在后台「用户管理」里授予，没有任何环境变量旁路。普通用户与开发者在任何环境下调用发布、审核或运营接口一律返回 403——商店插件会被其他用户的客户端当作远程 ESM 加载执行，等同于下发可执行代码，不能对非管理员开放。
 
 ### 上传包载荷
 
