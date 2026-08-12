@@ -393,6 +393,7 @@ const appReleasesTable: TableDefinition = {
     { name: 'size_bytes', kind: 'bigint', default: 0, comment: '安装包字节数' },
     { name: 'sha256', kind: 'varchar', length: 64, nullable: true, comment: '安装包SHA-256' },
     { name: 'status', kind: 'varchar', length: 20, default: 'draft', comment: '状态：draft/published' },
+    { name: 'is_latest', kind: 'tinyint', default: 0, comment: '是否为对应平台与架构当前推送的最新版本' },
     { name: 'created_by', kind: 'bigint', nullable: true, comment: '发布管理员用户ID' },
     { name: 'published_at', kind: 'datetime', nullable: true, comment: '发布时间' },
     { name: 'created_at', kind: 'datetime', defaultNow: true, comment: '创建时间' },
@@ -401,6 +402,7 @@ const appReleasesTable: TableDefinition = {
   indexes: [
     { name: 'uk_version_target', columns: ['version', 'platform', 'arch'], unique: true },
     { name: 'idx_target_status', columns: ['platform', 'arch', 'status'] },
+    { name: 'idx_target_latest', columns: ['platform', 'arch', 'status', 'is_latest'] },
     { name: 'idx_published_at', columns: ['published_at'] }
   ]
 }

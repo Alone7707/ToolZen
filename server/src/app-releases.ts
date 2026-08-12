@@ -4,7 +4,7 @@ import { createWriteStream, existsSync, mkdirSync, renameSync, rmSync } from 'no
 import { isAbsolute, join, relative, resolve } from 'node:path'
 import { Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
-import type { DbClient } from './db'
+import type { DbClient, DbConnection } from './db'
 import { getDataDir } from './db'
 import { buildInsert } from './db/sql'
 
@@ -20,6 +20,7 @@ type AppReleaseRow = {
   size_bytes: number
   sha256: string | null
   status: 'draft' | 'published'
+  is_latest: number
   created_by: number | null
   published_at: string | null
   created_at: string
@@ -37,6 +38,7 @@ export type AppReleaseDescriptor = {
   sizeBytes: number
   sha256: string
   status: 'draft' | 'published'
+  isLatest: boolean
   downloadUrl: string | null
   publishedAt: string | null
   createdAt: string
@@ -67,12 +69,16 @@ const VALID_PLATFORMS = new Set(['win32', 'darwin', 'linux'])
 // Electron 支持的发布平台。
 const VALID_ARCHITECTURES = new Set(['x64', 'arm64'])
 // 当前打包配置支持的处理器架构。
-const INSTALLER_EXTENSIONS: Record<string, Set<string>> = {
-  win32: new Set(['.exe']),
-  darwin: new Set(['.dmg', '.pkg']),
-  linux: new Set(['.appimage', '.deb'])
+const RELEASE_PLATFORM_BY_EXTENSION: Record<string, string> = {
+  '.exe': 'win32',
+  '.dmg': 'darwin',
+  '.pkg': 'darwin',
+  '.appimage': 'linux',
+  '.deb': 'linux'
 }
-// 各平台允许上传的安装包扩展名。
+// 安装包扩展名对应的运行平台。
+const RELEASE_FILE_PATTERN = /(?:^|[-_\s])v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?)[-_\s](x64|arm64)$/i
+// 从不含扩展名的安装包文件名末尾提取语义版本号与处理器架构。
 const MAX_RELEASE_SIZE_BYTES = 2 * 1024 * 1024 * 1024
 // 单个安装包最大 2GB，流式计数避免绕过 Content-Length。
 
@@ -113,8 +119,8 @@ function getFileExtension(fileName: string): string {
   return dotIndex >= 0 ? fileName.slice(dotIndex).toLowerCase() : ''
 }
 
-/** 校验安装包文件名与平台扩展名。 */
-function normalizeFileName(raw: unknown, platform: string): string {
+/** 从安装包文件名识别并校验版本号、运行平台与处理器架构。 */
+function detectReleaseMetadata(raw: unknown): { fileName: string; version: string; platform: string; arch: string } {
   const fileName = String(raw || '').trim()
   // 浏览器提供的原始文件名。
   if (!fileName || fileName.length > 255 || /[\u0000-\u001f<>:"/\\|?*]/.test(fileName)) {
@@ -122,21 +128,21 @@ function normalizeFileName(raw: unknown, platform: string): string {
   }
   const extension = getFileExtension(fileName)
   // 安装包扩展名。
-  if (!INSTALLER_EXTENSIONS[platform]?.has(extension)) {
-    const allowed = Array.from(INSTALLER_EXTENSIONS[platform] || []).join('、')
-    // 当前平台允许的扩展名提示。
-    throw new AppReleaseRequestError(400, `${platform} 安装包仅支持 ${allowed}`)
+  const platform = RELEASE_PLATFORM_BY_EXTENSION[extension]
+  // 根据扩展名识别出的运行平台。
+  if (!platform) throw new AppReleaseRequestError(400, '无法识别安装包平台，仅支持 EXE、DMG、PKG、AppImage 和 DEB')
+  const baseName = fileName.slice(0, fileName.length - extension.length)
+  // 去掉扩展名后的安装包文件名。
+  const metadataMatch = baseName.match(RELEASE_FILE_PATTERN)
+  // 文件名末尾的语义版本号与处理器架构匹配结果。
+  if (!metadataMatch) {
+    throw new AppReleaseRequestError(400, '无法识别版本号或架构，安装包文件名必须以“版本号-x64”或“版本号-arm64”结尾')
   }
-  return fileName
-}
-
-/** 规范化更新内容并限制数据库记录长度。 */
-function normalizeNotes(raw: unknown): string {
-  const notes = String(raw || '').trim()
-  // 去除首尾空白后的更新内容。
-  if (!notes) throw new AppReleaseRequestError(400, '请填写更新内容')
-  if (notes.length > 20000) throw new AppReleaseRequestError(400, '更新内容不能超过 20000 个字符')
-  return notes
+  const version = normalizeVersion(metadataMatch[1])
+  // 文件名中识别并校验后的语义版本号。
+  const arch = normalizeArchitecture(metadataMatch[2])
+  // 文件名中识别并校验后的处理器架构。
+  return { fileName, version, platform: normalizePlatform(platform), arch }
 }
 
 /** 将语义化版本拆成可比较的核心数字与预发布标识。 */
@@ -216,6 +222,7 @@ function describeRelease(row: AppReleaseRow): AppReleaseDescriptor {
     sizeBytes: Number(row.size_bytes || 0),
     sha256: row.sha256 || '',
     status: row.status,
+    isLatest: Boolean(row.is_latest),
     downloadUrl: row.status === 'published' ? `/api/app/releases/${row.id}/download` : null,
     publishedAt: row.published_at || null,
     createdAt: row.created_at,
@@ -224,14 +231,65 @@ function describeRelease(row: AppReleaseRow): AppReleaseDescriptor {
 }
 
 /** 查询指定 ID 的应用版本记录。 */
-async function findRelease(db: DbClient, id: number): Promise<AppReleaseRow | null> {
+async function findRelease(db: DbConnection, id: number): Promise<AppReleaseRow | null> {
   const rows = await db.query<AppReleaseRow>('SELECT * FROM app_releases WHERE id = ? LIMIT 1', [id])
   // 命中的版本记录。
   return rows[0] || null
 }
 
+/** 为历史发布记录补齐每个平台与架构的显式最新版本，并建立唯一约束。 */
+export async function ensureAppReleaseLatestSelections(db: DbClient): Promise<void> {
+  const rows = await db.query<AppReleaseRow>('SELECT * FROM app_releases')
+  // 数据库内全部应用版本记录。
+  const groups = new Map<string, AppReleaseRow[]>()
+  // 按平台与架构归组的已发布记录。
+  for (const row of rows) {
+    if (row.status !== 'published') continue
+    const targetKey = `${row.platform}\u0000${row.arch}`
+    // 平台与架构组合键。
+    const group = groups.get(targetKey) || []
+    // 当前目标已有的发布记录。
+    group.push(row)
+    groups.set(targetKey, group)
+  }
+
+  const desiredLatestIds = new Set<number>()
+  // 兼容迁移完成后应保留最新标记的记录 ID。
+  for (const group of groups.values()) {
+    const explicitlySelected = group.filter((row) => Boolean(row.is_latest))
+    // 已经由管理员明确选中的记录。
+    const candidates = explicitlySelected.length ? explicitlySelected : group
+    // 有显式选择时只在显式记录内收敛，否则按版本号自动选一条。
+    const selected = candidates.reduce((latest, candidate) => (
+      compareSemanticVersions(candidate.version, latest.version) > 0 ? candidate : latest
+    ))
+    // 当前目标最终保留的最新版本记录。
+    desiredLatestIds.add(selected.id)
+  }
+
+  await db.transaction(async (connection) => {
+    for (const row of rows) {
+      const shouldBeLatest = desiredLatestIds.has(row.id)
+      // 当前记录迁移后是否应标记为最新版本。
+      if (!shouldBeLatest && Boolean(row.is_latest)) {
+        await connection.exec('UPDATE app_releases SET is_latest = 0 WHERE id = ?', [row.id])
+      }
+    }
+    for (const row of rows) {
+      const shouldBeLatest = desiredLatestIds.has(row.id)
+      // 当前记录是否需要在清理旧标记后设为最新版本。
+      if (shouldBeLatest && !Boolean(row.is_latest)) {
+        await connection.exec('UPDATE app_releases SET is_latest = 1 WHERE id = ?', [row.id])
+      }
+    }
+  })
+  await db.exec(
+    'CREATE UNIQUE INDEX IF NOT EXISTS app_releases_uk_latest_target ON app_releases (platform, arch) WHERE is_latest = 1'
+  )
+}
+
 /** 写入一次应用版本发布审计日志。 */
-async function appendReleaseAudit(db: DbClient, request: Request, userId: number, target: string, detail: string): Promise<void> {
+async function appendReleaseAudit(db: DbConnection, request: Request, userId: number, target: string, detail: string): Promise<void> {
   const ip = request.ips.length ? request.ips.join(', ') : request.ip || request.socket.remoteAddress || ''
   // 当前发布请求的来源 IP 链。
   const statement = buildInsert('operation_logs', {
@@ -279,16 +337,12 @@ export function registerAppReleaseRoutes(app: Express, dependencies: AppReleaseR
     try {
       const body = request.body || {}
       // 版本元数据请求体。
-      const version = normalizeVersion(body.version)
-      // 应用版本号。
-      const notes = normalizeNotes(body.notes)
-      // 更新内容。
-      const platform = normalizePlatform(body.platform)
-      // 目标平台。
-      const arch = normalizeArchitecture(body.arch)
-      // 目标架构。
-      const fileName = normalizeFileName(body.fileName, platform)
-      // 原始安装包文件名。
+      const metadata = detectReleaseMetadata(body.fileName)
+      // 从原始安装包文件名识别出的可信发布元数据。
+      const { version, platform, arch, fileName } = metadata
+      // 用于创建发布记录的版本号、平台、架构与原始文件名。
+      const notes = ''
+      // 新发布流程不再采集更新内容，保留空值兼容历史数据结构。
       const db = getDb()
       // 当前数据库客户端。
       const existingRows = await db.query<AppReleaseRow>('SELECT * FROM app_releases WHERE version = ? AND platform = ? AND arch = ? LIMIT 1', [version, platform, arch])
@@ -303,7 +357,7 @@ export function registerAppReleaseRoutes(app: Express, dependencies: AppReleaseR
       // 本次草稿的版本记录 ID。
       if (existing) {
         await db.exec(
-          "UPDATE app_releases SET notes = ?, file_name = ?, file_path = '', size_bytes = 0, sha256 = NULL, status = 'draft', created_by = ?, published_at = NULL WHERE id = ?",
+          "UPDATE app_releases SET notes = ?, file_name = ?, file_path = '', size_bytes = 0, sha256 = NULL, status = 'draft', is_latest = 0, created_by = ?, published_at = NULL WHERE id = ?",
           [notes, fileName, admin.id, existing.id]
         )
       } else {
@@ -317,6 +371,7 @@ export function registerAppReleaseRoutes(app: Express, dependencies: AppReleaseR
           size_bytes: 0,
           sha256: null,
           status: 'draft',
+          is_latest: 0,
           created_by: admin.id,
           published_at: null
         })
@@ -395,10 +450,18 @@ export function registerAppReleaseRoutes(app: Express, dependencies: AppReleaseR
       temporaryPath = ''
       const publishedAt = new Date().toISOString()
       // 本次版本发布时间。
-      await db.exec(
-        "UPDATE app_releases SET file_path = ?, size_bytes = ?, sha256 = ?, status = 'published', published_at = ? WHERE id = ? AND status = 'draft'",
-        [relativePath, sizeBytes, sha256, publishedAt, releaseId]
-      )
+      await db.transaction(async (connection) => {
+        await connection.exec(
+          'UPDATE app_releases SET is_latest = 0 WHERE platform = ? AND arch = ? AND is_latest <> 0',
+          [release.platform, release.arch]
+        )
+        const result = await connection.exec(
+          "UPDATE app_releases SET file_path = ?, size_bytes = ?, sha256 = ?, status = 'published', is_latest = 1, published_at = ? WHERE id = ? AND status = 'draft'",
+          [relativePath, sizeBytes, sha256, publishedAt, releaseId]
+        )
+        // 发布状态与最新标记写入结果。
+        if (result.affectedRows !== 1) throw new AppReleaseRequestError(409, '版本草稿已发生变化，请重新发布')
+      })
       const published = await findRelease(db, releaseId)
       // 发布完成后的版本记录。
       if (!published || published.status !== 'published') throw new Error('版本发布状态写入失败')
@@ -414,7 +477,127 @@ export function registerAppReleaseRoutes(app: Express, dependencies: AppReleaseR
     }
   })
 
-  /** 桌面客户端读取指定平台和架构的最高已发布版本。 */
+  /** 管理员将指定已发布记录设为对应平台与架构的最新版本。 */
+  app.put('/api/admin/app-releases/:id/latest', async (request, response, next: NextFunction) => {
+    const admin = requireReleaseAdmin(request, response)
+    // 当前具备应用版本发布权限的管理员。
+    if (!admin) return
+    try {
+      const releaseId = Number(request.params.id)
+      // URL 中的版本记录 ID。
+      if (!Number.isInteger(releaseId) || releaseId <= 0) throw new AppReleaseRequestError(400, '版本记录 ID 无效')
+      const db = getDb()
+      // 当前数据库客户端。
+      const selected = await db.transaction(async (connection) => {
+        const release = await findRelease(connection, releaseId)
+        // 待设置为最新版本的发布记录。
+        if (!release) throw new AppReleaseRequestError(404, '应用版本记录不存在')
+        if (release.status !== 'published' || !release.file_path) {
+          throw new AppReleaseRequestError(409, '只有已上传安装包的发布记录可以设为最新版本')
+        }
+        await connection.exec(
+          'UPDATE app_releases SET is_latest = 0 WHERE platform = ? AND arch = ? AND is_latest <> 0',
+          [release.platform, release.arch]
+        )
+        const result = await connection.exec('UPDATE app_releases SET is_latest = 1 WHERE id = ?', [release.id])
+        // 最新版本标记写入结果。
+        if (result.affectedRows !== 1) throw new AppReleaseRequestError(409, '应用版本记录已发生变化，请刷新后重试')
+        await appendReleaseAudit(
+          connection,
+          request,
+          admin.id,
+          `app_release:${release.version}`,
+          `设置应用版本 ${release.version}（${release.platform}/${release.arch}）为最新版本`
+        )
+        return release
+      })
+      // 已被选为最新版本的记录。
+      const latest = await findRelease(db, selected.id)
+      // 更新标记后的最新版本记录。
+      if (!latest) throw new Error('最新版本设置后无法读取')
+      response.json(ok(describeRelease(latest), `应用版本 ${latest.version} 已设为最新版本`))
+    } catch (error) {
+      if (!respondWithReleaseError(response, error)) next(error)
+    }
+  })
+
+  /** 管理员删除应用版本记录及其关联的安装包目录。 */
+  app.delete('/api/admin/app-releases/:id', async (request, response, next: NextFunction) => {
+    const admin = requireReleaseAdmin(request, response)
+    // 当前具备应用版本发布权限的管理员。
+    if (!admin) return
+    let quarantinedDirectory = ''
+    // 删除事务提交前暂存安装包的隔离目录。
+    let releaseDirectory = ''
+    // 当前版本关联的安装包目录。
+    let deletionCommitted = false
+    // 数据库删除事务是否已经提交。
+    try {
+      const releaseId = Number(request.params.id)
+      // URL 中的版本记录 ID。
+      if (!Number.isInteger(releaseId) || releaseId <= 0) throw new AppReleaseRequestError(400, '版本记录 ID 无效')
+      const db = getDb()
+      // 当前数据库客户端。
+      const release = await findRelease(db, releaseId)
+      // 待删除的应用版本记录。
+      if (!release) throw new AppReleaseRequestError(404, '应用版本记录不存在')
+
+      releaseDirectory = resolveReleasePath(String(releaseId))
+      quarantinedDirectory = resolveReleasePath(`.deleting-${releaseId}-${randomUUID()}`)
+      if (existsSync(releaseDirectory)) renameSync(releaseDirectory, quarantinedDirectory)
+
+      const deletedRelease = await db.transaction(async (connection) => {
+        const current = await findRelease(connection, releaseId)
+        // 事务内重新读取的待删除记录。
+        if (!current) throw new AppReleaseRequestError(404, '应用版本记录不存在')
+        const removed = await connection.exec('DELETE FROM app_releases WHERE id = ?', [releaseId])
+        // 数据库删除结果。
+        if (removed.affectedRows !== 1) throw new AppReleaseRequestError(409, '应用版本记录已发生变化，请刷新后重试')
+        let replacement: AppReleaseRow | null = null
+        // 删除当前最新版本时自动接任的发布记录。
+        if (current.is_latest) {
+          const candidates = await connection.query<AppReleaseRow>(
+            "SELECT * FROM app_releases WHERE platform = ? AND arch = ? AND status = 'published'",
+            [current.platform, current.arch]
+          )
+          // 同平台与架构剩余的已发布记录。
+          candidates.sort((left, right) => compareSemanticVersions(right.version, left.version))
+          replacement = candidates[0] || null
+          if (replacement) {
+            await connection.exec('UPDATE app_releases SET is_latest = 1 WHERE id = ?', [replacement.id])
+          }
+        }
+        const replacementDetail = replacement ? `，最新版本自动切换为 ${replacement.version}` : ''
+        // 删除审计日志中的最新版本接任说明。
+        await appendReleaseAudit(
+          connection,
+          request,
+          admin.id,
+          `app_release:${current.version}`,
+          `删除应用版本 ${current.version}（${current.platform}/${current.arch}，${current.file_name}）${replacementDetail}`
+        )
+        return current
+      })
+      // 实际从数据库删除的版本记录。
+      deletionCommitted = true
+      if (existsSync(quarantinedDirectory)) {
+        rmSync(quarantinedDirectory, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
+      }
+
+      response.json(ok(describeRelease(deletedRelease), `应用版本 ${deletedRelease.version} 及安装包已删除`))
+    } catch (error) {
+      if (!deletionCommitted && quarantinedDirectory && releaseDirectory && existsSync(quarantinedDirectory) && !existsSync(releaseDirectory)) {
+        try {
+          renameSync(quarantinedDirectory, releaseDirectory)
+        } catch (restoreError) {
+          console.error('[app-release] 删除失败后恢复安装包目录失败：' + (restoreError instanceof Error ? restoreError.message : String(restoreError)))
+        }
+      }
+      if (!respondWithReleaseError(response, error)) next(error)
+    }
+  })
+
+  /** 桌面客户端读取指定平台和架构中由管理员设置的最新版本。 */
   app.get('/api/app/releases/latest', async (request, response, next: NextFunction) => {
     try {
       const platform = normalizePlatform(request.query.platform)
@@ -422,11 +605,10 @@ export function registerAppReleaseRoutes(app: Express, dependencies: AppReleaseR
       const arch = normalizeArchitecture(request.query.arch)
       // 客户端处理器架构。
       const rows = await getDb().query<AppReleaseRow>(
-        "SELECT * FROM app_releases WHERE platform = ? AND arch = ? AND status = 'published'",
+        "SELECT * FROM app_releases WHERE platform = ? AND arch = ? AND status = 'published' AND is_latest = 1 LIMIT 1",
         [platform, arch]
       )
-      // 当前目标全部已发布版本。
-      rows.sort((left, right) => compareSemanticVersions(right.version, left.version))
+      // 当前目标由管理员设置的最新版本。
       response.json(ok(rows[0] ? describeRelease(rows[0]) : null))
     } catch (error) {
       if (!respondWithReleaseError(response, error)) next(error)

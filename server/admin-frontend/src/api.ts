@@ -545,12 +545,18 @@ export async function fetchAppReleases(): Promise<AppRelease[]> {
   return request('GET', '/api/admin/app-releases')
 }
 
+/** 删除应用版本记录及其关联安装包。 */
+export async function deleteAppRelease(id: number): Promise<AppRelease> {
+  return request('DELETE', `/api/admin/app-releases/${id}`)
+}
+
+/** 将指定发布记录设为对应平台与架构的最新版本。 */
+export async function setLatestAppRelease(id: number): Promise<AppRelease> {
+  return request('PUT', `/api/admin/app-releases/${id}/latest`)
+}
+
 /** 创建一个等待安装包上传的应用版本草稿。 */
 export async function createAppRelease(payload: {
-  version: string
-  notes: string
-  platform: AppRelease['platform']
-  arch: AppRelease['arch']
   fileName: string
 }): Promise<AppReleaseDraft> {
   return request('POST', '/api/admin/app-releases', payload)

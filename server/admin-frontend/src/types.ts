@@ -351,6 +351,7 @@ export type AppRelease = {
   sizeBytes: number
   sha256: string
   status: 'draft' | 'published'
+  isLatest: boolean
   downloadUrl: string | null
   publishedAt: string | null
   createdAt: string

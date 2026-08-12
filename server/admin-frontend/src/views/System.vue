@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { message } from 'ant-design-vue'
-import { UploadOutlined } from '@ant-design/icons-vue'
+import { CheckCircleOutlined, CopyOutlined, DeleteOutlined, UploadOutlined } from '@ant-design/icons-vue'
 import PageHeader from '../components/PageHeader.vue'
 import SettingFields from '../components/SettingFields.vue'
 import {
   ApiError,
   createAppRelease,
   createBackup,
+  deleteAppRelease,
   deleteBackup,
   downloadBackup,
   fetchBackups,
@@ -17,6 +18,7 @@ import {
   saveBlobAsFile,
   saveSystemSettings,
   sendTestEmail,
+  setLatestAppRelease,
   uploadAppReleasePackage
 } from '../api'
 import { formatBytes, formatDuration, formatTime } from '../format'
@@ -99,6 +101,12 @@ const appReleases = ref<AppRelease[]>([])
 // 最近的应用版本发布记录。
 const appReleasesLoading = ref(false)
 // 应用版本记录加载中。
+const appReleaseDeleteTarget = ref<AppRelease | null>(null)
+// 待删除的应用版本记录，非空时显示确认框。
+const appReleaseDeletingId = ref(0)
+// 正在删除的应用版本记录 ID。
+const appReleaseSettingLatestId = ref(0)
+// 正在设置为最新版本的发布记录 ID。
 const appReleaseError = ref('')
 // 应用版本页签错误提示。
 const appReleasePackage = ref<File | null>(null)
@@ -107,18 +115,24 @@ const appReleasePublishing = ref(false)
 // 正在创建版本并上传安装包。
 const appReleaseUploadPercent = ref(0)
 // 当前安装包上传进度百分比。
-const appReleaseForm = reactive<{
+const appReleaseMetadata = ref<{
   version: string
-  notes: string
   platform: AppRelease['platform']
   arch: AppRelease['arch']
-}>({
-  version: '',
-  notes: '',
-  platform: 'win32',
-  arch: 'x64'
-})
-// 应用版本发布表单。
+} | null>(null)
+// 从安装包文件名识别出的版本号、运行平台与处理器架构。
+const APP_RELEASE_ACCEPT = '.exe,.dmg,.pkg,.AppImage,.deb'
+// 后台允许选择的桌面应用安装包扩展名。
+const APP_RELEASE_PLATFORM_BY_EXTENSION: Record<string, AppRelease['platform']> = {
+  '.exe': 'win32',
+  '.dmg': 'darwin',
+  '.pkg': 'darwin',
+  '.appimage': 'linux',
+  '.deb': 'linux'
+}
+// 安装包扩展名对应的运行平台。
+const APP_RELEASE_FILE_PATTERN = /(?:^|[-_\s])v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?)[-_\s](x64|arm64)$/i
+// 从不含扩展名的安装包文件名末尾提取语义版本号与处理器架构。
 
 const canManageSettings = computed(() => hasAdminPermission('system.settings'))
 // 是否可以修改系统配置并发送测试邮件。
@@ -140,13 +154,6 @@ const columnCount = computed(() => (isMobile.value ? 1 : 2))
 
 /** 备份行上按钮的尺寸。手机端不用 small：24px 高的按钮在触屏上按不准。 */
 const actionSize = computed<'small' | 'middle'>(() => (isMobile.value ? 'middle' : 'small'))
-
-/** 当前平台对应的安装包文件选择过滤器。 */
-const appReleaseAccept = computed(() => {
-  if (appReleaseForm.platform === 'win32') return '.exe'
-  if (appReleaseForm.platform === 'darwin') return '.dmg,.pkg'
-  return '.AppImage,.deb'
-})
 
 /** 按分组归拢配置项。 */
 const itemsByGroup = computed(() => {
@@ -310,30 +317,60 @@ async function loadAppReleases(): Promise<void> {
   }
 }
 
-/** 选择安装包后交由页面自行上传，阻止组件自动发请求。 */
-function selectAppReleasePackage(file: File): boolean {
-  appReleasePackage.value = file
-  appReleaseError.value = ''
-  return false
+/** 从安装包文件名识别版本号、运行平台与处理器架构。 */
+function detectAppReleaseMetadata(fileName: string): NonNullable<typeof appReleaseMetadata.value> {
+  const normalizedFileName = String(fileName || '').trim()
+  // 去除首尾空白后的安装包文件名。
+  const dotIndex = normalizedFileName.lastIndexOf('.')
+  // 安装包最后一个扩展名分隔符位置。
+  const extension = dotIndex >= 0 ? normalizedFileName.slice(dotIndex).toLowerCase() : ''
+  // 用于识别运行平台的小写扩展名。
+  const platform = APP_RELEASE_PLATFORM_BY_EXTENSION[extension]
+  // 根据扩展名识别出的运行平台。
+  if (!platform) throw new Error('无法识别安装包平台，仅支持 EXE、DMG、PKG、AppImage 和 DEB')
+
+  const baseName = normalizedFileName.slice(0, dotIndex)
+  // 去掉扩展名后的安装包文件名。
+  const metadataMatch = baseName.match(APP_RELEASE_FILE_PATTERN)
+  // 文件名末尾的语义版本号与处理器架构匹配结果。
+  if (!metadataMatch) throw new Error('无法识别版本号或架构，请使用包含版本号及 x64/arm64 的安装包文件名')
+
+  return {
+    version: metadataMatch[1],
+    platform,
+    arch: metadataMatch[2].toLowerCase() as AppRelease['arch']
+  }
 }
 
-/** 切换目标平台时清掉此前选择的安装包，避免扩展名与平台不匹配。 */
-function changeAppReleasePlatform(platform: AppRelease['platform']): void {
-  appReleaseForm.platform = platform
-  appReleasePackage.value = null
+/** 返回后台展示的应用发布平台名称。 */
+function formatAppReleasePlatform(platform: AppRelease['platform']): string {
+  if (platform === 'win32') return 'Windows'
+  if (platform === 'darwin') return 'macOS'
+  return 'Linux'
+}
+
+/** 选择安装包后识别发布元数据并阻止上传组件自动发请求。 */
+function selectAppReleasePackage(file: File): boolean {
+  appReleasePackage.value = file
+  appReleaseMetadata.value = null
   appReleaseUploadPercent.value = 0
+  appReleaseError.value = ''
+  try {
+    appReleaseMetadata.value = detectAppReleaseMetadata(file.name)
+  } catch (caught) {
+    appReleaseError.value = caught instanceof Error ? caught.message : '安装包信息识别失败'
+  }
+  return false
 }
 
 /** 创建版本草稿、流式上传安装包并在服务端完成发布。 */
 async function publishAppRelease(): Promise<void> {
   const file = appReleasePackage.value
   // 当前待上传安装包。
-  if (!file) {
-    appReleaseError.value = '请先选择安装包'
-    return
-  }
-  if (!appReleaseForm.version.trim() || !appReleaseForm.notes.trim()) {
-    appReleaseError.value = '请填写版本号和更新内容'
+  const metadata = appReleaseMetadata.value
+  // 从当前安装包识别出的发布元数据。
+  if (!file || !metadata) {
+    appReleaseError.value = '请先选择能够识别版本号、平台和架构的安装包'
     return
   }
 
@@ -342,10 +379,6 @@ async function publishAppRelease(): Promise<void> {
   appReleaseError.value = ''
   try {
     const draft = await createAppRelease({
-      version: appReleaseForm.version.trim(),
-      notes: appReleaseForm.notes.trim(),
-      platform: appReleaseForm.platform,
-      arch: appReleaseForm.arch,
       fileName: file.name
     })
     // 服务端创建的版本草稿与上传地址。
@@ -354,14 +387,100 @@ async function publishAppRelease(): Promise<void> {
     })
     // 完成哈希校验后的已发布版本。
     message.success(`应用版本 ${published.version} 已发布`)
-    appReleaseForm.version = ''
-    appReleaseForm.notes = ''
     appReleasePackage.value = null
+    appReleaseMetadata.value = null
     await loadAppReleases()
   } catch (caught) {
     appReleaseError.value = caught instanceof Error ? caught.message : '应用版本发布失败'
   } finally {
     appReleasePublishing.value = false
+  }
+}
+
+/** 删除选中的应用版本记录及其关联安装包。 */
+async function removeAppRelease(): Promise<void> {
+  const target = appReleaseDeleteTarget.value
+  // 待删除的应用版本记录。
+  if (!target) return
+
+  appReleaseDeletingId.value = target.id
+  appReleaseError.value = ''
+  try {
+    await deleteAppRelease(target.id)
+    appReleaseDeleteTarget.value = null
+    await loadAppReleases()
+    message.success(`应用版本 ${target.version} 及安装包已删除`)
+  } catch (caught) {
+    appReleaseError.value = caught instanceof Error ? caught.message : '删除应用版本失败'
+  } finally {
+    appReleaseDeletingId.value = 0
+  }
+}
+
+/** 将选中的发布记录设为对应平台与架构的最新版本。 */
+async function markAppReleaseLatest(target: AppRelease): Promise<void> {
+  appReleaseSettingLatestId.value = target.id
+  appReleaseError.value = ''
+  try {
+    const latest = await setLatestAppRelease(target.id)
+    // 服务端确认后的最新版本记录。
+    appReleases.value = appReleases.value.map((release) => (
+      release.platform === latest.platform && release.arch === latest.arch
+        ? { ...release, isLatest: release.id === latest.id }
+        : release
+    ))
+    message.success(`应用版本 ${latest.version} 已设为最新版本`)
+  } catch (caught) {
+    appReleaseError.value = caught instanceof Error ? caught.message : '设置最新版本失败'
+  } finally {
+    appReleaseSettingLatestId.value = 0
+  }
+}
+
+/** 将文本写入系统剪贴板，并兼容非安全 HTTP 地址下不可用的 Clipboard API。 */
+async function writeClipboardText(value: string): Promise<void> {
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(value)
+      return
+    } catch {
+      // 局域网 HTTP 地址可能拒绝 Clipboard API，继续使用兼容方式。
+    }
+  }
+
+  const textarea = document.createElement('textarea')
+  // 用于兼容复制的临时文本输入框。
+  textarea.value = value
+  textarea.setAttribute('readonly', '')
+  textarea.style.position = 'fixed'
+  textarea.style.opacity = '0'
+  document.body.appendChild(textarea)
+  try {
+    textarea.select()
+    const copied = document.execCommand('copy')
+    // 浏览器兼容复制命令的执行结果。
+    if (!copied) throw new Error('浏览器拒绝访问剪贴板')
+  } finally {
+    textarea.remove()
+  }
+}
+
+/** 复制指定应用版本的完整安装包下载地址。 */
+async function copyAppReleaseDownloadUrl(release: AppRelease): Promise<void> {
+  const relativeUrl = String(release.downloadUrl || '').trim()
+  // 服务端返回的安装包下载路径。
+  if (!relativeUrl) {
+    message.warning('该版本暂无可用的下载地址')
+    return
+  }
+
+  const downloadUrl = new URL(relativeUrl, window.location.origin).toString()
+  // 可直接在浏览器中访问的完整下载地址。
+  try {
+    await writeClipboardText(downloadUrl)
+    message.success(`v${release.version} 下载地址已复制`)
+  } catch (caught) {
+    message.error(caught instanceof Error ? caught.message : '复制下载地址失败')
   }
 }
 
@@ -716,44 +835,11 @@ onMounted(refreshAll)
               </div>
 
               <a-form layout="vertical" class="release-form" @submit.prevent="publishAppRelease">
-                <div class="release-meta-grid">
-                  <a-form-item label="版本号" required>
-                    <a-input v-model:value="appReleaseForm.version" placeholder="1.2.0" :disabled="appReleasePublishing" />
-                  </a-form-item>
-                  <a-form-item label="平台" required>
-                    <a-select
-                      :value="appReleaseForm.platform"
-                      :disabled="appReleasePublishing"
-                      @change="changeAppReleasePlatform"
-                    >
-                      <a-select-option value="win32">Windows</a-select-option>
-                      <a-select-option value="darwin">macOS</a-select-option>
-                      <a-select-option value="linux">Linux</a-select-option>
-                    </a-select>
-                  </a-form-item>
-                  <a-form-item label="架构" required>
-                    <a-select v-model:value="appReleaseForm.arch" :disabled="appReleasePublishing">
-                      <a-select-option value="x64">x64</a-select-option>
-                      <a-select-option value="arm64">arm64</a-select-option>
-                    </a-select>
-                  </a-form-item>
-                </div>
-
-                <a-form-item label="更新内容" required>
-                  <a-textarea
-                    v-model:value="appReleaseForm.notes"
-                    :rows="5"
-                    :maxlength="20000"
-                    placeholder="逐行填写本次版本变更"
-                    :disabled="appReleasePublishing"
-                  />
-                </a-form-item>
-
                 <a-form-item label="安装包" required>
                   <div class="release-package-row">
                     <a-upload
                       :show-upload-list="false"
-                      :accept="appReleaseAccept"
+                      :accept="APP_RELEASE_ACCEPT"
                       :before-upload="selectAppReleasePackage"
                       :disabled="appReleasePublishing"
                     >
@@ -766,9 +852,21 @@ onMounted(refreshAll)
                       <span class="mono break">{{ appReleasePackage.name }}</span>
                       <span>{{ formatBytes(appReleasePackage.size) }}</span>
                     </span>
-                    <span v-else class="muted">{{ appReleaseAccept }}</span>
+                    <span v-else class="muted">{{ APP_RELEASE_ACCEPT }}</span>
                   </div>
                 </a-form-item>
+
+                <div v-if="appReleaseMetadata" class="release-meta-grid">
+                  <a-form-item label="版本号">
+                    <a-input :value="appReleaseMetadata.version" disabled />
+                  </a-form-item>
+                  <a-form-item label="平台">
+                    <a-input :value="formatAppReleasePlatform(appReleaseMetadata.platform)" disabled />
+                  </a-form-item>
+                  <a-form-item label="架构">
+                    <a-input :value="appReleaseMetadata.arch" disabled />
+                  </a-form-item>
+                </div>
 
                 <a-progress
                   v-if="appReleasePublishing"
@@ -782,7 +880,7 @@ onMounted(refreshAll)
                     type="primary"
                     html-type="submit"
                     :loading="appReleasePublishing"
-                    :disabled="!appReleasePackage || !appReleaseForm.version.trim() || !appReleaseForm.notes.trim()"
+                    :disabled="!appReleasePackage || !appReleaseMetadata"
                   >
                     上传并发布
                   </a-button>
@@ -794,7 +892,7 @@ onMounted(refreshAll)
               <div class="block-head">
                 <div class="block-title">
                   <h2>发布记录</h2>
-                  <p class="block-desc">客户端只会读取状态为“已发布”的记录</p>
+                  <p class="block-desc">每个平台与架构分别维护一个最新版本，客户端检测更新时只读取该记录</p>
                 </div>
                 <div class="block-actions">
                   <a-button :size="actionSize" :loading="appReleasesLoading" @click="loadAppReleases">刷新</a-button>
@@ -810,15 +908,45 @@ onMounted(refreshAll)
                         <a-tag :color="release.status === 'published' ? 'green' : 'orange'">
                           {{ release.status === 'published' ? '已发布' : '草稿' }}
                         </a-tag>
+                        <a-tag v-if="release.isLatest" color="blue">最新版本</a-tag>
                         <a-tag>{{ release.platform }} / {{ release.arch }}</a-tag>
                       </div>
-                      <p class="release-notes">{{ release.notes }}</p>
                       <span class="release-file mono break">{{ release.fileName }}</span>
                     </div>
                     <div class="release-record-meta">
                       <span>{{ release.sizeBytes ? formatBytes(release.sizeBytes) : '尚未上传' }}</span>
                       <span>{{ release.publishedAt ? formatTime(release.publishedAt) : formatTime(release.createdAt) }}</span>
                       <span v-if="release.sha256" class="mono break">SHA-256 {{ release.sha256 }}</span>
+                      <div class="release-record-actions">
+                        <a-button
+                          v-if="release.status === 'published' && release.downloadUrl"
+                          size="small"
+                          @click="copyAppReleaseDownloadUrl(release)"
+                        >
+                          <CopyOutlined />
+                          复制下载地址
+                        </a-button>
+                        <a-button
+                          v-if="release.status === 'published' && !release.isLatest"
+                          size="small"
+                          :disabled="Boolean(appReleaseDeletingId || appReleaseSettingLatestId)"
+                          :loading="appReleaseSettingLatestId === release.id"
+                          @click="markAppReleaseLatest(release)"
+                        >
+                          <CheckCircleOutlined />
+                          设为最新
+                        </a-button>
+                        <a-button
+                          size="small"
+                          danger
+                          :disabled="Boolean(appReleaseDeletingId || appReleaseSettingLatestId)"
+                          :loading="appReleaseDeletingId === release.id"
+                          @click="appReleaseDeleteTarget = release"
+                        >
+                          <DeleteOutlined />
+                          删除
+                        </a-button>
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -949,6 +1077,23 @@ onMounted(refreshAll)
       <!-- 首次加载还没拿到数据时给 a-spin 一点高度，否则转圈会贴在页头上。 -->
       <div v-else class="placeholder"></div>
     </a-spin>
+
+    <a-modal
+      :open="Boolean(appReleaseDeleteTarget)"
+      title="删除应用版本"
+      ok-text="确认删除"
+      cancel-text="取消"
+      :ok-button-props="{ danger: true }"
+      :confirm-loading="Boolean(appReleaseDeleteTarget && appReleaseDeletingId === appReleaseDeleteTarget.id)"
+      @ok="removeAppRelease"
+      @cancel="appReleaseDeleteTarget = null"
+    >
+      <p class="confirm">
+        将删除版本 <strong>v{{ appReleaseDeleteTarget?.version }}</strong>
+        （{{ appReleaseDeleteTarget?.platform }} / {{ appReleaseDeleteTarget?.arch }}）的发布记录与安装包。
+      </p>
+      <p class="muted">此操作不可撤销。</p>
+    </a-modal>
 
     <a-modal
       :open="Boolean(deleteTarget)"
@@ -1164,14 +1309,6 @@ h2 {
   flex-wrap: wrap;
 }
 
-.release-notes {
-  margin: 7px 0 4px;
-  color: var(--text-main);
-  font-size: 13px;
-  line-height: 1.55;
-  white-space: pre-wrap;
-}
-
 .release-file,
 .release-record-meta {
   color: var(--text-dim);
@@ -1186,6 +1323,13 @@ h2 {
   justify-content: center;
   gap: 5px;
   text-align: right;
+}
+
+.release-record-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
 }
 
 @media (max-width: 767.98px) {

@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { rmSync } from 'node:fs'
+import { existsSync, rmSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { join, resolve } from 'node:path'
 
@@ -180,13 +180,15 @@ async function run() {
 
     const package190 = Buffer.from('AToolBox smoke installer 1.9.0')
     // 1.9.0 模拟安装包。
-    await publishRelease(token, {
+    const published190 = await publishRelease(token, {
       version: '1.9.0',
       notes: '较早版本',
       platform: 'win32',
       arch: 'x64',
       fileName: 'AToolBox-Setup-1.9.0-x64.exe'
     }, package190)
+    // 首个发布并自动设为最新的 1.9.0 记录。
+    assert(published190.isLatest === true, '首个上传发布的版本没有自动设为最新')
     const package1100 = Buffer.from('AToolBox smoke installer 1.10.0')
     // 1.10.0 模拟安装包。
     const published = await publishRelease(token, {
@@ -200,12 +202,13 @@ async function run() {
     const expectedSha256 = createHash('sha256').update(package1100).digest('hex')
     // 1.10.0 模拟安装包预期哈希。
     assert(published.status === 'published', '安装包上传后版本状态不是 published')
+    assert(published.isLatest === true, '新上传发布的版本没有自动设为最新')
     assert(published.sizeBytes === package1100.length, '发布记录中的文件大小不正确')
     assert(published.sha256 === expectedSha256, '发布记录中的 SHA-256 不正确')
 
     const latest = await requestJson('GET', '/api/app/releases/latest?platform=win32&arch=x64', null, null)
     // Windows x64 最新版本响应。
-    assert(latest.payload.data.version === '1.10.0', `语义版本最高值应为 1.10.0，实际 ${latest.payload.data.version}`)
+    assert(latest.payload.data.version === '1.10.0', `上传发布后推送版本应为 1.10.0，实际 ${latest.payload.data.version}`)
     const otherArch = await requestJson('GET', '/api/app/releases/latest?platform=win32&arch=arm64', null, null)
     // 无发布记录的其他架构响应。
     assert(otherArch.payload.data === null, '不同架构不应复用 x64 发布记录')
@@ -228,6 +231,35 @@ async function run() {
     const records = await requestJson('GET', '/api/admin/app-releases', null, token)
     // 后台发布记录响应。
     assert(records.payload.data.filter((item) => item.status === 'published').length === 2, '后台发布记录数量不正确')
+    assert(records.payload.data.filter((item) => item.isLatest).length === 1, '同平台与架构存在多个最新版本标记')
+
+    await requestJson('PUT', `/api/admin/app-releases/${published190.id}/latest`, null, null, [401])
+    const selected190 = await requestJson('PUT', `/api/admin/app-releases/${published190.id}/latest`, null, token)
+    // 手动将较早版本设为最新的响应。
+    assert(selected190.payload.data.isLatest === true, '手动设置最新版本后接口未返回最新标记')
+    const manuallySelectedLatest = await requestJson('GET', '/api/app/releases/latest?platform=win32&arch=x64', null, null)
+    // 手动设置后的客户端检测版本响应。
+    assert(manuallySelectedLatest.payload.data.version === '1.9.0', '客户端检测更新没有返回手动设置的最新版本')
+    const selected1100 = await requestJson('PUT', `/api/admin/app-releases/${published.id}/latest`, null, token)
+    // 将 1.10.0 重新设为最新，以覆盖删除当前最新版本后的自动接任。
+    assert(selected1100.payload.data.isLatest === true, '重新设置 1.10.0 为最新版本失败')
+
+    await requestJson('DELETE', `/api/admin/app-releases/${published.id}`, null, null, [401])
+    const removed = await requestJson('DELETE', `/api/admin/app-releases/${published.id}`, null, token)
+    // 删除最新应用版本的响应。
+    assert(removed.payload.data.id === published.id, '删除接口未返回被删除的版本记录')
+    const releaseDirectory = join(smokeDataDir, 'app-releases', String(published.id))
+    // 被删除版本原本关联的安装包目录。
+    assert(!existsSync(releaseDirectory), '删除发布记录后关联安装包目录仍然存在')
+    await requestJson('GET', published.downloadUrl, null, null, [404])
+    const latestAfterDelete = await requestJson('GET', '/api/app/releases/latest?platform=win32&arch=x64', null, null)
+    // 删除最高版本后的最新版本响应。
+    assert(latestAfterDelete.payload.data.version === '1.9.0', '删除当前最新版本后没有自动接任下一个已发布版本')
+    assert(latestAfterDelete.payload.data.isLatest === true, '自动接任的发布记录没有最新版本标记')
+    const recordsAfterDelete = await requestJson('GET', '/api/admin/app-releases', null, token)
+    // 删除后的后台发布记录响应。
+    assert(recordsAfterDelete.payload.data.length === 1, '删除后后台发布记录数量不正确')
+    await requestJson('DELETE', `/api/admin/app-releases/${published.id}`, null, token, [404])
 
     console.log('smoke-app-update: ok')
   } catch (error) {
