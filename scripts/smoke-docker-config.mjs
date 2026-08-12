@@ -45,8 +45,8 @@ assert(!/^DB_(HOST|PORT|USERNAME|PASSWORD|DATABASE|CLIENT)=/m.test(envExample), 
 const storeSource = readFileSync('server/src/store.ts', 'utf8')
 // 商店服务源码文本。
 assert(
-  /return !isProductionEnvironment/.test(storeSource),
-  'store admin fallback must be limited to non-production environments'
+  /export function isStoreAdmin\(user: AuthUser\): boolean \{\s*return isStoreFounder\(user\) \|\| String\(user\.role \|\| ''\) === 'admin'\s*\}/.test(storeSource),
+  'store admin rights must come only from founder/admin database roles'
 )
 // 授予 / 回收管理员只认创始人。放宽成 isStoreAdmin，任何管理员都能自己拉一个同级出来。
 assert(
@@ -62,4 +62,3 @@ assert(dockerfile.includes('RUN npm run build'), 'Dockerfile must build TypeScri
 assert(dockerfile.includes('CMD') && dockerfile.includes('npm') && dockerfile.includes('start'), 'Dockerfile must start server through npm start')
 
 console.log('smoke-docker-config: ok')
-

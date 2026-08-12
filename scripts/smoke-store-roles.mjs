@@ -23,10 +23,6 @@ const founderPassword = 'founder123456'
 /**
  * 角色权限冒烟：user / developer / admin / founder 四档闸门。
  *
- * 跑在 NODE_ENV=production 下，这是本用例成立的前提：非生产环境时 isStoreAdmin 对任意
- * 已登录用户放开（store.ts 的本地开发便利分支），根本造不出「登录了但没权限」的身份，
- * 所有 403 断言都会失效。smoke-server / smoke-store 覆盖的是 development 那一侧。
- *
  * 生产模式的连带影响：没配 SMTP 时验证码不再打印到控制台，注册接口直接 500，
  * 所以账号一律由创始人经 POST /api/admin/users 建，不走注册。注册本身的最小权限
  * 由 smoke-server 覆盖。
@@ -169,8 +165,7 @@ async function run() {
       SMTP_PASSWORD: '',
       SMTP_FROM: '',
       SMTP_SECURE: '',
-      // 本用例的核心前提：生产模式关掉「非生产环境任意登录用户都算管理员」的便利分支，
-      // 否则下面每一条 403 断言都会变成 200。
+      // 生产模式用于同时覆盖生产环境的注册与密钥策略；角色权限本身不再依赖环境。
       NODE_ENV: 'production',
       // 创始人是唯一的管理员来源，必须播种出来；密码写死，否则生产模式会随机生成。
       ADMIN_SEED_ENABLED: 'true',
@@ -197,8 +192,8 @@ async function run() {
     // Unique test suffix.
 
     // 1. 创始人在生产模式下被播种出来：管理员身份必须来自库内 role，而不是任何旁路。
-    const founderLogin = await request('POST', '/api/auth/login', { username: founderName, password: founderPassword })
-    // 创始人登录响应。
+    const founderLogin = await request('POST', '/api/admin/auth/login', { username: founderName, password: founderPassword })
+    // 创始人后台登录响应。
     const founderToken = founderLogin.payload.data.token
     assert(founderToken, 'seeded founder could not log in')
     const founder = founderLogin.payload.data.userInfo
@@ -216,6 +211,19 @@ async function run() {
     assert(member.profile.role === 'user', 'backend-created account must default to role=user, got ' + member.profile.role)
     const dev = await createAccount(founderToken, 'smoke_dev_' + suffix, `smoke_dev_${suffix}@example.com`, 'developer')
     assert(dev.profile.role === 'developer', 'backend-created developer account must keep role=developer, got ' + dev.profile.role)
+    await request('POST', '/api/admin/auth/login', { username: member.profile.username, password: '123456' }, null, [403])
+    const developerAdminLogin = await request('POST', '/api/admin/auth/login', { username: dev.profile.username, password: '123456' })
+    // 开发者后台登录响应。
+    assert(developerAdminLogin.payload.data.userInfo.role === 'developer', 'developer must keep developer role in admin portal')
+    const developerToken = developerAdminLogin.payload.data.token
+    // 开发者后台会话令牌。
+    await request('GET', '/api/admin/auth/profile', null, developerToken)
+    await request('GET', '/api/admin/users', null, developerToken, [403])
+    const initialGuide = await request('GET', '/api/admin/developer-guide', null, developerToken)
+    // 开发者只读获取到的初始指南。
+    assert(initialGuide.payload.data.content.includes('# AToolBox 插件开发指南'), 'developer guide seed content is missing')
+    assert(initialGuide.payload.data.canEdit === false, 'developer must not receive guide edit capability')
+    await request('PUT', '/api/admin/developer-guide', { content: '# developer overwrite' }, developerToken, [403])
 
     const code = 'smoke_role_' + suffix
     // 第三方角色测试插件编码。
@@ -223,6 +231,7 @@ async function run() {
     // 官方上传权限测试插件编码。
 
     // 3. role=user 打不开开发者接口。
+    await request('GET', '/api/dev/plugins', null, member.token, [403])
     await request('POST', '/api/dev/plugins', buildDraft(code), member.token, [403])
     await request('POST', '/api/dev/plugins/' + code + '/submit', null, member.token, [403])
     // 4. role=user 打不开后台接口。
@@ -242,6 +251,9 @@ async function run() {
 
     // 7. 授予 developer 后即可创建草稿与送审，但仍不能发布。
     await request('PUT', `/api/admin/users/${member.id}/role`, { role: 'developer' }, founderToken)
+    const memberDeveloperLogin = await request('POST', '/api/admin/auth/login', { username: member.profile.username, password: '123456' })
+    // 普通用户升级为开发者后的后台登录响应。
+    assert(memberDeveloperLogin.payload.data.userInfo.role === 'developer', 'promoted developer could not enter admin portal')
     await request('POST', '/api/dev/plugins', buildDraft(code), member.token)
     await request('POST', '/api/dev/plugins/' + code + '/submit', null, member.token)
     await request('POST', '/api/dev/plugins/' + code + '/publish', null, member.token, [403])
@@ -267,8 +279,62 @@ async function run() {
     assert(officialPublished.payload.data.official === true, 'founder official upload lost official flag')
     assert(officialPublished.payload.data.authorUserId === 0, 'founder official upload must be platform-owned')
 
-    // 9. 提到 admin 后，库内角色本身就足以发布与进后台，不再依赖任何环境变量。
-    await request('PUT', `/api/admin/users/${member.id}/role`, { role: 'admin' }, founderToken)
+    // 9. 提到 admin 后默认继承完整运营权限，但权限分配始终由创始人独占。
+    const promoted = await request('PUT', `/api/admin/users/${member.id}/role`, { role: 'admin' }, founderToken)
+    // 新管理员资料。
+    assert(promoted.payload.data.adminPermissions.includes('users.view'), 'new admin did not inherit default user permission')
+    assert(promoted.payload.data.adminPermissions.includes('plugins.publish'), 'new admin did not inherit default plugin permission')
+    assert(promoted.payload.data.adminPermissions.includes('developer-guide.manage'), 'new admin did not inherit guide management permission')
+    assert(!promoted.payload.data.adminPermissions.includes('permissions.manage'), 'ordinary admin must not receive permission management')
+    await request('GET', '/api/admin/permissions', null, member.token, [403])
+
+    const guideContent = `# 角色冒烟指南\n\n版本：${suffix}`
+    // 管理员本次发布的 Markdown 内容。
+    const publishedGuide = await request('PUT', '/api/admin/developer-guide', { content: guideContent }, member.token)
+    assert(publishedGuide.payload.data.content === guideContent, 'admin guide update did not persist content')
+    assert(publishedGuide.payload.data.canEdit === true, 'admin guide response must expose edit capability')
+    assert(publishedGuide.payload.data.updatedBy === member.profile.username, 'guide updater username is incorrect')
+    const developerGuide = await request('GET', '/api/admin/developer-guide', null, developerToken)
+    // 管理员发布后开发者读取到的指南。
+    assert(developerGuide.payload.data.content === guideContent, 'developer did not receive the latest published guide')
+    assert(developerGuide.payload.data.canEdit === false, 'developer gained guide edit capability after admin publish')
+
+    const permissionConfig = await request('GET', '/api/admin/permissions', null, founderToken)
+    // 创始人读取到的权限配置。
+    const memberPermissionState = permissionConfig.payload.data.administrators.find((item) => item.id === member.id)
+    // 当前管理员的授权摘要。
+    assert(memberPermissionState?.usesDefault === true, 'new admin should inherit default permissions')
+
+    const restricted = await request(
+      'PUT',
+      `/api/admin/users/${member.id}/permissions`,
+      { permissions: ['dashboard.view', 'logs.clear'] },
+      founderToken
+    )
+    // 收窄后的管理员授权摘要。
+    assert(restricted.payload.data.permissions.includes('logs.view'), 'logs.clear dependency did not add logs.view')
+    assert(restricted.payload.data.usesDefault === false, 'custom permission state was not persisted')
+    await request('GET', '/api/admin/dashboard', null, member.token)
+    await request('GET', '/api/admin/logs', null, member.token)
+    await request('GET', '/api/admin/users', null, member.token, [403])
+    await request('POST', '/api/dev/plugins/' + code + '/publish', null, member.token, [403])
+    await request('GET', '/api/admin/system', null, member.token, [403])
+
+    const restrictedRelogin = await request('POST', '/api/auth/login', { username: member.profile.username, password: '123456' })
+    // 重新登录后的权限资料，用于验证数据库往返。
+    assert(restrictedRelogin.payload.data.userInfo.adminPermissions.includes('dashboard.view'), 'custom permissions did not survive relogin')
+    assert(!restrictedRelogin.payload.data.userInfo.adminPermissions.includes('users.view'), 'revoked permission reappeared after relogin')
+
+    const restoredPermissions = await request(
+      'PUT',
+      `/api/admin/users/${member.id}/permissions`,
+      { permissions: null },
+      founderToken
+    )
+    // 恢复默认后的管理员授权摘要。
+    assert(restoredPermissions.payload.data.usesDefault === true, 'default permission inheritance was not restored')
+
+    // 默认权限恢复后，库内 admin 角色足以发布与进入原有后台模块。
     await request('GET', '/api/admin/users', null, member.token)
     await request('POST', '/api/dev/plugins/' + code + '/publish', null, member.token)
     const catalog = await request('GET', '/api/store/plugins', null)
@@ -333,8 +399,11 @@ async function run() {
 
     // 13. 降回 user 后闸门立刻重新关上。
     await request('PUT', `/api/admin/users/${member.id}/role`, { role: 'user' }, founderToken)
+    await request('GET', '/api/admin/auth/profile', null, member.token, [403])
+    await request('POST', '/api/admin/auth/login', { username: member.profile.username, password: '123456' }, null, [403])
     await request('GET', '/api/admin/users', null, member.token, [403])
     await request('GET', '/api/admin/system/backups', null, member.token, [403])
+    await request('GET', '/api/dev/plugins', null, member.token, [403])
     await request('POST', '/api/dev/plugins', buildDraft(code + '_again'), member.token, [403])
 
     // 14. 后台建号与改资料同样受管理员闸门保护。

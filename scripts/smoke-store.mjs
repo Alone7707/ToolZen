@@ -189,9 +189,11 @@ async function run() {
       SMTP_PASSWORD: '',
       SMTP_FROM: '',
       SMTP_SECURE: '',
-      // 开发模式：走「任意登录用户可发布」的本地便利分支，本用例正是要覆盖它。
-      // 必须显式写死 development，否则外部 shell 里的 NODE_ENV=production 会让发布接口全拒。
+      // 开发模式用于从控制台读取注册验证码；角色权限在所有环境下都按数据库角色执行。
       NODE_ENV: 'development',
+      ADMIN_SEED_ENABLED: 'true',
+      ADMIN_USERNAME: 'smoke_store_founder',
+      ADMIN_PASSWORD: 'founder123456',
       API_RATE_LIMIT_MAX: '5000',
       AUTH_RATE_LIMIT_MAX: '500'
     },
@@ -222,11 +224,23 @@ async function run() {
     // 注册邮箱：验证码的归属键。
     const emailCode = await requestVerificationCode(email)
     // 开发模式下从服务端控制台抓到的验证码。
-    await request('POST', '/api/auth/register', { username, password: '123456', nickname: 'Dev', email, emailCode })
-    const login = await request('POST', '/api/auth/login', { username, password: '123456' })
+    const registered = await request('POST', '/api/auth/register', { username, password: '123456', nickname: 'Dev', email, emailCode })
+    // 尚未授予开发者角色的普通用户。
+    await request('POST', '/api/admin/auth/login', { username, password: '123456' }, null, [403])
+    const founderLogin = await request('POST', '/api/admin/auth/login', { username: 'smoke_store_founder', password: 'founder123456' })
+    // 创始人后台登录响应。
+    const founderToken = founderLogin.payload.data.token
+    // 创始人后台令牌。
+    assert(founderToken, 'founder admin login did not return token')
+    await request('PUT', `/api/admin/users/${registered.payload.data.id}/role`, { role: 'developer' }, founderToken)
+    const login = await request('POST', '/api/admin/auth/login', { username, password: '123456' })
+    // 获得开发者角色后的后台登录响应。
     const token = login.payload.data.token
-    // Developer JWT.
-    assert(token, 'login did not return token')
+    // 开发者后台令牌。
+    assert(token, 'developer admin login did not return token')
+    assert(login.payload.data.userInfo.role === 'developer', 'admin portal must preserve developer role')
+    await request('GET', '/api/admin/auth/profile', null, token)
+    await request('GET', '/api/admin/users', null, token, [403])
 
     const officialBuiltinCodes = ['encoding_assistant', 'json_toolbox', 'color_picker', 'float_image']
     // 必须随客户端交付的四个官方插件编码。
@@ -234,7 +248,7 @@ async function run() {
     // 服务启动后由官方种子生成的公开目录。
     const seededCatalog = seededCatalogResponse.payload.data
     // 官方商店目录项。
-    const managedPluginsResponse = await request('GET', '/api/dev/plugins', null, token)
+    const managedPluginsResponse = await request('GET', '/api/dev/plugins', null, founderToken)
     // 审核后台可见的插件记录。
     const managedPlugins = managedPluginsResponse.payload.data
     // 后台插件列表。
@@ -251,10 +265,10 @@ async function run() {
       // 当前官方插件的审核后台记录。
       assert(managedItem?.builtin === true, 'managed official plugin is not builtin: ' + builtinCode)
       assert(!managedItem.entryUrl, 'managed official builtin leaked entryUrl: ' + builtinCode)
-      await request('POST', '/api/dev/plugins/' + builtinCode + '/publish', null, token, [400])
+      await request('POST', '/api/dev/plugins/' + builtinCode + '/publish', null, founderToken, [400])
     }
 
-    const curatedBuiltin = await request('PUT', '/api/dev/plugins/json_toolbox/curation', { official: false }, token)
+    const curatedBuiltin = await request('PUT', '/api/dev/plugins/json_toolbox/curation', { official: false }, founderToken)
     // 尝试取消官方标记后的内置插件记录。
     assert(curatedBuiltin.payload.data.official === true, 'builtin official flag can be disabled')
 
@@ -264,7 +278,7 @@ async function run() {
       officialUpload: true,
       featured: true,
       files: buildPackageFiles(officialCode, '1.0.0')
-    }, token)
+    }, founderToken)
     // 官方插件直接发布响应。
     assert(officialUploaded.payload.data.status === 'published', 'official upload was not published immediately')
     assert(officialUploaded.payload.data.official === true, 'official upload lost official flag')
@@ -287,7 +301,7 @@ async function run() {
     await request('POST', '/api/dev/plugins/json_toolbox/package', {
       officialUpload: true,
       files: buildPackageFiles('json_toolbox', '9.0.0')
-    }, token, [400])
+    }, founderToken, [400])
 
     const code = 'smoke_counter'
     // Plugin code under test.
@@ -307,13 +321,14 @@ async function run() {
     await request('POST', '/api/dev/plugins/' + code + '/package', {
       officialUpload: true,
       files: buildPackageFiles(code, '2.0.0')
-    }, token, [409])
+    }, token, [403])
     let catalog = await request('GET', '/api/store/plugins', null)
     assert(!catalog.payload.data.some((item) => item.code === code), 'draft plugin leaked into public catalog')
 
     // 4. submit → publish → 公开目录可见，entryUrl 为绝对地址。
     await request('POST', '/api/dev/plugins/' + code + '/submit', null, token)
-    await request('POST', '/api/dev/plugins/' + code + '/publish', null, token)
+    await request('POST', '/api/dev/plugins/' + code + '/publish', null, token, [403])
+    await request('POST', '/api/dev/plugins/' + code + '/publish', null, founderToken)
     catalog = await request('GET', '/api/store/plugins', null)
     const published = catalog.payload.data.find((item) => item.code === code)
     // Published catalog item.
@@ -356,7 +371,7 @@ async function run() {
 
     // 9. 删除后从目录移除。
     await request('DELETE', '/api/dev/plugins/' + code, null, token)
-    await request('DELETE', '/api/dev/plugins/' + officialCode, null, token)
+    await request('DELETE', '/api/dev/plugins/' + officialCode, null, founderToken)
     catalog = await request('GET', '/api/store/plugins', null)
     assert(!catalog.payload.data.some((item) => item.code === code), 'deleted plugin still in catalog')
 

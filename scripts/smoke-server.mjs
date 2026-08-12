@@ -192,7 +192,7 @@ async function verifyFounderInvariants(idA, tokenA, idB, tokenB) {
   assert(founders.length === 1, `创始人必须唯一，实际有 ${founders.length} 个`)
   assert(founders[0].id === founder.id, '用户列表里的创始人与登录身份不一致')
 
-  // 创始人自身不可被改角色、不可被禁用（tokenA 在开发模式下已具备管理员权限，正好用来探这两道闸）。
+  // 普通用户没有后台权限，不能改创始人的角色或状态。
   await request('PUT', `/api/admin/users/${founder.id}/role`, { role: 'user' }, tokenA, [403])
   await request('PUT', `/api/admin/users/${founder.id}/status`, { status: 0 }, tokenA, [403])
   // 创始人角色不可授予：连创始人自己也不能再造一个。
@@ -224,9 +224,6 @@ async function verifyFounderInvariants(idA, tokenA, idB, tokenB) {
  * 所以这里逐个字面量地搜一遍返回体——将来谁往响应里加了 jwtSecret / SMTP 口令这类字段，
  * 冒烟会直接红掉，而不是等到线上被人翻出来。
  *
- * 注意没有断言 403：本冒烟环境是 NODE_ENV=development，isStoreAdmin 会放行任意已登录用户
- * （store.ts 的本地开发便利分支），造不出「登录了但不是管理员」的身份。
- * 这条闸门由 smoke-store-roles 在 NODE_ENV=production 的环境里覆盖。
  */
 async function verifySystemInfo(founderToken) {
   await request('GET', '/api/admin/system', null, null, [401])
