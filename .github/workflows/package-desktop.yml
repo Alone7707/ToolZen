@@ -1,0 +1,77 @@
+name: Build Desktop Installers
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: package-desktop-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    name: Build ${{ matrix.platform }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: Windows
+            os: windows-latest
+            package_script: package:win
+            artifact_name: AToolBox-Windows
+            artifact_path: |
+              desktop-client/release/AToolBox-Setup-*.exe
+              desktop-client/release/AToolBox-Portable-*.exe
+          - platform: macOS
+            os: macos-latest
+            package_script: package:mac
+            artifact_name: AToolBox-macOS
+            artifact_path: desktop-client/release/AToolBox-*.dmg
+          - platform: Linux
+            os: ubuntu-latest
+            package_script: package:linux
+            artifact_name: AToolBox-Linux
+            artifact_path: desktop-client/release/AToolBox-*.AppImage
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.13.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Use tag as application version
+        if: startsWith(github.ref, 'refs/tags/v')
+        working-directory: desktop-client
+        run: npm version "${{ github.ref_name }}" --no-git-tag-version --allow-same-version
+
+      - name: Build installers
+        run: pnpm ${{ matrix.package_script }}
+
+      - name: Upload installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: ${{ matrix.artifact_path }}
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
