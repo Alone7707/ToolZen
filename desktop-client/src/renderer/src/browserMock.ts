@@ -152,7 +152,7 @@ function readBrowserData(): AppData {
     searchHistory,
     recentLaunchers,
     pinnedLaunchers: normalizeBrowserPinnedLaunchers(parsedData.pinnedLaunchers || []),
-    settings: { ...initialData.settings, ...(parsedData.settings || {}), shortcut: !parsedData.settings?.shortcut || parsedData.settings.shortcut === 'Alt+Space' ? initialData.settings.shortcut : parsedData.settings.shortcut }
+    settings: { ...initialData.settings, ...(parsedData.settings || {}), shortcut: parsedData.settings?.shortcut || initialData.settings.shortcut }
   }
   if (
     JSON.stringify(recentLaunchers) !== JSON.stringify(parsedData.recentLaunchers || [])
@@ -537,6 +537,10 @@ function createBrowserApi(): AToolBoxApi {
     },
     openPluginWindow: async () => false,
     getPluginWindowContext: async () => null,
+    getPluginWindowState: async () => ({ maximized: false }),
+    minimizePluginWindow: async () => false,
+    togglePluginWindowMaximize: async () => ({ maximized: false }),
+    onPluginWindowMaximizedChanged: (_callback) => () => undefined,
     closePluginWindow: async () => false,
     /** Browser preview keeps the native Chromium EyeDropper. */
     pickScreenColor: async () => {

@@ -269,9 +269,9 @@ function handleKeydown(event: KeyboardEvent): void {
         </span>
         <span class="plugin-tool-tab plugin-tool-tab-muted">格式化与转换</span>
       </div>
-      <button type="button" class="plugin-tool-return" @click.stop="requestClose" @dblclick.stop>
+      <button v-if="!detached" type="button" class="plugin-tool-return" @click.stop="requestClose" @dblclick.stop>
         <ArrowLeft :size="15" :stroke-width="2.2" />
-        {{ detached ? '关闭窗口' : '返回启动器' }}
+        返回启动器
       </button>
     </header>
 

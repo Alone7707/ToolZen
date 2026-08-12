@@ -67,6 +67,19 @@ const api = {
   openPluginWindow: (payload: unknown) => invoke('plugin-window:open', payload),
   /** 获取当前独立插件窗口的可信上下文。 */
   getPluginWindowContext: () => invoke('plugin-window:context'),
+  /** 获取当前独立插件窗口的原生状态。 */
+  getPluginWindowState: () => invoke('plugin-window:state'),
+  /** 最小化当前独立插件窗口。 */
+  minimizePluginWindow: () => invoke('plugin-window:minimize'),
+  /** 切换当前独立插件窗口的最大化与还原状态。 */
+  togglePluginWindowMaximize: () => invoke('plugin-window:toggle-maximize'),
+  /** 监听当前独立插件窗口的最大化状态变化。 */
+  onPluginWindowMaximizedChanged: (callback: (maximized: boolean) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, maximized: boolean) => callback(maximized)
+    // 独立插件窗口最大化状态监听器。
+    ipcRenderer.on('plugin-window:maximized-changed', listener)
+    return () => ipcRenderer.removeListener('plugin-window:maximized-changed', listener)
+  },
   /** 关闭当前独立插件窗口。 */
   closePluginWindow: () => invoke('plugin-window:close'),
   /** 全屏取色（主进程 desktopCapturer 抓屏 + 覆盖窗点选）。 */

@@ -38,7 +38,8 @@ type WindowHeightPayload = { height: number; minimumHeight?: number; animate?: b
 type MainWindowShowOptions = { followCursorDisplay?: boolean; inspectClipboard?: boolean }
 type PluginWindowOpenPayload = { pluginCode?: unknown; title?: unknown; featureCode?: unknown; initialText?: unknown; initialOutput?: unknown; width?: unknown; height?: unknown }
 type PluginWindowContext = { pluginCode: string; pluginName: string; pluginType: 'builtin' | 'local' | 'remote'; entry?: string; version?: string; config: Record<string, string | number | boolean>; featureCode: string; initialText: string; initialOutput: string; title: string; theme: 'light' | 'dark' | 'system' }
-type ResolvedPluginWindowRequest = { key: string; context: PluginWindowContext; width: number; height: number }
+type ResolvedPluginWindowRequest = { context: PluginWindowContext; width: number; height: number }
+type PluginWindowState = { maximized: boolean }
 type AppReleaseInfo = { id: number; version: string; notes: string; platform: string; arch: string; fileName: string; sizeBytes: number; sha256: string; status: 'draft' | 'published'; downloadUrl: string | null; publishedAt: string | null }
 type UpdateCheckResult = { currentVersion: string; latestVersion: string | null; updateAvailable: boolean; notes: string; sizeBytes: number; sha256: string; downloadUrl: string | null; publishedAt: string | null; message: string; checkedAt: string }
 type AppUpdatePhase = 'idle' | 'checking' | 'available' | 'downloading' | 'ready' | 'error'
@@ -46,8 +47,8 @@ type AppUpdateState = UpdateCheckResult & { phase: AppUpdatePhase; progress: num
 
 let mainWindow: BrowserWindow | null = null
 // 主窗口实例。
-const pluginWindows = new Map<string, BrowserWindow>()
-// 按插件与功能编码去重的独立窗口集合。
+const pluginWindows = new Map<number, BrowserWindow>()
+// 按 webContents 标识管理的独立窗口集合，每次分离请求对应一个窗口实例。
 const pluginWindowContexts = new Map<number, PluginWindowContext>()
 // 按 webContents 标识隔离的独立插件窗口可信上下文。
 let mainWindowPresented = false
@@ -72,6 +73,8 @@ let windowVisibilityGuardUntil = 0
 // 可见性锁释放后继续忽略失焦隐藏的截止时间。
 let mainWindowFocusGuardTimer: NodeJS.Timeout | null = null
 // 主窗口唤出后等待系统焦点交接完成的保护定时器。
+let mainWindowRevealTimer: NodeJS.Timeout | null = null
+// 主窗口原生表面完成预显示后恢复可见内容的定时器。
 let mainWindowHiddenAt = 0
 // 主窗口最近一次隐藏的时间戳（0 表示当前可见或尚未隐藏过）。
 let mainWindowSessionClean = true
@@ -88,6 +91,10 @@ let shortcutRecordingCaptureRegistered = false
 // 录制期间 Ctrl+Space 捕获快捷键是否注册成功。
 let activeRegisteredShortcut = ''
 // 当前已注册的全局快捷键。
+const windowSystemMenuShortcut = 'Alt+Space'
+// Windows 原生窗口系统菜单快捷键。
+let windowSystemMenuShortcutRegistered = false
+// 是否由窗口菜单拦截逻辑临时注册了 Alt+Space。
 let trayMenuLabels: string[] = []
 // 系统托盘菜单标签。
 let applicationUpdateTimer: NodeJS.Timeout | null = null
@@ -167,12 +174,10 @@ const mainWindowMinimumHeight = 140
 // 普通内容场景允许的最小窗口高度（高度以内容自适应为准，此值仅为硬下限）。
 const mainWindowMaximumHeight = 720
 // 主窗口自适应高度上限。
-const mainWindowTopOffsetRatio = 0.12
+const mainWindowTopOffsetRatio = 0.2
 // 主窗口顶部距离占当前显示器工作区高度的比例。
 const mainWindowMinimumTopOffset = 48
 // 低分辨率屏幕使用的最小顶部距离。
-const mainWindowMaximumTopOffset = 120
-// 高分辨率屏幕使用的最大顶部距离。
 const mainWindowBottomMargin = 16
 // 主窗口与当前显示器工作区底部保留的最小距离。
 const mainWindowHeightAnimationDuration = 120
@@ -186,8 +191,10 @@ const shortcutClipboardImageDelayMs = 180
 // 快捷键唤出稳定后再读取图片，快速反向隐藏时直接取消重型编码。
 const mainWindowFocusGuardMs = 160
 // Windows 显示窗口时完成焦点交接的保护时长。
+const mainWindowRevealDelayMs = 16
+// Windows 为原生窗口表面完成首帧合成预留的单帧时长。
 const screenPickCaptureSettleDelayMs = 24
-// 主窗口透明停放后等待 DWM 完成一帧合成再抓屏的时长。
+// 主窗口原生隐藏后等待 DWM 完成一帧合成再抓屏的时长。
 const mainWindowHeightAnimationFrameMs = 16
 // 高度动画帧间隔（约 60fps，与渲染层 CSS 过渡同频，避免窗口边框比内容明显跳帧）。
 const mainWindowHeightAnimationMinDelta = 4
@@ -237,10 +244,10 @@ const defaultData: AppData = { users: [], currentUserId: null, plugins: defaultP
 // 默认应用数据。
 
 /**
- * 迁移旧版默认快捷键并保留用户自定义值。
+ * 规范化全局快捷键，空值回落到默认配置。
  */
 function normalizeShortcut(shortcut?: string): string {
-  return !shortcut || shortcut === 'Alt+Space' ? defaultSettings.shortcut : shortcut
+  return shortcut || defaultSettings.shortcut
 }
 
 /**
@@ -1248,21 +1255,10 @@ async function launchApplicationAndHideWindow(action: () => Promise<boolean>): P
 }
 
 /**
- * 判断主窗口是否正在向用户呈现，不使用原生 isVisible 判断常驻透明表面。
+ * 判断主窗口是否正在向用户呈现，以逻辑状态覆盖原生预显示阶段。
  */
 function isMainWindowPresented(): boolean {
   return Boolean(mainWindow && mainWindowPresented)
-}
-
-/**
- * 将主窗口停放为不可见、不可聚焦且鼠标穿透，同时保持 DWM 表面常驻。
- */
-function parkMainWindowSurface(): void {
-  if (!mainWindow) return
-  mainWindow.setOpacity(0)
-  mainWindow.setIgnoreMouseEvents(true)
-  mainWindow.setFocusable(false)
-  if (!mainWindow.isVisible()) mainWindow.showInactive()
 }
 
 /**
@@ -1272,6 +1268,15 @@ function clearMainWindowFocusGuard(): void {
   if (!mainWindowFocusGuardTimer) return
   clearTimeout(mainWindowFocusGuardTimer)
   mainWindowFocusGuardTimer = null
+}
+
+/**
+ * 取消主窗口尚未完成的单帧预显示，防止快速反向切换后窗口再次出现。
+ */
+function clearMainWindowReveal(): void {
+  if (!mainWindowRevealTimer) return
+  clearTimeout(mainWindowRevealTimer)
+  mainWindowRevealTimer = null
 }
 
 /**
@@ -1299,14 +1304,14 @@ function hideMainWindow(): void {
   mainWindowPresented = false
   stopWindowHeightAnimation()
   clearMainWindowFocusGuard()
+  clearMainWindowReveal()
   windowVisibilityGuardUntil = 0
   clearShortcutClipboardImageInspection()
   clearPendingShow()
   if (!mainWindow || !wasPresented) return
   mainWindowHiddenAt = Date.now()
   mainWindowSessionClean = false
-  mainWindow.blur()
-  parkMainWindowSurface()
+  mainWindow.hide()
   mainWindow.webContents.send('window:hidden')
 }
 
@@ -1316,10 +1321,10 @@ function hideMainWindow(): void {
 function getMainWindowFixedTop(workArea: Rectangle): number {
   const responsiveTopOffset = Math.round(workArea.height * mainWindowTopOffsetRatio)
   // 按当前屏幕工作区高度计算的顶部距离。
-  const preferredTopOffset = Math.min(mainWindowMaximumTopOffset, Math.max(mainWindowMinimumTopOffset, responsiveTopOffset))
-  // 经过最小值和最大值限制后的顶部距离。
+  const preferredTopOffset = Math.max(mainWindowMinimumTopOffset, responsiveTopOffset)
+  // 经过低分辨率最小值保护后的顶部距离。
   const maximumTopOffset = Math.max(0, workArea.height - mainWindowMinimumHeight - mainWindowBottomMargin)
-  // 小屏幕仍能容纳最小窗口高度时允许使用的最大顶部距离。
+  // 保证最小窗口高度和底部安全边距后允许使用的最大顶部距离。
   return workArea.y + Math.min(preferredTopOffset, maximumTopOffset)
 }
 
@@ -1404,16 +1409,28 @@ function applyMainWindowShow(options: MainWindowShowOptions): void {
   // 显示前窗口是否已经向用户呈现。
   mainWindowPresented = true
   mainWindowHiddenAt = 0
+  if (wasPresented || mainWindow.isVisible()) {
+    armMainWindowFocusGuard()
+    mainWindow.setOpacity(mainWindowTargetOpacity)
+    if (!mainWindow.isFocused()) mainWindow.focus()
+    if (options.followCursorDisplay) mainWindow.webContents.send('window:focus-search')
+    if (options.inspectClipboard) scheduleShortcutClipboardInspection()
+    return
+  }
+  clearMainWindowReveal()
   armMainWindowFocusGuard()
-  mainWindow.setFocusable(true)
-  mainWindow.setIgnoreMouseEvents(false)
-  if (!mainWindow.isVisible()) mainWindow.showInactive()
-  mainWindow.setOpacity(mainWindowTargetOpacity)
-  mainWindow.focus()
-  if (!wasPresented) mainWindow.webContents.send('window:shown')
-  // 已显示窗口被重新置前时单独请求聚焦；首次显示由 window:shown 处理，避免重复排队。
-  if (options.followCursorDisplay && wasPresented) mainWindow.webContents.send('window:focus-search')
-  if (options.inspectClipboard) scheduleShortcutClipboardInspection()
+  mainWindow.setOpacity(0)
+  mainWindow.showInactive()
+  invalidateMainWindow()
+  mainWindowRevealTimer = setTimeout(() => {
+    mainWindowRevealTimer = null
+    if (!mainWindow || mainWindow.isDestroyed() || !mainWindowPresented || !mainWindow.isVisible()) return
+    armMainWindowFocusGuard()
+    mainWindow.setOpacity(mainWindowTargetOpacity)
+    mainWindow.focus()
+    mainWindow.webContents.send('window:shown')
+    if (options.inspectClipboard) scheduleShortcutClipboardInspection()
+  }, mainWindowRevealDelayMs)
 }
 
 /**
@@ -1840,7 +1857,7 @@ async function pickScreenColorFromScreen(): Promise<{ sRGBHex: string } | null> 
   const hideSettled = wasMainWindowPresented
     ? new Promise<void>((resolve) => setTimeout(resolve, screenPickCaptureSettleDelayMs))
     : Promise.resolve()
-  // 主窗体透明停放后留出约一帧给 Windows 桌面合成器。
+  // 主窗体原生隐藏后留出约一帧给 Windows 桌面合成器。
   const captureTask = captureScreenPickSources(displays, hideSettled)
   // 与覆盖窗口准备并行执行的最新屏幕抓取任务。
   void captureTask.catch(() => undefined)
@@ -2360,7 +2377,7 @@ function animateMainWindowBounds(targetBounds: { x: number; y: number; width: nu
 
 /**
  * 按渲染内容调整主窗口高度。
- * 高度变化时尽量保持顶部不动，只伸长/收缩底部，降低动画掉帧。
+ * 高度变化只伸长或收缩底部，始终保留用户当前拖动后的窗口坐标。
  */
 function resizeMainWindowHeight(payload: WindowHeightPayload): number {
   if (!mainWindow) return 0
@@ -2376,11 +2393,9 @@ function resizeMainWindowHeight(payload: WindowHeightPayload): number {
   // 受屏幕工作区限制后的最小窗口高度。
   const targetHeight = Math.min(availableMaximumHeight, Math.max(effectiveMinimumHeight, Math.round(payload.height)))
   // 最终应用的窗口高度。
-  const targetY = getMainWindowFixedTop(workArea)
-  // 始终保持相对工作区顶部固定，不让窗口高度参与纵向定位。
-  const targetBounds = { x: currentBounds.x, y: targetY, width: currentBounds.width, height: targetHeight }
-  // 主窗口目标边界（不每帧水平重居中）。
-  if (Math.abs(currentBounds.height - targetHeight) < 1 && Math.abs(currentBounds.y - targetY) < 1) {
+  const targetBounds = { x: currentBounds.x, y: currentBounds.y, width: currentBounds.width, height: targetHeight }
+  // 主窗口目标边界，仅允许内容渲染改变高度，不覆盖用户拖动后的横纵坐标。
+  if (Math.abs(currentBounds.height - targetHeight) < 1) {
     return targetHeight
   }
   const currentMinimumHeight = mainWindow.getMinimumSize()[1]
@@ -2476,6 +2491,46 @@ function toggleWindow(inspectClipboard = false): void {
   }
   showMainWindow({ followCursorDisplay: true, inspectClipboard })
 }
+
+/**
+ * 吞掉 Windows 原生窗口系统菜单快捷键，录制期间将其回传给设置页。
+ */
+function handleWindowSystemMenuShortcut(): void {
+  if (!shortcutSuspendedForRecording) return
+  mainWindow?.webContents.send('shortcut:recording-captured', windowSystemMenuShortcut)
+}
+
+/**
+ * 根据 AToolBox 窗口焦点同步 Alt+Space 占用状态，失焦后立即归还给系统。
+ */
+function syncWindowSystemMenuShortcut(): void {
+  if (process.platform !== 'win32') return
+  const focusedWindow = BrowserWindow.getFocusedWindow()
+  // 当前获得焦点的 AToolBox 窗口。
+  if (focusedWindow) {
+    if (activeRegisteredShortcut === windowSystemMenuShortcut || windowSystemMenuShortcutRegistered) return
+    windowSystemMenuShortcutRegistered = globalShortcut.register(windowSystemMenuShortcut, handleWindowSystemMenuShortcut)
+    return
+  }
+  if (!windowSystemMenuShortcutRegistered) return
+  globalShortcut.unregister(windowSystemMenuShortcut)
+  windowSystemMenuShortcutRegistered = false
+}
+
+/**
+ * 阻止 Windows 无边框窗口通过 Alt+Space 或拖动区域右键显示原生系统菜单。
+ */
+function disableWindowSystemMenu(window: BrowserWindow): void {
+  if (process.platform !== 'win32') return
+  window.on('system-context-menu', (event) => event.preventDefault())
+  window.on('focus', syncWindowSystemMenuShortcut)
+  window.on('blur', syncWindowSystemMenuShortcut)
+  window.webContents.on('before-input-event', (event, input) => {
+    if (input.alt && (input.code === 'Space' || input.key === ' ')) event.preventDefault()
+  })
+  syncWindowSystemMenuShortcut()
+}
+
 /**
  * 判断是否为页面刷新类快捷键（Ctrl/Cmd+R、Ctrl/Cmd+Shift+R、F5 等）。
  */
@@ -2502,15 +2557,16 @@ function disableWindowReloadShortcuts(window: BrowserWindow): void {
  * 创建主窗口。
  */
 function createWindow(): void {
-  // backgroundThrottling 必须关闭：主窗口隐藏时以透明表面常驻，重置计时仍需准时执行。
+  // backgroundThrottling 必须关闭：主窗口原生隐藏时，重置计时仍需准时执行。
   mainWindow = new BrowserWindow({ width: 860, height: 580, minWidth: mainWindowMinimumWidth, minHeight: mainWindowMinimumHeight, resizable: false, maximizable: false, show: false, skipTaskbar: mainWindowSkipsTaskbar, frame: false, transparent: true, roundedCorners: false, title: 'AToolBox', icon: applicationIconPath, backgroundColor: '#00000000', webPreferences: { preload: join(__dirname, '../preload/index.js'), contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } })
   const data = readData()
   // 当前窗口设置数据。
   mainWindowTargetOpacity = data.settings.opacity / 100
   mainWindowPresented = false
+  mainWindow.setOpacity(mainWindowTargetOpacity)
   syncMainWindowBackgroundColor()
   mainWindow.on('blur', handleMainWindowBlur)
-  parkMainWindowSurface()
+  mainWindow.on('will-move', stopWindowHeightAnimation)
   disableWindowReloadShortcuts(mainWindow)
   if (process.env.ELECTRON_RENDERER_URL) void mainWindow.loadURL(process.env.ELECTRON_RENDERER_URL)
   else void mainWindow.loadFile(join(__dirname, '../renderer/index.html'))
@@ -2560,7 +2616,7 @@ function resolvePluginWindowRequest(senderId: number, payload: PluginWindowOpenP
   const defaultFeatureCode = pluginCode === 'encoding_assistant' ? 'base64_decode' : 'main'
   // 未指定功能时使用的默认功能编码。
   const featureCode = String(payload?.featureCode || defaultFeatureCode).trim().slice(0, 128) || defaultFeatureCode
-  // 用于独立窗口去重和插件进入动作的功能编码。
+  // 用于插件进入动作的功能编码。
   if (pluginCode === 'encoding_assistant' && !encodingAssistantFeatureCodes.has(featureCode)) throw new Error('无效的编码助手功能')
   const initialText = String(payload?.initialText ?? '').slice(0, pluginWindowMaximumInitialTextLength)
   // 独立窗口首次打开时携带的文本。
@@ -2582,22 +2638,18 @@ function resolvePluginWindowRequest(senderId: number, payload: PluginWindowOpenP
     theme: data.settings.theme
   }
   // 由主进程从安装记录生成、供目标窗口读取的上下文。
-  const key = JSON.stringify([pluginCode, featureCode])
-  // 同一插件同一功能只保留一个独立窗口。
   const width = normalizePluginWindowDimension(payload?.width, pluginWindowMinimumWidth, pluginWindowMaximumWidth, 920)
   // 规范化后的初始宽度。
   const height = normalizePluginWindowDimension(payload?.height, pluginWindowMinimumHeight, pluginWindowMaximumHeight, 720)
   // 规范化后的初始高度。
-  return { key, context, width, height }
+  return { context, width, height }
 }
 
 /**
- * 根据应用主题解析独立插件窗口的原生背景色。
+ * 返回独立插件窗口的透明原生底色，由渲染层统一裁切窗口圆角。
  */
-function getPluginWindowBackgroundColor(theme: Settings['theme']): string {
-  const useDarkColors = theme === 'dark' || (theme === 'system' && nativeTheme.shouldUseDarkColors)
-  // 当前独立窗口是否使用深色表面。
-  return useDarkColors ? '#111417' : '#f4f4f3'
+function getPluginWindowBackgroundColor(): string {
+  return '#00000000'
 }
 
 /**
@@ -2610,7 +2662,7 @@ function syncPluginWindowThemeSetting(theme: Settings['theme']): void {
     const pluginWindow = BrowserWindow.getAllWindows().find((candidate) => candidate.webContents.id === contentsId)
     // 与上下文对应的独立插件窗口。
     if (!pluginWindow || pluginWindow.isDestroyed()) continue
-    pluginWindow.setBackgroundColor(getPluginWindowBackgroundColor(theme))
+    pluginWindow.setBackgroundColor(getPluginWindowBackgroundColor())
     pluginWindow.webContents.send('theme:setting-changed', theme)
   }
 }
@@ -2630,20 +2682,11 @@ async function loadPluginWindow(pluginWindow: BrowserWindow): Promise<void> {
 }
 
 /**
- * 创建或聚焦独立插件窗口；窗口不设置 parent，也不绑定主窗体失焦处理。
+ * 为每次分离请求创建新的独立插件窗口；窗口不设置 parent，也不绑定主窗体失焦处理。
  */
 async function openPluginWindow(senderId: number, payload: PluginWindowOpenPayload | null | undefined): Promise<boolean> {
   const request = resolvePluginWindowRequest(senderId, payload)
   // 校验并规范化后的独立窗口请求。
-  const existingWindow = pluginWindows.get(request.key)
-  // 同一插件功能已经存在的独立窗口。
-  if (existingWindow && !existingWindow.isDestroyed()) {
-    if (existingWindow.isMinimized()) existingWindow.restore()
-    existingWindow.show()
-    existingWindow.focus()
-    return true
-  }
-  if (existingWindow?.isDestroyed()) pluginWindows.delete(request.key)
   const pluginWindow = new BrowserWindow({
     width: request.width,
     height: request.height,
@@ -2654,10 +2697,12 @@ async function openPluginWindow(senderId: number, payload: PluginWindowOpenPaylo
     minimizable: true,
     show: false,
     skipTaskbar: false,
-    frame: true,
+    frame: false,
+    transparent: true,
+    roundedCorners: false,
     title: request.context.title,
     icon: applicationIconPath,
-    backgroundColor: getPluginWindowBackgroundColor(request.context.theme),
+    backgroundColor: getPluginWindowBackgroundColor(),
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       contextIsolation: true,
@@ -2667,10 +2712,12 @@ async function openPluginWindow(senderId: number, payload: PluginWindowOpenPaylo
   // 与主窗体没有父子关系的独立插件窗口。
   const contentsId = pluginWindow.webContents.id
   // 独立窗口渲染进程标识，用于关闭后的上下文清理。
-  pluginWindows.set(request.key, pluginWindow)
+  pluginWindows.set(contentsId, pluginWindow)
   pluginWindowContexts.set(contentsId, request.context)
   pluginWindow.center()
   disableWindowReloadShortcuts(pluginWindow)
+  pluginWindow.on('maximize', () => emitPluginWindowState(pluginWindow))
+  pluginWindow.on('unmaximize', () => emitPluginWindowState(pluginWindow))
   pluginWindow.webContents.on('page-title-updated', (event) => {
     event.preventDefault()
     pluginWindow.setTitle(request.context.title)
@@ -2679,7 +2726,7 @@ async function openPluginWindow(senderId: number, payload: PluginWindowOpenPaylo
     if (!pluginWindow.isDestroyed()) pluginWindow.show()
   })
   pluginWindow.on('closed', () => {
-    pluginWindows.delete(request.key)
+    pluginWindows.delete(contentsId)
     pluginWindowContexts.delete(contentsId)
   })
   try {
@@ -2693,13 +2740,62 @@ async function openPluginWindow(senderId: number, payload: PluginWindowOpenPaylo
 }
 
 /**
+ * 查找与 IPC 发送者绑定的独立插件窗口，拒绝主窗体或其他窗口越权操作。
+ */
+function findPluginWindow(senderId: number): BrowserWindow | null {
+  if (!pluginWindowContexts.has(senderId)) return null
+  const pluginWindow = BrowserWindow.getAllWindows().find((candidate) => candidate.webContents.id === senderId)
+  // 与 IPC 发送者及可信插件上下文同时匹配的独立窗口。
+  return pluginWindow && !pluginWindow.isDestroyed() ? pluginWindow : null
+}
+
+/**
+ * 向独立插件窗口同步当前最大化状态。
+ */
+function emitPluginWindowState(pluginWindow: BrowserWindow): void {
+  if (pluginWindow.isDestroyed()) return
+  pluginWindow.webContents.send('plugin-window:maximized-changed', pluginWindow.isMaximized())
+}
+
+/**
+ * 获取发起请求的独立插件窗口状态。
+ */
+function getPluginWindowState(senderId: number): PluginWindowState | null {
+  const pluginWindow = findPluginWindow(senderId)
+  // 与 IPC 发送者绑定的独立插件窗口。
+  return pluginWindow ? { maximized: pluginWindow.isMaximized() } : null
+}
+
+/**
+ * 最小化发起请求的独立插件窗口。
+ */
+function minimizePluginWindow(senderId: number): boolean {
+  const pluginWindow = findPluginWindow(senderId)
+  // 与 IPC 发送者绑定的独立插件窗口。
+  if (!pluginWindow) return false
+  pluginWindow.minimize()
+  return true
+}
+
+/**
+ * 在最大化与还原之间切换发起请求的独立插件窗口。
+ */
+function togglePluginWindowMaximize(senderId: number): PluginWindowState | null {
+  const pluginWindow = findPluginWindow(senderId)
+  // 与 IPC 发送者绑定的独立插件窗口。
+  if (!pluginWindow) return null
+  if (pluginWindow.isMaximized()) pluginWindow.unmaximize()
+  else pluginWindow.maximize()
+  return { maximized: pluginWindow.isMaximized() }
+}
+
+/**
  * 关闭发起请求的独立插件窗口，主窗体调用时保持不变。
  */
 function closePluginWindow(senderId: number): boolean {
-  if (!pluginWindowContexts.has(senderId)) return false
-  const pluginWindow = BrowserWindow.getAllWindows().find((candidate) => candidate.webContents.id === senderId)
-  // 与 IPC 发送者对应的独立窗口。
-  if (!pluginWindow || pluginWindow.isDestroyed()) return false
+  const pluginWindow = findPluginWindow(senderId)
+  // 与 IPC 发送者绑定的独立插件窗口。
+  if (!pluginWindow) return false
   pluginWindow.close()
   return true
 }
@@ -2725,6 +2821,7 @@ function registerShortcut(): void {
   const shortcut = process.env.ATOOLBOX_SMOKE_SHORTCUT || data.settings.shortcut
   // 待注册的全局快捷键。
   globalShortcut.unregisterAll()
+  windowSystemMenuShortcutRegistered = false
   shortcutRecordingCaptureRegistered = false
   try {
     shortcutRegistered = globalShortcut.register(shortcut, handleRegisteredGlobalShortcut)
@@ -2733,6 +2830,7 @@ function registerShortcut(): void {
     shortcutRegistered = false
     activeRegisteredShortcut = ''
   }
+  syncWindowSystemMenuShortcut()
 }
 
 /**
@@ -3295,8 +3393,8 @@ async function getRendererSmokeStatus(applicationSearchTerm: string): Promise<Re
       // 更新确认框完整文本。
       const manualUpdateConfirmVisible = Boolean(updateConfirm);
       // 手动检查发现新版后是否弹出确认框。
-      const manualUpdateConfirmHasDetails = updateConfirmText.includes('9.9.9') && updateConfirmText.includes('桌面冒烟更新内容');
-      // 更新确认框是否包含版本号和更新内容。
+      const manualUpdateConfirmHasDetails = updateConfirmText.includes('9.9.9') && !updateConfirmText.includes('更新内容');
+      // 更新确认框是否包含目标版本且不再显示更新内容。
       document.querySelector('.application-update-confirm .confirm-dialog-cancel')?.click();
       await wait(80);
       const settingsThemeSelect = Array.from(document.querySelectorAll('.settings-modal select')).find((node) => Array.from(node.options).some((option) => option.value === 'system'));
@@ -4186,6 +4284,9 @@ function registerIpc(): void {
   })
   ipcMain.handle('plugin-window:open', (event, payload: PluginWindowOpenPayload) => openPluginWindow(event.sender.id, payload))
   ipcMain.handle('plugin-window:context', (event) => pluginWindowContexts.get(event.sender.id) || null)
+  ipcMain.handle('plugin-window:state', (event) => getPluginWindowState(event.sender.id))
+  ipcMain.handle('plugin-window:minimize', (event) => minimizePluginWindow(event.sender.id))
+  ipcMain.handle('plugin-window:toggle-maximize', (event) => togglePluginWindowMaximize(event.sender.id))
   ipcMain.handle('plugin-window:close', (event) => closePluginWindow(event.sender.id))
   ipcMain.handle('plugin:import', async () => { const result = await dialog.showOpenDialog({ title: 'Select plugin manifest', filters: [{ name: 'Plugin Manifest', extensions: ['json'] }], properties: ['openFile'] }); if (result.canceled || !result.filePaths[0]) return readData().plugins; const manifest = readPluginManifest(result.filePaths[0]); const data = readData(); const plugin: PluginRecord = { id: nextId(data.plugins), name: manifest.name, code: manifest.code, description: manifest.description || 'Local plugin', keywords: manifest.keywords || [manifest.code], enabled: true, pluginType: 'local', entry: manifest.entry, icon: manifest.icon, version: manifest.version || '1.0.0', author: manifest.author, permissions: manifest.permissions || [], config: manifest.config || {} }; data.plugins = data.plugins.filter((item) => item.code !== plugin.code); data.plugins.push(plugin); appendLog(data, 'plugin', plugin.code, 'Import local plugin'); writeData(data); return data.plugins })
   /**
@@ -4474,6 +4575,7 @@ function registerIpc(): void {
   // 渲染层完成隐藏态会话重置后回执：标记界面已是初始态，并显示等待中的窗口。
   ipcMain.on('window:session-reset-done', () => {
     mainWindowSessionClean = true
+    positionMainWindowOnCursorDisplay()
     flushPendingShow()
   })
   ipcMain.handle('theme:system', () => nativeTheme.shouldUseDarkColors ? 'dark' : 'light')
@@ -4502,6 +4604,7 @@ app.whenReady().then(() => {
   if (process.platform === 'win32') app.setAppUserModelId('AToolBox')
   // 移除默认应用菜单，避免 View > Reload / Ctrl+R 触发刷新。
   Menu.setApplicationMenu(null)
+  app.on('browser-window-created', (_event, window) => disableWindowSystemMenu(window))
   createWindow()
   createTray()
   registerIpc()
@@ -4520,12 +4623,12 @@ app.whenReady().then(() => {
   nativeTheme.on('updated', () => {
     syncMainWindowBackgroundColor()
     mainWindow?.webContents.send('theme:system-changed', nativeTheme.shouldUseDarkColors ? 'dark' : 'light')
-    for (const [contentsId, context] of pluginWindowContexts) {
-      // 当前独立插件窗口标识与主题上下文。
+    for (const contentsId of pluginWindowContexts.keys()) {
+      // 当前独立插件窗口标识。
       const pluginWindow = BrowserWindow.getAllWindows().find((candidate) => candidate.webContents.id === contentsId)
       // 当前主题变化需要同步的独立插件窗口。
       if (!pluginWindow || pluginWindow.isDestroyed()) continue
-      pluginWindow.setBackgroundColor(getPluginWindowBackgroundColor(context.theme))
+      pluginWindow.setBackgroundColor(getPluginWindowBackgroundColor())
       pluginWindow.webContents.send('theme:system-changed', nativeTheme.shouldUseDarkColors ? 'dark' : 'light')
     }
   })

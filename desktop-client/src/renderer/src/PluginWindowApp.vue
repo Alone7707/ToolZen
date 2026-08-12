@@ -16,10 +16,14 @@ const loadError = ref('')
 // 独立窗口上下文加载错误。
 const systemTheme = ref<'light' | 'dark'>('light')
 // 当前系统主题。
+const isMaximized = ref(false)
+// 当前独立插件窗口是否处于最大化状态。
 let removeSystemThemeChangedListener: (() => void) | null = null
 // 系统主题监听器清理方法。
 let removeThemeSettingChangedListener: (() => void) | null = null
 // 应用主题设置监听器清理方法。
+let removePluginWindowMaximizedListener: (() => void) | null = null
+// 独立插件窗口最大化状态监听器清理方法。
 const themeClass = computed(() => context.value?.theme === 'system' ? systemTheme.value : context.value?.theme || systemTheme.value)
 // 独立窗口最终使用的主题。
 const encodingOperation = computed<EncodingOperation>(() => {
@@ -47,6 +51,22 @@ function closePluginWindow(): void {
 }
 
 /**
+ * 最小化当前独立插件窗口。
+ */
+function minimizePluginWindow(): void {
+  void window.atoolbox.minimizePluginWindow()
+}
+
+/**
+ * 在最大化与还原之间切换当前独立插件窗口。
+ */
+async function togglePluginWindowMaximize(): Promise<void> {
+  const state = await window.atoolbox.togglePluginWindowMaximize()
+  // 主进程完成切换后的独立窗口状态。
+  if (state) isMaximized.value = state.maximized
+}
+
+/**
  * 初始化主进程为当前窗口保存的插件上下文与主题。
  */
 async function initializePluginWindow(): Promise<void> {
@@ -54,6 +74,9 @@ async function initializePluginWindow(): Promise<void> {
     systemTheme.value = await window.atoolbox.getSystemTheme()
     context.value = await window.atoolbox.getPluginWindowContext()
     if (!context.value) throw new Error('未找到独立插件窗口上下文')
+    const windowState = await window.atoolbox.getPluginWindowState()
+    // 当前独立插件窗口的原生状态。
+    isMaximized.value = Boolean(windowState?.maximized)
     encodingInput.value = context.value.initialText
     encodingOutput.value = context.value.initialOutput
     document.title = context.value.title
@@ -69,6 +92,9 @@ onMounted(() => {
   removeSystemThemeChangedListener = window.atoolbox.onSystemThemeChanged((theme) => {
     systemTheme.value = theme
   })
+  removePluginWindowMaximizedListener = window.atoolbox.onPluginWindowMaximizedChanged((maximized) => {
+    isMaximized.value = maximized
+  })
   void initializePluginWindow()
 })
 
@@ -77,12 +103,30 @@ onUnmounted(() => {
   removeThemeSettingChangedListener = null
   removeSystemThemeChangedListener?.()
   removeSystemThemeChangedListener = null
+  removePluginWindowMaximizedListener?.()
+  removePluginWindowMaximizedListener = null
 })
 </script>
 
 <template>
-  <main class="app-shell plugin-window-shell" :class="themeClass">
+  <main class="app-shell plugin-window-shell" :class="[themeClass, { 'is-maximized': isMaximized }]">
     <StatusToast :message="statusMessage" />
+    <header class="plugin-window-titlebar">
+      <div class="plugin-window-traffic-lights" role="group" aria-label="窗口控制" @dblclick.stop>
+        <button type="button" class="plugin-window-control plugin-window-control-close" title="关闭" aria-label="关闭窗口" @click="closePluginWindow"></button>
+        <button type="button" class="plugin-window-control plugin-window-control-minimize" title="最小化" aria-label="最小化窗口" @click="minimizePluginWindow"></button>
+        <button
+          type="button"
+          class="plugin-window-control plugin-window-control-zoom"
+          :class="{ 'is-maximized': isMaximized }"
+          :title="isMaximized ? '还原' : '最大化'"
+          :aria-label="isMaximized ? '还原窗口' : '最大化窗口'"
+          @click="togglePluginWindowMaximize"
+        ></button>
+      </div>
+      <strong class="plugin-window-title" title="双击放大或还原窗口" @dblclick.stop="togglePluginWindowMaximize">{{ context?.title || 'AToolBox' }}</strong>
+      <span class="plugin-window-titlebar-balance" aria-hidden="true"></span>
+    </header>
     <div v-if="loadError" class="plugin-window-state">{{ loadError }}</div>
     <div v-else-if="!context" class="plugin-window-state">正在打开插件…</div>
     <section v-else class="plugin-window-content">

@@ -4373,7 +4373,7 @@ button.search-profile-button {
   }
 }
 
-/* 可分离插件的功能工具栏；原生独立窗标题栏负责拖动和系统窗口控制。 */
+/* 可分离插件的功能工具栏；独立窗口外壳统一负责拖动与窗口控制。 */
 .plugin-detachable-titlebar {
   cursor: default;
   user-select: none;
@@ -4381,7 +4381,12 @@ button.search-profile-button {
 
 .plugin-window-shell,
 .app-shell.plugin-window-shell {
-  display: block;
+  --app-window-radius: 24px;
+  --plugin-window-titlebar-bg: rgba(246, 247, 249, 0.8);
+  --plugin-window-titlebar-edge: rgba(55, 65, 81, 0.12);
+  --plugin-window-title: rgba(37, 41, 46, 0.82);
+  display: grid;
+  grid-template-rows: 48px minmax(0, 1fr);
   width: 100vw;
   height: 100vh;
   min-width: 0;
@@ -4389,16 +4394,190 @@ button.search-profile-button {
   overflow: hidden;
   color: #25292e;
   background: #f4f4f3;
+  border-radius: var(--app-window-radius);
+}
+
+.app-shell.plugin-window-shell.is-maximized {
+  --app-window-radius: 0px;
 }
 
 .app-shell.plugin-window-shell.dark {
+  --plugin-window-titlebar-bg: rgba(34, 36, 40, 0.86);
+  --plugin-window-titlebar-edge: rgba(255, 255, 255, 0.1);
+  --plugin-window-title: rgba(242, 243, 245, 0.86);
   color: #edf3f2;
   background: #111417;
+}
+
+.plugin-window-titlebar {
+  position: relative;
+  z-index: 20;
+  display: grid;
+  grid-template-columns: 88px minmax(0, 1fr) 88px;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  height: 48px;
+  padding: 0 16px;
+  overflow: hidden;
+  color: var(--plugin-window-title);
+  background: var(--plugin-window-titlebar-bg);
+  border-bottom: 1px solid var(--plugin-window-titlebar-edge);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.24);
+  user-select: none;
+  backdrop-filter: saturate(180%) blur(22px);
+  -webkit-backdrop-filter: saturate(180%) blur(22px);
+  -webkit-app-region: drag;
+}
+
+.plugin-window-traffic-lights {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  width: max-content;
+  height: 100%;
+  -webkit-app-region: no-drag;
+}
+
+.plugin-window-control {
+  position: relative;
+  display: block;
+  flex: 0 0 13px;
+  width: 13px;
+  height: 13px;
+  min-width: 13px;
+  min-height: 13px;
+  padding: 0;
+  border: 0.5px solid rgba(0, 0, 0, 0.18);
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.18), 0 0.5px 1px rgba(0, 0, 0, 0.08);
+  cursor: default;
+  transition: filter 100ms ease-out, transform 100ms ease-out;
+  -webkit-app-region: no-drag;
+}
+
+.plugin-window-control::before,
+.plugin-window-control::after {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  box-sizing: border-box;
+  content: '';
+  opacity: 0;
+  transition: opacity 80ms ease-out;
+}
+
+.plugin-window-control-close {
+  background: #ff5f57;
+}
+
+.plugin-window-control-minimize {
+  background: #febc2e;
+}
+
+.plugin-window-control-zoom {
+  background: #28c840;
+}
+
+.plugin-window-control-close::before,
+.plugin-window-control-close::after {
+  width: 7px;
+  height: 1px;
+  background: rgba(85, 17, 14, 0.78);
+  border-radius: 1px;
+}
+
+.plugin-window-control-close::before {
+  transform: translate(-50%, -50%) rotate(45deg);
+}
+
+.plugin-window-control-close::after {
+  transform: translate(-50%, -50%) rotate(-45deg);
+}
+
+.plugin-window-control-minimize::before {
+  width: 7px;
+  height: 1px;
+  background: rgba(91, 58, 4, 0.78);
+  border-radius: 1px;
+  transform: translate(-50%, -50%);
+}
+
+.plugin-window-control-zoom::before,
+.plugin-window-control-zoom::after {
+  width: 4px;
+  height: 4px;
+  border-color: rgba(9, 71, 20, 0.78);
+}
+
+.plugin-window-control-zoom::before {
+  border-top: 1px solid;
+  border-right: 1px solid;
+  transform: translate(-75%, -25%);
+}
+
+.plugin-window-control-zoom::after {
+  border-bottom: 1px solid;
+  border-left: 1px solid;
+  transform: translate(-25%, -75%);
+}
+
+.plugin-window-control-zoom.is-maximized::before {
+  transform: translate(-40%, -60%);
+}
+
+.plugin-window-control-zoom.is-maximized::after {
+  transform: translate(-60%, -40%);
+}
+
+.plugin-window-traffic-lights:hover .plugin-window-control::before,
+.plugin-window-traffic-lights:hover .plugin-window-control::after,
+.plugin-window-control:focus-visible::before,
+.plugin-window-control:focus-visible::after {
+  opacity: 1;
+}
+
+.plugin-window-control:hover {
+  filter: saturate(1.04) brightness(1.02);
+}
+
+.plugin-window-control:active {
+  filter: brightness(0.9);
+  transform: scale(0.88);
+}
+
+.plugin-window-control:focus-visible {
+  outline: 2px solid rgba(83, 145, 232, 0.72);
+  outline-offset: 2px;
+}
+
+.plugin-window-title {
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  overflow: hidden;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", sans-serif;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 48px;
+  letter-spacing: 0;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: default;
+  -webkit-app-region: no-drag;
+}
+
+.plugin-window-titlebar-balance {
+  width: 88px;
+  height: 1px;
+  pointer-events: none;
 }
 
 .plugin-window-content {
   width: 100%;
   height: 100%;
+  min-height: 0;
   padding: 8px 18px 18px;
   overflow: auto;
 }
@@ -4415,6 +4594,7 @@ button.search-profile-button {
   place-items: center;
   width: 100%;
   height: 100%;
+  min-height: 0;
   padding: 24px;
   color: #737b84;
   text-align: center;
@@ -4422,6 +4602,26 @@ button.search-profile-button {
 
 .app-shell.plugin-window-shell.dark .plugin-window-state {
   color: #a1adb3;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .plugin-window-control,
+  .plugin-window-control::before,
+  .plugin-window-control::after {
+    transition: none;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .plugin-window-titlebar {
+    background: #f5f6f8;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+
+  .app-shell.plugin-window-shell.dark .plugin-window-titlebar {
+    background: #222428;
+  }
 }
 
 /* Personal center replaces the launcher workspace instead of floating above it. */

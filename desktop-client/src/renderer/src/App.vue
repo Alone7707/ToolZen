@@ -240,9 +240,9 @@ const applicationUpdateDescription = computed(() => {
   // 当前待确认的更新状态。
   const packageText = state.sizeBytes > 0 ? formatApplicationUpdateSize(state.sizeBytes) : '未知大小'
   // 安装包大小文案。
-  return `当前版本：${state.currentVersion || '未知'}\n目标版本：${state.latestVersion || '未知'}\n安装包：${packageText}\n\n更新内容\n${state.notes || '本次未填写更新内容'}`
+  return `当前版本：${state.currentVersion || '未知'}\n目标版本：${state.latestVersion || '未知'}\n安装包：${packageText}`
 })
-// 新版本确认框的版本、大小与更新内容。
+// 新版本确认框的当前版本、目标版本与安装包大小。
 const shouldShowSearchResults = computed(() => hasSearchKeyword.value || hasImageCandidate.value)
 // 是否应该显示搜索结果网格：输入了关键词或有图片候选。
 const searchResultsTitle = computed(() => hasSearchKeyword.value ? '搜索结果' : '剪贴板图片')
@@ -901,7 +901,7 @@ async function saveRecordedShortcut(shortcut: string): Promise<void> {
 }
 
 /**
- * 处理主进程捕获到的 Ctrl+Space。
+ * 处理主进程捕获到的系统级快捷键。
  */
 function handleShortcutRecordingCaptured(shortcut: string): void {
   if (!isRecordingShortcut.value) return

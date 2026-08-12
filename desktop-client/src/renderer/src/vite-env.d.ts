@@ -348,6 +348,14 @@ type AToolBoxApi = {
   openPluginWindow: (payload: PluginWindowOpenPayload) => Promise<boolean>
   /** 获取主进程绑定到当前独立窗口的插件上下文。 */
   getPluginWindowContext: () => Promise<PluginWindowContext | null>
+  /** 获取当前独立插件窗口的最大化状态。 */
+  getPluginWindowState: () => Promise<{ maximized: boolean } | null>
+  /** 最小化当前独立插件窗口。 */
+  minimizePluginWindow: () => Promise<boolean>
+  /** 切换当前独立插件窗口的最大化与还原状态。 */
+  togglePluginWindowMaximize: () => Promise<{ maximized: boolean } | null>
+  /** 监听当前独立插件窗口的最大化状态变化。 */
+  onPluginWindowMaximizedChanged: (callback: (maximized: boolean) => void) => () => void
   /** 关闭当前独立插件窗口；主窗体调用时不执行关闭。 */
   closePluginWindow: () => Promise<boolean>
   /** 全屏取色（Electron 内替代原生 EyeDropper；null 表示取消）。 */
