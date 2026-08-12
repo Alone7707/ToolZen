@@ -217,6 +217,65 @@ async function verifyFounderInvariants(idA, tokenA, idB, tokenB) {
   return founderToken
 }
 
+/** 验证 SQLite 管理仅限创始人，并覆盖结构查看、分页搜索与完整 CRUD。 */
+async function verifySqliteManagement(founderToken, nonFounderToken) {
+  await request('GET', '/api/admin/sqlite/tables', null, null, [401])
+  await request('GET', '/api/admin/sqlite/tables', null, nonFounderToken, [403])
+
+  const tables = await request('GET', '/api/admin/sqlite/tables', null, founderToken)
+  // SQLite 业务表摘要响应。
+  assert(tables.payload.data.tables.some((table) => table.name === 'developer_guides'), 'SQLite 管理未列出 developer_guides 表')
+  assert(tables.payload.data.tables.every((table) => !table.name.startsWith('sqlite_')), 'SQLite 内部表不应出现在管理列表')
+
+  const tablePath = '/api/admin/sqlite/tables/developer_guides/rows'
+  // 用于 CRUD 验证的开发者指南表接口。
+  const initial = await request('GET', `${tablePath}?limit=1&offset=0&sortBy=guide_key&sortOrder=asc`, null, founderToken)
+  // 字段结构与首个分页响应。
+  assert(initial.payload.data.table.primaryKeys.includes('guide_key'), 'SQLite 管理未识别文本主键')
+  assert(initial.payload.data.limit === 1, 'SQLite 管理分页条数未生效')
+
+  const key = 'sqlite_smoke_' + Date.now()
+  // 隔离于内置开发指南的冒烟数据主键。
+  const created = await request('POST', tablePath, {
+    values: { guide_key: key, content: 'created by sqlite smoke', updated_by: null }
+  }, founderToken, [201])
+  assert(created.payload.data.key.guide_key === key, 'SQLite 管理新增数据未返回正确主键')
+
+  const searched = await request('GET', `${tablePath}?limit=25&offset=0&keyword=${encodeURIComponent(key)}`, null, founderToken)
+  // 按全字段搜索命中的新增行。
+  assert(searched.payload.data.rows.some((row) => row.key.guide_key === key), 'SQLite 管理全字段搜索未命中新数据')
+
+  const updated = await request('PUT', tablePath, {
+    key: { guide_key: key },
+    values: { content: 'updated by sqlite smoke' }
+  }, founderToken)
+  assert(updated.payload.data.values.content === 'updated by sqlite smoke', 'SQLite 管理修改数据未生效')
+  await request('PUT', tablePath, {
+    key: { guide_key: key },
+    values: { guide_key: 'changed_primary_key' }
+  }, founderToken, [400])
+
+  const users = await request('GET', '/api/admin/users', null, founderToken)
+  // 当前数据库中的创始人资料。
+  const founder = users.payload.data.find((user) => user.role === 'founder')
+  // SQLite 管理必须保护的当前创始人账号。
+  assert(founder, 'SQLite 管理保护验证找不到创始人账号')
+  const usersPath = '/api/admin/sqlite/tables/users/rows'
+  // 用户表结构化 CRUD 接口。
+  await request('PUT', usersPath, { key: { id: founder.id }, values: { status: 0 } }, founderToken, [400])
+  await request('DELETE', usersPath, { key: { id: founder.id } }, founderToken, [400])
+
+  const removed = await request('DELETE', tablePath, { key: { guide_key: key } }, founderToken)
+  assert(removed.payload.data.key.guide_key === key, 'SQLite 管理删除数据未返回正确主键')
+  const afterDelete = await request('GET', `${tablePath}?limit=25&offset=0&keyword=${encodeURIComponent(key)}`, null, founderToken)
+  // 删除后的搜索结果。
+  assert(afterDelete.payload.data.total === 0, 'SQLite 管理删除后数据仍然存在')
+
+  const audit = await request('GET', '/api/admin/logs?keyword=sqlite:developer_guides&limit=20', null, founderToken)
+  // SQLite 管理写入的审计日志。
+  assert(audit.payload.data.items.length >= 3, 'SQLite 管理新增、修改、删除未完整写入审计日志')
+}
+
 /**
  * 系统信息接口：必须要登录，且绝不能把密钥原值带出进程。
  *
@@ -914,6 +973,7 @@ async function run() {
     assert(logs.payload.data.length > 0, 'logs are empty')
 
     const founderToken = await verifyFounderInvariants(idA, tokenA, idB, tokenB)
+    await verifySqliteManagement(founderToken, tokenA)
     await verifySystemInfo(founderToken)
     await verifyMaintenanceSettings(founderToken)
     await verifyBackups(founderToken)

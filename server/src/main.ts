@@ -52,8 +52,9 @@ import {
   validateEmail
 } from './email'
 import { startScheduler } from './scheduler'
-import { registerAppReleaseRoutes } from './app-releases'
+import { ensureAppReleaseLatestSelections, registerAppReleaseRoutes } from './app-releases'
 import { readDeveloperGuide, seedDeveloperGuide, updateDeveloperGuide } from './developer-guide'
+import { registerSqliteAdminRoutes } from './sqlite-admin'
 import {
   ENV_ONLY_KEYS,
   SETTING_DEFINITIONS,
@@ -915,10 +916,16 @@ async function initializeDatabase(): Promise<void> {
   // 数据库客户端。
   await ensureSchema(db)
   // 建表 + 增量迁移（幂等）。
+  await ensureAppReleaseLatestSelections(db)
+  // 旧发布记录兼容迁移：每个平台与架构补齐唯一的显式最新版本。
   await dropColumn(db, 'store_plugins', 'platform')
   // platform 字段已废弃：插件不再声明支持平台，商店也不再展示。
   await dropTable(db, 'quick_links')
   // 快捷网页功能已下线：连表带数据一起清掉，旧库不再残留。
+  await dropTable(db, 'search_histories')
+  // 服务端搜索历史功能已下线：清理旧库遗留表及其历史数据。
+  await dropTable(db, 'custom_commands')
+  // 自定义命令功能已下线：清理旧库遗留表及其历史数据。
   await seedOfficialStorePlugins(db)
   // 官方插件种子入库：元数据以代码内种子为准，保留库内下载量等运行时数据。
   await seedDeveloperGuide(db)
@@ -2856,6 +2863,21 @@ function requireAdminPortalUser(request: Request, response: Response): User | nu
   return user
 }
 
+/** 一次性完成 SQLite 管理接口的认证与创始人角色校验。 */
+function requireFounderRequest(request: Request, response: Response): User | null {
+  const user = getAuthenticatedUser(request.headers.authorization)
+  // 当前认证用户。
+  if (!user) {
+    response.status(401).json({ code: 401, message: 'Unauthorized', data: null })
+    return null
+  }
+  if (!isStoreFounder(user)) {
+    response.status(403).json({ code: 403, message: 'SQLite 管理仅限创始人访问', data: null })
+    return null
+  }
+  return user
+}
+
 /** 判断认证中间件挂载的当前请求是否具备指定后台权限。 */
 function requestHasAdminPermission(request: Request, permission: AdminPermission): boolean {
   const user = (request as Request & { authUser?: User }).authUser
@@ -3812,6 +3834,21 @@ registerAppReleaseRoutes(app, {
   ok,
   requireReleaseAdmin,
   getDb
+})
+
+/** SQLite 数据管理：仅创始人可查看和修改全部业务表。 */
+registerSqliteAdminRoutes(app, {
+  ok,
+  requireFounder: requireFounderRequest,
+  getDb,
+  onMutation: async (table) => {
+    if (table === 'system_settings') {
+      await loadSystemSettings(getDb())
+      resetEmailConfigCache()
+      applyTrustProxy()
+    }
+    if (table === 'app_releases') await ensureAppReleaseLatestSelections(getDb())
+  }
 })
 
 // Unauthorized error handler for getRequestUserId failures.

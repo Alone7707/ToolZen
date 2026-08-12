@@ -1,6 +1,7 @@
 import {
   AppstoreOutlined,
   CloudUploadOutlined,
+  DatabaseOutlined,
   DashboardOutlined,
   FileTextOutlined,
   ReadOutlined,
@@ -27,7 +28,8 @@ export const NAV_ICONS: Record<string, unknown> = {
   guide: ReadOutlined,
   logs: FileTextOutlined,
   system: SettingOutlined,
-  permissions: SafetyCertificateOutlined
+  permissions: SafetyCertificateOutlined,
+  sqlite: DatabaseOutlined
 }
 
 /**

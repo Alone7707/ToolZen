@@ -14,6 +14,10 @@ import type {
   PermissionAdministrator,
   PermissionsConfig,
   SaveSettingsResult,
+  SqliteAdminRow,
+  SqliteAdminRows,
+  SqliteAdminTables,
+  SqliteAdminValue,
   StorePluginCuration,
   SystemInfo,
   UserProfile,
@@ -102,6 +106,52 @@ export async function login(username: string, password: string): Promise<{ token
 /** 读取当前后台登录者资料（用于刷新页面后恢复会话）。 */
 export async function fetchProfile(): Promise<UserProfile> {
   return request('GET', '/api/admin/auth/profile')
+}
+
+/** 读取 SQLite 全部业务数据表摘要。 */
+export async function fetchSqliteTables(): Promise<SqliteAdminTables> {
+  return request('GET', '/api/admin/sqlite/tables')
+}
+
+/** 分页读取指定 SQLite 业务表的数据与字段结构。 */
+export async function fetchSqliteRows(
+  table: string,
+  options: { limit: number; offset: number; keyword: string; sortBy?: string; sortOrder?: 'asc' | 'desc' }
+): Promise<SqliteAdminRows> {
+  const query = new URLSearchParams({
+    limit: String(options.limit),
+    offset: String(options.offset),
+    keyword: options.keyword,
+    sortBy: options.sortBy || '',
+    sortOrder: options.sortOrder || 'desc'
+  })
+  // SQLite 表分页查询参数。
+  return request('GET', `/api/admin/sqlite/tables/${encodeURIComponent(table)}/rows?${query.toString()}`)
+}
+
+/** 向指定 SQLite 业务表新增一行。 */
+export async function createSqliteRow(
+  table: string,
+  values: Record<string, SqliteAdminValue>
+): Promise<SqliteAdminRow> {
+  return request('POST', `/api/admin/sqlite/tables/${encodeURIComponent(table)}/rows`, { values })
+}
+
+/** 按主键修改指定 SQLite 业务表的一行。 */
+export async function updateSqliteRow(
+  table: string,
+  key: Record<string, SqliteAdminValue>,
+  values: Record<string, SqliteAdminValue>
+): Promise<SqliteAdminRow> {
+  return request('PUT', `/api/admin/sqlite/tables/${encodeURIComponent(table)}/rows`, { key, values })
+}
+
+/** 按主键删除指定 SQLite 业务表的一行。 */
+export async function deleteSqliteRow(
+  table: string,
+  key: Record<string, SqliteAdminValue>
+): Promise<SqliteAdminRow> {
+  return request('DELETE', `/api/admin/sqlite/tables/${encodeURIComponent(table)}/rows`, { key })
 }
 
 /** 读取后台概览聚合数据。 */

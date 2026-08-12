@@ -49,6 +49,73 @@ export type UserProfile = {
   createdAt: string | null
 }
 
+/** SQLite 管理接口中的二进制字段值。 */
+export type SqliteAdminBlob = {
+  kind: 'blob'
+  base64: string
+  size: number
+}
+
+/** SQLite 管理接口可读写的单元格值。 */
+export type SqliteAdminValue = string | number | null | SqliteAdminBlob
+
+/** SQLite 业务表摘要。 */
+export type SqliteAdminTableSummary = {
+  name: string
+  comment: string
+  rowCount: number
+  editable: boolean
+}
+
+/** SQLite 数据表列表响应。 */
+export type SqliteAdminTables = {
+  database: string
+  tables: SqliteAdminTableSummary[]
+}
+
+/** SQLite 字段结构。 */
+export type SqliteAdminColumn = {
+  name: string
+  physicalType: string
+  affinity: 'INTEGER' | 'REAL' | 'TEXT' | 'BLOB' | 'NUMERIC'
+  logicalType: string | null
+  nullable: boolean
+  primaryKey: boolean
+  primaryOrder: number
+  autoIncrement: boolean
+  defaultValue: string | null
+  hidden: boolean
+  sensitive: boolean
+  comment: string
+}
+
+/** SQLite 完整数据表结构。 */
+export type SqliteAdminTable = {
+  name: string
+  comment: string
+  sql: string
+  columns: SqliteAdminColumn[]
+  primaryKeys: string[]
+  editable: boolean
+}
+
+/** SQLite 单行数据与稳定主键。 */
+export type SqliteAdminRow = {
+  key: Record<string, SqliteAdminValue>
+  values: Record<string, SqliteAdminValue>
+}
+
+/** SQLite 分页数据响应。 */
+export type SqliteAdminRows = {
+  table: SqliteAdminTable
+  rows: SqliteAdminRow[]
+  total: number
+  limit: number
+  offset: number
+  sortBy: string
+  sortOrder: 'asc' | 'desc'
+}
+
 /**
  * 回收站里的账号（GET /api/admin/users/deleted）。
  *
