@@ -12,7 +12,7 @@
     "package": "npm run package:win",
     "package:dir": "npm run build && electron-builder --dir --x64 --arm64",
     "package:zip": "npm run build && electron-builder --win zip --x64 --arm64",
-    "package:win": "npm run build && electron-builder --win --x64 --arm64",
+    "package:win": "npm run build && electron-builder --win --x64 && electron-builder --win --arm64",
     "package:win:x64": "npm run build && electron-builder --win --x64",
     "package:win:arm64": "npm run build && electron-builder --win --arm64",
     "package:mac": "npm run build && electron-builder --mac --x64 --arm64",
@@ -60,8 +60,7 @@
     "win": {
       "icon": "build/icon.ico",
       "target": [
-        "nsis",
-        "portable"
+        "nsis"
       ]
     },
     "mac": {
@@ -87,9 +86,6 @@
       "installerIcon": "build/icon.ico",
       "uninstallerIcon": "build/icon.ico",
       "artifactName": "AToolBox-Setup-${version}-${arch}.${ext}"
-    },
-    "portable": {
-      "artifactName": "AToolBox-Portable-${version}-${arch}.${ext}"
     }
   }
 }

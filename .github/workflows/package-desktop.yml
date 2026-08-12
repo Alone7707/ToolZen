@@ -2,6 +2,26 @@ name: Build Desktop Installers
 
 on:
   workflow_dispatch:
+    inputs:
+      platform:
+        description: Target operating system to package.
+        required: true
+        default: all
+        type: choice
+        options:
+          - all
+          - windows
+          - macos
+          - linux
+      architecture:
+        description: Target processor architecture to package.
+        required: true
+        default: all
+        type: choice
+        options:
+          - all
+          - x64
+          - arm64
   push:
     tags:
       - "v*"
@@ -16,29 +36,12 @@ concurrency:
 jobs:
   package:
     name: Build ${{ matrix.platform }}
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.platform == 'windows' && 'windows-latest' || matrix.platform == 'macos' && 'macos-latest' || 'ubuntu-latest' }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - platform: Windows
-            os: windows-latest
-            package_script: package:win
-            artifact_name: AToolBox-Windows
-            artifact_path: |
-              desktop-client/release/AToolBox-Setup-*.exe
-              desktop-client/release/AToolBox-Portable-*.exe
-          - platform: macOS
-            os: macos-latest
-            package_script: package:mac
-            artifact_name: AToolBox-macOS
-            artifact_path: desktop-client/release/AToolBox-*.dmg
-          - platform: Linux
-            os: ubuntu-latest
-            package_script: package:linux
-            artifact_name: AToolBox-Linux
-            artifact_path: desktop-client/release/AToolBox-*.AppImage
+        platform: ${{ fromJSON((github.event_name != 'workflow_dispatch' || inputs.platform == 'all') && '["windows", "macos", "linux"]' || format('["{0}"]', inputs.platform)) }}
 
     steps:
       - name: Checkout repository
@@ -65,13 +68,21 @@ jobs:
         run: npm version "${{ github.ref_name }}" --no-git-tag-version --allow-same-version
 
       - name: Build installers
-        run: pnpm ${{ matrix.package_script }}
+        run: pnpm package:${{ matrix.platform == 'windows' && 'win' || matrix.platform == 'macos' && 'mac' || 'linux' }}${{ github.event_name == 'workflow_dispatch' && inputs.architecture != 'all' && format(':{0}', inputs.architecture) || '' }}
+
+      - name: Add unsigned macOS test installer
+        if: matrix.platform == 'macos'
+        run: cp scripts/install-unsigned-macos.sh desktop-client/release/install-unsigned-macos.sh
 
       - name: Upload installers
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.artifact_name }}
-          path: ${{ matrix.artifact_path }}
+          name: AToolBox-${{ matrix.platform }}-${{ github.event_name == 'workflow_dispatch' && inputs.architecture != 'all' && inputs.architecture || 'x64-arm64' }}
+          path: |
+            desktop-client/release/AToolBox-Setup-*.exe
+            desktop-client/release/AToolBox-*.dmg
+            desktop-client/release/AToolBox-*.AppImage
+            desktop-client/release/install-unsigned-macos.sh
           if-no-files-found: error
           retention-days: 14
           compression-level: 0
