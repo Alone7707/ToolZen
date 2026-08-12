@@ -926,6 +926,8 @@ async function initializeDatabase(): Promise<void> {
   // 服务端搜索历史功能已下线：清理旧库遗留表及其历史数据。
   await dropTable(db, 'custom_commands')
   // 自定义命令功能已下线：清理旧库遗留表及其历史数据。
+  await dropTable(db, 'clipboard_histories')
+  // 服务端剪贴板历史功能已下线：清理旧库遗留表及其历史数据。
   await seedOfficialStorePlugins(db)
   // 官方插件种子入库：元数据以代码内种子为准，保留库内下载量等运行时数据。
   await seedDeveloperGuide(db)
