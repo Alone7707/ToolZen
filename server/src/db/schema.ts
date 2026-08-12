@@ -133,6 +133,7 @@ const usersTable: TableDefinition = {
     { name: 'avatar', kind: 'mediumtext', nullable: true, comment: '头像地址' },
     { name: 'status', kind: 'tinyint', default: 1, comment: '状态：1 正常，0 禁用' },
     { name: 'role', kind: 'varchar', length: 20, default: 'user', comment: '角色：founder 创始人（唯一），admin 管理员，developer 开发者，user 普通用户' },
+    { name: 'admin_permissions_json', kind: 'text', nullable: true, comment: '管理员自定义权限JSON；为空时使用默认权限' },
     { name: 'last_login_time', kind: 'datetime', nullable: true, comment: '最后登录时间' },
     // 软删除标记。有值即视为已删除：不出现在任何列表里，不能登录，手上的 token 立即失效。
     // 行本身不动，username 与 email 也照旧占着唯一索引——审计链里不能出现「改过的用户名」，
@@ -363,6 +364,20 @@ const systemSettingsTable: TableDefinition = {
   ]
 }
 
+/** 开发者指南表。 */
+const developerGuidesTable: TableDefinition = {
+  name: 'developer_guides',
+  comment: '开发者指南内容表',
+  columns: [
+    { name: 'guide_key', kind: 'varchar', length: 50, primary: true, comment: '指南唯一键' },
+    { name: 'content', kind: 'mediumtext', default: '', comment: 'Markdown 正文' },
+    { name: 'updated_by', kind: 'bigint', nullable: true, comment: '最后修改人用户ID' },
+    { name: 'created_at', kind: 'datetime', defaultNow: true, comment: '创建时间' },
+    { name: 'updated_at', kind: 'datetime', defaultNow: true, onUpdateNow: true, comment: '更新时间' }
+  ]
+}
+// 开发者指南表定义。
+
 /** 应用版本发布表。 */
 const appReleasesTable: TableDefinition = {
   name: 'app_releases',
@@ -402,6 +417,7 @@ export const TABLES: TableDefinition[] = [
   storePluginsTable,
   emailVerificationsTable,
   systemSettingsTable,
+  developerGuidesTable,
   appReleasesTable
 ]
 

@@ -46,7 +46,7 @@ export type AppReleaseDescriptor = {
 /** 注册版本路由所需的主服务依赖。 */
 type AppReleaseRouteDependencies = {
   ok: <T>(data: T, message?: string) => { code: number; message: string; data: T }
-  requireAdmin: (request: Request, response: Response) => { id: number } | null
+  requireReleaseAdmin: (request: Request, response: Response) => { id: number } | null
   getDb: () => DbClient
 }
 
@@ -254,13 +254,13 @@ function respondWithReleaseError(response: Response, error: unknown): boolean {
 
 /** 注册应用版本管理、查询与下载路由。 */
 export function registerAppReleaseRoutes(app: Express, dependencies: AppReleaseRouteDependencies): void {
-  const { ok, requireAdmin, getDb } = dependencies
+  const { ok, requireReleaseAdmin, getDb } = dependencies
   // 主服务提供的响应、鉴权与数据库入口。
 
   /** 管理员读取最近的应用版本记录。 */
   app.get('/api/admin/app-releases', async (request, response, next: NextFunction) => {
-    const admin = requireAdmin(request, response)
-    // 当前管理员。
+    const admin = requireReleaseAdmin(request, response)
+    // 当前具备应用版本发布权限的管理员。
     if (!admin) return
     try {
       const rows = await getDb().query<AppReleaseRow>('SELECT * FROM app_releases ORDER BY COALESCE(published_at, created_at) DESC, id DESC LIMIT 50')
@@ -273,8 +273,8 @@ export function registerAppReleaseRoutes(app: Express, dependencies: AppReleaseR
 
   /** 管理员创建或恢复一个待上传安装包的版本草稿。 */
   app.post('/api/admin/app-releases', async (request, response, next: NextFunction) => {
-    const admin = requireAdmin(request, response)
-    // 当前管理员。
+    const admin = requireReleaseAdmin(request, response)
+    // 当前具备应用版本发布权限的管理员。
     if (!admin) return
     try {
       const body = request.body || {}
@@ -337,8 +337,8 @@ export function registerAppReleaseRoutes(app: Express, dependencies: AppReleaseR
 
   /** 管理员以原始二进制流上传安装包，完成后校验并发布版本。 */
   app.put('/api/admin/app-releases/:id/package', async (request, response, next: NextFunction) => {
-    const admin = requireAdmin(request, response)
-    // 当前管理员。
+    const admin = requireReleaseAdmin(request, response)
+    // 当前具备应用版本发布权限的管理员。
     if (!admin) return
     let temporaryPath = ''
     // 上传中的临时文件路径，失败时清理。

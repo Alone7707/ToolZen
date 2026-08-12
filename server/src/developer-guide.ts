@@ -1,0 +1,164 @@
+import type { DbClient } from './db'
+import { buildInsert, upsert } from './db/sql'
+
+/** 插件开发指南的数据库记录。 */
+export type DeveloperGuideRecord = {
+  content: string
+  updatedAt: string | null
+  updatedBy: string | null
+}
+
+type DeveloperGuideRow = {
+  content: string
+  updatedAt: string | null
+  updatedBy: string | null
+}
+
+const GUIDE_KEY = 'plugin-development'
+// 插件开发指南的唯一键。
+const DEFAULT_DEVELOPER_GUIDE = [
+  '# AToolBox 插件开发指南',
+  '',
+  'AToolBox 插件是由宿主动态加载的 Vue 3 ESM 组件。插件包上传后按版本托管，审核通过并发布后才会出现在商店。',
+  '',
+  '## 基本约定',
+  '',
+  '- 使用 `window.Vue`，不要在插件包中重复打包 Vue。',
+  '- 入口模块必须 `export default` 一个 Vue 组件。',
+  '- 当前运行环境不提供 Node.js、Electron 主进程或 `require`。',
+  '- 发布后的版本内容不可覆盖，更新插件时必须递增 `version`。',
+  '',
+  '## 目录结构',
+  '',
+  '```text',
+  'my_plugin/',
+  '|-- manifest.json',
+  '|-- index.js',
+  '|-- README.md',
+  '`-- assets/',
+  '    `-- screenshot.png',
+  '```',
+  '',
+  '`manifest.json` 与入口文件为必需文件。单个插件包最多 20 个文件、单文件不超过 512 KB、总大小不超过 2 MB、目录最多 3 层。',
+  '',
+  '## manifest.json',
+  '',
+  '```json',
+  '{',
+  '  "code": "word_counter",',
+  '  "name": "字数统计",',
+  '  "version": "1.0.0",',
+  '  "description": "统计文本字数、词数与行数",',
+  '  "author": "Developer",',
+  '  "entry": "index.js",',
+  '  "runtime": "vue",',
+  '  "category": "效率办公",',
+  '  "keywords": ["count", "word", "字数"],',
+  '  "tags": ["文本"],',
+  '  "icon": "W",',
+  '  "permissions": ["clipboard:write"],',
+  '  "features": [',
+  '    { "name": "字数统计", "description": "字符、词、行统计", "code": "count", "cmds": ["字数"] }',
+  '  ],',
+  '  "clipboardRules": [],',
+  '  "config": {},',
+  '  "changelog": [',
+  '    { "version": "1.0.0", "notes": "首个版本" }',
+  '  ]',
+  '}',
+  '```',
+  '',
+  '关键字段要求：',
+  '',
+  '| 字段 | 要求 |',
+  '| --- | --- |',
+  '| `code` | 2-50 位 snake_case 小写编码，字母开头，发布后不可修改 |',
+  '| `version` | 三段式版本号，例如 `1.0.0` |',
+  '| `entry` | 包内 `.js` 或 `.mjs` 相对路径，默认 `index.js` |',
+  '| `runtime` | 当前固定为 `vue` |',
+  '| `permissions` | 可选 `clipboard:read`、`clipboard:write`、`network:fetch` |',
+  '',
+  '## 入口组件',
+  '',
+  '```js',
+  'const { defineComponent, ref, h } = window.Vue',
+  '',
+  'export default defineComponent({',
+  '  name: "WordCounterPlugin",',
+  '  props: {',
+  '    config: { type: Object, default: () => ({}) },',
+  '    initialText: { type: String, default: "" },',
+  '    enterAction: { type: Object, default: null },',
+  '    api: { type: Object, default: null }',
+  '  },',
+  '  setup(props) {',
+  '    const text = ref(props.initialText)',
+  '    return () => h("div", { class: "plugin-word-counter" }, text.value || "请输入文本")',
+  '  }',
+  '})',
+  '```',
+  '',
+  '宿主通过 `api` 提供复制文本、系统通知、插件内存储、插件跳转与独立窗口等能力。调用前应判断对应方法是否存在，并在组件卸载时清理定时器和事件监听。',
+  '',
+  '## 上传与审核',
+  '',
+  '1. 在“上传插件”页面选择插件根目录。',
+  '2. 确认系统已正确读取编码、名称和版本。',
+  '3. 上传成功后，插件处于草稿状态。',
+  '4. 完成自测后提交审核。',
+  '5. 审核通过并发布后，用户可在商店安装。',
+  '',
+  '被驳回时请先查看审核意见，修改代码或清单并递增版本，再重新上传和提交。'
+].join('\n')
+// 尚未由管理员发布内容时使用的内置指南。
+
+/** 初次启动时写入内置指南，已有内容不覆盖。 */
+export async function seedDeveloperGuide(db: DbClient): Promise<void> {
+  const existing = await db.query<{ guideKey: string }>(
+    'SELECT guide_key AS guideKey FROM developer_guides WHERE guide_key = ? LIMIT 1',
+    [GUIDE_KEY]
+  )
+  // 当前是否已有已发布指南。
+  if (existing.length) return
+
+  const statement = buildInsert('developer_guides', {
+    guide_key: GUIDE_KEY,
+    content: DEFAULT_DEVELOPER_GUIDE,
+    updated_by: null
+  })
+  // 初始指南插入语句。
+  await db.exec(statement.sql, statement.params)
+}
+
+/** 读取当前发布的开发者指南及最后修改人。 */
+export async function readDeveloperGuide(db: DbClient): Promise<DeveloperGuideRecord> {
+  const rows = await db.query<DeveloperGuideRow>(
+    `SELECT guide.content,
+            guide.updated_at AS updatedAt,
+            user.username AS updatedBy
+       FROM developer_guides guide
+       LEFT JOIN users user ON user.id = guide.updated_by
+      WHERE guide.guide_key = ?
+      LIMIT 1`,
+    [GUIDE_KEY]
+  )
+  // 当前指南查询结果。
+  if (rows[0]) return rows[0]
+  await seedDeveloperGuide(db)
+  return readDeveloperGuide(db)
+}
+
+/** 覆盖发布开发者指南并返回最新记录。 */
+export async function updateDeveloperGuide(
+  db: DbClient,
+  content: string,
+  userId: number
+): Promise<DeveloperGuideRecord> {
+  await upsert(
+    db,
+    'developer_guides',
+    { guide_key: GUIDE_KEY, content, updated_by: userId },
+    { conflicts: [['guide_key']], update: ['content', 'updated_by'] }
+  )
+  return readDeveloperGuide(db)
+}

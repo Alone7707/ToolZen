@@ -14,6 +14,14 @@ import { buildInClause, buildInsert, quoteIdentifier, upsert } from './db/sql'
 import { ensureSchema } from './db/schema'
 import { dropColumn, dropTable, listTables } from './db/introspect'
 import { canManageAdmins, isStoreAdmin, isStoreDeveloper, isStoreFounder, registerStoreRoutes, seedOfficialStorePlugins } from './store'
+import {
+  ADMIN_PERMISSION_DEFINITIONS,
+  ADMIN_PERMISSION_KEYS,
+  DEFAULT_ADMIN_PERMISSIONS,
+  normalizeAdminPermissions,
+  resolveAdminPermissions,
+  type AdminPermission
+} from './admin-permissions'
 import { BackupBusyError, createBackup, deleteBackup, getBackupDir, getBackupRetention, listBackups, resolveBackupPath } from './backup'
 import {
   findOccupancy,
@@ -45,6 +53,7 @@ import {
 } from './email'
 import { startScheduler } from './scheduler'
 import { registerAppReleaseRoutes } from './app-releases'
+import { readDeveloperGuide, seedDeveloperGuide, updateDeveloperGuide } from './developer-guide'
 import {
   ENV_ONLY_KEYS,
   SETTING_DEFINITIONS,
@@ -127,6 +136,7 @@ type User = {
   email?: string
   status: number
   role: UserRole
+  adminPermissions?: AdminPermission[] | null
   lastLoginTime?: string
   /** 注册时间。库里由 users.created_at 的默认值写入，此后不可变（upsert 的 update 列表不含它）。 */
   createdAt?: string
@@ -172,6 +182,20 @@ type OperationLog = {
   /** 发起该操作的来源 IP。由 appendLog 从请求作用域里取，历史日志为空串。 */
   ip?: string
   createdAt: string
+}
+
+/** 概览页使用的商店插件摘要。 */
+type DashboardPlugin = {
+  code: string
+  name: string
+  icon: string
+  version: string
+  author: string
+  status: string
+  downloadCount: number
+  featured: boolean
+  official: boolean
+  updatedAt: string
 }
 
 type SearchResultItem = {
@@ -535,6 +559,7 @@ function createRateLimiter(scope: string, maxKey: string) {
 
 app.use('/api', createRateLimiter('api', 'API_RATE_LIMIT_MAX'))
 app.use('/api/auth', createRateLimiter('auth', 'AUTH_RATE_LIMIT_MAX'))
+app.use('/api/admin/auth', createRateLimiter('auth', 'AUTH_RATE_LIMIT_MAX'))
 /** 官方插件包静态资源（远程 ESM 入口）。 */
 app.use('/plugins', express.static(join(process.cwd(), 'server/public/plugins')))
 app.use('/plugins', express.static(join(__dirname, '../public/plugins')))
@@ -649,15 +674,15 @@ function requireAuthenticatedRequest(request: Request, response: Response, next:
 /**
  * 生成用户公开资料。
  *
- * isAdmin / isDeveloper 是「实际生效」的权限，不是 role 的同义词：非生产环境下
- * isStoreAdmin 对任意已登录用户放开（本地调试便利），此时 role 仍是 user。
- * 客户端若按 role === 'admin' 自行判断，就会与服务端的实际闸门对不上。
+ * isAdmin / isDeveloper 是服务端根据库内角色计算出的实际身份。
  * 这几个字段与服务端闸门共用 isStoreFounder / isStoreAdmin / isStoreDeveloper / canManageAdmins，
  * 口径不会漂。canManageAdmins 单独给出来，是因为它不等于 isAdmin：普通管理员看得到用户列表，
  * 但只有创始人能改动管理员角色，界面要据此隐藏选项而不是等接口报 403。
  * 注意它们只用于决定界面展示什么，真正的准入判断始终在服务端。
  */
 function toUserProfile(user: User) {
+  const adminPermissions = resolveAdminPermissions(user, isStoreAdmin(user))
+  // 当前账号实际生效的后台权限。
   return {
     id: user.id,
     username: user.username,
@@ -670,8 +695,31 @@ function toUserProfile(user: User) {
     isAdmin: isStoreAdmin(user),
     isDeveloper: isStoreDeveloper(user),
     canManageAdmins: canManageAdmins(user),
+    adminPermissions,
     lastLoginTime: user.lastLoginTime || null,
     createdAt: user.createdAt || null
+  }
+}
+
+/** 判断账号是否具备后台入口资格。 */
+function canAccessAdminPortal(user: User): boolean {
+  const role = normalizeUserRole(user.role)
+  // 当前账号的规范化角色。
+  return role === 'founder' || role === 'admin' || role === 'developer'
+}
+
+/** 生成权限配置页使用的管理员摘要。 */
+function toPermissionAdmin(user: User) {
+  const permissions = resolveAdminPermissions(user, isStoreAdmin(user))
+  // 当前管理员实际生效的权限。
+  return {
+    id: user.id,
+    username: user.username,
+    nickname: user.nickname,
+    role: normalizeUserRole(user.role),
+    permissions,
+    usesDefault: user.adminPermissions == null,
+    isFounder: isStoreFounder(user)
   }
 }
 
@@ -873,6 +921,8 @@ async function initializeDatabase(): Promise<void> {
   // 快捷网页功能已下线：连表带数据一起清掉，旧库不再残留。
   await seedOfficialStorePlugins(db)
   // 官方插件种子入库：元数据以代码内种子为准，保留库内下载量等运行时数据。
+  await seedDeveloperGuide(db)
+  // 首次部署写入内置插件开发指南，管理员发布过的正文保持不变。
   await migrateFounderRole(db)
   // 旧库迁移：把既有管理员中的一个提升为创始人。必须排在唯一索引之前——
   // 旧库可能有多个 admin，先建索引再迁移没问题，但反过来更直观：先收敛出唯一创始人，再上锁。
@@ -916,6 +966,9 @@ async function readDatabaseSnapshot(): Promise<Database> {
     email: row.email || undefined,
     status: Number(row.status ?? 1),
     role: normalizeUserRole(row.role),
+    adminPermissions: row.admin_permissions_json == null
+      ? undefined
+      : normalizeAdminPermissions(parseJsonValue<unknown>(row.admin_permissions_json, [])),
     lastLoginTime: row.last_login_time ? toIsoString(row.last_login_time) : undefined,
     createdAt: row.created_at ? toIsoString(row.created_at) : undefined
   }))
@@ -1147,6 +1200,7 @@ async function persistDatabase(scope: RequestScope): Promise<void> {
             email: user.email || null,
             status: user.status ?? 1,
             role: normalizeUserRole(user.role),
+            admin_permissions_json: user.adminPermissions == null ? null : JSON.stringify(normalizeAdminPermissions(user.adminPermissions)),
             last_login_time: user.lastLoginTime ? new Date(user.lastLoginTime) : null
           },
           {
@@ -1154,7 +1208,7 @@ async function persistDatabase(scope: RequestScope): Promise<void> {
             // 列进来的话，任何一个「先取快照、后写回」的并发请求都会把别人刚打上的删除标记刷回 NULL，
             // 被删的账号就这么自己活回来了——写回时它还在这份快照的 users 数组里。
             conflicts: [['id'], ['username'], ['email']],
-            update: ['username', 'password', 'nickname', 'avatar', 'email', 'status', 'role', 'last_login_time']
+            update: ['username', 'password', 'nickname', 'avatar', 'email', 'status', 'role', 'admin_permissions_json', 'last_login_time']
           }
         )
       }
@@ -1712,6 +1766,148 @@ app.post('/api/auth/login', async (request, response) => {
   response.json(ok({ token, userInfo: toUserProfile(user) }, '登录成功'))
 })
 
+/**
+ * 后台专用登录入口。
+ *
+ * 账号密码校验与客户端登录保持一致，但只向创始人、管理员和开发者签发后台会话。
+ * 普通用户即使拥有有效的客户端账号，也不能进入后台外壳。
+ */
+app.post('/api/admin/auth/login', async (request, response) => {
+  const credentials = assertAuthCredentials(request.body || {})
+  // 登录凭据校验结果。
+  const origin = requireRequestScope()
+  // 本次请求来源，用于后台登录审计。
+  const attempted = String((request.body || {}).username || '').trim().slice(0, 50)
+  // 用户输入的用户名原值。
+
+  if (typeof credentials === 'string') {
+    await appendLoginLog(requireDbClient(), {
+      username: attempted,
+      success: false,
+      reason: credentials,
+      ip: origin.ip,
+      userAgent: origin.userAgent
+    })
+    response.status(400).json({ code: 400, message: credentials, data: null })
+    return
+  }
+
+  const database = readDatabase()
+  // 当前数据库快照。
+  const user = database.users.find((item) => item.username === credentials.username)
+  // 与用户名匹配的账号。
+  if (!user || !(await bcrypt.compare(credentials.password, user.password))) {
+    await appendLoginLog(requireDbClient(), {
+      userId: user?.id ?? null,
+      username: credentials.username,
+      success: false,
+      reason: user ? '密码错误' : '用户不存在或已删除',
+      ip: origin.ip,
+      userAgent: origin.userAgent
+    })
+    response.status(401).json({ code: 401, message: '用户名或密码错误', data: null })
+    return
+  }
+
+  if (user.status === 0) {
+    await appendLoginLog(requireDbClient(), {
+      userId: user.id,
+      username: user.username,
+      success: false,
+      reason: '账号已停用',
+      ip: origin.ip,
+      userAgent: origin.userAgent
+    })
+    response.status(403).json({ code: 403, message: '账号已停用', data: null })
+    return
+  }
+
+  if (!canAccessAdminPortal(user)) {
+    await appendLoginLog(requireDbClient(), {
+      userId: user.id,
+      username: user.username,
+      success: false,
+      reason: '无后台访问权限',
+      ip: origin.ip,
+      userAgent: origin.userAgent
+    })
+    response.status(403).json({ code: 403, message: '当前账号没有后台访问权限', data: null })
+    return
+  }
+
+  const token = jwt.sign({ id: user.id, username: user.username }, jwtSecret, { expiresIn: '7d' })
+  // 后台会话令牌。
+  user.lastLoginTime = new Date().toISOString()
+  appendLog(database, 'auth', user.username, '登录后台', user.id)
+  await appendLoginLog(requireDbClient(), {
+    userId: user.id,
+    username: user.username,
+    success: true,
+    ip: origin.ip,
+    userAgent: origin.userAgent
+  })
+  await writeDatabase(database)
+  response.json(ok({ token, userInfo: toUserProfile(user) }, '登录成功'))
+})
+
+/** 恢复后台会话，并在角色被回收后立即拒绝继续访问后台。 */
+app.get('/api/admin/auth/profile', async (request, response) => {
+  const user = getAuthenticatedUser(request.headers.authorization)
+  // 当前后台令牌对应的账号。
+  if (!user) {
+    response.status(401).json({ code: 401, message: 'Unauthorized', data: null })
+    return
+  }
+  if (!canAccessAdminPortal(user)) {
+    response.status(403).json({ code: 403, message: '当前账号没有后台访问权限', data: null })
+    return
+  }
+  response.json(ok(toUserProfile(user)))
+})
+
+/** 后台账号读取当前发布的插件开发指南。 */
+app.get('/api/admin/developer-guide', async (request, response) => {
+  const user = requireAdminPortalUser(request, response)
+  // 当前具备后台入口资格的账号。
+  if (!user) return
+
+  const guide = await readDeveloperGuide(getDb())
+  // 当前发布的指南记录。
+  response.json(ok({ ...guide, canEdit: hasAdminPermission(user, 'developer-guide.manage') }))
+})
+
+/** 管理员发布新的插件开发指南 Markdown 正文。 */
+app.put('/api/admin/developer-guide', async (request, response) => {
+  const admin = requireAdminPermission(request, response, 'developer-guide.manage')
+  // 当前具备指南管理权限的管理员。
+  if (!admin) return
+
+  const body = (request.body || {}) as { content?: unknown }
+  // 请求体。
+  if (typeof body.content !== 'string') {
+    response.status(400).json({ code: 400, message: '指南内容必须是 Markdown 文本', data: null })
+    return
+  }
+  const content = body.content.replace(/\r\n/g, '\n')
+  // 统一换行后的指南正文。
+  if (!content.trim()) {
+    response.status(400).json({ code: 400, message: '指南内容不能为空', data: null })
+    return
+  }
+  if (content.length > 200_000) {
+    response.status(400).json({ code: 400, message: '指南内容不能超过 20 万字符', data: null })
+    return
+  }
+
+  const guide = await updateDeveloperGuide(getDb(), content, admin.id)
+  // 保存后的指南记录。
+  const database = readDatabase()
+  // 当前数据库快照。
+  appendLog(database, 'developer_guide', '插件开发指南', `更新开发指南（${content.length} 字符）`, admin.id)
+  await writeDatabase(database)
+  response.json(ok({ ...guide, canEdit: true }, '开发指南已发布'))
+})
+
 app.get('/api/user/profile', async (request, response) => {
   const user = getAuthenticatedUser(request.headers.authorization)
   // 当前认证用户。
@@ -1814,6 +2010,177 @@ app.put('/api/user/password', async (request, response) => {
   response.json(ok(true, '修改成功'))
 })
 
+const DASHBOARD_TREND_DAYS = 30
+// 概览新增用户趋势的固定窗口天数。
+
+/** 把日期转换为服务端本地时区的 YYYY-MM-DD。 */
+function dashboardDayKey(date: Date): string {
+  const month = String(date.getMonth() + 1).padStart(2, '0')
+  // 补零后的月份。
+  const day = String(date.getDate()).padStart(2, '0')
+  // 补零后的日期。
+  return `${date.getFullYear()}-${month}-${day}`
+}
+
+/** 生成概览页近 30 天新增用户趋势。 */
+function buildDashboardUserTrend(users: User[]) {
+  const counts = new Map<string, number>()
+  // 日期到新增用户数的映射。
+  const today = new Date()
+  // 当前本地日期。
+  today.setHours(0, 0, 0, 0)
+  const days: string[] = []
+  // 趋势窗口内的完整日期序列。
+  for (let offset = DASHBOARD_TREND_DAYS - 1; offset >= 0; offset -= 1) {
+    const date = new Date(today)
+    // 当前偏移对应的日期。
+    date.setDate(today.getDate() - offset)
+    const key = dashboardDayKey(date)
+    // 当前日期键。
+    days.push(key)
+    counts.set(key, 0)
+  }
+
+  let undated = 0
+  // 缺少注册时间的历史用户数。
+  for (const user of users) {
+    if (!user.createdAt) {
+      undated += 1
+      continue
+    }
+    const key = dashboardDayKey(new Date(user.createdAt))
+    // 用户注册日期键。
+    if (counts.has(key)) counts.set(key, (counts.get(key) || 0) + 1)
+  }
+
+  const values = days.map((key) => counts.get(key) || 0)
+  // 与日期序列一一对应的新增数量。
+  return { days, values, undated, total: values.reduce((sum, value) => sum + value, 0) }
+}
+
+/** 管理员：读取不包含用户明细的概览聚合数据。 */
+app.get('/api/admin/dashboard', async (request, response) => {
+  const admin = requireAdminPermission(request, response, 'dashboard.view')
+  // 当前具备概览权限的管理员。
+  if (!admin) return
+
+  const database = readDatabase()
+  // 当前数据库快照。
+  const rows = await requireDbClient().query<any>(
+    'SELECT code, name, icon, version, author, status, download_count, featured, official, updated_at FROM store_plugins ORDER BY id ASC'
+  )
+  // 商店插件统计所需的最小字段集合。
+  const plugins: DashboardPlugin[] = rows.map((row) => ({
+    code: String(row.code || ''),
+    name: String(row.name || ''),
+    icon: String(row.icon || ''),
+    version: String(row.version || ''),
+    author: String(row.author || ''),
+    status: String(row.status || 'draft'),
+    downloadCount: Number(row.download_count || 0),
+    featured: Boolean(row.featured),
+    official: Boolean(row.official),
+    updatedAt: row.updated_at ? toIsoString(row.updated_at) : ''
+  }))
+  // 标准化后的插件摘要。
+  const pendingQueue = plugins
+    .filter((item) => item.status === 'submitted')
+    .sort((left, right) => left.updatedAt.localeCompare(right.updatedAt))
+    .slice(0, 8)
+  // 按提交时间升序的待审队列。
+  const topDownloads = plugins
+    .filter((item) => item.status === 'published' && item.downloadCount > 0)
+    .sort((left, right) => right.downloadCount - left.downloadCount)
+    .slice(0, 10)
+  // 已发布插件下载量前十。
+  const stats = {
+    users: database.users.length,
+    admins: database.users.filter((item) => normalizeUserRole(item.role) === 'admin' || isStoreFounder(item)).length,
+    developers: database.users.filter((item) => normalizeUserRole(item.role) === 'developer').length,
+    pending: plugins.filter((item) => item.status === 'submitted').length,
+    published: plugins.filter((item) => item.status === 'published').length
+  }
+  // 概览数字。
+  response.json(ok({ stats, userTrend: buildDashboardUserTrend(database.users), pendingQueue, topDownloads }))
+})
+
+/** 创始人：读取权限定义与管理员授权状态。 */
+app.get('/api/admin/permissions', async (request, response) => {
+  const founder = requireAdminPermission(request, response, 'permissions.manage')
+  // 当前创始人。
+  if (!founder) return
+  const database = readDatabase()
+  // 当前数据库快照。
+  const definitions = ADMIN_PERMISSION_DEFINITIONS.filter((item) => item.key !== 'permissions.manage')
+  // 可分配给普通管理员的权限定义。
+  const administrators = database.users
+    .filter((item) => isStoreFounder(item) || normalizeUserRole(item.role) === 'admin')
+    .map(toPermissionAdmin)
+  // 创始人与普通管理员的授权摘要。
+  response.json(ok({ definitions, defaultPermissions: DEFAULT_ADMIN_PERMISSIONS, administrators }))
+})
+
+/** 创始人：保存或重置指定普通管理员的后台权限。 */
+app.put('/api/admin/users/:id/permissions', async (request, response) => {
+  const founder = requireAdminPermission(request, response, 'permissions.manage')
+  // 当前创始人。
+  if (!founder) return
+  const targetId = Number(request.params.id)
+  // 目标管理员 ID。
+  if (!Number.isInteger(targetId) || targetId <= 0) {
+    response.status(400).json({ code: 400, message: '用户 ID 不合法', data: null })
+    return
+  }
+
+  const database = readDatabase()
+  // 当前数据库快照。
+  const target = database.users.find((item) => item.id === targetId)
+  // 待配置权限的账号。
+  if (!target) {
+    response.status(404).json({ code: 404, message: '用户不存在', data: null })
+    return
+  }
+  if (isStoreFounder(target)) {
+    response.status(400).json({ code: 400, message: '创始人始终拥有全部权限，无需配置', data: null })
+    return
+  }
+  if (normalizeUserRole(target.role) !== 'admin') {
+    response.status(400).json({ code: 400, message: '只能为管理员配置后台权限', data: null })
+    return
+  }
+
+  const requested = (request.body || {}).permissions
+  // 权限数组；null 表示恢复普通管理员默认权限。
+  if (requested !== null && !Array.isArray(requested)) {
+    response.status(400).json({ code: 400, message: 'permissions 必须是数组或 null', data: null })
+    return
+  }
+  const invalid = Array.isArray(requested)
+    ? requested.filter((permission) => typeof permission !== 'string'
+      || !ADMIN_PERMISSION_KEYS.includes(permission as AdminPermission)
+      || permission === 'permissions.manage')
+    : []
+  // 请求中不可识别或不可转授的权限。
+  if (invalid.length) {
+    response.status(400).json({ code: 400, message: '包含未知或不可分配的权限', data: null })
+    return
+  }
+  const adminPermissions = requested === null ? undefined : normalizeAdminPermissions(requested)
+  // 待持久化的自定义权限；undefined 表示回落默认值。
+  const updated: User = { ...target, adminPermissions }
+  // 更新后的管理员账号。
+  database.users = database.users.map((item) => item.id === targetId ? updated : item)
+  appendLog(
+    database,
+    'auth',
+    target.username,
+    requested === null ? '恢复管理员默认权限' : `更新管理员权限（${adminPermissions?.length || 0} 项）`,
+    founder.id
+  )
+  await writeDatabase(database)
+  response.json(ok(toPermissionAdmin(updated), requested === null ? '已恢复默认权限' : '权限已保存'))
+})
+
 /**
  * 管理员：用户列表。
  *
@@ -1824,16 +2191,9 @@ app.put('/api/user/password', async (request, response) => {
  * 软删除的账号不在这里：快照本身就按 deleted_at IS NULL 过滤，回收站走 /users/deleted。
  */
 app.get('/api/admin/users', async (request, response) => {
-  const user = getAuthenticatedUser(request.headers.authorization)
-  // 当前认证用户。
-  if (!user) {
-    response.status(401).json({ code: 401, message: 'Unauthorized', data: null })
-    return
-  }
-  if (!isStoreAdmin(user)) {
-    response.status(403).json({ code: 403, message: '需要管理员权限', data: null })
-    return
-  }
+  const user = requireAdminPermission(request, response, 'users.view')
+  // 当前具备用户查看权限的管理员。
+  if (!user) return
 
   const database = readDatabase()
   // 当前数据库。
@@ -1869,8 +2229,8 @@ app.get('/api/admin/users', async (request, response) => {
  * 操作的人只能回去一个个取消勾选。跳过的名单在响应里说清楚。
  */
 app.put('/api/admin/users/batch/status', async (request, response) => {
-  const admin = requireAdmin(request, response)
-  // 当前管理员。
+  const admin = requireAdminPermission(request, response, 'users.status')
+  // 当前具备用户启停权限的管理员。
   if (!admin) return
 
   const rawStatus = Number((request.body || {}).status)
@@ -1944,8 +2304,8 @@ app.put('/api/admin/users/batch/status', async (request, response) => {
 
 /** 管理员：回收站——已软删除的账号。走直接 SQL，因为快照里根本没有它们。 */
 app.get('/api/admin/users/deleted', async (request, response) => {
-  const admin = requireAdmin(request, response)
-  // 当前管理员。
+  const admin = requireAdminPermission(request, response, 'users.delete')
+  // 当前具备用户删除权限的管理员。
   if (!admin) return
 
   const items = await listDeletedUsers(requireDbClient())
@@ -1970,8 +2330,8 @@ function toCsvField(value: unknown): string {
  * BOM 是必需的：Excel 打开不带 BOM 的 UTF-8 CSV 会把中文列全渲染成乱码。
  */
 app.get('/api/admin/users/export', async (request, response) => {
-  const admin = requireAdmin(request, response)
-  // 当前管理员。
+  const admin = requireAdminPermission(request, response, 'users.export')
+  // 当前具备用户导出权限的管理员。
   if (!admin) return
 
   const database = readDatabase()
@@ -2010,16 +2370,9 @@ app.get('/api/admin/users/export', async (request, response) => {
  * 但不会删除数据（可逆操作）。不允许改自己的状态。
  */
 app.put('/api/admin/users/:id/status', async (request, response) => {
-  const user = getAuthenticatedUser(request.headers.authorization)
-  // 当前认证用户。
-  if (!user) {
-    response.status(401).json({ code: 401, message: 'Unauthorized', data: null })
-    return
-  }
-  if (!isStoreAdmin(user)) {
-    response.status(403).json({ code: 403, message: '需要管理员权限', data: null })
-    return
-  }
+  const user = requireAdminPermission(request, response, 'users.status')
+  // 当前具备用户启停权限的管理员。
+  if (!user) return
 
   const targetId = Number(request.params.id)
   // 目标用户 ID。
@@ -2073,16 +2426,9 @@ app.put('/api/admin/users/:id/status', async (request, response) => {
  *   「创始人唯一且最高」就名存实亡。普通管理员仍可自由调整 user / developer。
  */
 app.put('/api/admin/users/:id/role', async (request, response) => {
-  const user = getAuthenticatedUser(request.headers.authorization)
-  // 当前认证用户。
-  if (!user) {
-    response.status(401).json({ code: 401, message: 'Unauthorized', data: null })
-    return
-  }
-  if (!isStoreAdmin(user)) {
-    response.status(403).json({ code: 403, message: '需要管理员权限', data: null })
-    return
-  }
+  const user = requireAdminPermission(request, response, 'users.roles')
+  // 当前具备角色调整权限的管理员。
+  if (!user) return
 
   const targetId = Number(request.params.id)
   // 目标用户 ID。
@@ -2126,10 +2472,18 @@ app.put('/api/admin/users/:id/role', async (request, response) => {
     return
   }
 
-  database.users = database.users.map((item) => item.id === targetId ? { ...item, role } : item)
+  const updated = {
+    ...target,
+    role,
+    adminPermissions: role === 'admin' && normalizeUserRole(target.role) === 'admin'
+      ? target.adminPermissions
+      : undefined
+  }
+  // 更新角色后的账号；新管理员使用默认权限，离开管理员角色时清除旧授权。
+  database.users = database.users.map((item) => item.id === targetId ? updated : item)
   appendLog(database, 'auth', target.username, `角色变更为 ${role}`, user.id)
   await writeDatabase(database)
-  response.json(ok(toUserProfile({ ...target, role }), `已将 ${target.username} 设为 ${role}`))
+  response.json(ok(toUserProfile(updated), `已将 ${target.username} 设为 ${role}`))
 })
 
 /**
@@ -2144,8 +2498,8 @@ app.put('/api/admin/users/:id/role', async (request, response) => {
  *   否则建号接口就成了绕过创始人独占的后门。
  */
 app.post('/api/admin/users', async (request, response) => {
-  const user = requireAdmin(request, response)
-  // 当前管理员。
+  const user = requireAdminPermission(request, response, 'users.manage')
+  // 当前具备用户编辑权限的管理员。
   if (!user) return
 
   const credentials = assertAuthCredentials(request.body || {})
@@ -2215,8 +2569,8 @@ app.post('/api/admin/users', async (request, response) => {
  * 否则普通管理员改掉创始人的邮箱＋密码就等于接管了最高权限账号。
  */
 app.put('/api/admin/users/:id', async (request, response) => {
-  const user = requireAdmin(request, response)
-  // 当前管理员。
+  const user = requireAdminPermission(request, response, 'users.manage')
+  // 当前具备用户编辑权限的管理员。
   if (!user) return
 
   const targetId = Number(request.params.id)
@@ -2318,8 +2672,8 @@ app.put('/api/admin/users/:id', async (request, response) => {
  * deleted_at 不在 users upsert 的 update 名单里（见 persistDatabase），所以留着这行不会把标记刷回去。
  */
 app.delete('/api/admin/users/:id', async (request, response) => {
-  const admin = requireAdmin(request, response)
-  // 当前管理员。
+  const admin = requireAdminPermission(request, response, 'users.delete')
+  // 当前具备用户删除权限的管理员。
   if (!admin) return
 
   const targetId = Number(request.params.id)
@@ -2360,8 +2714,8 @@ app.delete('/api/admin/users/:id', async (request, response) => {
 
 /** 管理员：从回收站恢复账号。走直接 SQL——待恢复的账号不在快照里。 */
 app.post('/api/admin/users/:id/restore', async (request, response) => {
-  const admin = requireAdmin(request, response)
-  // 当前管理员。
+  const admin = requireAdminPermission(request, response, 'users.delete')
+  // 当前具备用户删除权限的管理员。
   if (!admin) return
 
   const targetId = Number(request.params.id)
@@ -2396,8 +2750,8 @@ app.post('/api/admin/users/:id/restore', async (request, response) => {
  * 否则 deleteRemovedRows 还要为这些已经不存在的行再发一轮 DELETE。
  */
 app.delete('/api/admin/users/:id/purge', async (request, response) => {
-  const admin = requireAdmin(request, response)
-  // 当前管理员。
+  const admin = requireAdminPermission(request, response, 'users.delete')
+  // 当前具备用户删除权限的管理员。
   if (!admin) return
   if (!canManageAdmins(admin)) {
     response.status(403).json({ code: 403, message: '彻底删除账号需要创始人权限', data: null })
@@ -2459,13 +2813,17 @@ app.delete('/api/admin/users/:id/purge', async (request, response) => {
   response.json(ok({ id: targetId }, '已彻底删除该账号'))
 })
 
-/**
- * 后台的管理员闸门：一次性完成认证 + 鉴权，命中失败已写好响应，调用方直接 return。
- *
- * 上面几个接口是逐个手写这段的；从这里开始的审计类接口数量翻了几倍，
- * 再抄下去每个接口 12 行样板，改口径时容易漏掉其中一处。
- */
-function requireAdmin(request: Request, response: Response): User | null {
+/** 判断管理员是否具备指定后台权限。 */
+function hasAdminPermission(user: User, permission: AdminPermission): boolean {
+  return resolveAdminPermissions(user, isStoreAdmin(user)).includes(permission)
+}
+
+/** 一次性完成后台接口的认证、管理员身份与细粒度权限校验。 */
+function requireAdminPermission(
+  request: Request,
+  response: Response,
+  permission: AdminPermission
+): User | null {
   const user = getAuthenticatedUser(request.headers.authorization)
   // 当前认证用户。
   if (!user) {
@@ -2476,7 +2834,38 @@ function requireAdmin(request: Request, response: Response): User | null {
     response.status(403).json({ code: 403, message: '需要管理员权限', data: null })
     return null
   }
+  if (!hasAdminPermission(user, permission)) {
+    response.status(403).json({ code: 403, message: `缺少后台权限：${permission}`, data: null })
+    return null
+  }
   return user
+}
+
+/** 一次性完成后台入口接口的认证与角色校验。 */
+function requireAdminPortalUser(request: Request, response: Response): User | null {
+  const user = getAuthenticatedUser(request.headers.authorization)
+  // 当前认证用户。
+  if (!user) {
+    response.status(401).json({ code: 401, message: 'Unauthorized', data: null })
+    return null
+  }
+  if (!canAccessAdminPortal(user)) {
+    response.status(403).json({ code: 403, message: '当前账号没有后台访问权限', data: null })
+    return null
+  }
+  return user
+}
+
+/** 判断认证中间件挂载的当前请求是否具备指定后台权限。 */
+function requestHasAdminPermission(request: Request, permission: AdminPermission): boolean {
+  const user = (request as Request & { authUser?: User }).authUser
+  // 认证中间件挂载的当前用户。
+  return Boolean(user && hasAdminPermission(user, permission))
+}
+
+/** 校验应用版本管理接口所需的发布权限。 */
+function requireReleaseAdmin(request: Request, response: Response): User | null {
+  return requireAdminPermission(request, response, 'releases.manage')
 }
 
 /** 解析分页参数，limit 上限 500，避免一次把整表拉进内存。 */
@@ -2505,8 +2894,8 @@ function parseUserIdFilter(raw: unknown): number | undefined {
  * 却在这个接口里既查不到也删不掉。审计要能倒查，就得用真正的 LIMIT / OFFSET / COUNT(*)。
  */
 app.get('/api/admin/logs', async (request, response) => {
-  const admin = requireAdmin(request, response)
-  // 当前管理员。
+  const admin = requireAdminPermission(request, response, 'logs.view')
+  // 当前具备日志查看权限的管理员。
   if (!admin) return
 
   const query = request.query as Record<string, unknown>
@@ -2540,8 +2929,8 @@ app.get('/api/admin/logs', async (request, response) => {
  * 这里同样直接查库，支持按用户名、成败、关键词过滤。
  */
 app.get('/api/admin/login-logs', async (request, response) => {
-  const admin = requireAdmin(request, response)
-  // 当前管理员。
+  const admin = requireAdminPermission(request, response, 'logs.view')
+  // 当前具备日志查看权限的管理员。
   if (!admin) return
 
   const query = request.query as Record<string, unknown>
@@ -2582,8 +2971,8 @@ app.get('/api/admin/login-logs', async (request, response) => {
  * 一条没少，看起来就像清空按钮坏了。
  */
 app.delete('/api/admin/logs', async (request, response) => {
-  const admin = requireAdmin(request, response)
-  // 当前管理员。
+  const admin = requireAdminPermission(request, response, 'logs.clear')
+  // 当前具备日志清理权限的管理员。
   if (!admin) return
 
   const database = readDatabase()
@@ -2672,8 +3061,8 @@ function describeSettingItems() {
  * 一律只回布尔或来源说明，绝不回原值。
  */
 app.get('/api/admin/system', async (request, response) => {
-  const admin = requireAdmin(request, response)
-  // 当前管理员。
+  const admin = requireAdminPermission(request, response, 'system.view')
+  // 当前具备系统查看权限的管理员。
   if (!admin) return
 
   const database = readDatabase()
@@ -2751,8 +3140,8 @@ app.get('/api/admin/system', async (request, response) => {
  * 前面所有的脱敏就白做了。
  */
 app.put('/api/admin/system/settings', async (request, response) => {
-  const admin = requireAdmin(request, response)
-  // 当前管理员。
+  const admin = requireAdminPermission(request, response, 'system.settings')
+  // 当前具备系统配置权限的管理员。
   if (!admin) return
 
   const body = (request.body || {}) as { settings?: unknown }
@@ -2818,8 +3207,8 @@ app.put('/api/admin/system/settings', async (request, response) => {
  * 没绑邮箱就没有合法收件人，直接 400 并说清出路，不要退化成「发给 SMTP 账号自己」。
  */
 app.post('/api/admin/system/email-test', async (request, response) => {
-  const admin = requireAdmin(request, response)
-  // 当前管理员。
+  const admin = requireAdminPermission(request, response, 'system.settings')
+  // 当前具备系统配置权限的管理员。
   if (!admin) return
 
   const to = normalizeEmail(admin.email)
@@ -2886,8 +3275,8 @@ function describeBackups(admin: User) {
 
 /** 管理员：备份列表。 */
 app.get('/api/admin/system/backups', async (request, response) => {
-  const admin = requireAdmin(request, response)
-  // 当前管理员。
+  const admin = requireAdminPermission(request, response, 'system.view')
+  // 当前具备系统查看权限的管理员。
   if (!admin) return
   response.json(ok(describeBackups(admin)))
 })
@@ -2902,8 +3291,8 @@ app.get('/api/admin/system/backups', async (request, response) => {
  * 日志刻意记在备份之后：这条记录不在刚生成的那份备份里，时间线才是对的。
  */
 app.post('/api/admin/system/backups', async (request, response) => {
-  const admin = requireAdmin(request, response)
-  // 当前管理员。
+  const admin = requireAdminPermission(request, response, 'system.backups')
+  // 当前具备备份管理权限的管理员。
   if (!admin) return
 
   if (!isDbReady()) {
@@ -2947,8 +3336,8 @@ app.post('/api/admin/system/backups', async (request, response) => {
  * 前端因此用 Authorization 头取回 Blob 再触发保存（见 admin-frontend 的 downloadBackup）。
  */
 app.get('/api/admin/system/backups/:name/download', async (request, response) => {
-  const admin = requireAdmin(request, response)
-  // 当前管理员。
+  const admin = requireAdminPermission(request, response, 'system.backups')
+  // 当前具备备份管理权限的管理员。
   if (!admin) return
 
   if (!canManageAdmins(admin)) {
@@ -2986,8 +3375,8 @@ app.get('/api/admin/system/backups/:name/download', async (request, response) =>
 
 /** 管理员：删除一个备份文件。 */
 app.delete('/api/admin/system/backups/:name', async (request, response) => {
-  const admin = requireAdmin(request, response)
-  // 当前管理员。
+  const admin = requireAdminPermission(request, response, 'system.backups')
+  // 当前具备备份管理权限的管理员。
   if (!admin) return
 
   const name = String(request.params.name || '')
@@ -3411,10 +3800,19 @@ app.get('/api/health/db', async (_request, response) => {
 })
 
 /** 插件商店：目录 / 第三方上传 / 审核发布（见 server/src/store.ts 与 docs/plugin-spec.md）。 */
-registerStoreRoutes(app, { ok, requireAuthenticatedRequest, port })
+registerStoreRoutes(app, {
+  ok,
+  requireAuthenticatedRequest,
+  hasAdminPermission: requestHasAdminPermission,
+  port
+})
 
 /** 桌面应用版本：后台发布、客户端查询与安装包下载。 */
-registerAppReleaseRoutes(app, { ok, requireAdmin, getDb })
+registerAppReleaseRoutes(app, {
+  ok,
+  requireReleaseAdmin,
+  getDb
+})
 
 // Unauthorized error handler for getRequestUserId failures.
 app.use((error: unknown, _request: Request, response: Response, next: NextFunction) => {

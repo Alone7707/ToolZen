@@ -1,6 +1,7 @@
 import express, { Express, Request, RequestHandler, Response } from 'express'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, extname, join, normalize, sep } from 'node:path'
+import type { AdminPermission } from './admin-permissions'
 import type { DbClient } from './db'
 import { getDb } from './db'
 import { upsert } from './db/sql'
@@ -115,6 +116,8 @@ export type StoreModuleOptions = {
   ok: <T>(data: T, message?: string) => { code: number; message: string; data: T }
   /** JWT 认证中间件（校验通过后在 request 上挂 authUser）。 */
   requireAuthenticatedRequest: RequestHandler
+  /** 判断当前请求是否具备指定后台权限。 */
+  hasAdminPermission: (request: Request, permission: AdminPermission) => boolean
   /** 服务端口（构造默认 origin 用）。 */
   port: number
 }
@@ -150,8 +153,6 @@ const PACKAGE_MAX_DEPTH = 3
 
 const storePackagesDir = join(process.cwd(), 'data', 'store-packages')
 // 上传插件包落盘目录：<code>/<version>/**。
-const isProductionEnvironment = process.env.NODE_ENV === 'production'
-// 生产环境标记：决定库内没有管理员时是拒绝（生产）还是放开（开发）。
 
 /**
  * 从数据库读取开发者商店插件列表。
@@ -356,9 +357,7 @@ export function canManageAdmins(user: AuthUser): boolean {
  * - `users.role === 'admin'`：日常管理员，由创始人授予 / 回收。
  */
 export function isStoreAdmin(user: AuthUser): boolean {
-  if (isStoreFounder(user) || String(user.role || '') === 'admin') return true
-  // 仅本地开发便利：非生产环境允许任意已登录用户发布，免去每次都要先登创始人。
-  return !isProductionEnvironment
+  return isStoreFounder(user) || String(user.role || '') === 'admin'
 }
 
 /**
@@ -1159,16 +1158,18 @@ function sendStoreError(response: Response, error: unknown, fallback: string): v
   response.status(status).json({ code: status, message, data: error instanceof StoreValidationError ? error.issues : null })
 }
 
-/**
- * 查找记录并校验操作权限（作者本人或管理员）。
- */
-async function findOwnedRecord(code: string, user: AuthUser): Promise<{ all: DevStorePluginRecord[]; record: DevStorePluginRecord }> {
+/** 查找记录并校验作者权限，管理他人记录必须由调用方显式放行。 */
+async function findOwnedRecord(
+  code: string,
+  user: AuthUser,
+  canManageOthers = false
+): Promise<{ all: DevStorePluginRecord[]; record: DevStorePluginRecord }> {
   const all = await readDevStorePlugins()
   // 全部记录。
   const record = all.find((item) => item.code === code)
   // 目标记录。
   if (!record) throw new StoreValidationError(['未找到该开发者插件'])
-  if (record.authorUserId !== user.id && !isStoreAdmin(user)) throw new StoreValidationError(['无权操作该插件'])
+  if (record.authorUserId !== user.id && !canManageOthers) throw new StoreValidationError(['无权操作该插件'])
   return { all, record }
 }
 
@@ -1176,7 +1177,7 @@ async function findOwnedRecord(code: string, user: AuthUser): Promise<{ all: Dev
  * 注册插件商店相关路由与静态资源。
  */
 export function registerStoreRoutes(app: Express, options: StoreModuleOptions): void {
-  const { ok, requireAuthenticatedRequest, port } = options
+  const { ok, requireAuthenticatedRequest, hasAdminPermission, port } = options
   // 宿主依赖。数据库连接统一走 getDb()，不再由宿主注入。
 
   /** 上传插件包静态托管（.js/.mjs 显式按 ES 模块 MIME 下发）。 */
@@ -1262,8 +1263,14 @@ export function registerStoreRoutes(app: Express, options: StoreModuleOptions): 
         response.status(401).json({ code: 401, message: 'Unauthorized', data: null })
         return
       }
+      if (!isStoreDeveloper(user)) {
+        response.status(403).json({ code: 403, message: '需要插件开发者权限，请先向管理员申请', data: null })
+        return
+      }
       const all = await readDevStorePlugins()
-      const plugins = all.filter((item) => item.authorUserId === user.id || isStoreAdmin(user))
+      const canViewAll = hasAdminPermission(request, 'plugins.view')
+      // 是否可以查看全部插件。
+      const plugins = all.filter((item) => item.authorUserId === user.id || canViewAll)
       // 本人或管理员可见列表。
       response.json(ok(plugins))
     } catch (error) {
@@ -1292,7 +1299,7 @@ export function registerStoreRoutes(app: Express, options: StoreModuleOptions): 
       // 待写入 code。
       const owned = all.find((item) => item.code === codeHint)
       // 任意作者同 code。
-      if (owned && owned.authorUserId !== user.id && !isStoreAdmin(user)) {
+      if (owned && owned.authorUserId !== user.id) {
         response.status(409).json({ code: 409, message: '插件 code 已被占用', data: null })
         return
       }
@@ -1332,7 +1339,7 @@ export function registerStoreRoutes(app: Express, options: StoreModuleOptions): 
       // 请求体。
       const officialUpload = body.officialUpload === true
       // 是否由管理员上传并直接发布官方远程插件。
-      if (officialUpload ? !isStoreAdmin(user) : !isStoreDeveloper(user)) {
+      if (officialUpload ? !hasAdminPermission(request, 'plugins.official') : !isStoreDeveloper(user)) {
         response.status(403).json({
           code: 403,
           message: officialUpload ? '需要商店管理员权限才能上传官方插件' : '需要插件开发者权限，请先向管理员申请',
@@ -1363,7 +1370,7 @@ export function registerStoreRoutes(app: Express, options: StoreModuleOptions): 
       // 全部记录。
       const existing = all.find((item) => item.code === code)
       // 已有记录。
-      if (existing && existing.authorUserId !== user.id && !isStoreAdmin(user)) {
+      if (existing && existing.authorUserId !== user.id && !officialUpload) {
         response.status(409).json({ code: 409, message: '插件 code 已被占用', data: null })
         return
       }
@@ -1475,8 +1482,8 @@ export function registerStoreRoutes(app: Express, options: StoreModuleOptions): 
         response.status(401).json({ code: 401, message: 'Unauthorized', data: null })
         return
       }
-      if (!isStoreAdmin(user)) {
-        response.status(403).json({ code: 403, message: '需要商店管理员权限', data: null })
+      if (!hasAdminPermission(request, 'plugins.publish')) {
+        response.status(403).json({ code: 403, message: '缺少插件发布权限', data: null })
         return
       }
       const code = String(request.params.code || '').trim()
@@ -1517,8 +1524,8 @@ export function registerStoreRoutes(app: Express, options: StoreModuleOptions): 
         response.status(401).json({ code: 401, message: 'Unauthorized', data: null })
         return
       }
-      if (!isStoreAdmin(user)) {
-        response.status(403).json({ code: 403, message: '需要商店管理员权限', data: null })
+      if (!hasAdminPermission(request, 'plugins.review')) {
+        response.status(403).json({ code: 403, message: '缺少插件审核权限', data: null })
         return
       }
       const code = String(request.params.code || '').trim()
@@ -1563,8 +1570,8 @@ export function registerStoreRoutes(app: Express, options: StoreModuleOptions): 
         response.status(401).json({ code: 401, message: 'Unauthorized', data: null })
         return
       }
-      if (!isStoreAdmin(user)) {
-        response.status(403).json({ code: 403, message: '需要商店管理员权限', data: null })
+      if (!hasAdminPermission(request, 'plugins.publish')) {
+        response.status(403).json({ code: 403, message: '缺少插件上下架权限', data: null })
         return
       }
       const code = String(request.params.code || '').trim()
@@ -1616,8 +1623,8 @@ export function registerStoreRoutes(app: Express, options: StoreModuleOptions): 
         response.status(401).json({ code: 401, message: 'Unauthorized', data: null })
         return
       }
-      if (!isStoreAdmin(user)) {
-        response.status(403).json({ code: 403, message: '需要商店管理员权限', data: null })
+      if (!hasAdminPermission(request, 'plugins.operate')) {
+        response.status(403).json({ code: 403, message: '缺少插件运营权限', data: null })
         return
       }
       const code = String(request.params.code || '').trim()
@@ -1672,9 +1679,15 @@ export function registerStoreRoutes(app: Express, options: StoreModuleOptions): 
         response.status(401).json({ code: 401, message: 'Unauthorized', data: null })
         return
       }
+      if (!isStoreDeveloper(user)) {
+        response.status(403).json({ code: 403, message: '需要插件开发者权限，请先向管理员申请', data: null })
+        return
+      }
       const code = String(request.params.code || '').trim()
       // 插件编码。
-      const { record } = await findOwnedRecord(code, user)
+      const canDeleteOthers = hasAdminPermission(request, 'plugins.delete')
+      // 是否可以删除其他作者的插件。
+      const { record } = await findOwnedRecord(code, user, canDeleteOthers)
       // 目标记录。
       if (record.builtin) throw new StoreValidationError(['内置插件随客户端交付，不能从后台删除'])
       await deleteDevStorePlugin(code)
