@@ -4,12 +4,12 @@ import { useRouter } from 'vue-router'
 import ChartCard from '../components/ChartCard.vue'
 import DataCard from '../components/DataCard.vue'
 import PageHeader from '../components/PageHeader.vue'
-import { ApiError, fetchPlugins, fetchUsers } from '../api'
+import { ApiError, fetchDashboard } from '../api'
 import { STATUS_LABELS, formatTime } from '../format'
-import { session } from '../session'
+import { hasAdminPermission, session } from '../session'
 import { isMobile } from '../stores/responsive'
 import type { EChartsOption } from '../charts'
-import type { DevPlugin, PluginStatus, UserProfile } from '../types'
+import type { DashboardData, PluginStatus } from '../types'
 
 // keep-alive 的 include 按组件名匹配，必须与路由 name 一致，否则缓存会静默失效。
 defineOptions({ name: 'Dashboard' })
@@ -17,10 +17,8 @@ defineOptions({ name: 'Dashboard' })
 const router = useRouter()
 // 路由实例。
 
-const users = ref<UserProfile[]>([])
-// 用户列表。
-const plugins = ref<DevPlugin[]>([])
-// 插件列表。
+const dashboard = ref<DashboardData | null>(null)
+// 服务端返回的概览聚合数据。
 const loading = ref(false)
 // 加载中标记。
 const error = ref('')
@@ -28,22 +26,17 @@ const error = ref('')
 const forbidden = ref(false)
 // 是否因权限不足而加载失败：这时要给出「怎么拿到权限」的说明，而不是干巴巴报错。
 
-/** 概览数字。直接由两个列表接口算出，不额外加统计接口。 */
-const stats = computed(() => ({
-  users: users.value.length,
-  admins: users.value.filter((item) => item.isAdmin).length,
-  developers: users.value.filter((item) => item.role === 'developer').length,
-  pending: plugins.value.filter((item) => item.status === 'submitted').length,
-  published: plugins.value.filter((item) => item.status === 'published').length
-}))
+const stats = computed(() => dashboard.value?.stats || {
+  users: 0,
+  admins: 0,
+  developers: 0,
+  pending: 0,
+  published: 0
+})
+// 概览数字。
 
-/** 待审队列，按提交时间从早到晚——先到先审。 */
-const pendingQueue = computed(() =>
-  plugins.value
-    .filter((item) => item.status === 'submitted')
-    .sort((a, b) => String(a.updatedAt).localeCompare(String(b.updatedAt)))
-    .slice(0, 8)
-)
+const pendingQueue = computed(() => dashboard.value?.pendingQueue || [])
+// 服务端按提交时间整理的待审队列。
 
 /** 待审队列表格列。 */
 const QUEUE_DESKTOP_COLUMNS = [
@@ -59,62 +52,8 @@ const QUEUE_MOBILE_COLUMNS = [{ title: '', key: 'card' }]
 
 const queueColumns = computed(() => (isMobile.value ? QUEUE_MOBILE_COLUMNS : QUEUE_DESKTOP_COLUMNS))
 
-/** 趋势图的窗口天数。 */
-const TREND_DAYS = 30
-
-/**
- * 本地时区的 YYYY-MM-DD。
- *
- * 刻意不用 toISOString().slice(0, 10)——那是 UTC 日期，东八区凌晨 8 点前注册的用户
- * 会被算到前一天去，趋势图的每日分界跟着偏移一整天。
- */
-function dayKey(date: Date): string {
-  const month = String(date.getMonth() + 1).padStart(2, '0')
-  // 月份，补零。
-  const day = String(date.getDate()).padStart(2, '0')
-  // 日，补零。
-  return `${date.getFullYear()}-${month}-${day}`
-}
-
-/**
- * 近 30 天每天的新增用户数。
- *
- * 在前端聚合而不是加一个统计接口：用户列表本来就已经整份拉下来了（概览的四个数字也靠它），
- * 再加接口等于同一份数据取两遍。等用户量大到列表接口本身需要分页时，这里要跟着改成服务端聚合。
- */
-const userTrend = computed(() => {
-  const counts = new Map<string, number>()
-  // 日期 → 新增数。
-  const today = new Date()
-  today.setHours(0, 0, 0, 0)
-
-  // 先把 30 个日期键铺满并置 0：缺失的日期必须补零，否则折线会跳过没有注册的那几天，
-  // 把「三天没人注册」画成一条平滑上升的斜线。
-  const days: string[] = []
-  for (let offset = TREND_DAYS - 1; offset >= 0; offset -= 1) {
-    const date = new Date(today)
-    date.setDate(today.getDate() - offset)
-    const key = dayKey(date)
-    days.push(key)
-    counts.set(key, 0)
-  }
-
-  let undated = 0
-  // 没有注册时间的用户数。
-  for (const user of users.value) {
-    if (!user.createdAt) {
-      undated += 1
-      continue
-    }
-    const key = dayKey(new Date(user.createdAt))
-    // 只统计窗口内的。窗口外的老用户不能顶到第一天上，那会在图的最左边造出一根假尖峰。
-    if (counts.has(key)) counts.set(key, (counts.get(key) || 0) + 1)
-  }
-
-  const values = days.map((key) => counts.get(key) || 0)
-  // 每日新增数。
-  return { days, values, undated, total: values.reduce((sum, value) => sum + value, 0) }
-})
+const userTrend = computed(() => dashboard.value?.userTrend || { days: [], values: [], undated: 0, total: 0 })
+// 服务端聚合的近 30 天新增用户趋势。
 
 /** 趋势图配置。主题配色、grid、tooltip 由 ChartCard 合并进来，这里只写与数据相关的部分。 */
 const trendOption = computed<EChartsOption>(() => ({
@@ -145,19 +84,8 @@ const trendOption = computed<EChartsOption>(() => ({
   ]
 }))
 
-/**
- * 下载量前十。
- *
- * 纯前端聚合，零新接口：downloadCount 已经在 fetchPlugins() 的返回里了。
- * 只排已发布的——草稿和待审插件的计数是历史遗留（曾经发布过又被下架），
- * 混进榜里会出现一个「排第一但商店里搜不到」的条目。
- */
-const topDownloads = computed(() =>
-  plugins.value
-    .filter((item) => item.status === 'published' && (item.downloadCount || 0) > 0)
-    .sort((a, b) => (b.downloadCount || 0) - (a.downloadCount || 0))
-    .slice(0, 10)
-)
+const topDownloads = computed(() => dashboard.value?.topDownloads || [])
+// 服务端聚合的已发布插件下载量前十。
 
 /** 榜首的下载量，用来算进度条的相对长度。 */
 const topDownloadMax = computed(() => topDownloads.value[0]?.downloadCount || 0)
@@ -168,11 +96,11 @@ const cards = computed(() => [
     key: 'pending',
     label: '待审核插件',
     value: stats.value.pending,
-    to: '/plugins',
+    to: hasAdminPermission('plugins.view') ? '/plugins' : undefined,
     highlight: stats.value.pending > 0
   },
   { key: 'published', label: '已发布插件', value: stats.value.published },
-  { key: 'users', label: '用户总数', value: stats.value.users, to: '/users' },
+  { key: 'users', label: '用户总数', value: stats.value.users, to: hasAdminPermission('users.view') ? '/users' : undefined },
   { key: 'admins', label: '管理员 / 开发者', value: `${stats.value.admins} / ${stats.value.developers}` }
 ])
 
@@ -182,10 +110,7 @@ async function load(): Promise<void> {
   error.value = ''
   forbidden.value = false
   try {
-    // 两个接口互不依赖，并发拉。任一失败都进 catch，概览就不显示半份数据。
-    const [userList, pluginList] = await Promise.all([fetchUsers(), fetchPlugins()])
-    users.value = userList
-    plugins.value = pluginList
+    dashboard.value = await fetchDashboard()
   } catch (caught) {
     if (caught instanceof ApiError && caught.status === 403) {
       forbidden.value = true
@@ -212,14 +137,10 @@ onMounted(load)
     </template>
   </PageHeader>
 
-  <a-result v-if="forbidden" status="403" title="需要管理员权限">
+  <a-result v-if="forbidden" status="403" title="缺少概览权限">
     <template #subTitle>
       <p class="muted">
-        当前账号（<span class="mono">{{ session.user?.username }}</span>，uid
-        <span class="mono">{{ session.user?.id }}</span>）不是管理员，看不到后台数据。
-      </p>
-      <p class="muted">
-        拿到权限的方式只有一条：请创始人在「用户管理」里把你设为 <strong>admin</strong>。
+        当前账号（<span class="mono">{{ session.user?.username }}</span>）没有查看后台概览的权限。
       </p>
     </template>
   </a-result>
@@ -259,7 +180,7 @@ onMounted(load)
     <section class="queue">
       <header class="queue-head">
         <h2>下载量排行</h2>
-        <a class="more" @click="router.push('/plugins')">插件管理 →</a>
+        <a v-if="hasAdminPermission('plugins.view')" class="more" @click="router.push('/plugins')">插件管理 →</a>
       </header>
 
       <!-- 只列已发布的前十。条形长度按榜首归一，看的是相对差距而不是绝对值。 -->
@@ -288,7 +209,7 @@ onMounted(load)
     <section class="queue">
       <header class="queue-head">
         <h2>待审队列</h2>
-        <a class="more" @click="router.push('/plugins')">前往审核 →</a>
+        <a v-if="hasAdminPermission('plugins.view')" class="more" @click="router.push('/plugins')">前往审核 →</a>
       </header>
 
       <a-table

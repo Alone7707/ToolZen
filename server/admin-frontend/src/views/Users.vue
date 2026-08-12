@@ -24,7 +24,7 @@ import {
   updateUserStatus
 } from '../api'
 import { ROLE_LABELS, STATUS_LABELS, formatTime, logTypeLabel, loginStatusLabel } from '../format'
-import { session, setSessionUser } from '../session'
+import { hasAdminPermission, session, setSessionUser } from '../session'
 import { isMobile } from '../stores/responsive'
 import type { DeletedUser, DevPlugin, LoginLog, OperationLog, PluginStatus, UserProfile, UserRole } from '../types'
 
@@ -76,6 +76,7 @@ const DESKTOP_COLUMNS = [
   { title: '修改角色', key: 'assign', width: 150 },
   { title: '操作', key: 'actions', width: 170 }
 ]
+// 桌面端完整列定义，按当前权限移除纯操作列。
 
 /**
  * 手机端只留一列，单元格里渲染一整张卡片。
@@ -85,7 +86,26 @@ const DESKTOP_COLUMNS = [
  */
 const MOBILE_COLUMNS = [{ title: '', key: 'card' }]
 
-const columns = computed(() => (isMobile.value ? MOBILE_COLUMNS : DESKTOP_COLUMNS))
+const canEditUsers = computed(() => hasAdminPermission('users.manage'))
+// 是否可以创建和编辑用户资料。
+const canChangeStatus = computed(() => hasAdminPermission('users.status'))
+// 是否可以启用或禁用用户。
+const canChangeRoles = computed(() => hasAdminPermission('users.roles'))
+// 是否可以调整用户角色。
+const canDeleteUsers = computed(() => hasAdminPermission('users.delete'))
+// 是否可以删除、恢复用户并查看回收站。
+const canExportUsers = computed(() => hasAdminPermission('users.export'))
+// 是否可以导出用户资料。
+const canViewLogs = computed(() => hasAdminPermission('logs.view'))
+// 是否可以在详情中读取用户日志。
+const canViewPlugins = computed(() => hasAdminPermission('plugins.view'))
+// 是否可以在详情中读取用户提交的插件。
+
+const columns = computed(() => {
+  if (isMobile.value) return MOBILE_COLUMNS
+  return DESKTOP_COLUMNS.filter((column) => column.key !== 'assign' || canChangeRoles.value)
+})
+// 当前屏幕与权限下实际展示的表格列。
 
 /** 当前登录者能否授予 / 回收管理员。 */
 const canManageAdmins = computed(() => Boolean(session.user?.canManageAdmins))
@@ -104,6 +124,7 @@ function assignableRolesFor(user: UserProfile): UserRole[] {
  * 而不是等用户点完再收一个 400 / 403。
  */
 function roleLockReason(user: UserProfile): string {
+  if (!canChangeRoles.value) return '没有调整角色权限'
   if (user.isFounder) return '创始人是系统唯一的最高权限账号，角色不可更改'
   if (user.id === session.user?.id) return '不能修改自己的角色，请让创始人操作'
   if (user.role === 'admin' && !canManageAdmins.value) return '只有创始人可以回收管理员权限'
@@ -112,6 +133,7 @@ function roleLockReason(user: UserProfile): string {
 
 /** 该行的状态为什么不能切换；返回空串表示可以切换。 */
 function statusLockReason(user: UserProfile): string {
+  if (!canChangeStatus.value) return '没有启停用户权限'
   if (user.isFounder) return '创始人账号不可禁用'
   if (user.id === session.user?.id) return '不能修改自己的状态'
   return ''
@@ -124,6 +146,7 @@ function statusLockReason(user: UserProfile): string {
  * 删掉创始人则整库再没有能授予管理员的人。
  */
 function deleteLockReason(user: UserProfile): string {
+  if (!canDeleteUsers.value) return '没有删除用户权限'
   if (user.isFounder) return '创始人账号不可删除'
   if (user.id === session.user?.id) return '不能删除自己的账号'
   return ''
@@ -215,6 +238,7 @@ async function handleToggleStatus(user: UserProfile): Promise<void> {
 
 /** 该行的资料为什么不能改；返回空串表示可以改。 */
 function editLockReason(user: UserProfile): string {
+  if (!canEditUsers.value) return '没有编辑用户权限'
   // 与服务端一致：改创始人的邮箱＋密码等于夺号，只有本人能动。
   if (user.isFounder && user.id !== session.user?.id) return '创始人的资料只能由本人修改'
   return ''
@@ -229,10 +253,14 @@ function editLockReason(user: UserProfile): string {
 function lockHints(user: UserProfile): string[] {
   const hints: string[] = []
   // 可见的限制说明。
-  const status = statusLockReason(user)
-  const role = roleLockReason(user)
-  const edit = editLockReason(user)
-  const remove = deleteLockReason(user)
+  const status = canChangeStatus.value ? statusLockReason(user) : ''
+  // 状态控件可见时对应的限制。
+  const role = canChangeRoles.value ? roleLockReason(user) : ''
+  // 角色控件可见时对应的限制。
+  const edit = canEditUsers.value ? editLockReason(user) : ''
+  // 编辑按钮可见时对应的限制。
+  const remove = canDeleteUsers.value ? deleteLockReason(user) : ''
+  // 删除按钮可见时对应的限制。
   if (status) hints.push(`状态：${status}`)
   if (role) hints.push(`角色：${role}`)
   if (edit) hints.push(`编辑：${edit}`)
@@ -274,19 +302,19 @@ async function openDetail(user: UserProfile): Promise<void> {
   detailPlugins.value = []
 
   const [logins, logs, plugins] = await Promise.allSettled([
-    fetchLoginLogs({ userId: user.id, limit: DETAIL_LIMIT }),
-    fetchLogs({ userId: user.id, limit: DETAIL_LIMIT }),
-    fetchPlugins()
+    canViewLogs.value ? fetchLoginLogs({ userId: user.id, limit: DETAIL_LIMIT }) : Promise.resolve(null),
+    canViewLogs.value ? fetchLogs({ userId: user.id, limit: DETAIL_LIMIT }) : Promise.resolve(null),
+    canViewPlugins.value ? fetchPlugins() : Promise.resolve(null)
   ])
   // 三份数据的结果。
 
   // 抽屉在等待期间可能已经被关掉或换了目标，这时候不能再往里写数据。
   if (detailTarget.value?.id !== user.id) return
 
-  if (logins.status === 'fulfilled') detailLogins.value = logins.value.items
-  if (logs.status === 'fulfilled') detailLogs.value = logs.value.items
+  if (logins.status === 'fulfilled' && logins.value) detailLogins.value = logins.value.items
+  if (logs.status === 'fulfilled' && logs.value) detailLogs.value = logs.value.items
   // 插件接口没有 userId 过滤（管理员拿到的是全量），在前端按作者筛。
-  if (plugins.status === 'fulfilled') {
+  if (plugins.status === 'fulfilled' && plugins.value) {
     detailPlugins.value = plugins.value.filter((item) => item.authorUserId === user.id)
   }
   detailLoading.value = false
@@ -336,7 +364,7 @@ const purgeTarget = ref<DeletedUser | null>(null)
 // 待确认彻底删除的账号。
 
 /** 当前登录者能否彻底删除账号。与服务端一致：只有创始人可以。 */
-const canPurge = computed(() => Boolean(session.user?.canManageAdmins))
+const canPurge = computed(() => canDeleteUsers.value && Boolean(session.user?.canManageAdmins))
 
 /** 拉取回收站。 */
 async function loadDeleted(): Promise<void> {
@@ -613,9 +641,9 @@ onMounted(load)
   <PageHeader title="用户管理" subtitle="建号、改资料、授予或回收开发者与管理员权限（管理员由创始人授予）">
     <template #actions>
       <a-button :loading="loading" @click="load">刷新</a-button>
-      <a-button :loading="exporting" @click="handleExport">导出 CSV</a-button>
-      <a-button @click="openRecycle">回收站</a-button>
-      <a-button type="primary" @click="openCreate">新建用户</a-button>
+      <a-button v-if="canExportUsers" :loading="exporting" @click="handleExport">导出 CSV</a-button>
+      <a-button v-if="canDeleteUsers" @click="openRecycle">回收站</a-button>
+      <a-button v-if="canEditUsers" type="primary" @click="openCreate">新建用户</a-button>
     </template>
   </PageHeader>
 
@@ -647,7 +675,7 @@ onMounted(load)
   />
 
   <!-- 勾选后才出现，避免常态下多一条占位的空工具条。 -->
-  <div v-if="selectedIds.length" class="batch-bar">
+  <div v-if="canChangeStatus && selectedIds.length" class="batch-bar">
     <span class="batch-count">已选 {{ selectedIds.length }} 个账号</span>
     <a-button size="small" :loading="batching" @click="handleBatchStatus(1)">批量启用</a-button>
     <a-button size="small" danger :loading="batching" @click="handleBatchStatus(0)">批量禁用</a-button>
@@ -659,7 +687,7 @@ onMounted(load)
     :data-source="visibleUsers"
     :loading="loading"
     :pagination="false"
-    :row-selection="rowSelection"
+    :row-selection="canChangeStatus ? rowSelection : undefined"
     row-key="id"
     size="middle"
     :show-header="!isMobile"
@@ -704,6 +732,7 @@ onMounted(load)
 
           <template #actions>
             <a-switch
+              v-if="canChangeStatus"
               :checked="record.status === 1"
               :loading="togglingId === record.id"
               :disabled="Boolean(statusLockReason(record))"
@@ -711,8 +740,11 @@ onMounted(load)
               un-checked-children="禁用"
               @change="handleToggleStatus(record)"
             />
+            <a-tag v-else :color="record.status === 1 ? 'green' : 'red'">
+              {{ record.status === 1 ? '正常' : '禁用' }}
+            </a-tag>
             <a-select
-              v-if="!roleLockReason(record)"
+              v-if="canChangeRoles && !roleLockReason(record)"
               :value="record.role"
               :loading="savingId === record.id"
               :disabled="savingId === record.id"
@@ -725,8 +757,8 @@ onMounted(load)
             </a-select>
             <!-- 卡片里的按钮不用 size="small"：24px 高的触摸目标偏小。 -->
             <a-button @click="openDetail(record)">详情</a-button>
-            <a-button :disabled="Boolean(editLockReason(record))" @click="openEdit(record)">编辑</a-button>
-            <a-button danger :disabled="Boolean(deleteLockReason(record))" @click="deleteTarget = record">
+            <a-button v-if="canEditUsers" :disabled="Boolean(editLockReason(record))" @click="openEdit(record)">编辑</a-button>
+            <a-button v-if="canDeleteUsers" danger :disabled="Boolean(deleteLockReason(record))" @click="deleteTarget = record">
               删除
             </a-button>
             <div v-for="hint in lockHints(record)" :key="hint" class="hint">{{ hint }}</div>
@@ -759,7 +791,7 @@ onMounted(load)
       </template>
 
       <template v-else-if="column.key === 'status'">
-        <a-tooltip :title="statusLockReason(record)">
+        <a-tooltip v-if="canChangeStatus" :title="statusLockReason(record)">
           <a-switch
             :checked="record.status === 1"
             :loading="togglingId === record.id"
@@ -769,6 +801,9 @@ onMounted(load)
             @change="handleToggleStatus(record)"
           />
         </a-tooltip>
+        <a-tag v-else :color="record.status === 1 ? 'green' : 'red'">
+          {{ record.status === 1 ? '正常' : '禁用' }}
+        </a-tag>
       </template>
 
       <template v-else-if="column.key === 'lastLoginTime'">
@@ -796,12 +831,12 @@ onMounted(load)
       <template v-else-if="column.key === 'actions'">
         <div class="actions-cell">
           <a-button size="small" type="link" class="detail-btn" @click="openDetail(record)">详情</a-button>
-          <a-tooltip :title="editLockReason(record)">
+          <a-tooltip v-if="canEditUsers" :title="editLockReason(record)">
             <a-button size="small" :disabled="Boolean(editLockReason(record))" @click="openEdit(record)">
               编辑
             </a-button>
           </a-tooltip>
-          <a-tooltip :title="deleteLockReason(record)">
+          <a-tooltip v-if="canDeleteUsers" :title="deleteLockReason(record)">
             <a-button
               size="small"
               danger
@@ -911,29 +946,33 @@ onMounted(load)
     </a-descriptions>
 
     <a-spin :spinning="detailLoading">
-      <h4 class="detail-heading">最近登录（{{ detailLogins.length }}）</h4>
-      <a-empty v-if="!detailLogins.length" :image="null" description="暂无登录记录" />
-      <div v-for="item in detailLogins" :key="item.id" class="detail-row">
-        <a-tag :color="item.status === 1 ? 'green' : 'red'">{{ loginStatusLabel(item.status) }}</a-tag>
-        <span class="detail-main">{{ item.status === 1 ? item.ip || '—' : item.reason || '—' }}</span>
-        <span class="detail-time">{{ formatTime(item.createdAt) }}</span>
-      </div>
+      <template v-if="canViewLogs">
+        <h4 class="detail-heading">最近登录（{{ detailLogins.length }}）</h4>
+        <a-empty v-if="!detailLogins.length" :image="null" description="暂无登录记录" />
+        <div v-for="item in detailLogins" :key="item.id" class="detail-row">
+          <a-tag :color="item.status === 1 ? 'green' : 'red'">{{ loginStatusLabel(item.status) }}</a-tag>
+          <span class="detail-main">{{ item.status === 1 ? item.ip || '—' : item.reason || '—' }}</span>
+          <span class="detail-time">{{ formatTime(item.createdAt) }}</span>
+        </div>
 
-      <h4 class="detail-heading">最近操作（{{ detailLogs.length }}）</h4>
-      <a-empty v-if="!detailLogs.length" :image="null" description="暂无操作记录" />
-      <div v-for="item in detailLogs" :key="item.id" class="detail-row">
-        <a-tag>{{ logTypeLabel(item.type) }}</a-tag>
-        <span class="detail-main">{{ item.detail || item.target || '—' }}</span>
-        <span class="detail-time">{{ formatTime(item.createdAt) }}</span>
-      </div>
+        <h4 class="detail-heading">最近操作（{{ detailLogs.length }}）</h4>
+        <a-empty v-if="!detailLogs.length" :image="null" description="暂无操作记录" />
+        <div v-for="item in detailLogs" :key="item.id" class="detail-row">
+          <a-tag>{{ logTypeLabel(item.type) }}</a-tag>
+          <span class="detail-main">{{ item.detail || item.target || '—' }}</span>
+          <span class="detail-time">{{ formatTime(item.createdAt) }}</span>
+        </div>
+      </template>
 
-      <h4 class="detail-heading">提交的插件（{{ detailPlugins.length }}）</h4>
-      <a-empty v-if="!detailPlugins.length" :image="null" description="没有提交过插件" />
-      <div v-for="item in detailPlugins" :key="item.id" class="detail-row">
-        <a-tag>{{ STATUS_LABELS[item.status as PluginStatus] || item.status }}</a-tag>
-        <span class="detail-main">{{ item.name }} · v{{ item.version }}</span>
-        <span class="detail-time">{{ formatTime(item.updatedAt) }}</span>
-      </div>
+      <template v-if="canViewPlugins">
+        <h4 class="detail-heading">提交的插件（{{ detailPlugins.length }}）</h4>
+        <a-empty v-if="!detailPlugins.length" :image="null" description="没有提交过插件" />
+        <div v-for="item in detailPlugins" :key="item.id" class="detail-row">
+          <a-tag>{{ STATUS_LABELS[item.status as PluginStatus] || item.status }}</a-tag>
+          <span class="detail-main">{{ item.name }} · v{{ item.version }}</span>
+          <span class="detail-time">{{ formatTime(item.updatedAt) }}</span>
+        </div>
+      </template>
     </a-spin>
   </a-drawer>
 

@@ -20,7 +20,7 @@ import {
   uploadAppReleasePackage
 } from '../api'
 import { formatBytes, formatDuration, formatTime } from '../format'
-import { session } from '../session'
+import { hasAdminPermission, session } from '../session'
 import { isSettingDirty } from '../settings'
 import { isMobile } from '../stores/responsive'
 import type { AppRelease, BackupFile, BackupsInfo, SaveSettingsResult, SettingGroup, SettingItem, SystemInfo } from '../types'
@@ -119,6 +119,13 @@ const appReleaseForm = reactive<{
   arch: 'x64'
 })
 // 应用版本发布表单。
+
+const canManageSettings = computed(() => hasAdminPermission('system.settings'))
+// 是否可以修改系统配置并发送测试邮件。
+const canManageBackups = computed(() => hasAdminPermission('system.backups'))
+// 是否可以创建、下载或删除数据库备份。
+const canManageReleases = computed(() => hasAdminPermission('releases.manage'))
+// 是否可以上传并发布桌面应用版本。
 
 /**
  * 编辑中的值，按键存字符串。
@@ -400,7 +407,7 @@ async function runEmailTest(): Promise<void> {
 function refreshAll(): void {
   load()
   loadBackups()
-  loadAppReleases()
+  if (canManageReleases.value) loadAppReleases()
   runHealthCheck()
 }
 
@@ -465,10 +472,10 @@ onMounted(refreshAll)
     </template>
   </PageHeader>
 
-  <a-result v-if="forbidden" status="403" title="需要管理员权限">
+  <a-result v-if="forbidden" status="403" title="缺少系统查看权限">
     <template #subTitle>
       <p class="muted">
-        当前账号（<span class="mono">{{ session.user?.username }}</span>）不是管理员，看不到系统信息。
+        当前账号（<span class="mono">{{ session.user?.username }}</span>）没有查看系统信息的权限。
       </p>
     </template>
   </a-result>
@@ -534,7 +541,7 @@ onMounted(refreshAll)
                 <div class="block-actions">
                   <!-- 测试邮件跟着邮件分组走：改完 SMTP 顺手验一发，不必切页签找入口。 -->
                   <a-tooltip
-                    v-if="group.key === 'email'"
+                    v-if="canManageSettings && group.key === 'email'"
                     :title="info.email.configured ? '发一封到你自己的邮箱，收件人不可指定' : 'SMTP 三项未配齐，发不出去'"
                   >
                     <a-button
@@ -546,13 +553,14 @@ onMounted(refreshAll)
                     </a-button>
                   </a-tooltip>
                   <a-button
-                    v-if="dirtyItems(group.key).length"
+                    v-if="canManageSettings && dirtyItems(group.key).length"
                     :disabled="savingGroup === group.key"
                     @click="resetGroup(group.key)"
                   >
                     撤销
                   </a-button>
                   <a-button
+                    v-if="canManageSettings"
                     type="primary"
                     :loading="savingGroup === group.key"
                     :disabled="!dirtyItems(group.key).length"
@@ -567,6 +575,7 @@ onMounted(refreshAll)
                 :items="groupItems(group.key)"
                 :draft="draft"
                 :reverting-key="revertingKey"
+                :disabled="!canManageSettings"
                 @revert="revert"
               />
             </section>
@@ -594,13 +603,14 @@ onMounted(refreshAll)
                 </div>
                 <div class="block-actions">
                   <a-button
-                    v-if="dirtyItems('maintenance').length"
+                    v-if="canManageSettings && dirtyItems('maintenance').length"
                     :disabled="savingGroup === 'maintenance'"
                     @click="resetGroup('maintenance')"
                   >
                     撤销
                   </a-button>
                   <a-button
+                    v-if="canManageSettings"
                     type="primary"
                     :loading="savingGroup === 'maintenance'"
                     :disabled="!dirtyItems('maintenance').length"
@@ -615,6 +625,7 @@ onMounted(refreshAll)
                 :items="groupItems('maintenance')"
                 :draft="draft"
                 :reverting-key="revertingKey"
+                :disabled="!canManageSettings"
                 @revert="revert"
               />
             </section>
@@ -631,12 +642,15 @@ onMounted(refreshAll)
                   <p class="block-desc">
                     存在服务器的 <span class="mono break">{{ backups?.dir || '数据目录' }}</span> 下
                   </p>
-                  <p v-if="backups && !backups.canDownload" class="block-desc">
+                  <p v-if="backups && !canManageBackups" class="block-desc">
+                    当前账号仅可查看备份列表
+                  </p>
+                  <p v-else-if="backups && !backups.canDownload" class="block-desc">
                     整库副本等同于账号库，下载只对创始人开放；生成和删除不受影响
                   </p>
                 </div>
                 <div class="block-actions">
-                  <a-button type="primary" :loading="creatingBackup" @click="runBackup">立即备份</a-button>
+                  <a-button v-if="canManageBackups" type="primary" :loading="creatingBackup" @click="runBackup">立即备份</a-button>
                 </div>
               </div>
 
@@ -649,7 +663,7 @@ onMounted(refreshAll)
                     </div>
                     <div class="backup-actions">
                       <a-button
-                        v-if="backups.canDownload"
+                        v-if="canManageBackups && backups.canDownload"
                         :size="actionSize"
                         :loading="downloadingName === file.name"
                         @click="download(file)"
@@ -657,6 +671,7 @@ onMounted(refreshAll)
                         下载
                       </a-button>
                       <a-button
+                        v-if="canManageBackups"
                         danger
                         :size="actionSize"
                         :disabled="deletingName === file.name"
@@ -668,13 +683,16 @@ onMounted(refreshAll)
                   </div>
                 </div>
                 <!-- 首次进来在转圈时也要占住高度，否则列表出现的瞬间下面的内容会往下跳一格。 -->
-                <a-empty v-else-if="!backupsLoading" description="还没有备份，点上面的「立即备份」生成第一份" />
+                <a-empty
+                  v-else-if="!backupsLoading"
+                  :description="canManageBackups ? '还没有备份，点上面的「立即备份」生成第一份' : '还没有备份'"
+                />
                 <div v-else class="placeholder"></div>
               </a-spin>
             </section>
           </a-tab-pane>
 
-          <a-tab-pane key="release" tab="应用版本">
+          <a-tab-pane v-if="canManageReleases" key="release" tab="应用版本">
             <p class="pane-desc">
               发布桌面端安装包；客户端按运行平台和架构读取最高版本，并在下载后校验 SHA-256。
             </p>

@@ -14,6 +14,7 @@ import {
 } from '../api'
 import type { OfficialPluginPackageFile } from '../api'
 import { STATUS_LABELS, formatTime } from '../format'
+import { hasAdminPermission, session } from '../session'
 import { isMobile } from '../stores/responsive'
 import type { DevPlugin, PluginStatus } from '../types'
 
@@ -63,6 +64,22 @@ const officialUploadError = ref('')
 // 官方插件上传弹窗内的错误提示。
 const officialUploadFeatured = ref(false)
 // 官方插件上传并发布后是否立即加入平台推荐。
+
+const canReviewPlugins = computed(() => hasAdminPermission('plugins.review'))
+// 是否可以驳回待审插件。
+const canPublishPlugins = computed(() => hasAdminPermission('plugins.publish'))
+// 是否可以发布、重新发布和下架插件。
+const canOperatePlugins = computed(() => hasAdminPermission('plugins.operate'))
+// 是否可以修改插件运营属性。
+const canUploadOfficial = computed(() => hasAdminPermission('plugins.official'))
+// 是否可以上传并直接发布官方插件。
+const canDeletePlugins = computed(() => hasAdminPermission('plugins.delete'))
+// 是否可以删除其他作者的插件。
+
+/** 判断当前账号是否可以删除指定插件。 */
+function canDeletePlugin(plugin: DevPlugin): boolean {
+  return canDeletePlugins.value || plugin.authorUserId === session.user?.id
+}
 
 /** 官方插件上传弹窗展示的清单摘要。 */
 type OfficialPluginManifestPreview = {
@@ -417,7 +434,7 @@ onMounted(load)
 <template>
   <PageHeader title="插件审核" subtitle="发布前的最后一道闸门：插件会被所有客户端当作远程代码加载执行">
     <template #actions>
-      <a-button type="primary" @click="openOfficialUpload">上传官方插件</a-button>
+      <a-button v-if="canUploadOfficial" type="primary" @click="openOfficialUpload">上传官方插件</a-button>
       <a-button :loading="loading" @click="load">刷新</a-button>
     </template>
   </PageHeader>
@@ -508,6 +525,7 @@ onMounted(load)
                 看入口
               </a-button>
               <a-button
+                v-if="canPublishPlugins"
                 type="primary"
                 :loading="busyCode === record.code"
                 :disabled="!record.entryUrl"
@@ -516,18 +534,18 @@ onMounted(load)
                 {{ record.status === 'published' ? '重新发布' : '发布' }}
               </a-button>
               <a-button
-                v-if="record.publishedVersion"
+                v-if="canPublishPlugins && record.publishedVersion"
                 :disabled="busyCode === record.code"
                 @click="openUnpublish(record)"
               >
                 下架
               </a-button>
-              <a-button :disabled="busyCode === record.code" @click="openReject(record)">驳回</a-button>
+              <a-button v-if="canReviewPlugins" :disabled="busyCode === record.code" @click="openReject(record)">驳回</a-button>
             </template>
-            <a-button :disabled="busyCode === record.code" @click="openCuration(record)">运营</a-button>
+            <a-button v-if="canOperatePlugins" :disabled="busyCode === record.code" @click="openCuration(record)">运营</a-button>
             <a-button :disabled="busyCode === record.code" @click="detailTarget = record">详情</a-button>
-            <a-button v-if="!record.builtin" danger :disabled="busyCode === record.code" @click="deleteTarget = record">删除</a-button>
-            <div v-if="!record.builtin && !record.entryUrl" class="hint">尚未上传插件包或登记 entryUrl，无法发布。</div>
+            <a-button v-if="!record.builtin && canDeletePlugin(record)" danger :disabled="busyCode === record.code" @click="deleteTarget = record">删除</a-button>
+            <div v-if="canPublishPlugins && !record.builtin && !record.entryUrl" class="hint">尚未上传插件包或登记 entryUrl，无法发布。</div>
           </template>
         </DataCard>
       </template>
@@ -579,7 +597,7 @@ onMounted(load)
             <a-button v-if="record.entryUrl" size="small" :href="record.entryUrl" target="_blank" rel="noreferrer">
               看入口
             </a-button>
-            <a-tooltip :title="record.entryUrl ? '' : '尚未上传插件包或登记 entryUrl，无法发布'">
+            <a-tooltip v-if="canPublishPlugins" :title="record.entryUrl ? '' : '尚未上传插件包或登记 entryUrl，无法发布'">
               <a-button
                 type="primary"
                 size="small"
@@ -592,17 +610,17 @@ onMounted(load)
             </a-tooltip>
             <!-- 下架只对确实在商店目录里的插件出现：没有 publishedVersion 的按了也只会收到 400。 -->
             <a-button
-              v-if="record.publishedVersion"
+              v-if="canPublishPlugins && record.publishedVersion"
               size="small"
               :disabled="busyCode === record.code"
               @click="openUnpublish(record)"
             >
               下架
             </a-button>
-            <a-button size="small" :disabled="busyCode === record.code" @click="openReject(record)">驳回</a-button>
+            <a-button v-if="canReviewPlugins" size="small" :disabled="busyCode === record.code" @click="openReject(record)">驳回</a-button>
           </template>
-          <a-button size="small" :disabled="busyCode === record.code" @click="openCuration(record)">运营</a-button>
-          <a-button v-if="!record.builtin" size="small" danger :disabled="busyCode === record.code" @click="deleteTarget = record">
+          <a-button v-if="canOperatePlugins" size="small" :disabled="busyCode === record.code" @click="openCuration(record)">运营</a-button>
+          <a-button v-if="!record.builtin && canDeletePlugin(record)" size="small" danger :disabled="busyCode === record.code" @click="deleteTarget = record">
             删除
           </a-button>
         </a-space>

@@ -1,12 +1,18 @@
 import {
   AppstoreOutlined,
+  CloudUploadOutlined,
   DashboardOutlined,
   FileTextOutlined,
+  ReadOutlined,
+  SafetyCertificateOutlined,
   SettingOutlined,
   TeamOutlined
 } from '@ant-design/icons-vue'
+import { computed } from 'vue'
 import type { RouteMeta } from 'vue-router'
 import router from '../router'
+import { hasAdminPermission, session } from '../session'
+import type { AdminPermission, UserRole } from '../types'
 
 /**
  * meta.icon 键名到图标组件的映射。
@@ -17,8 +23,11 @@ export const NAV_ICONS: Record<string, unknown> = {
   dashboard: DashboardOutlined,
   users: TeamOutlined,
   plugins: AppstoreOutlined,
+  upload: CloudUploadOutlined,
+  guide: ReadOutlined,
   logs: FileTextOutlined,
-  system: SettingOutlined
+  system: SettingOutlined,
+  permissions: SafetyCertificateOutlined
 }
 
 /**
@@ -38,6 +47,8 @@ export type NavigationItem = {
   icon: string
   keepAlive: boolean
   affix: boolean
+  permission?: AdminPermission
+  roles?: UserRole[]
 }
 
 /** 外壳父路由的子路由形状。RouteRecordRaw 是联合类型，直接取 children 过不了类型检查。 */
@@ -66,5 +77,21 @@ export const navigationRoutes: NavigationItem[] = shellChildren
     title: String(child.meta?.title),
     icon: String(child.meta?.icon || ''),
     keepAlive: Boolean(child.meta?.keepAlive),
-    affix: Boolean(child.meta?.affix)
+    affix: Boolean(child.meta?.affix),
+    permission: child.meta?.permission,
+    roles: child.meta?.roles
   }))
+
+/** 判断当前账号是否应看到指定业务导航。 */
+function canViewNavigationItem(item: NavigationItem): boolean {
+  const role = session.user?.role
+  // 当前后台账号角色。
+  const roleAllowed = !item.roles?.length || Boolean(role && item.roles.includes(role))
+  // 角色是否命中导航白名单。
+  return roleAllowed && (!item.permission || hasAdminPermission(item.permission))
+}
+
+/** 当前账号实际可见的业务导航。 */
+export const visibleNavigationRoutes = computed(() => navigationRoutes.filter(
+  canViewNavigationItem
+))

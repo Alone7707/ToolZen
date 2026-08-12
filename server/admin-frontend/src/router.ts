@@ -1,5 +1,7 @@
 import { createRouter, createWebHashHistory, type RouteRecordRaw } from 'vue-router'
 import { getToken } from './api'
+import { hasAdminPermission, restore, session } from './session'
+import type { AdminPermission, UserRole } from './types'
 
 /**
  * 后台路由配置。
@@ -26,6 +28,10 @@ declare module 'vue-router' {
     keepAlive?: boolean
     /** 固定页签：常驻页签栏且不可关闭。 */
     affix?: boolean
+    /** 访问页面所需的后台权限。 */
+    permission?: AdminPermission
+    /** 允许访问页面的账号角色；未设置时不额外限制角色。 */
+    roles?: UserRole[]
     /**
      * 不出现在侧边栏与底部标签栏，但仍有标题（面包屑、页签照常）。
      *
@@ -52,32 +58,50 @@ const routes: RouteRecordRaw[] = [
         name: 'Dashboard',
         component: () => import('./views/Dashboard.vue'),
         // 概览是「当前有多少待审、多少用户」的实时快照，缓存住反而会看到过期数字。
-        meta: { requiresAuth: true, title: '概览', icon: 'dashboard', keepAlive: false, affix: true }
+        meta: { requiresAuth: true, title: '概览', icon: 'dashboard', keepAlive: false, affix: true, permission: 'dashboard.view', roles: ['founder', 'admin'] }
       },
       {
         path: 'users',
         name: 'Users',
         component: () => import('./views/Users.vue'),
-        meta: { requiresAuth: true, title: '用户管理', icon: 'users', keepAlive: true }
+        meta: { requiresAuth: true, title: '用户管理', icon: 'users', keepAlive: true, permission: 'users.view', roles: ['founder', 'admin'] }
       },
       {
         path: 'plugins',
         name: 'Plugins',
         component: () => import('./views/Plugins.vue'),
-        meta: { requiresAuth: true, title: '插件审核', icon: 'plugins', keepAlive: true }
+        meta: { requiresAuth: true, title: '插件审核', icon: 'plugins', keepAlive: true, permission: 'plugins.view', roles: ['founder', 'admin'] }
       },
       {
         path: 'logs',
         name: 'Logs',
         component: () => import('./views/Logs.vue'),
-        meta: { requiresAuth: true, title: '审计日志', icon: 'logs', keepAlive: true }
+        meta: { requiresAuth: true, title: '审计日志', icon: 'logs', keepAlive: true, permission: 'logs.view', roles: ['founder', 'admin'] }
       },
       {
         path: 'system',
         name: 'System',
         component: () => import('./views/System.vue'),
         // 与概览同理：运行时长、内存、数据库连接状态都是实时快照，缓存住会看到过期值。
-        meta: { requiresAuth: true, title: '系统设置', icon: 'system', keepAlive: false }
+        meta: { requiresAuth: true, title: '系统设置', icon: 'system', keepAlive: false, permission: 'system.view', roles: ['founder', 'admin'] }
+      },
+      {
+        path: 'permissions',
+        name: 'Permissions',
+        component: () => import('./views/Permissions.vue'),
+        meta: { requiresAuth: true, title: '权限管理', icon: 'permissions', keepAlive: false, permission: 'permissions.manage', roles: ['founder', 'admin'] }
+      },
+      {
+        path: 'developer-plugins',
+        name: 'DeveloperPlugins',
+        component: () => import('./views/DeveloperPlugins.vue'),
+        meta: { requiresAuth: true, title: '上传插件', icon: 'upload', keepAlive: true, affix: true, roles: ['developer'] }
+      },
+      {
+        path: 'developer-guide',
+        name: 'DeveloperGuide',
+        component: () => import('./views/DeveloperGuide.vue'),
+        meta: { requiresAuth: true, title: '开发指南', icon: 'guide', keepAlive: false, roles: ['founder', 'admin', 'developer'] }
       },
       {
         path: 'profile',
@@ -96,14 +120,47 @@ const router = createRouter({
   routes
 })
 
-/** 路由守卫：未登录跳到登录页。 */
-router.beforeEach((to, _from, next) => {
+/** 判断当前账号角色是否符合路由声明。 */
+function hasAllowedRole(meta: { roles?: UserRole[] }): boolean {
+  const roles = meta.roles
+  // 路由允许的角色集合。
+  return !roles?.length || Boolean(session.user && roles.includes(session.user.role))
+}
+
+/** 返回当前账号有权访问的首个业务页面，均无权限时回到个人资料。 */
+function firstAuthorizedRouteName(): string {
+  const shell = routes.find((record) => record.path === '/')
+  // 后台外壳路由。
+  const children = 'children' in (shell || {}) ? shell?.children || [] : []
+  // 外壳下的业务子路由。
+  const first = children.find((record) => record.name !== 'Profile'
+    && hasAllowedRole(record.meta || {})
+    && (!record.meta?.permission || hasAdminPermission(record.meta.permission)))
+  // 第一个有权限的业务页面。
+  return String(first?.name || 'Profile')
+}
+
+/** 路由守卫：恢复身份并阻止通过地址直接访问无权限页面。 */
+router.beforeEach(async (to, _from, next) => {
+  if (to.meta.requiresAuth && !getToken()) {
+    next({ name: 'Login', query: { redirect: to.fullPath } })
+    return
+  }
+  if (getToken() && !session.user) await restore()
   if (to.meta.requiresAuth && !getToken()) {
     next({ name: 'Login', query: { redirect: to.fullPath } })
     return
   }
   if (to.name === 'Login' && getToken()) {
-    next({ name: 'Dashboard' })
+    next({ name: firstAuthorizedRouteName() })
+    return
+  }
+  if (!hasAllowedRole(to.meta)) {
+    next({ name: firstAuthorizedRouteName() })
+    return
+  }
+  if (to.meta.permission && !hasAdminPermission(to.meta.permission)) {
+    next({ name: firstAuthorizedRouteName() })
     return
   }
   next()

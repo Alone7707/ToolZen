@@ -46,7 +46,6 @@ const currentTitle = computed(() => breadcrumbs.value[breadcrumbs.value.length -
 /** 当前账号实际生效的身份标签。 */
 const roleTag = computed(() => {
   if (isFounder.value) return { color: 'gold', label: '创始人' }
-  // 环境变量指定的管理员 role 仍是 user，光看 role 会显示错，这里用 isAdmin。
   if (isAdmin.value) return { color: 'red', label: '管理员' }
   if (session.user?.isDeveloper) return { color: 'blue', label: '开发者' }
   return { color: 'default', label: '普通用户' }

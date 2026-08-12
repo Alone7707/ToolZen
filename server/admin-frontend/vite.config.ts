@@ -10,11 +10,12 @@ import { AntDesignVueResolver } from 'unplugin-vue-components/resolvers'
  * base 必须是 '/admin/'：产物由 server 托管在 /admin 子路径下，
  * 默认的 '/' 会让 index.html 里的资源引用指向站点根目录而 404。
  */
-export default defineConfig({
+export default defineConfig(({ command }) => ({
   base: '/admin/',
   plugins: [
     vue(),
     Components({
+      dts: command === 'serve' ? 'components.d.ts' : false,
       resolvers: [
         AntDesignVueResolver({
           importStyle: false // 使用 CSS，不用 less
@@ -55,4 +56,4 @@ export default defineConfig({
       }
     }
   }
-})
+}))

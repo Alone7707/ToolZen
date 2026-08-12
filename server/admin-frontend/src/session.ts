@@ -1,13 +1,13 @@
 import { computed, reactive, readonly } from 'vue'
 import { clearToken, fetchProfile, getToken, login as loginRequest, setToken } from './api'
 import { resetTags } from './stores/tagsView'
-import type { UserProfile } from './types'
+import type { AdminPermission, UserProfile } from './types'
 
 /**
  * 会话状态。
  *
  * 刷新页面后 localStorage 里只有 token，拿不到身份，所以 restore() 要回打
- * /api/user/profile 补齐。整个后台只有一处会话，直接用模块级单例，不引 pinia。
+ * /api/admin/auth/profile 补齐。整个后台只有一处会话，直接用模块级单例，不引 pinia。
  */
 
 type SessionState = {
@@ -28,6 +28,14 @@ export const isAdmin = computed(() => Boolean(state.user?.isAdmin))
 
 /** 当前账号是否为系统创始人。 */
 export const isFounder = computed(() => Boolean(state.user?.isFounder))
+
+/** 当前账号是否为开发者角色。 */
+export const isDeveloper = computed(() => state.user?.role === 'developer')
+
+/** 判断当前账号是否具备指定后台权限。 */
+export function hasAdminPermission(permission: AdminPermission): boolean {
+  return Boolean(state.user?.adminPermissions?.includes(permission))
+}
 
 /** 登录并载入身份。 */
 export async function login(username: string, password: string): Promise<UserProfile> {
@@ -67,8 +75,10 @@ export async function restore(): Promise<void> {
   try {
     state.user = await fetchProfile()
   } catch {
-    // 令牌过期或被吊销：api 层已清票，这里只需保持未登录态，由路由守卫跳转。
+    // 令牌过期、账号停用或后台角色被回收时统一清理后台会话。
+    clearToken()
     state.user = null
+    resetTags()
   } finally {
     state.loading = false
   }

@@ -18,6 +18,8 @@ const props = defineProps<{
   draft: Record<string, string>
   /** 正在恢复的配置键，用于只给那一行的链接转圈。 */
   revertingKey: string
+  /** 只读模式：保留当前值与来源，但禁止修改和恢复。 */
+  disabled?: boolean
 }>()
 
 const emit = defineEmits<{ revert: [item: SettingItem] }>()
@@ -48,6 +50,7 @@ function setNumber(key: string, value: unknown): void {
         <a-switch
           v-if="item.type === 'boolean'"
           :checked="draft[item.key] === 'true'"
+          :disabled="props.disabled"
           @change="(checked: unknown) => (draft[item.key] = checked ? 'true' : 'false')"
         />
         <a-input-number
@@ -56,6 +59,7 @@ function setNumber(key: string, value: unknown): void {
           :min="item.min ?? undefined"
           :max="item.max ?? undefined"
           :step="1"
+          :disabled="props.disabled"
           class="control"
           @update:value="(value: unknown) => setNumber(item.key, value)"
         />
@@ -63,6 +67,7 @@ function setNumber(key: string, value: unknown): void {
           v-else-if="item.type === 'select'"
           v-model:value="draft[item.key]"
           :options="item.options || []"
+          :disabled="props.disabled"
           class="control"
         />
         <a-textarea
@@ -70,6 +75,7 @@ function setNumber(key: string, value: unknown): void {
           v-model:value="draft[item.key]"
           :placeholder="item.placeholder"
           :auto-size="{ minRows: 2, maxRows: 4 }"
+          :disabled="props.disabled"
           class="control"
         />
         <!-- 密钥项用密码框，且 placeholder 明说留空等于不改：输入框天生是空的，
@@ -79,9 +85,10 @@ function setNumber(key: string, value: unknown): void {
           v-model:value="draft[item.key]"
           :placeholder="item.configured ? '留空表示不修改' : (item.placeholder || '尚未配置')"
           autocomplete="new-password"
+          :disabled="props.disabled"
           class="control"
         />
-        <a-input v-else v-model:value="draft[item.key]" :placeholder="item.placeholder" class="control" />
+        <a-input v-else v-model:value="draft[item.key]" :placeholder="item.placeholder" :disabled="props.disabled" class="control" />
 
         <span v-if="settingValueNote(item, draft)" class="note">{{ settingValueNote(item, draft) }}</span>
       </div>
@@ -89,7 +96,7 @@ function setNumber(key: string, value: unknown): void {
       <div class="field-foot">
         <span class="env">{{ item.envKeys.join(' / ') }}</span>
         <a-button
-          v-if="item.dbConfigured"
+          v-if="item.dbConfigured && !props.disabled"
           type="link"
           size="small"
           :loading="revertingKey === item.key"

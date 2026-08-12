@@ -9,7 +9,7 @@ import Navbar from './Navbar.vue'
 import Sidebar from './Sidebar.vue'
 import TabBar from './TabBar.vue'
 import TagsView from './TagsView.vue'
-import { navigationRoutes } from './navigation'
+import { visibleNavigationRoutes } from './navigation'
 
 /**
  * 后台外壳。
@@ -48,7 +48,7 @@ function toggleCollapse(): void {
 
 // 固定页签（affix）预置。要排在收录当前路由之前：直接访问 /users 时，
 // 概览的页签也该在最左边，而不是被挤到第二个。
-for (const item of navigationRoutes) {
+for (const item of visibleNavigationRoutes.value) {
   if (item.affix) addTag({ name: item.name, fullPath: item.path, meta: item })
 }
 

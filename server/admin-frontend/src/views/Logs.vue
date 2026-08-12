@@ -6,6 +6,7 @@ import IpAddressCell from '../components/IpAddressCell.vue'
 import PageHeader from '../components/PageHeader.vue'
 import { clearLogs, fetchLoginLogs, fetchLogs } from '../api'
 import { formatTime, loginStatusLabel, logTypeLabel } from '../format'
+import { hasAdminPermission } from '../session'
 import { isMobile } from '../stores/responsive'
 import type { LoginLog, OperationLog } from '../types'
 
@@ -30,6 +31,9 @@ const offset = ref(0)
 /** 清空确认弹窗：null=未打开，非null=正在确认清空的范围。 */
 const clearConfirm = ref<{ userId?: number; label: string } | null>(null)
 const clearing = ref(false)
+
+const canClearLogs = computed(() => hasAdminPermission('logs.clear'))
+// 是否可以清理操作日志。
 
 // ---------- 登录日志 ----------
 
@@ -204,7 +208,7 @@ onMounted(load)
       <!-- 清空只对操作日志开放：登录日志是安全证据，没有「一键抹掉」的入口，
            要控制体量走系统设置里的保留天数，让它按时间自然滚动。 -->
       <a-button
-        v-if="activeTab === 'operation'"
+        v-if="canClearLogs && activeTab === 'operation'"
         danger
         :disabled="!total"
         @click="clearConfirm = { label: '清空全站操作日志' }"

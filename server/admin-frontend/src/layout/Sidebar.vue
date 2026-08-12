@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { isDeveloper } from '../session'
 import { isDark } from '../stores/theme'
-import { navigationRoutes, NAV_ICONS } from './navigation'
+import { visibleNavigationRoutes, NAV_ICONS } from './navigation'
 
 /**
  * 侧边栏导航。
@@ -31,7 +32,9 @@ function handleSelect(info: { key: string | number }): void {
   <div class="sidebar">
     <div class="brand" :class="{ collapsed: props.collapsed }">
       <span class="logo">A</span>
-      <span v-if="!props.collapsed" class="name">AToolBox 后台</span>
+      <span v-if="!props.collapsed" class="name">
+        {{ isDeveloper ? 'AToolBox 开发者后台' : 'AToolBox 管理后台' }}
+      </span>
     </div>
 
     <a-menu
@@ -42,7 +45,7 @@ function handleSelect(info: { key: string | number }): void {
       class="menu"
       @click="handleSelect"
     >
-      <a-menu-item v-for="item in navigationRoutes" :key="item.name">
+      <a-menu-item v-for="item in visibleNavigationRoutes" :key="item.name">
         <template #icon>
           <component :is="NAV_ICONS[item.icon]" />
         </template>

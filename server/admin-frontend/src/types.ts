@@ -1,6 +1,30 @@
 /** 用户角色。与服务端 UserRole 保持一致。 */
 export type UserRole = 'user' | 'developer' | 'admin' | 'founder'
 
+/** 后台细粒度权限键。 */
+export type AdminPermission =
+  | 'dashboard.view'
+  | 'users.view'
+  | 'users.manage'
+  | 'users.status'
+  | 'users.roles'
+  | 'users.delete'
+  | 'users.export'
+  | 'plugins.view'
+  | 'plugins.review'
+  | 'plugins.publish'
+  | 'plugins.operate'
+  | 'plugins.official'
+  | 'plugins.delete'
+  | 'developer-guide.manage'
+  | 'logs.view'
+  | 'logs.clear'
+  | 'system.view'
+  | 'system.settings'
+  | 'system.backups'
+  | 'releases.manage'
+  | 'permissions.manage'
+
 /** 服务端返回的用户资料（toUserProfile 的形状）。 */
 export type UserProfile = {
   id: number
@@ -12,12 +36,14 @@ export type UserProfile = {
   role: UserRole
   /** 系统创始人：全库唯一的最高权限，不可被改角色或禁用。 */
   isFounder: boolean
-  /** 实际生效的管理员权限（非生产环境对任意登录用户放开，不止看 role）。 */
+  /** 实际生效的管理员身份，仅由 founder / admin 角色获得。 */
   isAdmin: boolean
   /** 实际生效的开发者权限（管理员天然含开发者）。 */
   isDeveloper: boolean
   /** 能否授予 / 回收管理员：只有创始人可以，普通管理员不行。 */
   canManageAdmins: boolean
+  /** 当前账号实际生效的后台权限。 */
+  adminPermissions: AdminPermission[]
   lastLoginTime: string | null
   /** 注册时间。用于概览的新增用户趋势；老库里可能为空，聚合时要跳过。 */
   createdAt: string | null
@@ -119,6 +145,62 @@ export type LoginLog = {
 export type Paged<T> = {
   total: number
   items: T[]
+}
+
+/** 概览聚合接口返回的插件摘要。 */
+export type DashboardPlugin = {
+  code: string
+  name: string
+  icon: string
+  version: string
+  author: string
+  status: PluginStatus
+  downloadCount: number
+  featured: boolean
+  official: boolean
+  updatedAt: string
+}
+
+/** 不暴露用户与插件明细的概览聚合数据。 */
+export type DashboardData = {
+  stats: { users: number; admins: number; developers: number; pending: number; published: number }
+  userTrend: { days: string[]; values: number[]; undated: number; total: number }
+  pendingQueue: DashboardPlugin[]
+  topDownloads: DashboardPlugin[]
+}
+
+/** 权限配置页展示的单个权限定义。 */
+export type AdminPermissionDefinition = {
+  key: AdminPermission
+  group: string
+  label: string
+  description: string
+}
+
+/** 权限配置页展示的管理员授权摘要。 */
+export type PermissionAdministrator = {
+  id: number
+  username: string
+  nickname: string
+  role: Extract<UserRole, 'admin' | 'founder'>
+  permissions: AdminPermission[]
+  usesDefault: boolean
+  isFounder: boolean
+}
+
+/** 权限配置接口响应。 */
+export type PermissionsConfig = {
+  definitions: AdminPermissionDefinition[]
+  defaultPermissions: AdminPermission[]
+  administrators: PermissionAdministrator[]
+}
+
+/** 开发者插件开发指南。 */
+export type DeveloperGuide = {
+  content: string
+  updatedAt: string | null
+  updatedBy: string | null
+  canEdit: boolean
 }
 
 /** 操作日志接口响应：额外带上全量类型清单，供筛选器渲染。 */

@@ -1,13 +1,18 @@
 import type {
   AppRelease,
+  AdminPermission,
   AppReleaseDraft,
   BackupsInfo,
   BatchStatusResult,
   CreateBackupResult,
   DeletedUser,
+  DeveloperGuide,
   DevPlugin,
+  DashboardData,
   LoginLogsResponse,
   LogsResponse,
+  PermissionAdministrator,
+  PermissionsConfig,
   SaveSettingsResult,
   StorePluginCuration,
   SystemInfo,
@@ -89,14 +94,42 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   return payload?.data as T
 }
 
-/** 登录，返回令牌与用户资料。 */
+/** 登录后台，返回令牌与用户资料。 */
 export async function login(username: string, password: string): Promise<{ token: string; userInfo: UserProfile }> {
-  return request('POST', '/api/auth/login', { username, password })
+  return request('POST', '/api/admin/auth/login', { username, password })
 }
 
-/** 读取当前登录者资料（用于刷新页面后恢复会话）。 */
+/** 读取当前后台登录者资料（用于刷新页面后恢复会话）。 */
 export async function fetchProfile(): Promise<UserProfile> {
-  return request('GET', '/api/user/profile')
+  return request('GET', '/api/admin/auth/profile')
+}
+
+/** 读取后台概览聚合数据。 */
+export async function fetchDashboard(): Promise<DashboardData> {
+  return request('GET', '/api/admin/dashboard')
+}
+
+/** 读取当前发布的插件开发指南。 */
+export async function fetchDeveloperGuide(): Promise<DeveloperGuide> {
+  return request('GET', '/api/admin/developer-guide')
+}
+
+/** 发布插件开发指南 Markdown 正文。 */
+export async function saveDeveloperGuide(content: string): Promise<DeveloperGuide> {
+  return request('PUT', '/api/admin/developer-guide', { content })
+}
+
+/** 读取权限定义与管理员授权状态（仅创始人）。 */
+export async function fetchPermissionsConfig(): Promise<PermissionsConfig> {
+  return request('GET', '/api/admin/permissions')
+}
+
+/** 保存管理员自定义权限；null 表示恢复默认权限。 */
+export async function updateAdminPermissions(
+  id: number,
+  permissions: AdminPermission[] | null
+): Promise<PermissionAdministrator> {
+  return request('PUT', `/api/admin/users/${id}/permissions`, { permissions })
 }
 
 /**
@@ -312,11 +345,24 @@ export async function fetchPlugins(): Promise<DevPlugin[]> {
   return request('GET', '/api/dev/plugins')
 }
 
-/** 官方插件包内的单个文件。 */
-export type OfficialPluginPackageFile = {
+/** 上传插件包内的单个文件。 */
+export type PluginPackageFile = {
   path: string
   content: string
   encoding: 'utf8' | 'base64'
+}
+
+/** 官方插件上传沿用通用插件包文件协议。 */
+export type OfficialPluginPackageFile = PluginPackageFile
+
+/** 开发者上传自己的插件包，上传后进入草稿状态。 */
+export async function uploadDeveloperPluginPackage(code: string, files: PluginPackageFile[]): Promise<DevPlugin> {
+  return request('POST', `/api/dev/plugins/${encodeURIComponent(code)}/package`, { files })
+}
+
+/** 开发者把草稿提交审核。 */
+export async function submitPlugin(code: string): Promise<DevPlugin> {
+  return request('POST', `/api/dev/plugins/${encodeURIComponent(code)}/submit`)
 }
 
 /** 管理员上传官方远程插件包并直接发布，可原子设置平台推荐。 */

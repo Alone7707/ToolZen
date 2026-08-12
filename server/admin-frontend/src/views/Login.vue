@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { message } from 'ant-design-vue'
 import { ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { login } from '../session'
@@ -12,33 +13,26 @@ const username = ref('')
 // 用户名输入。
 const password = ref('')
 // 密码输入。
-const error = ref('')
-// 错误提示。
 const submitting = ref(false)
 // 提交中标记。
 
-/**
- * 登录提交。
- *
- * 不在前端拦截「非管理员」：能不能进后台由服务端每个接口自己判定，
- * 这里放进去，各页面拿到 403 会显示明确的权限提示，比登录时含糊报错好定位。
- */
+/** 登录后台并跳转到当前角色有权访问的页面。 */
 async function handleSubmit(): Promise<void> {
   if (submitting.value) return
-  error.value = ''
   if (!username.value.trim() || !password.value) {
-    error.value = '请输入用户名与密码'
+    message.warning('请输入用户名与密码')
     return
   }
 
   submitting.value = true
   try {
-    await login(username.value.trim(), password.value)
+    const profile = await login(username.value.trim(), password.value)
+    // 登录成功后的后台身份。
     const redirect = String(route.query.redirect || '')
     // 登录前想去的页面。
-    await router.replace(redirect || { name: 'Dashboard' })
+    await router.replace(redirect || { name: profile.role === 'developer' ? 'DeveloperPlugins' : 'Dashboard' })
   } catch (caught) {
-    error.value = caught instanceof Error ? caught.message : '登录失败'
+    message.error(caught instanceof Error ? caught.message : '登录失败')
   } finally {
     submitting.value = false
   }
@@ -51,7 +45,7 @@ async function handleSubmit(): Promise<void> {
       <div class="head">
         <span class="mark">A</span>
         <h1>AToolBox 后台管理</h1>
-        <p class="muted">用管理员账号登录</p>
+        <p class="muted">登录后台管理系统</p>
       </div>
 
       <a-form layout="vertical" @submit.prevent="handleSubmit">
@@ -67,8 +61,6 @@ async function handleSubmit(): Promise<void> {
             @press-enter="handleSubmit"
           />
         </a-form-item>
-
-        <a-alert v-if="error" type="error" :message="error" show-icon class="alert" />
 
         <a-button type="primary" size="large" block :loading="submitting" @click="handleSubmit">
           {{ submitting ? '登录中…' : '登录' }}
@@ -118,10 +110,6 @@ h1 {
 .head p {
   margin: 0;
   font-size: 13px;
-}
-
-.alert {
-  margin-bottom: 14px;
 }
 
 @media (max-width: 767.98px) {
