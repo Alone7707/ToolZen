@@ -1,7 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { message } from 'ant-design-vue'
-import { CheckCircleOutlined, CopyOutlined, DeleteOutlined, UploadOutlined } from '@ant-design/icons-vue'
+import {
+  CheckCircleOutlined,
+  CopyOutlined,
+  DeleteOutlined,
+  InboxOutlined,
+  ReloadOutlined
+} from '@ant-design/icons-vue'
 import PageHeader from '../components/PageHeader.vue'
 import SettingFields from '../components/SettingFields.vue'
 import {
@@ -109,18 +115,44 @@ const appReleaseSettingLatestId = ref(0)
 // 正在设置为最新版本的发布记录 ID。
 const appReleaseError = ref('')
 // 应用版本页签错误提示。
-const appReleasePackage = ref<File | null>(null)
-// 待上传的安装包原始文件。
 const appReleasePublishing = ref(false)
-// 正在创建版本并上传安装包。
-const appReleaseUploadPercent = ref(0)
-// 当前安装包上传进度百分比。
-const appReleaseMetadata = ref<{
+// 正在按队列创建版本并上传安装包。
+type AppReleaseMetadata = {
   version: string
   platform: AppRelease['platform']
   arch: AppRelease['arch']
-} | null>(null)
-// 从安装包文件名识别出的版本号、运行平台与处理器架构。
+}
+
+type AppReleasePackageStatus = 'ready' | 'uploading' | 'success' | 'error'
+
+type AppReleasePackageItem = {
+  id: string
+  file: File
+  metadata: AppReleaseMetadata | null
+  status: AppReleasePackageStatus
+  progress: number
+  error: string
+}
+
+type AppReleaseArchitectureGroup = {
+  arch: AppRelease['arch']
+  label: string
+  releases: AppRelease[]
+}
+
+type AppReleasePlatformGroup = {
+  platform: AppRelease['platform']
+  label: string
+  releaseCount: number
+  architectures: AppReleaseArchitectureGroup[]
+}
+
+const appReleasePackages = ref<AppReleasePackageItem[]>([])
+// 待批量发布的安装包队列及每个文件的识别、上传状态。
+const APP_RELEASE_PLATFORM_ORDER: AppRelease['platform'][] = ['win32', 'darwin', 'linux']
+// 发布记录中的系统展示顺序。
+const APP_RELEASE_ARCHITECTURE_ORDER: AppRelease['arch'][] = ['x64', 'arm64']
+// 每个系统内的处理器架构展示顺序。
 const APP_RELEASE_ACCEPT = '.exe,.dmg,.pkg,.AppImage,.deb'
 // 后台允许选择的桌面应用安装包扩展名。
 const APP_RELEASE_PLATFORM_BY_EXTENSION: Record<string, AppRelease['platform']> = {
@@ -131,8 +163,16 @@ const APP_RELEASE_PLATFORM_BY_EXTENSION: Record<string, AppRelease['platform']> 
   '.deb': 'linux'
 }
 // 安装包扩展名对应的运行平台。
-const APP_RELEASE_FILE_PATTERN = /(?:^|[-_\s])v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?)[-_\s](x64|arm64)$/i
-// 从不含扩展名的安装包文件名末尾提取语义版本号与处理器架构。
+const APP_RELEASE_ARCHITECTURE_ALIASES: Record<string, AppRelease['arch']> = {
+  x64: 'x64',
+  x86_64: 'x64',
+  amd64: 'x64',
+  arm64: 'arm64',
+  aarch64: 'arm64'
+}
+// 安装包文件名中的常见架构名称到客户端标准架构编码的映射。
+const APP_RELEASE_FILE_PATTERN = /(?:^|[-_\s])v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?)[-_\s](x64|x86_64|amd64|arm64|aarch64)$/i
+// 从不含扩展名的安装包文件名末尾提取语义版本号与处理器架构别名。
 
 const canManageSettings = computed(() => hasAdminPermission('system.settings'))
 // 是否可以修改系统配置并发送测试邮件。
@@ -154,6 +194,11 @@ const columnCount = computed(() => (isMobile.value ? 1 : 2))
 
 /** 备份行上按钮的尺寸。手机端不用 small：24px 高的按钮在触屏上按不准。 */
 const actionSize = computed<'small' | 'middle'>(() => (isMobile.value ? 'middle' : 'small'))
+// 备份与发布记录操作按钮的响应式尺寸。
+const appReleaseReadyCount = computed(() => appReleasePackages.value.filter((item) => item.status === 'ready').length)
+// 当前队列中可以开始或重新开始上传的安装包数量。
+const appReleaseGroups = computed<AppReleasePlatformGroup[]>(() => groupAppReleases(appReleases.value))
+// 按系统和处理器架构整理后的发布记录。
 
 /** 按分组归拢配置项。 */
 const itemsByGroup = computed(() => {
@@ -318,7 +363,7 @@ async function loadAppReleases(): Promise<void> {
 }
 
 /** 从安装包文件名识别版本号、运行平台与处理器架构。 */
-function detectAppReleaseMetadata(fileName: string): NonNullable<typeof appReleaseMetadata.value> {
+function detectAppReleaseMetadata(fileName: string): AppReleaseMetadata {
   const normalizedFileName = String(fileName || '').trim()
   // 去除首尾空白后的安装包文件名。
   const dotIndex = normalizedFileName.lastIndexOf('.')
@@ -333,12 +378,18 @@ function detectAppReleaseMetadata(fileName: string): NonNullable<typeof appRelea
   // 去掉扩展名后的安装包文件名。
   const metadataMatch = baseName.match(APP_RELEASE_FILE_PATTERN)
   // 文件名末尾的语义版本号与处理器架构匹配结果。
-  if (!metadataMatch) throw new Error('无法识别版本号或架构，请使用包含版本号及 x64/arm64 的安装包文件名')
+  if (!metadataMatch) throw new Error('无法识别版本号或架构，请使用包含版本号及 x64/x86_64/arm64/aarch64 的安装包文件名')
+
+  const architectureName = metadataMatch[2].toLowerCase()
+  // 文件名中提取出的原始架构名称。
+  const architecture = APP_RELEASE_ARCHITECTURE_ALIASES[architectureName]
+  // 供客户端检测更新使用的标准架构编码。
+  if (!architecture) throw new Error('无法识别安装包架构')
 
   return {
     version: metadataMatch[1],
     platform,
-    arch: metadataMatch[2].toLowerCase() as AppRelease['arch']
+    arch: architecture
   }
 }
 
@@ -349,52 +400,161 @@ function formatAppReleasePlatform(platform: AppRelease['platform']): string {
   return 'Linux'
 }
 
-/** 选择安装包后识别发布元数据并阻止上传组件自动发请求。 */
-function selectAppReleasePackage(file: File): boolean {
-  appReleasePackage.value = file
-  appReleaseMetadata.value = null
-  appReleaseUploadPercent.value = 0
-  appReleaseError.value = ''
-  try {
-    appReleaseMetadata.value = detectAppReleaseMetadata(file.name)
-  } catch (caught) {
-    appReleaseError.value = caught instanceof Error ? caught.message : '安装包信息识别失败'
+/** 返回后台展示的应用发布架构名称。 */
+function formatAppReleaseArchitecture(arch: AppRelease['arch']): string {
+  return arch === 'x64' ? 'x64' : 'ARM64'
+}
+
+/** 按固定的系统与处理器架构顺序整理应用版本记录。 */
+function groupAppReleases(releases: AppRelease[]): AppReleasePlatformGroup[] {
+  const groups: AppReleasePlatformGroup[] = []
+  // 最终供发布记录区域渲染的系统分组。
+  for (const platform of APP_RELEASE_PLATFORM_ORDER) {
+    const platformReleases = releases.filter((release) => release.platform === platform)
+    // 当前系统下的全部发布记录。
+    if (!platformReleases.length) continue
+
+    const architectures: AppReleaseArchitectureGroup[] = []
+    // 当前系统下有发布记录的架构分组。
+    for (const arch of APP_RELEASE_ARCHITECTURE_ORDER) {
+      const architectureReleases = platformReleases.filter((release) => release.arch === arch)
+      // 当前系统和架构下的发布记录。
+      if (!architectureReleases.length) continue
+      architectures.push({
+        arch,
+        label: formatAppReleaseArchitecture(arch),
+        releases: architectureReleases
+      })
+    }
+
+    groups.push({
+      platform,
+      label: formatAppReleasePlatform(platform),
+      releaseCount: platformReleases.length,
+      architectures
+    })
   }
+  return groups
+}
+
+/** 返回安装包在当前选择队列中的稳定标识。 */
+function createAppReleasePackageId(file: File): string {
+  return `${file.name}\u0000${file.size}\u0000${file.lastModified}`
+}
+
+/** 判断队列中是否已经存在相同版本、平台与架构的其他安装包。 */
+function hasDuplicateAppReleaseTarget(metadata: AppReleaseMetadata, fileId: string): boolean {
+  return appReleasePackages.value.some((item) => (
+    item.id !== fileId
+    && item.metadata?.version === metadata.version
+    && item.metadata.platform === metadata.platform
+    && item.metadata.arch === metadata.arch
+    && item.status !== 'success'
+  ))
+}
+
+/** 将选择或拖入的安装包识别后追加到批量发布队列。 */
+function selectAppReleasePackage(file: File): boolean {
+  appReleaseError.value = ''
+  const fileId = createAppReleasePackageId(file)
+  // 当前安装包在队列中的稳定标识。
+  if (appReleasePackages.value.some((item) => item.id === fileId)) {
+    message.info(`${file.name} 已在上传队列中`)
+    return false
+  }
+
+  let metadata: AppReleaseMetadata | null = null
+  // 从当前安装包文件名识别出的发布元数据。
+  let recognitionError = ''
+  // 当前安装包无法加入可上传队列时的原因。
+  try {
+    metadata = detectAppReleaseMetadata(file.name)
+    if (hasDuplicateAppReleaseTarget(metadata, fileId)) {
+      recognitionError = '队列中已有相同版本、平台和架构的安装包'
+    }
+  } catch (caught) {
+    recognitionError = caught instanceof Error ? caught.message : '安装包信息识别失败'
+  }
+  appReleasePackages.value.push({
+    id: fileId,
+    file,
+    metadata,
+    status: recognitionError ? 'error' : 'ready',
+    progress: 0,
+    error: recognitionError
+  })
   return false
 }
 
-/** 创建版本草稿、流式上传安装包并在服务端完成发布。 */
-async function publishAppRelease(): Promise<void> {
-  const file = appReleasePackage.value
-  // 当前待上传安装包。
-  const metadata = appReleaseMetadata.value
-  // 从当前安装包识别出的发布元数据。
-  if (!file || !metadata) {
+/** 从批量发布队列移除一个尚未完成的安装包。 */
+function removeAppReleasePackage(fileId: string): void {
+  if (appReleasePublishing.value) return
+  appReleasePackages.value = appReleasePackages.value.filter((item) => item.id !== fileId)
+}
+
+/** 清空当前批量发布队列。 */
+function clearAppReleasePackages(): void {
+  if (appReleasePublishing.value) return
+  appReleasePackages.value = []
+  appReleaseError.value = ''
+}
+
+/** 将上传失败且元数据有效的安装包恢复为待上传状态。 */
+function retryAppReleasePackage(item: AppReleasePackageItem): void {
+  if (appReleasePublishing.value || !item.metadata) return
+  if (hasDuplicateAppReleaseTarget(item.metadata, item.id)) {
+    item.error = '队列中已有相同版本、平台和架构的安装包'
+    return
+  }
+  item.status = 'ready'
+  item.progress = 0
+  item.error = ''
+}
+
+/** 按队列逐个创建版本草稿、流式上传安装包并完成发布。 */
+async function publishAppReleases(): Promise<void> {
+  const targets = appReleasePackages.value.filter((item) => item.status === 'ready' && item.metadata)
+  // 本次批量操作中可以实际上传的安装包。
+  if (!targets.length) {
     appReleaseError.value = '请先选择能够识别版本号、平台和架构的安装包'
     return
   }
 
   appReleasePublishing.value = true
-  appReleaseUploadPercent.value = 0
   appReleaseError.value = ''
-  try {
-    const draft = await createAppRelease({
-      fileName: file.name
-    })
-    // 服务端创建的版本草稿与上传地址。
-    const published = await uploadAppReleasePackage(draft.uploadUrl, file, (percent) => {
-      appReleaseUploadPercent.value = percent
-    })
-    // 完成哈希校验后的已发布版本。
-    message.success(`应用版本 ${published.version} 已发布`)
-    appReleasePackage.value = null
-    appReleaseMetadata.value = null
-    await loadAppReleases()
-  } catch (caught) {
-    appReleaseError.value = caught instanceof Error ? caught.message : '应用版本发布失败'
-  } finally {
-    appReleasePublishing.value = false
+  let successCount = 0
+  // 本次批量发布成功的安装包数量。
+  let failureCount = 0
+  // 本次批量发布失败的安装包数量。
+
+  for (const item of targets) {
+    item.status = 'uploading'
+    item.progress = 0
+    item.error = ''
+    try {
+      const draft = await createAppRelease({ fileName: item.file.name })
+      // 服务端为当前安装包创建的版本草稿与上传地址。
+      await uploadAppReleasePackage(draft.uploadUrl, item.file, (percent) => {
+        item.progress = percent
+      })
+      item.status = 'success'
+      item.progress = 100
+      successCount += 1
+    } catch (caught) {
+      item.status = 'error'
+      item.error = caught instanceof Error ? caught.message : '应用版本发布失败'
+      failureCount += 1
+    }
   }
+
+  appReleasePublishing.value = false
+  if (successCount) await loadAppReleases()
+  if (!failureCount) {
+    message.success(`已发布 ${successCount} 个安装包`)
+    return
+  }
+  appReleaseError.value = `${failureCount} 个安装包发布失败，请查看队列中的错误信息`
+  if (successCount) message.warning(`已发布 ${successCount} 个安装包，${failureCount} 个失败`)
 }
 
 /** 删除选中的应用版本记录及其关联安装包。 */
@@ -834,55 +994,92 @@ onMounted(refreshAll)
                 </div>
               </div>
 
-              <a-form layout="vertical" class="release-form" @submit.prevent="publishAppRelease">
+              <a-form layout="vertical" class="release-form" @submit.prevent="publishAppReleases">
                 <a-form-item label="安装包" required>
-                  <div class="release-package-row">
-                    <a-upload
-                      :show-upload-list="false"
-                      :accept="APP_RELEASE_ACCEPT"
-                      :before-upload="selectAppReleasePackage"
-                      :disabled="appReleasePublishing"
-                    >
-                      <a-button :disabled="appReleasePublishing">
-                        <UploadOutlined />
-                        选择安装包
-                      </a-button>
-                    </a-upload>
-                    <span v-if="appReleasePackage" class="release-package-name">
-                      <span class="mono break">{{ appReleasePackage.name }}</span>
-                      <span>{{ formatBytes(appReleasePackage.size) }}</span>
-                    </span>
-                    <span v-else class="muted">{{ APP_RELEASE_ACCEPT }}</span>
-                  </div>
+                  <a-upload-dragger
+                    multiple
+                    :show-upload-list="false"
+                    :accept="APP_RELEASE_ACCEPT"
+                    :before-upload="selectAppReleasePackage"
+                    :disabled="appReleasePublishing"
+                    class="release-dropzone"
+                  >
+                    <p class="ant-upload-drag-icon"><InboxOutlined /></p>
+                    <p class="ant-upload-text">点击选择或拖拽多个安装包</p>
+                    <p class="ant-upload-hint">支持 {{ APP_RELEASE_ACCEPT }}，自动识别版本号、平台和架构</p>
+                  </a-upload-dragger>
                 </a-form-item>
 
-                <div v-if="appReleaseMetadata" class="release-meta-grid">
-                  <a-form-item label="版本号">
-                    <a-input :value="appReleaseMetadata.version" disabled />
-                  </a-form-item>
-                  <a-form-item label="平台">
-                    <a-input :value="formatAppReleasePlatform(appReleaseMetadata.platform)" disabled />
-                  </a-form-item>
-                  <a-form-item label="架构">
-                    <a-input :value="appReleaseMetadata.arch" disabled />
-                  </a-form-item>
+                <div v-if="appReleasePackages.length" class="release-package-list">
+                  <div v-for="item in appReleasePackages" :key="item.id" class="release-package-item">
+                    <div class="release-package-head">
+                      <div class="release-package-info">
+                        <div class="release-package-title">
+                          <strong class="mono break">{{ item.file.name }}</strong>
+                          <a-tag
+                            :color="item.status === 'success' ? 'green' : item.status === 'error' ? 'red' : item.status === 'uploading' ? 'blue' : 'default'"
+                          >
+                            {{ item.status === 'success' ? '发布成功' : item.status === 'error' ? (item.metadata ? '发布失败' : '识别失败') : item.status === 'uploading' ? '正在上传' : '等待上传' }}
+                          </a-tag>
+                        </div>
+                        <span class="release-package-size">{{ formatBytes(item.file.size) }}</span>
+                      </div>
+                      <div class="release-package-actions">
+                        <a-button
+                          v-if="item.status === 'error' && item.metadata"
+                          size="small"
+                          :disabled="appReleasePublishing"
+                          @click="retryAppReleasePackage(item)"
+                        >
+                          <ReloadOutlined />
+                          重试
+                        </a-button>
+                        <a-button
+                          v-if="item.status === 'ready' || item.status === 'error'"
+                          size="small"
+                          danger
+                          :disabled="appReleasePublishing"
+                          @click="removeAppReleasePackage(item.id)"
+                        >
+                          <DeleteOutlined />
+                          移除
+                        </a-button>
+                      </div>
+                    </div>
+
+                    <div v-if="item.metadata" class="release-package-meta">
+                      <span>版本 v{{ item.metadata.version }}</span>
+                      <span>{{ formatAppReleasePlatform(item.metadata.platform) }}</span>
+                      <span>{{ item.metadata.arch }}</span>
+                    </div>
+
+                    <a-progress
+                      v-if="item.status === 'uploading' || item.status === 'success'"
+                      :percent="item.progress"
+                      :status="item.status === 'success' ? 'success' : 'active'"
+                      size="small"
+                      class="release-package-progress"
+                    />
+
+                    <p v-if="item.error" class="release-package-error">{{ item.error }}</p>
+                  </div>
                 </div>
 
-                <a-progress
-                  v-if="appReleasePublishing"
-                  :percent="appReleaseUploadPercent"
-                  :status="appReleaseUploadPercent >= 100 ? 'success' : 'active'"
-                  class="release-progress"
-                />
-
                 <div class="release-submit-row">
+                  <a-button
+                    v-if="appReleasePackages.length"
+                    :disabled="appReleasePublishing"
+                    @click="clearAppReleasePackages"
+                  >
+                    清空队列
+                  </a-button>
                   <a-button
                     type="primary"
                     html-type="submit"
                     :loading="appReleasePublishing"
-                    :disabled="!appReleasePackage || !appReleaseMetadata"
+                    :disabled="!appReleaseReadyCount"
                   >
-                    上传并发布
+                    上传并发布（{{ appReleaseReadyCount }}）
                   </a-button>
                 </div>
               </a-form>
@@ -900,56 +1097,80 @@ onMounted(refreshAll)
               </div>
 
               <a-spin :spinning="appReleasesLoading">
-                <div v-if="appReleases.length" class="fields release-list">
-                  <div v-for="release in appReleases" :key="release.id" class="field release-record">
-                    <div class="release-record-main">
-                      <div class="release-record-title">
-                        <strong class="mono">v{{ release.version }}</strong>
-                        <a-tag :color="release.status === 'published' ? 'green' : 'orange'">
-                          {{ release.status === 'published' ? '已发布' : '草稿' }}
-                        </a-tag>
-                        <a-tag v-if="release.isLatest" color="blue">最新版本</a-tag>
-                        <a-tag>{{ release.platform }} / {{ release.arch }}</a-tag>
-                      </div>
-                      <span class="release-file mono break">{{ release.fileName }}</span>
-                    </div>
-                    <div class="release-record-meta">
-                      <span>{{ release.sizeBytes ? formatBytes(release.sizeBytes) : '尚未上传' }}</span>
-                      <span>{{ release.publishedAt ? formatTime(release.publishedAt) : formatTime(release.createdAt) }}</span>
-                      <span v-if="release.sha256" class="mono break">SHA-256 {{ release.sha256 }}</span>
-                      <div class="release-record-actions">
-                        <a-button
-                          v-if="release.status === 'published' && release.downloadUrl"
-                          size="small"
-                          @click="copyAppReleaseDownloadUrl(release)"
-                        >
-                          <CopyOutlined />
-                          复制下载地址
-                        </a-button>
-                        <a-button
-                          v-if="release.status === 'published' && !release.isLatest"
-                          size="small"
-                          :disabled="Boolean(appReleaseDeletingId || appReleaseSettingLatestId)"
-                          :loading="appReleaseSettingLatestId === release.id"
-                          @click="markAppReleaseLatest(release)"
-                        >
-                          <CheckCircleOutlined />
-                          设为最新
-                        </a-button>
-                        <a-button
-                          size="small"
-                          danger
-                          :disabled="Boolean(appReleaseDeletingId || appReleaseSettingLatestId)"
-                          :loading="appReleaseDeletingId === release.id"
-                          @click="appReleaseDeleteTarget = release"
-                        >
-                          <DeleteOutlined />
-                          删除
-                        </a-button>
-                      </div>
-                    </div>
-                  </div>
-                </div>
+                <a-tabs v-if="appReleaseGroups.length" type="card" size="small" class="release-platform-tabs">
+                  <a-tab-pane v-for="platformGroup in appReleaseGroups" :key="platformGroup.platform">
+                    <template #tab>
+                      <span class="release-tab-label">
+                        <span>{{ platformGroup.label }}</span>
+                        <span class="release-tab-count">{{ platformGroup.releaseCount }}</span>
+                      </span>
+                    </template>
+
+                    <a-tabs size="small" class="release-architecture-tabs">
+                      <a-tab-pane
+                        v-for="architectureGroup in platformGroup.architectures"
+                        :key="architectureGroup.arch"
+                      >
+                        <template #tab>
+                          <span class="release-tab-label">
+                            <span>{{ architectureGroup.label }}</span>
+                            <span class="release-tab-count">{{ architectureGroup.releases.length }}</span>
+                          </span>
+                        </template>
+
+                        <div class="fields release-list">
+                          <div v-for="release in architectureGroup.releases" :key="release.id" class="field release-record">
+                            <div class="release-record-main">
+                              <div class="release-record-title">
+                                <strong class="mono">v{{ release.version }}</strong>
+                                <a-tag :color="release.status === 'published' ? 'green' : 'orange'">
+                                  {{ release.status === 'published' ? '已发布' : '草稿' }}
+                                </a-tag>
+                                <a-tag v-if="release.isLatest" color="blue">最新版本</a-tag>
+                              </div>
+                              <span class="release-file mono break">{{ release.fileName }}</span>
+                            </div>
+                            <div class="release-record-meta">
+                              <span>{{ release.sizeBytes ? formatBytes(release.sizeBytes) : '尚未上传' }}</span>
+                              <span>{{ release.publishedAt ? formatTime(release.publishedAt) : formatTime(release.createdAt) }}</span>
+                              <span v-if="release.sha256" class="mono break">SHA-256 {{ release.sha256 }}</span>
+                              <div class="release-record-actions">
+                                <a-button
+                                  v-if="release.status === 'published' && release.downloadUrl"
+                                  size="small"
+                                  @click="copyAppReleaseDownloadUrl(release)"
+                                >
+                                  <CopyOutlined />
+                                  复制下载地址
+                                </a-button>
+                                <a-button
+                                  v-if="release.status === 'published' && !release.isLatest"
+                                  size="small"
+                                  :disabled="Boolean(appReleaseDeletingId || appReleaseSettingLatestId)"
+                                  :loading="appReleaseSettingLatestId === release.id"
+                                  @click="markAppReleaseLatest(release)"
+                                >
+                                  <CheckCircleOutlined />
+                                  设为最新
+                                </a-button>
+                                <a-button
+                                  size="small"
+                                  danger
+                                  :disabled="Boolean(appReleaseDeletingId || appReleaseSettingLatestId)"
+                                  :loading="appReleaseDeletingId === release.id"
+                                  @click="appReleaseDeleteTarget = release"
+                                >
+                                  <DeleteOutlined />
+                                  删除
+                                </a-button>
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      </a-tab-pane>
+                    </a-tabs>
+                  </a-tab-pane>
+                </a-tabs>
                 <a-empty v-else-if="!appReleasesLoading" description="还没有发布应用版本" />
                 <div v-else class="placeholder"></div>
               </a-spin>
@@ -1265,13 +1486,38 @@ h2 {
   max-width: 820px;
 }
 
-.release-meta-grid {
-  display: grid;
-  grid-template-columns: minmax(180px, 1.3fr) minmax(140px, 1fr) minmax(140px, 1fr);
-  gap: 12px;
+.release-dropzone {
+  min-height: 170px;
+  border-color: var(--border);
+  background: var(--bg-soft);
 }
 
-.release-package-row,
+.release-dropzone :deep(.ant-upload-drag-icon) {
+  margin-bottom: 10px;
+}
+
+.release-dropzone :deep(.ant-upload-drag-icon .anticon) {
+  color: #1677ff;
+  font-size: 36px;
+}
+
+.release-package-list {
+  overflow: hidden;
+  margin-bottom: 16px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.release-package-item {
+  padding: 14px 16px;
+  background: var(--bg-soft);
+}
+
+.release-package-item + .release-package-item {
+  border-top: 1px solid var(--border-soft);
+}
+
+.release-package-head,
 .release-record-title,
 .release-submit-row {
   display: flex;
@@ -1279,20 +1525,99 @@ h2 {
   gap: 10px;
 }
 
-.release-package-name {
-  display: flex;
+.release-package-head {
+  justify-content: space-between;
+}
+
+.release-package-info {
   min-width: 0;
+}
+
+.release-package-title,
+.release-package-actions,
+.release-package-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
+}
+
+.release-package-title {
+  min-width: 0;
+}
+
+.release-package-title strong {
+  min-width: 0;
+}
+
+.release-package-size,
+.release-package-meta {
+  margin-top: 4px;
   color: var(--text-dim);
   font-size: 12px;
 }
 
-.release-progress {
-  margin: -6px 0 14px;
+.release-package-meta span + span::before {
+  margin-right: 8px;
+  color: var(--text-faint);
+  content: "·";
+}
+
+.release-package-actions {
+  flex: none;
+}
+
+.release-package-progress {
+  margin-top: 10px;
+}
+
+.release-package-error {
+  margin: 8px 0 0;
+  color: #ff4d4f;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.release-package-progress + .release-package-error {
+  margin-top: 2px;
+}
+
+.release-package-meta {
+  min-width: 0;
 }
 
 .release-submit-row {
   justify-content: flex-end;
+}
+
+.release-platform-tabs,
+.release-architecture-tabs {
+  min-width: 0;
+}
+
+.release-platform-tabs :deep(.ant-tabs-nav) {
+  margin-bottom: 12px;
+}
+
+.release-architecture-tabs :deep(.ant-tabs-nav) {
+  margin-bottom: 10px;
+}
+
+.release-tab-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.release-tab-count {
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: var(--border-soft);
+  color: var(--text-dim);
+  font-size: 11px;
+  line-height: 18px;
+  text-align: center;
 }
 
 .release-record {
@@ -1361,19 +1686,29 @@ h2 {
     flex: 1;
   }
 
-  .release-meta-grid,
   .release-record {
     grid-template-columns: 1fr;
   }
 
-  .release-package-row,
-  .release-package-name {
+  .release-package-head {
     align-items: flex-start;
     flex-direction: column;
   }
 
+  .release-package-actions,
+  .release-submit-row :deep(.ant-btn) {
+    flex: 1;
+  }
+
+  .release-package-actions,
+  .release-package-actions :deep(.ant-btn),
   .release-submit-row :deep(.ant-btn) {
     width: 100%;
+  }
+
+  .release-submit-row {
+    align-items: stretch;
+    flex-direction: column-reverse;
   }
 
   .release-record-meta {

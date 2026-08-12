@@ -67,8 +67,14 @@ const VALID_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?$/
 // 后台允许发布的语义化版本格式。
 const VALID_PLATFORMS = new Set(['win32', 'darwin', 'linux'])
 // Electron 支持的发布平台。
-const VALID_ARCHITECTURES = new Set(['x64', 'arm64'])
-// 当前打包配置支持的处理器架构。
+const RELEASE_ARCHITECTURE_ALIASES: Record<string, string> = {
+  x64: 'x64',
+  x86_64: 'x64',
+  amd64: 'x64',
+  arm64: 'arm64',
+  aarch64: 'arm64'
+}
+// 外部常见架构名称到客户端标准架构编码的映射。
 const RELEASE_PLATFORM_BY_EXTENSION: Record<string, string> = {
   '.exe': 'win32',
   '.dmg': 'darwin',
@@ -77,8 +83,8 @@ const RELEASE_PLATFORM_BY_EXTENSION: Record<string, string> = {
   '.deb': 'linux'
 }
 // 安装包扩展名对应的运行平台。
-const RELEASE_FILE_PATTERN = /(?:^|[-_\s])v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?)[-_\s](x64|arm64)$/i
-// 从不含扩展名的安装包文件名末尾提取语义版本号与处理器架构。
+const RELEASE_FILE_PATTERN = /(?:^|[-_\s])v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?)[-_\s](x64|x86_64|amd64|arm64|aarch64)$/i
+// 从不含扩展名的安装包文件名末尾提取语义版本号与处理器架构别名。
 const MAX_RELEASE_SIZE_BYTES = 2 * 1024 * 1024 * 1024
 // 单个安装包最大 2GB，流式计数避免绕过 Content-Length。
 
@@ -104,10 +110,12 @@ function normalizePlatform(raw: unknown): string {
 
 /** 规范化并校验目标架构。 */
 function normalizeArchitecture(raw: unknown): string {
-  const arch = String(raw || '').trim().toLowerCase()
-  // 规范化后的架构编码。
-  if (!VALID_ARCHITECTURES.has(arch)) {
-    throw new AppReleaseRequestError(400, '架构必须是 x64 或 arm64')
+  const architectureName = String(raw || '').trim().toLowerCase()
+  // 外部传入的原始架构名称。
+  const arch = RELEASE_ARCHITECTURE_ALIASES[architectureName]
+  // 规范化后的客户端架构编码。
+  if (!arch) {
+    throw new AppReleaseRequestError(400, '架构必须是 x64、x86_64、amd64、arm64 或 aarch64')
   }
   return arch
 }
@@ -136,7 +144,7 @@ function detectReleaseMetadata(raw: unknown): { fileName: string; version: strin
   const metadataMatch = baseName.match(RELEASE_FILE_PATTERN)
   // 文件名末尾的语义版本号与处理器架构匹配结果。
   if (!metadataMatch) {
-    throw new AppReleaseRequestError(400, '无法识别版本号或架构，安装包文件名必须以“版本号-x64”或“版本号-arm64”结尾')
+    throw new AppReleaseRequestError(400, '无法识别版本号或架构，安装包文件名必须包含版本号及 x64/x86_64/arm64/aarch64 架构名称')
   }
   const version = normalizeVersion(metadataMatch[1])
   // 文件名中识别并校验后的语义版本号。
