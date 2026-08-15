@@ -928,6 +928,24 @@ async function run() {
     assert(profileA.payload.data.email === nextEmailA, 'profile email update failed')
     assert(profileA.payload.data.avatar === 'https://example.com/a2.png', 'profile avatar update failed')
 
+    // 头像地址在没改动时必须逐次稳定。
+    // 客户端每次打开个人中心都会重拉一次资料，并靠「头像地址变没变」决定要不要换图；
+    // 这里只要有一次抖动（比如给地址加个时间戳），客户端就会判定换了头像并重下重绘。
+    const reread1 = await request('GET', '/api/user/profile', null, tokenA)
+    // 第一次重读。
+    const reread2 = await request('GET', '/api/user/profile', null, tokenA)
+    // 第二次重读。
+    assert(
+      reread1.payload.data.avatar === 'https://example.com/a2.png'
+      && reread2.payload.data.avatar === reread1.payload.data.avatar,
+      '未改动时头像地址必须逐次一致，实际：' + reread1.payload.data.avatar + ' / ' + reread2.payload.data.avatar
+    )
+    // 换了头像则必须反映出来，否则客户端永远看不到新头像。
+    const changedAvatar = await request('PUT', '/api/user/profile', { avatar: 'https://example.com/a3.png' }, tokenA)
+    // 换头像后的资料。
+    assert(changedAvatar.payload.data.avatar === 'https://example.com/a3.png', '换头像后地址必须更新')
+    await request('PUT', '/api/user/profile', { avatar: 'https://example.com/a2.png' }, tokenA)
+
     await request('PUT', '/api/user/profile', { nickname: 'A3', email: emailB }, tokenA, [409])
 
     // 自助改资料的校验口径必须与管理员那条（PUT /api/admin/users/:id）一致：

@@ -54,6 +54,16 @@ import {
 import { startScheduler } from './scheduler'
 import { ensureAppReleaseLatestSelections, registerAppReleaseRoutes } from './app-releases'
 import { readDeveloperGuide, seedDeveloperGuide, updateDeveloperGuide } from './developer-guide'
+import {
+  DeveloperApplicationError,
+  countApplicationsByStatus,
+  createApplication,
+  findApplicationById,
+  listApplications,
+  normalizeApplicationInput,
+  readLatestApplication,
+  reviewApplication
+} from './developer-applications'
 import { registerSqliteAdminRoutes } from './sqlite-admin'
 import {
   ENV_ONLY_KEYS,
@@ -665,7 +675,7 @@ function requireAuthenticatedRequest(request: Request, response: Response, next:
   const user = getAuthenticatedUser(request.headers.authorization)
   // 当前认证用户。
   if (!user) {
-    response.status(401).json({ code: 401, message: 'Unauthorized', data: null })
+    response.status(401).json({ code: 401, message: '未登录或登录状态已过期', data: null })
     return
   }
   ;(request as Request & { authUser?: User }).authUser = user
@@ -1864,7 +1874,7 @@ app.get('/api/admin/auth/profile', async (request, response) => {
   const user = getAuthenticatedUser(request.headers.authorization)
   // 当前后台令牌对应的账号。
   if (!user) {
-    response.status(401).json({ code: 401, message: 'Unauthorized', data: null })
+    response.status(401).json({ code: 401, message: '未登录或登录状态已过期', data: null })
     return
   }
   if (!canAccessAdminPortal(user)) {
@@ -1917,11 +1927,171 @@ app.put('/api/admin/developer-guide', async (request, response) => {
   response.json(ok({ ...guide, canEdit: true }, '开发指南已发布'))
 })
 
+/** 把申请模块的业务错误转成 HTTP 响应；非业务错误交回上层。 */
+function respondApplicationError(response: Response, caught: unknown): void {
+  if (caught instanceof DeveloperApplicationError) {
+    response.status(caught.status).json({ code: caught.status, message: caught.message, data: null })
+    return
+  }
+  console.error('[developer-application]', caught)
+  response.status(500).json({ code: 500, message: '开发者申请处理失败', data: null })
+}
+
+/**
+ * 用户读取自己最近一次插件开发者申请。
+ *
+ * 一并回传当前角色：客户端要靠它决定个人中心显示「申请插件开发者」还是「开发者专区」，
+ * 单看申请记录判断不出来——管理员授予的开发者身份不会留下任何申请记录。
+ */
+app.get('/api/user/developer-application', async (request, response) => {
+  const user = getAuthenticatedUser(request.headers.authorization)
+  // 当前认证用户。
+  if (!user) {
+    response.status(401).json({ code: 401, message: '未登录或登录状态已过期', data: null })
+    return
+  }
+
+  try {
+    const application = await readLatestApplication(getDb(), user.id)
+    // 该用户最新的申请，从未申请过时为 null。
+    response.json(ok({ application, role: normalizeUserRole(user.role), isDeveloper: isStoreDeveloper(user) }))
+  } catch (caught) {
+    respondApplicationError(response, caught)
+  }
+})
+
+/** 用户提交插件开发者申请。 */
+app.post('/api/user/developer-application', async (request, response) => {
+  const user = getAuthenticatedUser(request.headers.authorization)
+  // 当前认证用户。
+  if (!user) {
+    response.status(401).json({ code: 401, message: '未登录或登录状态已过期', data: null })
+    return
+  }
+  if (isStoreDeveloper(user)) {
+    response.status(409).json({ code: 409, message: '当前账号已具备插件开发者权限，无需再申请', data: null })
+    return
+  }
+
+  try {
+    const input = normalizeApplicationInput(request.body)
+    // 校验后的申请内容。
+    const application = await createApplication(getDb(), user.id, input)
+    // 新建的申请。
+    const database = readDatabase()
+    // 当前数据库快照。
+    appendLog(database, 'developer_application', user.username, `提交插件开发者申请（${input.contactType}）`, user.id)
+    await writeDatabase(database)
+    response.json(ok({ application, role: normalizeUserRole(user.role), isDeveloper: false }, '申请已提交，请等待审核'))
+  } catch (caught) {
+    respondApplicationError(response, caught)
+  }
+})
+
+/** 后台读取插件开发者申请列表。 */
+app.get('/api/admin/developer-applications', async (request, response) => {
+  const admin = requireAdminPermission(request, response, 'developer-applications.view')
+  // 当前具备申请查看权限的管理员。
+  if (!admin) return
+
+  try {
+    const [items, counts] = await Promise.all([
+      listApplications(getDb(), { status: String(request.query.status || 'all') }),
+      countApplicationsByStatus(getDb())
+    ])
+    // 申请列表与分状态计数。
+    response.json(ok({ items, counts, canReview: hasAdminPermission(admin, 'developer-applications.review') }))
+  } catch (caught) {
+    respondApplicationError(response, caught)
+  }
+})
+
+/**
+ * 后台审核一条插件开发者申请。
+ *
+ * 通过时顺手把申请人设为 developer，这是这个功能存在的意义——让审核方不必审完再去
+ * 用户管理里翻一遍改角色。但不动 admin / founder：他们本就包含开发者权限（见
+ * isStoreDeveloper），改成 developer 等于降级，是一次静默的权限回收。
+ */
+app.post('/api/admin/developer-applications/:id/review', async (request, response) => {
+  const admin = requireAdminPermission(request, response, 'developer-applications.review')
+  // 当前具备申请审核权限的管理员。
+  if (!admin) return
+
+  const applicationId = Number(request.params.id)
+  // 目标申请 ID。
+  if (!Number.isFinite(applicationId) || applicationId <= 0) {
+    response.status(400).json({ code: 400, message: '申请 ID 不合法', data: null })
+    return
+  }
+
+  const body = (request.body || {}) as { decision?: unknown; note?: unknown }
+  // 请求体。
+  const decision = String(body.decision || '').trim().toLowerCase()
+  // 审核结论。
+  if (decision !== 'approved' && decision !== 'rejected') {
+    response.status(400).json({ code: 400, message: '审核结论必须是 approved 或 rejected', data: null })
+    return
+  }
+  const note = String(body.note || '').trim()
+  // 审核意见。
+  if (note.length > 500) {
+    response.status(400).json({ code: 400, message: '审核意见不能超过 500 个字', data: null })
+    return
+  }
+
+  try {
+    // 先确认申请人还在，再落审核结论：反过来的话，账号已被删掉时申请已经被标成
+    // 「已处理」，而角色一个字都没改——队列里从此少了一条，谁也不会再看它一眼。
+    const pending = await findApplicationById(getDb(), applicationId)
+    // 待处理的申请。
+    if (!pending) {
+      response.status(404).json({ code: 404, message: '申请不存在', data: null })
+      return
+    }
+    const database = readDatabase()
+    // 当前数据库快照。
+    const target = database.users.find((item) => item.id === pending.userId)
+    // 申请人账号。
+    if (!target) {
+      response.status(404).json({ code: 404, message: '申请人账号不存在或已删除', data: null })
+      return
+    }
+
+    const application = await reviewApplication(getDb(), applicationId, decision, note, admin.id)
+    // 落库后的申请。
+    const currentRole = normalizeUserRole(target.role)
+    // 申请人当前角色。
+    const promoted = decision === 'approved' && currentRole === 'user'
+    // 本次是否实际提升了角色。admin / founder / 已是 developer 的都不动。
+    if (promoted) {
+      database.users = database.users.map((item) => (item.id === target.id ? { ...item, role: 'developer' as UserRole } : item))
+      appendLog(database, 'auth', target.username, '开发者申请通过，角色变更为 developer', admin.id)
+    }
+    appendLog(
+      database,
+      'developer_application',
+      target.username,
+      decision === 'approved' ? '通过插件开发者申请' : `驳回插件开发者申请：${note}`,
+      admin.id
+    )
+    await writeDatabase(database)
+    response.json(ok(
+      { application, promoted },
+      decision === 'approved'
+        ? (promoted ? `已通过申请，${target.username} 现在是插件开发者` : `已通过申请，${target.username} 原有角色已包含开发者权限`)
+        : `已驳回 ${target.username} 的申请`
+    ))
+  } catch (caught) {
+    respondApplicationError(response, caught)
+  }
+})
+
 app.get('/api/user/profile', async (request, response) => {
   const user = getAuthenticatedUser(request.headers.authorization)
   // 当前认证用户。
   if (!user) {
-    response.status(401).json({ code: 401, message: 'Unauthorized', data: null })
+    response.status(401).json({ code: 401, message: '未登录或登录状态已过期', data: null })
     return
   }
 
@@ -1932,7 +2102,7 @@ app.put('/api/user/profile', async (request, response) => {
   const user = getAuthenticatedUser(request.headers.authorization)
   // 当前认证用户。
   if (!user) {
-    response.status(401).json({ code: 401, message: 'Unauthorized', data: null })
+    response.status(401).json({ code: 401, message: '未登录或登录状态已过期', data: null })
     return
   }
 
@@ -1988,7 +2158,7 @@ app.put('/api/user/password', async (request, response) => {
   const user = getAuthenticatedUser(request.headers.authorization)
   // 当前认证用户。
   if (!user) {
-    response.status(401).json({ code: 401, message: 'Unauthorized', data: null })
+    response.status(401).json({ code: 401, message: '未登录或登录状态已过期', data: null })
     return
   }
 
@@ -2836,7 +3006,7 @@ function requireAdminPermission(
   const user = getAuthenticatedUser(request.headers.authorization)
   // 当前认证用户。
   if (!user) {
-    response.status(401).json({ code: 401, message: 'Unauthorized', data: null })
+    response.status(401).json({ code: 401, message: '未登录或登录状态已过期', data: null })
     return null
   }
   if (!isStoreAdmin(user)) {
@@ -2855,7 +3025,7 @@ function requireAdminPortalUser(request: Request, response: Response): User | nu
   const user = getAuthenticatedUser(request.headers.authorization)
   // 当前认证用户。
   if (!user) {
-    response.status(401).json({ code: 401, message: 'Unauthorized', data: null })
+    response.status(401).json({ code: 401, message: '未登录或登录状态已过期', data: null })
     return null
   }
   if (!canAccessAdminPortal(user)) {
@@ -2870,7 +3040,7 @@ function requireFounderRequest(request: Request, response: Response): User | nul
   const user = getAuthenticatedUser(request.headers.authorization)
   // 当前认证用户。
   if (!user) {
-    response.status(401).json({ code: 401, message: 'Unauthorized', data: null })
+    response.status(401).json({ code: 401, message: '未登录或登录状态已过期', data: null })
     return null
   }
   if (!isStoreFounder(user)) {
@@ -3424,7 +3594,7 @@ app.get('/api/user/settings', async (request, response) => {
   const user = getAuthenticatedUser(request.headers.authorization)
   // 当前认证用户。
   if (!user) {
-    response.status(401).json({ code: 401, message: 'Unauthorized', data: null })
+    response.status(401).json({ code: 401, message: '未登录或登录状态已过期', data: null })
     return
   }
 
@@ -3437,7 +3607,7 @@ app.put('/api/user/settings', async (request, response) => {
   const user = getAuthenticatedUser(request.headers.authorization)
   // 当前认证用户。
   if (!user) {
-    response.status(401).json({ code: 401, message: 'Unauthorized', data: null })
+    response.status(401).json({ code: 401, message: '未登录或登录状态已过期', data: null })
     return
   }
 
@@ -3856,7 +4026,7 @@ registerSqliteAdminRoutes(app, {
 // Unauthorized error handler for getRequestUserId failures.
 app.use((error: unknown, _request: Request, response: Response, next: NextFunction) => {
   if (error instanceof Error && error.message === 'Unauthorized') {
-    response.status(401).json({ code: 401, message: 'Unauthorized', data: null })
+    response.status(401).json({ code: 401, message: '未登录或登录状态已过期', data: null })
     return
   }
   next(error)

@@ -378,6 +378,35 @@ const developerGuidesTable: TableDefinition = {
 }
 // 开发者指南表定义。
 
+/**
+ * 插件开发者申请表。
+ *
+ * 每次提交都新插一行而不是覆盖同一条：被驳回后可以再申请，留档才能让审核方看出
+ * 「这个人改了几轮」。当前状态一律取该用户 created_at 最新的那一行。
+ */
+const developerApplicationsTable: TableDefinition = {
+  name: 'developer_applications',
+  comment: '插件开发者申请表',
+  columns: [
+    { name: 'id', kind: 'pk', comment: '申请ID' },
+    { name: 'user_id', kind: 'bigint', comment: '申请人用户ID' },
+    { name: 'plan', kind: 'text', default: '', comment: '打算开发的插件说明' },
+    { name: 'contact_type', kind: 'varchar', length: 20, default: 'qq', comment: '联系方式类型：qq/wechat/phone' },
+    { name: 'contact', kind: 'varchar', length: 100, default: '', comment: '联系方式内容' },
+    { name: 'status', kind: 'varchar', length: 20, default: 'pending', comment: '状态：pending/approved/rejected' },
+    { name: 'review_note', kind: 'text', nullable: true, comment: '审核意见' },
+    { name: 'reviewed_by', kind: 'bigint', nullable: true, comment: '审核人用户ID' },
+    { name: 'reviewed_at', kind: 'datetime', nullable: true, comment: '审核时间' },
+    { name: 'created_at', kind: 'datetime', defaultNow: true, comment: '提交时间' },
+    { name: 'updated_at', kind: 'datetime', defaultNow: true, onUpdateNow: true, comment: '更新时间' }
+  ],
+  indexes: [
+    { name: 'idx_user_created', columns: ['user_id', 'created_at'] },
+    { name: 'idx_status_created', columns: ['status', 'created_at'] }
+  ]
+}
+// 插件开发者申请表定义。
+
 /** 应用版本发布表。 */
 const appReleasesTable: TableDefinition = {
   name: 'app_releases',
@@ -420,6 +449,7 @@ export const TABLES: TableDefinition[] = [
   emailVerificationsTable,
   systemSettingsTable,
   developerGuidesTable,
+  developerApplicationsTable,
   appReleasesTable
 ]
 
