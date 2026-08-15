@@ -251,6 +251,8 @@ function createBrowserApi(): AToolBoxApi {
       writeBrowserData(data)
       return data.currentUser
     },
+    // 预览模式没有服务端，「重新拉取」只能把本地这份原样回给调用方。
+    refreshUserProfile: async () => readBrowserData().currentUser,
     updateUserPassword: async () => {
       const data = readBrowserData()
       // Current preview data.
@@ -259,10 +261,31 @@ function createBrowserApi(): AToolBoxApi {
       writeBrowserData(data)
       return true
     },
+    // 预览模式没有服务端，令牌永远不会被拒；返回一个空的取消函数即可。
+    onSessionExpired: () => () => undefined,
     copyClipboard: async (text) => {
       await navigator.clipboard?.writeText(text)
       return true
     },
+    // 预览模式没有服务端也没有主进程：开发者相关能力一律返回空态，
+    // 让个人中心那一栏可以走通，但不假装申请真的提交出去了。
+    getDeveloperApplication: async () => {
+      const data = readBrowserData()
+      // Current preview data.
+      return { application: null, role: 'user', isDeveloper: false, currentUser: data.currentUser }
+    },
+    submitDeveloperApplication: async () => {
+      throw new Error('浏览器预览模式无法提交申请，请在桌面客户端中操作')
+    },
+    listDevPlugins: async () => ({ devPlugins: [], plugins: readBrowserData().plugins, port: 0 }),
+    addDevPlugin: async () => {
+      throw new Error('浏览器预览模式无法读取本地目录，请在桌面客户端中操作')
+    },
+    removeDevPlugin: async () => ({ devPlugins: [], plugins: readBrowserData().plugins }),
+    reloadDevPlugin: async () => {
+      throw new Error('浏览器预览模式无法读取本地目录，请在桌面客户端中操作')
+    },
+    openDevPluginDirectory: async () => false,
     togglePlugin: async (code) => {
       const data = readBrowserData()
       // Current preview data.
@@ -606,6 +629,8 @@ function createBrowserApi(): AToolBoxApi {
     onSystemThemeChanged: () => () => undefined,
     onWindowHidden: () => () => undefined,
     onWindowShown: () => () => undefined,
+    onApplicationsChanged: () => () => undefined,
+    onApplicationIconsUpdated: () => () => undefined,
     onWindowSessionReset: () => () => undefined,
     notifyWindowSessionResetDone: () => undefined,
     onWindowFocusSearch: () => () => undefined,
@@ -636,6 +661,10 @@ function createBrowserApi(): AToolBoxApi {
     openApplication: async () => true,
     showApplicationInFolder: async () => true,
     openApplicationAsAdmin: async () => true,
+    openExternalUrl: async (url) => {
+      window.open(url, '_blank', 'noopener')
+      return true
+    },
     listRecentLaunchers: async () => readBrowserData().recentLaunchers,
     addRecentLauncher: async (payload) => {
       const data = readBrowserData()

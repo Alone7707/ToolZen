@@ -6,8 +6,73 @@ type UserProfile = {
   nickname: string
   email?: string | null
   avatar?: string | null
+  /** 稳定的头像来源地址；显示地址可能是本地缓存的 data URL，比对换没换头像要看这个。 */
+  avatarSource?: string | null
   status?: number
+  /** 服务端角色。个人中心据此决定显示「申请插件开发者」还是「开发者专区」。 */
+  role?: UserRole
+  /** 实际生效的开发者权限；管理员与创始人天然包含。 */
+  isDeveloper?: boolean
   lastLoginTime?: string | null
+}
+
+/** 服务端账号角色。 */
+type UserRole = 'user' | 'developer' | 'admin' | 'founder'
+
+/** 插件开发者申请的联系方式类型。 */
+type DeveloperContactType = 'qq' | 'wechat' | 'phone'
+
+/** 插件开发者申请记录。 */
+type DeveloperApplication = {
+  id: number
+  userId: number
+  plan: string
+  contactType: DeveloperContactType
+  contact: string
+  status: 'pending' | 'approved' | 'rejected'
+  reviewNote: string | null
+  reviewedBy: number | null
+  reviewedByName: string | null
+  reviewedAt: string | null
+  createdAt: string
+}
+
+/** 提交申请的表单载荷。 */
+type DeveloperApplicationInput = {
+  plan: string
+  contactType: DeveloperContactType
+  contact: string
+}
+
+/** 申请查询与提交的统一返回：申请记录 + 服务端最新角色。 */
+type DeveloperApplicationState = {
+  application: DeveloperApplication | null
+  role: UserRole
+  isDeveloper: boolean
+  currentUser: UserProfile | null
+}
+
+/** 本地调试插件状态。 */
+type DevPluginStatus = {
+  code: string
+  name: string
+  /** 插件根目录的绝对路径。 */
+  directory: string
+  /** 包内入口相对路径。 */
+  entryFile: string
+  version: string
+  description: string
+  icon?: string
+  keywords: string[]
+  permissions: string[]
+  config: Record<string, string | number | boolean>
+  /** 重载序号，每次重新登记递增；拼进入口 URL 用来击穿模块缓存。 */
+  revision: number
+  addedAt: string
+  /** 目录是否还在；被移走或删掉时为 false。 */
+  available: boolean
+  /** 当前托管端口下的运行时入口地址。 */
+  entryUrl: string
 }
 
 
@@ -164,8 +229,20 @@ type LocalApplication = {
   path: string
   keywords: string
   icon?: string
+  /** 图标缓存键；主进程后台补齐图标时按它把图片对上号。 */
+  iconKey?: string
   targetPath?: string
   iconPath?: string
+  /** 快捷方式登记的启动参数；同一个 exe 的不同入口只能靠它区分。 */
+  shortcutArgs?: string
+  launchCommand?: string
+  launchArgs?: string[]
+}
+
+type ApplicationLaunchPayload = {
+  path: string
+  launchCommand?: string
+  launchArgs?: string[]
 }
 
 type OperationLog = {
@@ -185,7 +262,7 @@ type SearchHistoryRecord = {
   createdAt: string
 }
 
-type LauncherItemType = 'app' | 'plugin' | 'history'
+type LauncherItemType = 'app' | 'plugin' | 'history' | 'web'
 
 type RecentLauncherType = 'app' | 'plugin'
 
@@ -198,6 +275,8 @@ type RecentLauncher = {
   icon?: string
   applicationPath?: string
   targetPath?: string
+  applicationLaunchCommand?: string
+  applicationLaunchArgs?: string[]
   pluginCode?: string
   lastUsedAt: string
 }
@@ -215,6 +294,8 @@ type PinnedLauncher = {
   keyword?: string
   applicationPath?: string
   targetPath?: string
+  applicationLaunchCommand?: string
+  applicationLaunchArgs?: string[]
   createdAt: string
 }
 
@@ -310,12 +391,30 @@ type AToolBoxApi = {
   sendRegisterEmailCode: (payload: { email: string }) => Promise<{ ttlSeconds: number; resendSeconds: number; devCodeLogged: boolean }>
   loginUser: (payload: { username: string; password: string }) => Promise<UserProfile>
   logoutUser: () => Promise<boolean>
+  /** 服务端拒绝了本地令牌（过期 / 账号被停用）时触发，此时本地登录态已被清空。 */
+  onSessionExpired: (callback: () => void) => () => void
   updateUserProfile: (payload: { nickname: string; email?: string; avatar?: string }) => Promise<UserProfile>
+  /** 重新拉取当前账号资料；未登录时返回 null。 */
+  refreshUserProfile: () => Promise<UserProfile | null>
   updateUserPassword: (payload: { oldPassword: string; newPassword: string }) => Promise<boolean>
   uploadAvatar: (payload: { dataBase64: string; mimeType?: string; fileName?: string }) => Promise<{ url: string; src: string }>
   resolveAvatar: (remoteUrl: string) => Promise<string>
   onAvatarCacheReady: (callback: (payload: { sourceUrl: string; dataUrl: string }) => void) => () => void
   copyClipboard: (text: string) => Promise<boolean>
+  /** 读取当前账号的插件开发者申请与最新角色。 */
+  getDeveloperApplication: () => Promise<DeveloperApplicationState>
+  /** 提交插件开发者申请。 */
+  submitDeveloperApplication: (payload: DeveloperApplicationInput) => Promise<DeveloperApplicationState>
+  /** 列出本地调试插件，并确保静态托管服务已启动。 */
+  listDevPlugins: () => Promise<{ devPlugins: DevPluginStatus[]; plugins: PluginRecord[]; port: number }>
+  /** 选择插件根目录并登记为调试插件；取消选择时 canceled 为 true。 */
+  addDevPlugin: () => Promise<{ canceled: boolean; devPlugins: DevPluginStatus[]; plugins: PluginRecord[]; record?: DevPluginStatus }>
+  /** 移除一个调试插件登记。 */
+  removeDevPlugin: (code: string) => Promise<{ devPlugins: DevPluginStatus[]; plugins: PluginRecord[] }>
+  /** 重新读取该调试插件目录下的 manifest.json。 */
+  reloadDevPlugin: (code: string) => Promise<{ devPlugins: DevPluginStatus[]; plugins: PluginRecord[]; record: DevPluginStatus }>
+  /** 在系统文件管理器中打开该调试插件目录。 */
+  openDevPluginDirectory: (code: string) => Promise<boolean>
   togglePlugin: (code: string) => Promise<PluginRecord[]>
   importPlugin: () => Promise<PluginRecord[]>
   /** 安装官方远程 Vue 插件（元数据 + entryUrl）。 */
@@ -395,6 +494,8 @@ type AToolBoxApi = {
   onSystemThemeChanged: (callback: (theme: 'light' | 'dark') => void) => () => void
   onWindowHidden: (callback: () => void) => () => void
   onWindowShown: (callback: () => void) => () => void
+  onApplicationsChanged: (callback: (applications: unknown) => void) => () => void
+  onApplicationIconsUpdated: (callback: (icons: Record<string, string>) => void) => () => void
   onWindowSessionReset: (callback: () => void) => () => void
   notifyWindowSessionResetDone: () => void
   onWindowFocusSearch: (callback: () => void) => () => void
@@ -411,10 +512,11 @@ type AToolBoxApi = {
   testSyncConnection: () => Promise<SyncHealth>
   loginServer: (payload: { username: string; password: string }) => Promise<Settings>
   pullServerData: () => Promise<AppData>
-  listApplications: () => Promise<LocalApplication[]>
-  openApplication: (applicationPath: string) => Promise<boolean>
+  listApplications: (forceRescan?: boolean) => Promise<LocalApplication[]>
+  openApplication: (payload: string | ApplicationLaunchPayload) => Promise<boolean>
   showApplicationInFolder: (applicationPath: string) => Promise<boolean>
-  openApplicationAsAdmin: (applicationPath: string) => Promise<boolean>
+  openApplicationAsAdmin: (payload: string | ApplicationLaunchPayload) => Promise<boolean>
+  openExternalUrl: (url: string) => Promise<boolean>
   listRecentLaunchers: () => Promise<RecentLauncher[]>
   addRecentLauncher: (payload: RecentLauncherPayload) => Promise<RecentLauncher[]>
   deleteRecentLauncher: (id: number) => Promise<RecentLauncher[]>

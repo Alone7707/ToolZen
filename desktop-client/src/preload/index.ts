@@ -43,7 +43,16 @@ const api = {
   sendRegisterEmailCode: (payload: unknown) => invoke('auth:send-email-code', payload),
   loginUser: (payload: unknown) => invoke('auth:login', payload),
   logoutUser: () => invoke('auth:logout'),
+  /** 服务端拒绝了本地令牌（过期 / 账号被停用）时触发，此时本地登录态已被清空。 */
+  onSessionExpired: (callback: () => void) => {
+    const listener = () => callback()
+    // 登录态失效事件监听器。
+    ipcRenderer.on('auth:session-expired', listener)
+    return () => ipcRenderer.removeListener('auth:session-expired', listener)
+  },
   updateUserProfile: (payload: unknown) => invoke('auth:update-profile', payload),
+  /** 重新拉取当前账号资料；未登录时返回 null。 */
+  refreshUserProfile: () => invoke('auth:refresh-profile'),
   updateUserPassword: (payload: unknown) => invoke('auth:update-password', payload),
   uploadAvatar: (payload: unknown) => invoke('avatar:upload', payload),
   resolveAvatar: (remoteUrl: string) => invoke('avatar:resolve', remoteUrl),
@@ -54,6 +63,20 @@ const api = {
     return () => ipcRenderer.removeListener('avatar:cache-ready', listener)
   },
   copyClipboard: (text: string) => invoke('clipboard:copy', text),
+  /** 读取当前账号的插件开发者申请与最新角色。 */
+  getDeveloperApplication: () => invoke('developer:application'),
+  /** 提交插件开发者申请。 */
+  submitDeveloperApplication: (payload: unknown) => invoke('developer:apply', payload),
+  /** 列出本地调试插件，并确保静态托管服务已启动。 */
+  listDevPlugins: () => invoke('dev-plugin:list'),
+  /** 选择插件根目录并登记为调试插件。 */
+  addDevPlugin: () => invoke('dev-plugin:add'),
+  /** 移除一个调试插件登记。 */
+  removeDevPlugin: (code: string) => invoke('dev-plugin:remove', code),
+  /** 重新读取该调试插件目录下的 manifest.json。 */
+  reloadDevPlugin: (code: string) => invoke('dev-plugin:reload', code),
+  /** 在系统文件管理器中打开该调试插件目录。 */
+  openDevPluginDirectory: (code: string) => invoke('dev-plugin:open-directory', code),
   togglePlugin: (code: string) => invoke('plugin:toggle', code),
   importPlugin: () => invoke('plugin:import'),
   installRemotePlugin: (payload: unknown) => invoke('plugin:install-remote', payload),
@@ -154,10 +177,11 @@ const api = {
   testSyncConnection: () => invoke('sync:test'),
   loginServer: (payload: unknown) => invoke('sync:login', payload),
   pullServerData: () => invoke('sync:pull'),
-  listApplications: () => invoke('application:list'),
-  openApplication: (applicationPath: string) => invoke('application:open', applicationPath),
+  listApplications: (forceRescan?: boolean) => invoke('application:list', Boolean(forceRescan)),
+  openApplication: (payload: unknown) => invoke('application:open', payload),
   showApplicationInFolder: (applicationPath: string) => invoke('application:show-item-in-folder', applicationPath),
-  openApplicationAsAdmin: (applicationPath: string) => invoke('application:open-as-admin', applicationPath),
+  openApplicationAsAdmin: (payload: unknown) => invoke('application:open-as-admin', payload),
+  openExternalUrl: (url: string) => invoke('web:open-external', url),
   listRecentLaunchers: () => invoke('recent-launcher:list'),
   addRecentLauncher: (payload: unknown) => invoke('recent-launcher:add', payload),
   deleteRecentLauncher: (id: number) => invoke('recent-launcher:delete', id),
@@ -195,6 +219,18 @@ const api = {
     // 主窗口显示事件监听器。
     ipcRenderer.on('window:shown', listener)
     return () => ipcRenderer.removeListener('window:shown', listener)
+  },
+  onApplicationsChanged: (callback: (applications: unknown) => void) => {
+    const listener = (_event: unknown, applications: unknown) => callback(applications)
+    // 应用入口目录变更事件监听器：新装/卸载软件后主进程主动推来最新列表。
+    ipcRenderer.on('application:changed', listener)
+    return () => ipcRenderer.removeListener('application:changed', listener)
+  },
+  onApplicationIconsUpdated: (callback: (icons: Record<string, string>) => void) => {
+    const listener = (_event: unknown, icons: Record<string, string>) => callback(icons)
+    // 图标后台补齐事件监听器：按图标缓存键增量下发，不重传整份列表。
+    ipcRenderer.on('application:icons-updated', listener)
+    return () => ipcRenderer.removeListener('application:icons-updated', listener)
   },
   onWindowSessionReset: (callback: () => void) => {
     const listener = () => callback()

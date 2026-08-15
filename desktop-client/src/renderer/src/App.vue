@@ -1,7 +1,7 @@
 <script setup lang='ts'>
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import type { Ref } from 'vue'
-import { ArrowLeft, LoaderCircle, Search, Settings as SettingsIcon, Store, UserRound, X } from 'lucide-vue-next'
+import { ArrowLeft, Code2, LoaderCircle, Search, Settings as SettingsIcon, Store, UserRound, X } from 'lucide-vue-next'
 import StatusToast from './components/common/StatusToast.vue'
 import AvatarCircleButton from './components/common/AvatarCircleButton.vue'
 import AvatarCropDialog from './components/common/AvatarCropDialog.vue'
@@ -11,6 +11,8 @@ import LauncherHomeBoard from './components/launcher/LauncherHomeBoard.vue'
 import SearchResultsGrid from './components/launcher/SearchResultsGrid.vue'
 import AccountAuthPanel from './components/account/AccountAuthPanel.vue'
 import AccountProfilePanel from './components/account/AccountProfilePanel.vue'
+import DeveloperApplyPanel from './components/account/DeveloperApplyPanel.vue'
+import DeveloperZonePanel from './components/account/DeveloperZonePanel.vue'
 import PreferencesPanel from './components/settings/PreferencesPanel.vue'
 import PluginStorePage from './components/plugins/PluginStorePage.vue'
 import BuiltinPluginHost from './components/plugins/BuiltinPluginHost.vue'
@@ -34,6 +36,7 @@ import type {
 import {
   buildApplicationContextBase,
   dedupeSearchResults,
+  detectWebUrl,
   filterByKeyword,
   getApplicationItemKey,
   getEncodingOperationDefinition,
@@ -186,10 +189,16 @@ let removeWindowHiddenListener: (() => void) | null = null
 // 主窗口隐藏事件清理方法。
 let removeWindowShownListener: (() => void) | null = null
 // 主窗口显示事件清理方法。
+let removeApplicationsChangedListener: (() => void) | null = null
+// 本机应用列表变更事件清理方法。
+let removeApplicationIconsUpdatedListener: (() => void) | null = null
+// 本机应用图标补齐事件清理方法。
 let removeWindowSessionResetListener: (() => void) | null = null
 // 显示前会话重置事件清理方法。
 let removeWindowFocusSearchListener: (() => void) | null = null
 // 主窗口请求聚焦搜索框事件清理方法。
+let removeSessionExpiredListener: (() => void) | null = null
+// 登录态失效事件清理方法。
 let adaptiveHeightTimer: number | null = null
 // 主窗口高度更新防抖定时器。
 let adaptiveHeightInitialized = false
@@ -268,7 +277,7 @@ function syncSystemTheme(): void {
 function buildApplicationContextItem(item: LocalApplication): LauncherContextItem {
   return {
     ...buildApplicationContextBase(item),
-    action: () => openApplication(item.path)
+    action: () => openApplication(item.path, item.launchCommand, item.launchArgs)
   }
 }
 
@@ -292,7 +301,7 @@ function isValidEncodingOperation(value: string): value is EncodingOperation {
  */
 async function runPinnedLauncher(item: PinnedLauncher): Promise<void> {
   if (item.itemType === 'app' && item.applicationPath) {
-    await openApplication(item.applicationPath)
+    await openApplication(item.applicationPath, item.applicationLaunchCommand, item.applicationLaunchArgs)
     return
   }
   if (item.itemType === 'plugin') {
@@ -313,7 +322,7 @@ async function runPinnedLauncher(item: PinnedLauncher): Promise<void> {
  */
 async function runRecentLauncher(item: RecentLauncher): Promise<void> {
   if (item.itemType === 'app' && item.applicationPath) {
-    await openApplication(item.applicationPath)
+    await openApplication(item.applicationPath, item.applicationLaunchCommand, item.applicationLaunchArgs)
     return
   }
   if (item.itemType === 'plugin' && item.pluginCode) {
@@ -351,6 +360,13 @@ function encodingTileIcon(): string {
 }
 
 /**
+ * 「打开网址」结果的统一图标。
+ */
+function webTileIcon(): string {
+  return resolvePluginIconSource('🌐', 'sky', '网址')
+}
+
+/**
  * 启动项磁贴视觉：插件项用与商店完全相同的一体化图标（图标 + 底色烘焙在图片内）。
  * 图片型图标透明底原样使用，不再叠加 CSS 底色。
  */
@@ -376,14 +392,14 @@ function resolveLauncherTileVisual(item: { itemType: string; itemKey: string; ti
  * 构建最近使用启动项磁贴。
  */
 function buildRecentLauncherTiles(): LauncherTile[] {
-  return recentLaunchers.value.map((item, index) => ({ id: 'recent-tile-' + item.id, itemKey: item.itemKey, itemType: item.itemType, title: item.title, detail: item.description, description: item.description, ...resolveLauncherTileVisual(item, index), applicationPath: item.applicationPath, targetPath: item.targetPath, action: () => runRecentLauncher(item) }))
+  return recentLaunchers.value.map((item, index) => ({ id: 'recent-tile-' + item.id, itemKey: item.itemKey, itemType: item.itemType, title: item.title, detail: item.description, description: item.description, ...resolveLauncherTileVisual(item, index), applicationPath: item.applicationPath, targetPath: item.targetPath, applicationLaunchCommand: item.applicationLaunchCommand, applicationLaunchArgs: item.applicationLaunchArgs, action: () => runRecentLauncher(item) }))
 }
 
 /**
  * 构建固定启动项。
  */
 function buildPinnedLauncherTiles(): LauncherTile[] {
-  return pinnedLaunchers.value.slice(0, 18).map((item, index) => ({ id: 'pin-tile-' + item.id, itemKey: item.itemKey, itemType: item.itemType, title: item.title, detail: item.description, description: item.description, ...resolveLauncherTileVisual(item, index), keyword: item.keyword, applicationPath: item.applicationPath, targetPath: item.targetPath, action: () => runPinnedLauncher(item) }))
+  return pinnedLaunchers.value.slice(0, 18).map((item, index) => ({ id: 'pin-tile-' + item.id, itemKey: item.itemKey, itemType: item.itemType, title: item.title, detail: item.description, description: item.description, ...resolveLauncherTileVisual(item, index), keyword: item.keyword, applicationPath: item.applicationPath, targetPath: item.targetPath, applicationLaunchCommand: item.applicationLaunchCommand, applicationLaunchArgs: item.applicationLaunchArgs, action: () => runPinnedLauncher(item) }))
 }
 
 /**
@@ -783,7 +799,7 @@ function isContextApplication(): boolean {
  * 生成固定启动项载荷。
  */
 function toPinnedLauncherPayload(item: LauncherContextItem): PinnedLauncherPayload {
-  return { itemKey: item.itemKey, itemType: item.itemType, title: item.title, description: item.description, icon: item.iconUrl, keyword: item.keyword, applicationPath: item.applicationPath, targetPath: item.targetPath }
+  return { itemKey: item.itemKey, itemType: item.itemType, title: item.title, description: item.description, icon: item.iconUrl, keyword: item.keyword, applicationPath: item.applicationPath, targetPath: item.targetPath, applicationLaunchCommand: item.applicationLaunchCommand, applicationLaunchArgs: item.applicationLaunchArgs }
 }
 
 /**
@@ -959,9 +975,9 @@ async function openContextApplicationAsAdmin(): Promise<void> {
   const applicationPath = contextMenu.item?.applicationPath
   // 本机应用路径。
   if (!applicationPath) return
-  await window.atoolbox.openApplicationAsAdmin(applicationPath)
+  await window.atoolbox.openApplicationAsAdmin({ path: applicationPath, launchCommand: contextMenu.item?.applicationLaunchCommand, launchArgs: contextMenu.item?.applicationLaunchArgs })
   resetSearchAfterApplicationLaunch()
-  await recordApplicationLaunch(applicationPath)
+  await recordApplicationLaunch(applicationPath, contextMenu.item?.applicationLaunchCommand, contextMenu.item?.applicationLaunchArgs)
   setStatus('已请求管理员身份打开')
   hideContextMenu()
 }
@@ -1193,7 +1209,8 @@ function handleGlobalKeydown(event: KeyboardEvent): void {
     return
   }
   if (personalCenterOpen.value) {
-    if (personalCenterView.value === 'settings') selectPersonalCenterView('account')
+    // 子页面先退回账号页，再按一次才关掉整个个人中心。
+    if (personalCenterView.value !== 'account') selectPersonalCenterView('account')
     else requestClosePersonalCenter()
     return
   }
@@ -1358,6 +1375,12 @@ function buildSearchResults(word: string): SearchResult[] {
   // 图片候选插件结果，始终排在最前。
   // 没输关键词时空词会命中全部条目，此时只展示图片插件，避免整个列表被倒出来。
   if (imageCandidateMatches.length && !word.trim()) return imageCandidateMatches
+  const webUrl = detectWebUrl(word)
+  // 输入识别出的网址（已补全协议）。
+  const webUrlMatches: SearchResult[] = webUrl
+    ? [{ id: 'web-url', itemKey: 'web:' + webUrl, itemType: 'web' as const, type: '网页', title: '打开网址', description: webUrl, icon: webTileIcon(), action: () => openWebUrl(webUrl) }]
+    : []
+  // 手输网址的意图最明确，排在剪贴板图片候选与全部常规匹配之前。
   const pluginMatches = rankSearchItems(enabledPlugins.value, word, (plugin) => [plugin.name, plugin.code, plugin.description, plugin.keywords.join(',')]).map((plugin) => ({ id: 'plugin-' + plugin.code, itemKey: 'plugin:' + plugin.code, itemType: 'plugin' as const, type: '插件', title: plugin.name, description: plugin.description, icon: plugin.code === 'encoding_assistant' ? encodingTileIcon() : pluginTileIcon(plugin), action: () => openPlugin(plugin.code) }))
   // 插件匹配结果。
   const encodingOperationMatches = rankSearchItems(encodingOperations, word, (operation) => [operation.label, operation.code, operation.keywords.join(',')]).map((operation) => ({ id: 'encoding-operation-' + operation.code, itemKey: 'encoding:' + operation.code, itemType: 'plugin' as const, type: '编码助手', title: operation.label, description: '编码助手独立功能', icon: encodingTileIcon(), action: () => openEncodingAssistant(operation.code, '') }))
@@ -1390,9 +1413,10 @@ function buildSearchResults(word: string): SearchResult[] {
   const featureCmdMatches = buildFeatureCmdMatches(word)
   // 插件功能指令命中结果。
   results.push(...featureCmdMatches, ...encodingOperationMatches, ...pluginMatches, ...historyMatches, ...appMatches)
-  const rankedResults = dedupeSearchResults(results).filter((result) => !imageCandidateMatches.some((item) => item.itemKey === result.itemKey))
-  // 常规结果，剔除与图片插件重复的条目，避免同一插件出现两张卡片。
-  return [...imageCandidateMatches, ...rankedResults].slice(0, 50)
+  const rankedResults = dedupeSearchResults(results).filter((result) => !imageCandidateMatches.some((item) => item.itemKey === result.itemKey) && !webUrlMatches.some((item) => normalizeResultTitle(item.title) === normalizeResultTitle(result.title)))
+  // 常规结果，剔除与图片插件、置顶网址项重复的条目，避免同一入口出现两张卡片。
+  // 网址项绕过了 dedupeSearchResults 以保证置顶，重复只能在这里剔除。
+  return [...webUrlMatches, ...imageCandidateMatches, ...rankedResults].slice(0, 50)
 }
 
 /**
@@ -1591,6 +1615,17 @@ function dismissImageCandidate(): void {
 }
 
 /**
+ * 一键清空搜索框文字并回到首个候选。
+ * 图片候选自带移除入口，这里不连带清掉，避免误伤刚粘贴的图片。
+ */
+function clearKeyword(): void {
+  if (!keyword.value) return
+  keyword.value = ''
+  selectedLauncherIndex.value = 0
+  focusSearchInput()
+}
+
+/**
  * 读取窗口隐藏后重置秒数，默认 30，范围 0-3600。
  * 0 表示隐藏后立即重置。
  */
@@ -1733,6 +1768,59 @@ function handleWindowSessionReset(): void {
 function handleWindowShown(): void {
   clearWindowSessionResetTimer()
   focusSearchInput()
+  void refreshApplicationsOnDemand()
+}
+
+/**
+ * 主进程推来最新的本机应用列表（新装或卸载软件后触发）。
+ */
+function handleApplicationsChanged(payload: unknown): void {
+  if (!Array.isArray(payload)) return
+  applications.value = payload as LocalApplication[]
+}
+
+/**
+ * 主进程补齐了一批应用图标：按图标缓存键就地贴到对应的应用上。
+ *
+ * 一张图标可能被多个入口共用（同一个程序的开始菜单项与桌面快捷方式），
+ * 所以要遍历整份列表而不是找到一个就停。
+ */
+function handleApplicationIconsUpdated(icons: Record<string, string>): void {
+  if (!icons || typeof icons !== 'object') return
+  let changed = false
+  // 本次是否真的更新了图标。
+  const nextApplications = applications.value.map((item) => {
+    const icon = item.iconKey ? icons[item.iconKey] : undefined
+    // 本轮补齐到的图标。
+    if (!icon || item.icon === icon) return item
+    changed = true
+    return { ...item, icon }
+  })
+  if (changed) applications.value = nextApplications
+}
+
+/** 唤出时重新拉取应用列表的最小间隔。目录监听是主路径，这里只是兜底，
+ *  不必每次唤出都扫盘。 */
+const applicationRefreshIntervalMs = 3000
+let lastApplicationRefreshAt = 0
+// 最近一次主动拉取应用列表的时间戳。
+
+/**
+ * 窗口唤出时按需刷新本机应用列表。
+ *
+ * 历史上这份列表只在启动和登录时各拉一次，之后整个会话都不再更新，
+ * 于是新装的软件必须重启客户端才搜得到。目录监听失效时由这里兜底。
+ */
+async function refreshApplicationsOnDemand(): Promise<void> {
+  const now = Date.now()
+  // 当前时间戳。
+  if (now - lastApplicationRefreshAt < applicationRefreshIntervalMs) return
+  lastApplicationRefreshAt = now
+  try {
+    applications.value = await window.atoolbox.listApplications(true)
+  } catch {
+    // 刷新失败保留上一份列表：搜不到新软件也好过整个应用列表变空。
+  }
 }
 
 /**
@@ -1740,6 +1828,8 @@ function handleWindowShown(): void {
  */
 function handleWindowFocusSearch(): void {
   focusSearchInput()
+  // 窗口已经可见时主进程只发这个事件，不发 window:shown，兜底刷新也得挂一份。
+  void refreshApplicationsOnDemand()
 }
 
 /**
@@ -1839,6 +1929,49 @@ function openPersonalCenter(): void {
   personalCenterOpen.value = true
   hideContextMenu()
   scheduleAdaptiveWindowHeight()
+  void refreshCurrentUserProfile()
+}
+
+/**
+ * 把重新拉到的资料并回当前账号。
+ *
+ * 头像单独处理：只要来源地址没变，就保留原来那个显示地址不动。主进程给的显示地址
+ * 在缓存未命中时是远程 URL、命中后是 data URL，同一张图前后两次拿到的字符串不同——
+ * 换过去会让 AvatarCircleButton 的 watch 重跑一遍解析，头像白闪一下。
+ */
+function mergeRefreshedProfile(next: UserProfile): void {
+  const previous = currentUser.value
+  // 刷新前的账号资料。
+  if (!previous) return
+
+  // 必须赶在覆盖 currentUser 之前问：这个 computed 是拿 profileForm 和 currentUser 比的，
+  // 先换掉基准再问「有没有草稿」，原本同步的表单会一律被判成有改动，于是永远不回填——
+  // 而头像绑的是 profileForm.avatar || currentUser.avatar，表单里那张旧图会一直压着新的。
+  const hadDraft = hasUnsavedProfileChanges.value
+  // 刷新前用户是否正在编辑。
+  const sameAvatar = Boolean(previous.avatarSource) && previous.avatarSource === next.avatarSource
+  // 头像来源是否没变。
+  currentUser.value = sameAvatar ? { ...next, avatar: previous.avatar } : next
+
+  // 正在编辑就不动表单：这次刷新是「顺手对齐」，不该把用户打了一半的字冲掉。
+  if (!hadDraft) resetProfileFormFromUser()
+}
+
+/**
+ * 打开个人中心时重新拉一次账号资料。
+ *
+ * 资料可能在后台管理或另一台设备上改过，客户端不问就一直显示旧的。失败不打扰用户：
+ * 这不是他主动发起的操作，离线时本地缓存照样能看，弹一条错误只是噪声。
+ */
+async function refreshCurrentUserProfile(): Promise<void> {
+  if (!currentUser.value) return
+  try {
+    const profile = await window.atoolbox.refreshUserProfile()
+    // 服务端上的最新资料，未登录时为 null。
+    if (profile) mergeRefreshedProfile(profile)
+  } catch {
+    // 静默：离线或令牌失效都由各自的路径处理（后者会走 auth:session-expired）。
+  }
 }
 
 /**
@@ -1924,15 +2057,19 @@ function requestClosePersonalCenter(): void {
 }
 
 /**
- * 切换个人中心内的账号或设置页面（不打开插件商店）。
+ * 切换个人中心内的账号、开发者或设置页面（不打开插件商店）。
  */
 function selectPersonalCenterView(view: PersonalCenterView): void {
   if (pluginStoreOpen.value) pluginStoreOpen.value = false
   if (personalCenterView.value === 'settings' && view !== 'settings' && isRecordingShortcut.value) void stopShortcutRecording()
   personalCenterView.value = view
+  // 开发者那一栏的内容全靠服务端的角色与申请状态决定，进来才拉，不进就不发请求。
+  if (view === 'developer') void loadDeveloperState()
   if (!personalCenterOpen.value) {
     personalCenterOpen.value = true
     scheduleAdaptiveWindowHeight()
+    // 只在「从关闭到打开」这一下刷新资料；已经打开时来回切侧栏不必反复请求。
+    void refreshCurrentUserProfile()
   }
 }
 
@@ -2047,11 +2184,20 @@ async function downloadOfficialPluginFromStore(item: StoreCatalogItem): Promise<
 
 /**
  * 当前选中插件是否为可异步加载的远程 Vue 插件。
+ *
+ * local 一并放行：本地调试插件由主进程的 127.0.0.1 静态服务托管，拿到的同样是
+ * http 入口，加载链路与远程插件没有区别，只是来源在本机。判据仍然是入口协议本身，
+ * 没有 http(s) 入口的历史 local 记录（旧版直接存磁盘路径）照样不会进这条分支。
  */
 function isSelectedRemoteVuePlugin(): boolean {
   const plugin = selectedPlugin.value
   // 当前插件。
-  return Boolean(plugin && plugin.pluginType === 'remote' && plugin.entry && /^https?:\/\//i.test(plugin.entry))
+  return Boolean(
+    plugin
+    && (plugin.pluginType === 'remote' || plugin.pluginType === 'local')
+    && plugin.entry
+    && /^https?:\/\//i.test(plugin.entry)
+  )
 }
 
 /**
@@ -2147,6 +2293,8 @@ async function performAuthSubmit(): Promise<void> {
       : await window.atoolbox.loginUser({ username: authForm.username, password: authForm.password })
     await loadData()
     await loadAuxiliaryData()
+    // 登录后静默对齐一次开发者身份，否则侧栏会把已有的开发者也显示成「申请插件开发者」。
+    void loadDeveloperState(true)
     resetAuthForm()
     // 登录成功后立即清掉凭据，避免退出登录时旧信息又出现在表单里。
     setStatus(isRegister ? '注册成功，已自动登录' : '登录成功')
@@ -2334,6 +2482,8 @@ async function performLogout(): Promise<void> {
     await window.atoolbox.logoutUser()
     currentUser.value = null
     pinnedLaunchers.value = []
+    resetDeveloperState()
+    // 换账号后开发者身份必然不同，留着上一位的状态会让侧栏显示错误的入口。
     authMode.value = 'login'
     resetAuthForm()
     // 退出后账号页会切回登录/注册面板，这里保证它是干净的登录态。
@@ -2346,6 +2496,23 @@ async function performLogout(): Promise<void> {
 
 const { pending: isLoggingOut, run: logout } = useAsyncAction(performLogout)
 // 退出登录：请求期间禁用按钮，并拦截连点。
+
+/**
+ * 服务端拒绝了本地令牌：主进程那边已经把登录态清干净，这里把界面对齐。
+ *
+ * 令牌有效期 7 天，过期时客户端不会收到任何通知——不做这次对齐，界面会一直显示
+ * 已登录，而每个要联网的操作都报错，用户根本看不出该去重新登录。
+ */
+function handleSessionExpired(): void {
+  if (!currentUser.value) return
+  currentUser.value = null
+  pinnedLaunchers.value = []
+  resetDeveloperState()
+  authMode.value = 'login'
+  resetAuthForm()
+  resetProfileFormFromUser()
+  setStatus('登录状态已过期，请重新登录', 6000)
+}
 
 /**
  * 隐藏主窗口。
@@ -2368,8 +2535,13 @@ async function runSearchResult(result: SearchResult): Promise<void> {
   const searchKeyword = keyword.value || result.title
   // 执行搜索结果前保存的搜索关键词。
   await result.action()
-  if (result.type === '快捷识别') return
-  // 快捷识别的原始内容可能包含完整文档或隐私数据，不写入搜索历史。
+  // 搜索历史只收「应用」。插件、编码功能这些本身就是搜索结果里的独立条目，
+  // 再记一笔只会重复出一张没有图标、点了仅回填输入框的卡片；而它们的 keyword
+  // 存的往往是被处理的原文（Base64 密文、带 token 的长 URL），既是垃圾也是隐私风险。
+  // 历史项自己更不能记：它的动作只是把原关键词填回输入框重新搜一次，
+  // 记账会让同一条记录每点一次就复制一条，把有用的历史挤出上限。
+  // 主进程的 addSearchHistoryRecord 有同样的闸门，这里提前挡掉只是为了少发一次 IPC。
+  if (result.type !== '应用') return
   searchHistory.value = await window.atoolbox.addSearchHistory({ keyword: searchKeyword, resultType: result.type, title: result.title, description: result.description })
 }
 
@@ -2538,7 +2710,7 @@ async function togglePlugin(code: string) {
 }
 
 /**
- * 导入本地插件。
+ * 导入本地插件目录（与开发者专区里登记调试插件是同一条路径）。
  * 从插件商店触发时保持商店打开，便于继续浏览/打开刚导入的插件。
  */
 async function importPlugin() {
@@ -2550,15 +2722,243 @@ async function importPlugin() {
   }
   const previousCount = plugins.value.length
   // 导入前插件数量，用于判断是否实际新增。
-  const nextPlugins = await window.atoolbox.importPlugin()
-  // 主进程返回的最新插件列表（取消对话框时通常仍为原列表）。
-  plugins.value = nextPlugins
-  if (nextPlugins.length > previousCount) {
-    setStatus('插件已导入')
+  try {
+    const nextPlugins = await window.atoolbox.importPlugin()
+    // 主进程返回的最新插件列表（取消对话框时通常仍为原列表）。
+    plugins.value = nextPlugins
+    // 覆盖同一个编码时总数不变，所以这里只把「确实多了一个」当作新增来报。
+    if (nextPlugins.length > previousCount) {
+      setStatus('插件已导入')
+      return
+    }
+    if (pluginStoreOpen.value) {
+      setStatus('未选择插件或已取消导入')
+    }
+  } catch (error) {
+    // 选错目录（没有 manifest.json、入口不存在、编码与内置插件冲突）都从这里出来，
+    // 主进程给的错误已经说清是哪一条，原样透出比再包一层「导入失败」有用。
+    setStatus(toErrorMessage(error, '导入插件失败'), 5000)
+  }
+}
+
+// ---- 开发者专区 ----
+
+const developerApplication = ref<DeveloperApplication | null>(null)
+// 当前账号最近一次插件开发者申请，null 表示从未申请。
+const isDeveloperStateLoading = ref(false)
+// 申请状态加载中。
+const isDeveloperSubmitting = ref(false)
+// 申请提交中。
+const developerError = ref('')
+// 申请面板的错误提示。
+const devPlugins = ref<DevPluginStatus[]>([])
+// 已登记的本地调试插件。
+const devPluginPort = ref(0)
+// 本地静态托管端口，0 表示未就绪。
+const devPluginBusyCode = ref('')
+// 正在处理的调试插件编码；选目录时为固定标记 'add'。
+const devPluginError = ref('')
+// 调试插件区域的错误提示。
+
+/**
+ * 当前账号是否具备插件开发者权限（管理员与创始人天然具备）。
+ *
+ * 从 currentUser 推导而不是等接口回包：角色随账号资料一起缓存在本地，接口只负责把它
+ * 刷新到最新。若单独用一个 ref 存服务端结果，开发者在启动瞬间会先看到「申请插件开发者」，
+ * 服务端不可达时更是一直停在那个错误的入口上。
+ */
+const isDeveloperAccount = computed(() => Boolean(currentUser.value?.isDeveloper))
+
+/** 插件开发者后台地址：跟着「设置 - 服务端地址」走，换服务端不用改代码。 */
+const developerAdminUrl = computed(() => {
+  const base = String(settings.apiBaseUrl || '').trim().replace(/\/+$/, '')
+  // 规范化后的服务端地址。
+  return base ? `${base}/admin` : ''
+})
+
+/** 个人中心侧栏那一项的文案，也是「申请」与「专区」两态的唯一判据。 */
+const developerNavLabel = computed(() => (isDeveloperAccount.value ? '开发者专区' : '申请插件开发者'))
+
+/** 个人中心顶部标题。三个子页面各自一句，堆在模板里的三元表达式已经读不动了。 */
+const personalCenterTitle = computed(() => {
+  if (personalCenterView.value === 'developer') return developerNavLabel.value
+  return personalCenterView.value === 'account' ? '我的账号' : '设置'
+})
+
+/** 个人中心顶部副标题。 */
+const personalCenterSubtitle = computed(() => {
+  if (personalCenterView.value === 'developer') {
+    // 与卡片内的说明分工：这里讲「要做什么」，卡片里讲「通过后能得到什么」，避免两处重复。
+    return isDeveloperAccount.value ? '进入插件开发者后台并调试本地插件' : '说明你想做的插件，并留一个联系方式'
+  }
+  if (personalCenterView.value === 'account') {
+    return currentUser.value ? '管理账号资料和安全信息' : '登录后可安装插件并同步账号数据'
+  }
+  return '调整启动、主题和同步选项'
+})
+
+/** 侧栏品牌区的副标题。 */
+const personalCenterBrandHint = computed(() => {
+  if (personalCenterView.value === 'developer') return '插件开发'
+  return personalCenterView.value === 'account' ? '账号信息' : '偏好设置'
+})
+
+/** 把 IPC 错误收敛成一句可读文案。 */
+function toErrorMessage(error: unknown, fallback: string): string {
+  return error instanceof Error ? error.message : fallback
+}
+
+/**
+ * 清空开发者相关状态。换账号时必须调用，否则会把上一位的身份留给下一位。
+ *
+ * 不必清开发者身份：它由 currentUser 推导，登出把 currentUser 置空就一起没了。
+ */
+function resetDeveloperState(): void {
+  developerApplication.value = null
+  developerError.value = ''
+  devPlugins.value = []
+  devPluginError.value = ''
+  devPluginBusyCode.value = ''
+  if (personalCenterView.value === 'developer') personalCenterView.value = 'account'
+}
+
+/**
+ * 读取申请状态与角色。
+ *
+ * 角色以服务端为准：管理员通过申请后客户端收不到任何通知，只有这次请求能把本地缓存的
+ * 角色刷新掉，侧栏那一项才会从「申请插件开发者」翻成「开发者专区」。
+ *
+ * silent 用于启动与登录后的预热：那两处用户并没有主动要看这一页，服务端不可达时
+ * 弹一条错误只是噪声，等他真点进来再报。
+ */
+async function loadDeveloperState(silent = false): Promise<void> {
+  if (!currentUser.value) return
+  isDeveloperStateLoading.value = true
+  developerError.value = ''
+  try {
+    const state = await window.atoolbox.getDeveloperApplication()
+    // 服务端返回的申请与角色。
+    developerApplication.value = state.application
+    // 覆盖 currentUser 就等于更新了开发者身份：isDeveloperAccount 从它推导。
+    if (state.currentUser) currentUser.value = state.currentUser
+    if (state.isDeveloper) await loadDevPlugins(silent)
+  } catch (error) {
+    if (!silent) developerError.value = toErrorMessage(error, '读取申请状态失败')
+  } finally {
+    isDeveloperStateLoading.value = false
+  }
+}
+
+/** 提交插件开发者申请。 */
+async function submitDeveloperApplication(payload: DeveloperApplicationInput): Promise<void> {
+  isDeveloperSubmitting.value = true
+  developerError.value = ''
+  try {
+    const state = await window.atoolbox.submitDeveloperApplication(payload)
+    // 提交结果。角色不会因为提交而改变，这里只更新申请记录。
+    developerApplication.value = state.application
+    setStatus('申请已提交，请等待审核')
+  } catch (error) {
+    developerError.value = toErrorMessage(error, '提交申请失败')
+  } finally {
+    isDeveloperSubmitting.value = false
+  }
+}
+
+/** 拉取已登记的调试插件，并确保本地托管服务已启动。 */
+async function loadDevPlugins(silent = false): Promise<void> {
+  devPluginError.value = ''
+  try {
+    const result = await window.atoolbox.listDevPlugins()
+    devPlugins.value = result.devPlugins
+    devPluginPort.value = result.port
+    plugins.value = result.plugins
+  } catch (error) {
+    if (!silent) devPluginError.value = toErrorMessage(error, '读取调试插件失败')
+  }
+}
+
+/** 选择插件根目录并登记为调试插件。 */
+async function addDevPlugin(): Promise<void> {
+  devPluginBusyCode.value = 'add'
+  devPluginError.value = ''
+  try {
+    const result = await window.atoolbox.addDevPlugin()
+    devPlugins.value = result.devPlugins
+    plugins.value = result.plugins
+    if (!result.canceled) setStatus(`调试插件「${result.record?.name || ''}」已加载`)
+  } catch (error) {
+    devPluginError.value = toErrorMessage(error, '加载插件目录失败')
+  } finally {
+    devPluginBusyCode.value = ''
+  }
+}
+
+/**
+ * 重新读取 manifest.json 并换发入口地址。
+ *
+ * 只改插件源码其实不必点这里——静态服务响应带 no-store，但 import() 认 URL 缓存模块，
+ * 所以主进程每次重载都会把入口的 revision 参数加一，等于换了一个模块地址。
+ */
+async function reloadDevPlugin(code: string): Promise<void> {
+  devPluginBusyCode.value = code
+  devPluginError.value = ''
+  try {
+    const result = await window.atoolbox.reloadDevPlugin(code)
+    devPlugins.value = result.devPlugins
+    plugins.value = result.plugins
+    setStatus(`「${result.record.name}」已重新加载`)
+  } catch (error) {
+    devPluginError.value = toErrorMessage(error, '重新加载失败')
+  } finally {
+    devPluginBusyCode.value = ''
+  }
+}
+
+/** 移除一个调试插件登记。 */
+async function removeDevPlugin(code: string): Promise<void> {
+  devPluginBusyCode.value = code
+  devPluginError.value = ''
+  try {
+    const result = await window.atoolbox.removeDevPlugin(code)
+    devPlugins.value = result.devPlugins
+    plugins.value = result.plugins
+    setStatus('已移除调试插件')
+  } catch (error) {
+    devPluginError.value = toErrorMessage(error, '移除失败')
+  } finally {
+    devPluginBusyCode.value = ''
+  }
+}
+
+/** 在系统文件管理器中打开该调试插件目录。 */
+async function openDevPluginDirectory(code: string): Promise<void> {
+  try {
+    await window.atoolbox.openDevPluginDirectory(code)
+  } catch (error) {
+    devPluginError.value = toErrorMessage(error, '打开目录失败')
+  }
+}
+
+/** 关掉个人中心并在启动器里打开这个调试插件。 */
+async function openDevPluginWorkspace(code: string): Promise<void> {
+  const plugin = plugins.value.find((item) => item.code === code)
+  // 目标调试插件。
+  if (!plugin) {
+    devPluginError.value = '该插件尚未加载，请先重新加载目录'
     return
   }
-  if (pluginStoreOpen.value) {
-    setStatus('未选择插件或已取消导入')
+  closePersonalCenter()
+  await openPlugin(code)
+}
+
+/** 用系统浏览器打开插件开发者后台。 */
+async function openDeveloperAdmin(): Promise<void> {
+  if (!developerAdminUrl.value) return
+  try {
+    await window.atoolbox.openExternalUrl(developerAdminUrl.value)
+  } catch (error) {
+    devPluginError.value = toErrorMessage(error, '打开后台失败')
   }
 }
 
@@ -2647,11 +3047,28 @@ async function copyPluginOutput() {
 /**
  * 记录本程序启动的本地应用。
  */
-async function recordApplicationLaunch(applicationPath: string): Promise<void> {
-  const application = applications.value.find((item) => item.path === applicationPath)
+async function recordApplicationLaunch(applicationPath: string, launchCommand?: string, launchArgs?: string[]): Promise<void> {
+  const normalizedPath = applicationPath.trim().toLowerCase()
+  // 用于匹配的应用路径。
+  const normalizedCommand = launchCommand?.trim().toLowerCase() || ''
+  // 用于区分同一路径下不同入口的启动命令。
+  const normalizedArgs = launchArgs || []
+  // 用于区分带参数系统工具的启动参数。
+  const matchedApplication = applications.value.find((item) => {
+    if (item.path.trim().toLowerCase() !== normalizedPath) return false
+    const itemCommand = item.launchCommand?.trim().toLowerCase() || ''
+    // 列表项登记的启动命令。
+    const itemArgs = item.launchArgs || []
+    // 列表项登记的启动参数。
+    return itemCommand === normalizedCommand && itemArgs.length === normalizedArgs.length && itemArgs.every((arg, index) => arg === normalizedArgs[index])
+  })
+  // 精确匹配到的本地应用。
+  const application = matchedApplication || (!launchCommand && normalizedArgs.length === 0
+    ? applications.value.find((item) => item.path.trim().toLowerCase() === normalizedPath)
+    : undefined)
   // 当前启动的本地应用。
   if (!application) return
-  recentLaunchers.value = await window.atoolbox.addRecentLauncher({ itemKey: getApplicationItemKey(application), itemType: 'app', title: application.name, description: application.path, icon: application.icon, applicationPath: application.path, targetPath: application.targetPath })
+  recentLaunchers.value = await window.atoolbox.addRecentLauncher({ itemKey: getApplicationItemKey(application), itemType: 'app', title: application.name, description: application.path, icon: application.icon, applicationPath: application.path, targetPath: application.targetPath, applicationLaunchCommand: application.launchCommand, applicationLaunchArgs: application.launchArgs })
 }
 
 /**
@@ -2668,13 +3085,27 @@ function resetSearchAfterApplicationLaunch(): void {
 /**
  * 打开本地应用并记录最近使用。
  */
-async function openApplication(applicationPath: string): Promise<void> {
+async function openApplication(applicationPath: string, launchCommand?: string, launchArgs?: string[]): Promise<void> {
+  const launchPayload: ApplicationLaunchPayload = { path: applicationPath, launchCommand, launchArgs }
+  // 本次应用启动载荷。
   try {
-    await window.atoolbox.openApplication(applicationPath)
+    await window.atoolbox.openApplication(launchPayload)
     resetSearchAfterApplicationLaunch()
-    await recordApplicationLaunch(applicationPath)
+    await recordApplicationLaunch(applicationPath, launchCommand, launchArgs)
   } catch (error) {
     setStatus(error instanceof Error ? error.message : '应用打开失败')
+  }
+}
+
+/**
+ * 用系统默认浏览器打开网址。
+ */
+async function openWebUrl(url: string): Promise<void> {
+  try {
+    await window.atoolbox.openExternalUrl(url)
+    resetSearchAfterApplicationLaunch()
+  } catch (error) {
+    setStatus(error instanceof Error ? error.message : '网址打开失败')
   }
 }
 
@@ -3065,11 +3496,17 @@ onMounted(async () => {
   removeApplicationUpdateStateListener = window.atoolbox.onUpdateStateChanged(handleApplicationUpdateState)
   removeWindowHiddenListener = window.atoolbox.onWindowHidden(handleWindowHidden)
   removeWindowShownListener = window.atoolbox.onWindowShown(handleWindowShown)
+  removeApplicationsChangedListener = window.atoolbox.onApplicationsChanged(handleApplicationsChanged)
+  removeApplicationIconsUpdatedListener = window.atoolbox.onApplicationIconsUpdated(handleApplicationIconsUpdated)
   removeWindowSessionResetListener = window.atoolbox.onWindowSessionReset(handleWindowSessionReset)
   removeWindowFocusSearchListener = window.atoolbox.onWindowFocusSearch(handleWindowFocusSearch)
+  removeSessionExpiredListener = window.atoolbox.onSessionExpired(handleSessionExpired)
   applicationUpdateState.value = await window.atoolbox.getUpdateState()
   await loadData()
   await loadAuxiliaryData()
+  // 已登录时静默对齐一次开发者身份：侧栏那一项的文案取决于它，不能等用户点进去才知道。
+  // 不 await——服务端不可达时不该拖慢启动，失败只影响那一项的文案。
+  void loadDeveloperState(true)
   await nextTick()
   const workspaceElement = document.querySelector('.workspace')
   // 用于监听内容变化的工作区根元素。
@@ -3099,10 +3536,16 @@ onUnmounted(() => {
   removeWindowHiddenListener = null
   removeWindowShownListener?.()
   removeWindowShownListener = null
+  removeApplicationsChangedListener?.()
+  removeApplicationsChangedListener = null
+  removeApplicationIconsUpdatedListener?.()
+  removeApplicationIconsUpdatedListener = null
   removeWindowSessionResetListener?.()
   removeWindowSessionResetListener = null
   removeWindowFocusSearchListener?.()
   removeWindowFocusSearchListener = null
+  removeSessionExpiredListener?.()
+  removeSessionExpiredListener = null
   removeSystemThemeChangedListener?.()
   removeSystemThemeChangedListener = null
   workspaceMutationObserver?.disconnect()
@@ -3149,6 +3592,20 @@ onUnmounted(() => {
               <button v-if='hasImageCandidate && !isImageCandidateLoading' type='button' class='search-image-chip-dismiss' title='移除图片（Esc）' aria-label='移除图片' @click='dismissImageCandidate'>✕</button>
             </span>
             <input v-model='keyword' :placeholder='searchPlaceholder' @focus='openSearchView' @paste='handleSearchPaste' />
+            <!-- 清空按钮只在有文字时占位；mousedown 拦掉默认行为让输入框不失焦。
+                 全局 Enter 被启动器导航接管了，这里退出 Tab 流免得聚焦后按 Enter 跑去启动别的项，键盘侧走 Esc。 -->
+            <button
+              v-if='keyword'
+              type='button'
+              class='search-clear-button'
+              tabindex='-1'
+              title='清空搜索框'
+              aria-label='清空搜索框'
+              @mousedown.prevent
+              @click='clearKeyword'
+            >
+              <X :size='16' :stroke-width='2.4' />
+            </button>
           </div>
           <div class='search-actions'>
             <button
@@ -3207,7 +3664,7 @@ onUnmounted(() => {
         <div class='icon-result-grid'>
           <button v-for='(item, index) in filteredApplications' :key='item.id' class='icon-result-tile'
             :title='item.name'
-            @click='openApplication(item.path)'
+            @click='openApplication(item.path, item.launchCommand, item.launchArgs)'
             @contextmenu.prevent.stop='showLauncherContextMenu($event, buildApplicationContextItem(item))'>
             <img v-if='item.icon' class='tile-image' :src='item.icon' alt='' draggable='false' decoding='async' />
             <span v-else class='tile-icon' :class='getLauncherTone(index)'>{{ getLauncherIcon(item.name) }}</span>
@@ -3313,13 +3770,18 @@ onUnmounted(() => {
               </span>
               <span class='settings-sidebar-brand-copy'>
                 <strong>个人中心</strong>
-                <small>{{ personalCenterView === 'account' ? '账号信息' : '偏好设置' }}</small>
+                <small>{{ personalCenterBrandHint }}</small>
               </span>
             </div>
             <nav class='settings-sidebar-nav' aria-label='个人中心导航'>
               <button type='button' class='settings-sidebar-button' :class='{ active: personalCenterView === "account" }'
                 @click='requestSelectPersonalCenterView("account")'>
                 <UserRound :size='18' /><span>我的账号</span>
+              </button>
+              <button v-if='currentUser' type='button' class='settings-sidebar-button'
+                :class='{ active: personalCenterView === "developer" }'
+                @click='requestSelectPersonalCenterView("developer")'>
+                <Code2 :size='18' /><span>{{ developerNavLabel }}</span>
               </button>
               <button type='button' class='settings-sidebar-button settings-sidebar-settings'
                 :class='{ active: personalCenterView === "settings" }' @click='requestSelectPersonalCenterView("settings")'>
@@ -3335,10 +3797,8 @@ onUnmounted(() => {
           <div class='settings-center-main'>
             <header class='settings-modal-header personal-center-header'>
               <div>
-                <strong>{{ personalCenterView === 'account' ? '我的账号' : '设置' }}</strong>
-                <span>{{ personalCenterView === 'account'
-                  ? (currentUser ? '管理账号资料和安全信息' : '登录后可安装插件并同步账号数据')
-                  : '调整启动、主题和同步选项' }}</span>
+                <strong>{{ personalCenterTitle }}</strong>
+                <span>{{ personalCenterSubtitle }}</span>
               </div>
               <button type='button' class='settings-modal-close personal-center-close' title='关闭'
                 @click='requestClosePersonalCenter'>
@@ -3376,6 +3836,38 @@ onUnmounted(() => {
                   @save-profile='saveProfile'
                   @save-password='savePassword'
                   @logout='logout'
+                />
+              </section>
+
+              <section v-else-if='personalCenterView === "developer"' class='settings-view settings-account-view'>
+                <header class='settings-view-header'>
+                  <h2>{{ developerNavLabel }}</h2>
+                  <p>{{ personalCenterSubtitle }}</p>
+                </header>
+                <DeveloperZonePanel
+                  v-if='isDeveloperAccount'
+                  :dev-plugins='devPlugins'
+                  :admin-url='developerAdminUrl'
+                  :server-port='devPluginPort'
+                  :is-loading='isDeveloperStateLoading'
+                  :busy-code='devPluginBusyCode'
+                  :error='devPluginError || developerError'
+                  @add-plugin='addDevPlugin'
+                  @open-plugin='openDevPluginWorkspace'
+                  @reload-plugin='reloadDevPlugin'
+                  @remove-plugin='removeDevPlugin'
+                  @open-directory='openDevPluginDirectory'
+                  @open-admin='openDeveloperAdmin'
+                  @refresh='loadDevPlugins'
+                />
+                <DeveloperApplyPanel
+                  v-else
+                  :application='developerApplication'
+                  :is-loading='isDeveloperStateLoading'
+                  :is-submitting='isDeveloperSubmitting'
+                  :error='developerError'
+                  @submit='submitDeveloperApplication'
+                  @refresh='loadDeveloperState'
                 />
               </section>
 

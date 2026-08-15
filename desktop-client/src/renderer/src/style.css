@@ -3079,8 +3079,14 @@ body {
   grid-template-rows: auto minmax(0, 1fr);
 }
 
+/*
+ * 内容区那一行是 minmax(0, 1fr)，面板不声明 align-content 就会被拉满整列高度，
+ * 面板内部的卡片、卡片内部的标题与字段还会跟着逐层分摊多出来的高度——看上去就是
+ * 元素之间凭空多出几十像素。三种面板都要这条，缺一个就单独垮一个。
+ */
 .settings-account-view > .settings-auth,
-.settings-account-view > .account-panel {
+.settings-account-view > .account-panel,
+.settings-account-view > .developer-panel {
   align-content: start;
   box-sizing: border-box;
   padding: 20px 24px 24px;
@@ -7491,11 +7497,26 @@ body,
 /* 主窗口 Apple 风格浅色界面。 */
 .app-shell {
   --app-window-radius: 24px;
+  /* 一行图块的内容盒高度：图标 48 + 行距 8 + 标签 15。图块与搜索空状态共用，
+     两者再各自加上相同的 12px 上下内边距与 1px 边框，高度即在任意 DPI 下恒等。 */
+  --launcher-row-content: 71px;
   --launcher-ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --launcher-ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
   background: transparent;
   border-radius: var(--app-window-radius);
   overflow: hidden;
+  /* 桌面端观感：分区标题、图块名、按钮文案这类界面文字一律不给划选，
+     免得拖动或双击时冒出一片蓝底。真正承载内容的输入区与结果区在下面单独放开。 */
+  user-select: none;
+}
+
+/* 用户要能读取、复制的地方：输入框、编辑区，以及插件的结果区与代码片段。 */
+.app-shell input,
+.app-shell textarea,
+.app-shell pre,
+.app-shell code,
+.app-shell [contenteditable]:not([contenteditable='false']) {
+  user-select: text;
 }
 
 .app-shell.light {
@@ -7541,7 +7562,7 @@ body,
 }
 
 .workspace:not(.personal-center-active):not(.plugin-store-active):not(.plugin-active) {
-  grid-template-rows: 84px minmax(0, 1fr);
+  grid-template-rows: 70px minmax(0, 1fr);
   color: var(--launcher-text);
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "PingFang SC", "Segoe UI", "Microsoft YaHei", sans-serif;
   background: var(--launcher-window);
@@ -7556,7 +7577,7 @@ body,
   z-index: 2;
   display: block;
   min-width: 0;
-  padding: 20px 20px 16px;
+  padding: 12px 20px 10px;
   background: transparent;
   border-bottom: 0;
   box-shadow: none;
@@ -7673,6 +7694,39 @@ body,
   opacity: 0.78;
 }
 
+/* 搜索框内的一键清空按钮：跟在输入框右端，没有文字时整个不渲染，不占常驻宽度 */
+.search-clear-button {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  min-width: 22px;
+  min-height: 22px;
+  padding: 0;
+  color: var(--launcher-muted);
+  background: transparent;
+  border: 0;
+  border-radius: 50%;
+  cursor: pointer;
+  transition: color 140ms ease, background-color 140ms ease, transform 140ms ease;
+  -webkit-app-region: no-drag;
+}
+
+/* 底色用文本色混出来，深浅两套主题下都能从输入框背景上分辨出来 */
+.search-clear-button:active {
+  color: var(--launcher-text);
+  background: color-mix(in srgb, var(--launcher-text) 14%, transparent);
+  transform: scale(0.92);
+}
+
+.search-clear-button:focus-visible {
+  color: var(--launcher-text);
+  outline: none;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--launcher-primary) 17%, transparent);
+}
+
 .search-actions {
   display: flex;
   flex: 0 0 auto;
@@ -7742,7 +7796,7 @@ body,
 .workspace:not(.personal-center-active):not(.plugin-store-active):not(.plugin-active) > .panel,
 .workspace:not(.personal-center-active):not(.plugin-store-active):not(.plugin-active) > .grid-page {
   min-width: 0;
-  padding: 16px 20px 24px;
+  padding: 10px 20px 16px;
   color: var(--launcher-text);
   background: transparent;
   border-top: 1px solid var(--launcher-line);
@@ -7751,7 +7805,7 @@ body,
 .launcher-board,
 .search-results-panel {
   display: grid;
-  gap: 16px;
+  gap: 10px;
   padding: 0;
 }
 
@@ -7874,11 +7928,11 @@ body,
 
 .launcher-section {
   display: grid;
-  gap: 16px;
+  gap: 10px;
 }
 
 .pinned-section {
-  padding-top: 16px;
+  padding-top: 10px;
   border-top: 1px solid var(--launcher-line);
 }
 
@@ -7887,7 +7941,7 @@ body,
 .icon-result-grid {
   display: grid;
   grid-template-columns: repeat(8, minmax(0, 1fr));
-  gap: 8px;
+  gap: 6px 8px;
   align-content: start;
   justify-content: start;
 }
@@ -7950,6 +8004,44 @@ body,
   aspect-ratio: 1 / 1;
   border-radius: 14px;
   transition: transform 200ms var(--launcher-ease-out);
+}
+
+/* 悬停弹跳：起跳拉伸 → 最高点 → 落地压扁 → 二次小跳，末帧与 hover 静态值一致以免动画结束时跳变。
+   瓦片 padding-top 为 12px 且 overflow:hidden，故峰值垂直外扩控制在 10px 以内，避免顶部被裁切。 */
+@keyframes launcher-tile-icon-bounce {
+  0% {
+    transform: translateY(0) scale(1, 1);
+    animation-timing-function: cubic-bezier(0.16, 0.84, 0.28, 1);
+  }
+
+  16% {
+    transform: translateY(-5px) scale(0.97, 1.05);
+    animation-timing-function: cubic-bezier(0.2, 0.7, 0.3, 1);
+  }
+
+  34% {
+    transform: translateY(-9px) scale(1, 1.02);
+    animation-timing-function: cubic-bezier(0.6, 0, 0.8, 0.4);
+  }
+
+  52% {
+    transform: translateY(0) scale(1.06, 0.94);
+    animation-timing-function: cubic-bezier(0.16, 0.84, 0.28, 1);
+  }
+
+  70% {
+    transform: translateY(-5px) scale(0.99, 1.03);
+    animation-timing-function: cubic-bezier(0.6, 0, 0.8, 0.4);
+  }
+
+  86% {
+    transform: translateY(0) scale(1.03, 0.98);
+    animation-timing-function: cubic-bezier(0.16, 0.84, 0.28, 1);
+  }
+
+  100% {
+    transform: translateY(-3px) scale(1.04, 1.04);
+  }
 }
 
 .launcher-tile .tile-icon,
@@ -8049,6 +8141,23 @@ body,
   border-radius: 16px;
 }
 
+/*
+ * 搜索「没有匹配结果」与「一行结果」等高。
+ * 一行结果就是 .icon-result-grid 的单行高度，由图块内容盒（--launcher-row-content）
+ * 加 12px 上下内边距、1px 上下边框构成——.icon-result-tile 的 min-height: 95px 小于
+ * 该值，实际从不生效，所以不能拿 95px 当一行高度。
+ * 这里改用 content-box 直接对齐内容盒，padding 与 border 和图块取同一组值：
+ * 1px 边框在高 DPI 下会被吸附成同一个子像素宽度，两边同吸附，高度才在任意缩放下都相等。
+ * 仍是固定高度（原因见上文空状态自循环说明），只是把固定值对齐到一行。
+ */
+.workspace:not(.personal-center-active):not(.plugin-store-active):not(.plugin-active) .search-results-panel > .empty-state {
+  box-sizing: content-box;
+  height: var(--launcher-row-content);
+  min-height: var(--launcher-row-content);
+  padding-top: 12px;
+  padding-bottom: 12px;
+}
+
 .workspace:not(.personal-center-active):not(.plugin-store-active):not(.plugin-active) .search-image-chip-thumb {
   width: 36px;
   height: 36px;
@@ -8078,6 +8187,11 @@ body,
 @media (hover: hover) and (pointer: fine) {
   .workspace:not(.personal-center-active):not(.plugin-store-active):not(.plugin-active) .search-field:hover:not(:focus-within) {
     background: var(--launcher-control-hover);
+  }
+
+  .search-clear-button:hover:not(:focus-visible) {
+    color: var(--launcher-text);
+    background: color-mix(in srgb, var(--launcher-text) 10%, transparent);
   }
 
   .workspace:not(.personal-center-active):not(.plugin-store-active):not(.plugin-active) .titlebar-store-button:hover:not(:focus-visible) {
@@ -8122,7 +8236,8 @@ body,
 
   .launcher-tile:hover:not(:focus-visible) :is(.tile-icon, .tile-image),
   .icon-result-tile:hover:not(:focus-visible) :is(.tile-icon, .tile-image) {
-    transform: translateY(-2px);
+    transform: translateY(-3px) scale(1.04, 1.04);
+    animation: launcher-tile-icon-bounce 560ms both;
   }
 
   .launcher-tile.selected:hover:not(:focus-visible),
@@ -8146,6 +8261,7 @@ body,
   .launcher-tile:hover :is(.tile-icon, .tile-image),
   .icon-result-tile:hover :is(.tile-icon, .tile-image) {
     transform: none;
+    animation: none;
   }
 
   .workspace:not(.personal-center-active):not(.plugin-store-active):not(.plugin-active) .titlebar-store-button:hover,
@@ -8163,7 +8279,8 @@ body,
   .icon-result-tile .tile-icon,
   .icon-result-tile .tile-image,
   .titlebar-store-button,
-  .search-profile-button {
+  .search-profile-button,
+  .search-clear-button {
     transition: none;
   }
 
@@ -8191,6 +8308,7 @@ body,
   .icon-result-tile:active,
   .titlebar-store-button:active,
   .search-profile-button:active,
+  .search-clear-button:active,
   .launcher-expand-button:active {
     transform: none;
   }
@@ -8198,6 +8316,7 @@ body,
   .launcher-tile:hover :is(.tile-icon, .tile-image),
   .icon-result-tile:hover :is(.tile-icon, .tile-image) {
     transform: none;
+    animation: none;
   }
 }
 
@@ -9989,3 +10108,321 @@ body,
     transform: none;
   }
 }
+
+/* ---- 个人中心：申请插件开发者 / 开发者专区 ---- */
+
+/*
+ * 两个面板都由若干 .settings-card 竖排组成，卡片本身的外观（内边距、圆角、标题、
+ * 描述、字段块）全部复用设置页那一套，这里只补它没有的东西：多行文本框、胶囊选择器、
+ * 调试插件列表。
+ */
+.developer-panel {
+  display: grid;
+  gap: 16px;
+  align-content: start;
+  min-width: 0;
+}
+
+/* 卡片自身也钉住行高：外层若换了布局，内部标题与字段不该再被拉开。 */
+.developer-panel .settings-card {
+  align-content: start;
+}
+
+.developer-loading {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 4px 0;
+  color: var(--ps-on-surface-variant);
+  font-size: 13px;
+}
+
+.developer-empty {
+  margin: 0;
+  padding: 14px;
+  color: var(--ps-on-surface-variant);
+  font-size: 12px;
+  text-align: center;
+  background: var(--ps-surface-low);
+  border: 1px dashed color-mix(in srgb, var(--ps-outline-variant) 70%, transparent);
+  border-radius: 10px;
+}
+
+/* 状态卡按语义换色框，结构与普通卡片一致。底色要压得住——太淡就和白卡没区别了。 */
+.developer-status-pending {
+  border-color: color-mix(in srgb, var(--ps-primary) 55%, transparent);
+  background: color-mix(in srgb, var(--ps-primary) 12%, var(--ps-surface-lowest));
+}
+
+.developer-status-rejected {
+  border-color: color-mix(in srgb, var(--ps-error) 55%, transparent);
+  background: color-mix(in srgb, var(--ps-error) 10%, var(--ps-surface-lowest));
+}
+
+.developer-status-rejected .settings-card-title svg {
+  color: var(--ps-error);
+}
+
+/* 驳回理由是这张卡里唯一要读的内容，按正文而非说明文字来排，并用左侧色条压住。 */
+.developer-reject-note {
+  margin: 0;
+  padding: 10px 14px;
+  color: var(--ps-on-surface);
+  font-size: 13px;
+  line-height: 1.65;
+  background: var(--ps-surface-lowest);
+  border-left: 3px solid var(--ps-error);
+  border-radius: 0 8px 8px 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* 字段标题行：左标签、右计数，撑满整行而不是挤在标签后面。 */
+.developer-field-head {
+  display: flex;
+  gap: 12px;
+  align-items: baseline;
+  justify-content: space-between;
+}
+
+.developer-counter {
+  flex: 0 0 auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.developer-counter-warn {
+  color: var(--ps-error);
+}
+
+/*
+ * 多行文本框。
+ *
+ * .settings-modal 那条基础规则只覆盖 input / select，textarea 不在其中——不补这一段，
+ * 它就是一块没有边框、没有背景的空白，看不出哪里能输入。
+ */
+.settings-modal .developer-textarea {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 132px;
+  min-width: 0;
+  padding: 10px 12px;
+  color: var(--ps-on-surface);
+  font-size: 13px;
+  font-family: inherit;
+  line-height: 1.65;
+  background: var(--ps-surface-container);
+  border: 1px solid var(--ps-outline-variant);
+  border-radius: 8px;
+  outline: none;
+  resize: vertical;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.settings-modal .developer-textarea::placeholder {
+  color: var(--ps-on-surface-variant);
+}
+
+.settings-modal .developer-textarea:focus {
+  border-color: var(--ps-primary);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ps-primary) 20%, transparent);
+}
+
+.settings-modal .developer-textarea:disabled {
+  color: var(--ps-on-surface-variant);
+  background: var(--ps-surface-low);
+  cursor: not-allowed;
+  resize: none;
+}
+
+/* 联系方式类型：三选一胶囊组，独占一行，输入框跟在下方。 */
+.developer-contact-types {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+/*
+ * 标签 → 胶囊组 → 输入框。三者等距的话，标签看起来像是胶囊组的一部分，
+ * 而输入框又像和胶囊连成一体；把输入框那一档拉开，层级才读得出来。
+ */
+.developer-contact-field {
+  gap: 6px 0;
+}
+
+.developer-contact-field > input {
+  margin-top: 4px;
+}
+
+.settings-modal .developer-contact-type {
+  min-width: 68px;
+  min-height: 32px;
+  padding: 0 16px;
+  color: var(--ps-on-surface-variant);
+  font-size: 12px;
+  background: var(--ps-surface-container);
+  border: 1px solid color-mix(in srgb, var(--ps-outline-variant) 60%, transparent);
+  border-radius: 9999px;
+}
+
+.settings-modal .developer-contact-type:hover:not(:disabled) {
+  color: var(--ps-on-surface);
+  background: var(--ps-surface-high);
+}
+
+.settings-modal .developer-contact-type.active {
+  color: var(--ps-on-primary);
+  background: var(--ps-primary);
+  border-color: var(--ps-primary);
+}
+
+.developer-error {
+  display: flex;
+  gap: 7px;
+  align-items: flex-start;
+  margin: 0;
+  padding: 9px 12px;
+  color: var(--ps-error);
+  font-size: 12px;
+  line-height: 1.55;
+  background: color-mix(in srgb, var(--ps-error) 12%, transparent);
+  border-radius: 8px;
+}
+
+.developer-error svg {
+  flex: 0 0 auto;
+  margin-top: 2px;
+}
+
+.developer-submit-row {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 2px;
+}
+
+/* 地址 / 主按钮那一行：左侧内容自适应，右侧动作不换行。 */
+.developer-admin-row {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.developer-admin-url {
+  flex: 1 1 240px;
+  box-sizing: border-box;
+  min-width: 0;
+  padding: 8px 12px;
+  overflow: hidden;
+  color: var(--ps-on-surface);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  background: var(--ps-surface-container);
+  border: 1px solid color-mix(in srgb, var(--ps-outline-variant) 60%, transparent);
+  border-radius: 8px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.developer-port {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  color: var(--ps-on-surface-variant);
+  font-size: 12px;
+}
+
+.developer-plugin-list {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.developer-plugin-item {
+  display: grid;
+  gap: 10px;
+  padding: 12px 14px;
+  background: var(--ps-surface-low);
+  border: 1px solid color-mix(in srgb, var(--ps-outline-variant) 45%, transparent);
+  border-radius: 10px;
+}
+
+/* 目录失联的那一行压暗：它的动作按钮大半是禁用的，视觉上要能一眼分辨。 */
+.developer-plugin-item.missing {
+  border-color: color-mix(in srgb, var(--ps-error) 35%, transparent);
+  opacity: 0.72;
+}
+
+.developer-plugin-main {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.developer-plugin-title {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  flex-wrap: wrap;
+  min-width: 0;
+  color: var(--ps-on-surface);
+  font-size: 13px;
+}
+
+.developer-plugin-code,
+.developer-plugin-version {
+  color: var(--ps-on-surface-variant);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+}
+
+.developer-plugin-missing {
+  padding: 1px 8px;
+  color: var(--ps-error);
+  font-size: 11px;
+  background: color-mix(in srgb, var(--ps-error) 14%, transparent);
+  border-radius: 9999px;
+}
+
+.developer-plugin-path {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ps-on-surface-variant);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.developer-plugin-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.settings-modal .developer-plugin-actions button {
+  gap: 5px;
+  min-width: 0;
+  min-height: 30px;
+  padding: 0 12px;
+  font-size: 12px;
+}
+
+.settings-modal .developer-danger:hover:not(:disabled) {
+  color: var(--ps-error);
+  border-color: color-mix(in srgb, var(--ps-error) 45%, transparent);
+}
+
+/* 窄窗口下动作按钮平分整行，避免挤成两长一短。 */
+@media (max-width: 560px) {
+  .developer-plugin-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .developer-admin-url {
+    flex-basis: 100%;
+  }
+}

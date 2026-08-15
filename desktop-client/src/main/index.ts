@@ -3,32 +3,67 @@ import { createHash, randomUUID } from 'node:crypto'
 import { screen } from 'electron'
 import { nativeTheme } from 'electron'
 import { spawn } from 'node:child_process'
-import { chmodSync, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
-import { basename, dirname, extname, join } from 'node:path'
+import { chmodSync, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, watch, writeFileSync, type FSWatcher } from 'node:fs'
+import { basename, dirname, extname, isAbsolute, join } from 'node:path'
 import { Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
+import {
+  buildDevPluginEntryUrl,
+  ensureDevPluginServer,
+  getDevPluginServerPort,
+  removeDevPluginRoot,
+  setDevPluginRoots
+} from './devPluginServer'
 import { createWebDavBackupArchive, downloadWebDavBackup, listWebDavBackups, readWebDavBackupArchive, testWebDavConnection, uploadWebDavBackup, type WebDavConnectionSettings } from './webdavBackup'
+import {
+  chunkIconSources,
+  extractApplicationIcons,
+  getApplicationIconCacheKey,
+  iconExtractionBatchSize,
+  initializeApplicationIconCache,
+  readCachedApplicationIcon,
+  type ApplicationIconSource
+} from './appIcons'
 
-type UserRecord = { id: number; username: string; nickname: string; email?: string; avatar?: string; createdAt: string; lastLoginAt?: string }
+type UserRecord = { id: number; username: string; nickname: string; email?: string; avatar?: string; /** 服务端角色。个人中心据此决定显示「申请插件开发者」还是「开发者专区」。 */ role?: UserRole; createdAt: string; lastLoginAt?: string }
 // 服务端账号的本地缓存。账号与密码由服务端权威保管，这里只留展示用的资料，绝不存任何凭据。
-type ServerUserProfile = { id: number; username: string; nickname: string; email?: string | null; avatar?: string | null; lastLoginTime?: string | null }
-type UserProfile = { id: number; username: string; nickname: string; email?: string; avatar?: string }
+type UserRole = 'user' | 'developer' | 'admin' | 'founder'
+type ServerUserProfile = { id: number; username: string; nickname: string; email?: string | null; avatar?: string | null; role?: string | null; isDeveloper?: boolean; lastLoginTime?: string | null }
+type UserProfile = { id: number; username: string; nickname: string; email?: string; avatar?: string; /** 稳定的头像来源地址；显示地址可能是本地缓存的 data URL，比对换没换头像要看这个。 */ avatarSource?: string; role: UserRole; /** 实际生效的开发者权限；管理员与创始人天然包含。 */ isDeveloper: boolean }
 type PluginClipboardRule = { name: string; pattern: string; example: string; action: string; matchType?: 'json' | 'regex' | 'url' | 'timestamp' | 'color' | 'image'; regex?: string; regexFlags?: string }
 type PluginFeatureCmd = string | { type: 'regex'; match: string; flags?: string } | { type: 'over'; minLength?: number; maxLength?: number } | { type: 'img' }
 type PluginFeatureItem = { name: string; description: string; code?: string; cmds?: PluginFeatureCmd[] }
 type PluginRecord = { id: number; name: string; code: string; description: string; keywords: string[]; enabled: boolean; pluginType?: 'builtin' | 'local' | 'remote'; entry?: string; icon?: string; version?: string; author?: string; permissions?: string[]; config?: Record<string, string | number | boolean>; tone?: string; clipboardRules?: PluginClipboardRule[]; features?: PluginFeatureItem[]; /** 官方标记；仅 builtin 插件随客户端交付且不可卸载。 */ official?: boolean }
-type LocalApplication = { id: string; name: string; path: string; keywords: string; icon?: string; targetPath?: string; iconPath?: string }
-type ShortcutApplicationDetails = { targetPath: string; iconPath: string }
+type LocalApplication = { id: string; name: string; path: string; keywords: string; icon?: string; targetPath?: string; iconPath?: string; /** 快捷方式登记的启动参数；同一个 exe 的不同入口（如 OneNote 与便笺）只能靠它区分。 */ shortcutArgs?: string; launchCommand?: string; launchArgs?: string[] }
+type ApplicationLaunchPayload = { path: string; launchCommand?: string; launchArgs?: string[] }
+type WindowsSystemToolDefinition = { name: string; command: string; args?: string[]; keywords: string[] }
+type ShortcutApplicationDetails = { targetPath: string; iconPath: string; /** 图标序号；负值是「按资源 ID 取」的 Windows 约定，不能当成普通下标丢掉。 */ iconIndex: number; /** 快捷方式的启动参数；同一个 exe 靠它区分出不同的应用入口。 */ args: string; /** 快捷方式的工作目录，用于把相对图标路径还原成绝对路径。 */ workingDirectory: string }
+/** 扫描阶段的应用；iconIndex 只在主进程内部用于定位图标，不必发给渲染层。 */
+type ScannedApplication = Omit<LocalApplication, 'id' | 'icon'> & { iconIndex: number }
+/** 完成图标解析后的应用。iconIndex 一路保留到后台补齐：补齐时若退回 0，
+ *  算出的缓存键会和扫描时对不上，图标就永远补不回界面。 */
+type ResolvedApplication = ScannedApplication & { id: string; icon?: string; /** 图标缓存键，供渲染层把后台补齐的图标对上号。 */ iconKey: string }
 type OperationLog = { id: number; type: string; target: string; detail: string; createdAt: string }
 type SearchHistoryRecord = { id: number; keyword: string; resultType: string; title: string; description: string; createdAt: string }
 type LauncherItemType = 'app' | 'plugin' | 'history'
 type RecentLauncherType = 'app' | 'plugin'
-type RecentLauncherRecord = { id: number; itemKey: string; itemType: RecentLauncherType; title: string; description: string; icon?: string; applicationPath?: string; targetPath?: string; pluginCode?: string; lastUsedAt: string }
+type RecentLauncherRecord = { id: number; itemKey: string; itemType: RecentLauncherType; title: string; description: string; icon?: string; applicationPath?: string; targetPath?: string; applicationLaunchCommand?: string; applicationLaunchArgs?: string[]; pluginCode?: string; lastUsedAt: string }
 type RecentLauncherPayload = Omit<RecentLauncherRecord, 'id' | 'lastUsedAt'>
-type PinnedLauncherRecord = { id: number; userId: number; itemKey: string; itemType: LauncherItemType; title: string; description: string; icon?: string; keyword?: string; applicationPath?: string; targetPath?: string; createdAt: string }
+type PinnedLauncherRecord = { id: number; userId: number; itemKey: string; itemType: LauncherItemType; title: string; description: string; icon?: string; keyword?: string; applicationPath?: string; targetPath?: string; applicationLaunchCommand?: string; applicationLaunchArgs?: string[]; createdAt: string }
 type PinnedLauncherPayload = Omit<PinnedLauncherRecord, 'id' | 'userId' | 'createdAt'>
 type Settings = { shortcut: string; theme: 'light' | 'dark' | 'system'; searchHistoryEnabled: boolean; maxSearchHistory: number; opacity: number; sessionResetSeconds: number; autoLaunch: boolean; autoUpdate: boolean; apiBaseUrl: string; syncEnabled: boolean; serverToken: string; webdavUrl: string; webdavUsername: string; webdavPassword: string; webdavRemotePath: string }
-type AppData = { users: UserRecord[]; currentUserId: number | null; plugins: PluginRecord[]; logs: OperationLog[]; searchHistory: SearchHistoryRecord[]; recentLaunchers: RecentLauncherRecord[]; pinnedLaunchers: PinnedLauncherRecord[]; settings: Settings }
+type AppData = { users: UserRecord[]; currentUserId: number | null; plugins: PluginRecord[]; devPlugins: DevPluginRecord[]; logs: OperationLog[]; searchHistory: SearchHistoryRecord[]; recentLaunchers: RecentLauncherRecord[]; pinnedLaunchers: PinnedLauncherRecord[]; settings: Settings }
+/**
+ * 本地调试插件的登记信息。
+ *
+ * 只记「插件目录在哪」，不记入口 URL：托管端口每次启动都不同（listen(0)），
+ * 存下来的 URL 重启后必然失效。运行时的 entry 由 applyDevPlugins 按当前端口现拼。
+ */
+type DevPluginRecord = { code: string; name: string; directory: string; /** 包内入口相对路径，如 index.js。 */ entryFile: string; version: string; description: string; icon?: string; keywords: string[]; permissions: string[]; config: Record<string, string | number | boolean>; /** 重载序号，每次重新登记递增；拼进入口 URL 用来击穿浏览器的模块缓存。 */ revision: number; addedAt: string }
+/** 开发者专区展示的调试插件状态。 */
+type DevPluginStatus = DevPluginRecord & { /** 目录是否还在；被移走或删掉时为 false。 */ available: boolean; entryUrl: string }
+/** 服务端返回的插件开发者申请记录。 */
+type DeveloperApplicationRecord = { id: number; userId: number; plan: string; contactType: 'qq' | 'wechat' | 'phone'; contact: string; status: 'pending' | 'approved' | 'rejected'; reviewNote: string | null; reviewedBy: number | null; reviewedByName: string | null; reviewedAt: string | null; createdAt: string }
 type ServerResponse<T> = { code: number; message: string; data: T }
 type PluginManifest = { name: string; code: string; description?: string; keywords?: string[]; entry?: string; icon?: string; version?: string; author?: string; permissions?: string[]; config?: Record<string, string | number | boolean> }
 type RendererSmokeStatus = { applicationImageCount: number; applicationLetterIconCount: number; qqImageCount: number; qqLetterIconCount: number; iconTitleWhiteSpace: string; launcherTitleWhiteSpace: string; navigationControlCount: number; profileButtonCount: number; profileButtonIsCircular: boolean; profileOpensSettings: boolean; shortcutRerecordCtrlSpace: boolean; shortcutRecordingResetAfterViewChange: boolean; webDavUrlInputPresent: boolean; webDavRemotePathDefault: boolean; webDavTestButtonPresent: boolean; webDavBackupButtonPresent: boolean; webDavBackupSelectPresent: boolean; webDavRefreshButtonPresent: boolean; webDavRestoreButtonPresent: boolean; legacySyncButtonsAbsent: boolean; bodyFontSize: number; searchInputFontSize: number; searchBoxHeight: number; recentTileCount: number; recentTitles: string[]; recentToggleVisible: boolean; recentToggleText: string; recentInitiallyExpanded: boolean; recentCollapsedHeight: number; recentScrollHeight: number; recentFirstRowHeight: number; recentTileWidth: number; recentIconWidth: number; recentColumnGap: number; recentHeightTransitionSmooth: boolean; recentExpanded: boolean; recentExpandedHeight: number; recentExpandedScrollHeight: number; recentCollapseText: string; recentCollapsedAfterToggle: boolean } & PersonalCenterSmokeStatus
@@ -162,8 +197,6 @@ function seedSmokeApplicationUpdate(): void {
 }
 
 seedSmokeApplicationUpdate()
-const iconCache = new Map<string, string>()
-// 应用图标内存缓存。
 const mainWindowSkipsTaskbar = true
 // 主窗口是否从系统任务栏隐藏。
 const applicationIconPath = join(__dirname, '../../build', process.platform === 'win32' ? 'icon.ico' : 'icon.png')
@@ -240,7 +273,7 @@ function resolveDefaultApiBaseUrl(): string {
 
 const defaultSettings: Settings = { shortcut: 'CommandOrControl+Space', theme: 'system', searchHistoryEnabled: true, maxSearchHistory: 100, opacity: 96, sessionResetSeconds: 30, autoLaunch: false, autoUpdate: true, apiBaseUrl: resolveDefaultApiBaseUrl(), syncEnabled: false, serverToken: '', webdavUrl: '', webdavUsername: '', webdavPassword: '', webdavRemotePath: '/AToolBox/backups' }
 // 默认设置。
-const defaultData: AppData = { users: [], currentUserId: null, plugins: defaultPlugins, logs: [], searchHistory: [], recentLaunchers: [], pinnedLaunchers: [], settings: defaultSettings }
+const defaultData: AppData = { users: [], currentUserId: null, plugins: defaultPlugins, devPlugins: [], logs: [], searchHistory: [], recentLaunchers: [], pinnedLaunchers: [], settings: defaultSettings }
 // 默认应用数据。
 
 /**
@@ -415,17 +448,33 @@ function resolveAvatarForDisplay(avatar?: string | null, prefetch = true): strin
   return sourceUrl
 }
 
+/** 收敛服务端下发的角色，未知值一律按普通用户处理。 */
+function normalizeUserRole(raw: unknown): UserRole {
+  const value = String(raw || '').trim().toLowerCase()
+  // 规范化后的角色。
+  return value === 'founder' || value === 'admin' || value === 'developer' ? value : 'user'
+}
+
 /**
  * 生成公开用户资料；头像优先返回本地缓存，避免每次进个人中心重新拉图。
  */
 function toUserProfile(user: UserRecord | undefined): UserProfile | null {
   if (!user) return null
+  const role = normalizeUserRole(user.role)
+  // 缓存的角色。
   return {
     id: user.id,
     username: user.username,
     nickname: user.nickname,
     email: user.email,
-    avatar: resolveAvatarForDisplay(user.avatar)
+    avatar: resolveAvatarForDisplay(user.avatar),
+    // 稳定的头像来源地址，用来判断「换没换过头像」。
+    // 不能拿上面的 avatar 比：同一张图在缓存未命中时是远程 URL、命中后是 data URL，
+    // 字符串不同但指的是同一张，照着它比会得出「头像变了」的错误结论。
+    avatarSource: normalizeAvatarSourceUrl(user.avatar || '') || undefined,
+    role,
+    // 与服务端 isStoreDeveloper 同口径：管理员与创始人天然具备开发者权限。
+    isDeveloper: role === 'developer' || role === 'admin' || role === 'founder'
   }
 }
 /**
@@ -441,6 +490,8 @@ function cacheServerUser(data: AppData, profile: ServerUserProfile): UserRecord 
     nickname: profile.nickname || profile.username,
     email: profile.email || undefined,
     avatar: profile.avatar || undefined,
+    // 服务端每次都下发角色；缺字段时沿用上次缓存，避免旧版服务端把开发者刷回普通用户。
+    role: profile.role == null ? existingUser?.role : normalizeUserRole(profile.role),
     createdAt: existingUser?.createdAt || new Date().toISOString(),
     lastLoginAt: profile.lastLoginTime || new Date().toISOString()
   }
@@ -694,11 +745,29 @@ function normalizeRecentLaunchers(items: RecentLauncherRecord[], plugins: Plugin
   })
 }
 
+/** 允许进入搜索历史的结果类型。
+ *
+ *  只有「应用」够格。其余中文类型（插件、插件指令、编码助手、快捷解码、快捷识别、
+ *  快捷指令、网页）都是调用插件或内置功能的记录，留着有两重害处：
+ *  一是插件本身就是搜索结果里的独立条目，历史项只会重复出一张没有图标、
+ *  点了仅把原文回填输入框的卡片；二是这类记录的 keyword 存的往往不是搜索词，
+ *  而是被处理的原文——Base64 密文、带 token 的长 URL 都在里面，既是垃圾也是隐私风险。 */
+const searchHistoryEligibleTypes = new Set(['应用'])
+
 /**
- * 清除旧版曾为插件快捷识别保存的原始输入内容。
+ * 判断一条搜索结果是否够格写入搜索历史。
+ */
+function isSearchHistoryEligible(resultType: string): boolean {
+  return searchHistoryEligibleTypes.has(resultType)
+}
+
+/**
+ * 清理搜索历史中不该留存的记录。
+ *
+ * 读取时兜底：写入侧的规则是后来才收紧的，库里还躺着大量旧记录。
  */
 function normalizeSearchHistory(items: SearchHistoryRecord[]): SearchHistoryRecord[] {
-  return items.filter((item) => item.resultType !== '快捷识别')
+  return items.filter((item) => isSearchHistoryEligible(item.resultType))
 }
 /**
  * 清理已删除插件、旧编码助手整体入口和已下线快捷网页的固定记录。
@@ -777,18 +846,21 @@ function readData(): AppData {
   const recentLaunchers = normalizeRecentLaunchers(parsedData.recentLaunchers || [], plugins)
   // 清理旧版最近记录中的输入内容及重复插件项。
   const searchHistory = normalizeSearchHistory(parsedData.searchHistory || [])
-  // 清理旧版快捷识别搜索历史中的原始内容。
+  // 清理旧版快捷识别的原始内容，以及历史项自我复制出来的重复卡片。
   const data: AppData = {
     ...structuredClone(defaultData),
     ...parsedData,
     users: parsedData.users || [],
     plugins,
+    devPlugins: parsedData.devPlugins || [],
     logs: parsedData.logs || [],
     searchHistory,
     recentLaunchers,
     pinnedLaunchers: normalizePinnedLaunchers(parsedData.pinnedLaunchers || [], plugins),
     settings
   }
+  // 登记的调试插件是它们在 plugins 里的唯一事实来源，读出来就立刻对齐一次。
+  applyDevPlugins(data)
   if (legacyAccounts) {
     // 旧版本地用户 ID 与服务端 ID 无关，按 userId 绑定的固定启动项一并丢弃，避免错挂到别人的账号上。
     data.users = []
@@ -820,9 +892,60 @@ function nextId<T extends { id: number }>(items: T[]): number { return items.red
  */
 function appendLog(data: AppData, type: string, target: string, detail: string): void { data.logs = [{ id: nextId(data.logs), type, target, detail, createdAt: new Date().toISOString() }, ...data.logs].slice(0, 500) }
 /**
+ * 令牌失效时清掉本地登录态，并通知渲染层退回未登录。
+ *
+ * 桌面端的「已登录」由两样东西共同支撑：本地缓存的账号资料（决定界面怎么显示）和
+ * settings.serverToken（决定接口能不能调）。令牌 7 天到期后前者还在，界面便一直停在
+ * 「看着已登录、每个操作都报错」的假象里。既然服务端已经明确拒绝，这里就把两者对齐。
+ */
+function clearExpiredServerSession(): void {
+  const data = readData()
+  // 当前应用数据。
+  if (!data.settings.serverToken && data.currentUserId == null) return
+  const user = data.users.find((item) => item.id === data.currentUserId)
+  // 失效前的登录用户，仅用于留一条可追溯的日志。
+  data.settings.serverToken = ''
+  data.settings.syncEnabled = false
+  data.currentUserId = null
+  appendLog(data, 'auth', user?.username || 'unknown', 'Server token rejected, cleared local session')
+  writeData(data)
+  mainWindow?.webContents.send('auth:session-expired')
+}
+
+/**
  * 请求远程服务。
  */
-async function requestServer<T>(settings: Settings, path: string, init: RequestInit = {}): Promise<T> { const headers = new Headers(init.headers); headers.set('Content-Type', 'application/json'); if (settings.serverToken) headers.set('Authorization', 'Bearer ' + settings.serverToken); const baseUrl = (settings.apiBaseUrl || defaultSettings.apiBaseUrl).replace(/\/+$/, ''); let response: Response; try { response = await fetch(baseUrl + path, { ...init, headers }) } catch { throw new Error('无法连接服务端 ' + baseUrl + '，请检查网络与「设置 - 服务端地址」') } const payload = await response.json().catch(() => null) as ServerResponse<T> | null; if (!response.ok || !payload || payload.code >= 400) throw new Error(payload?.message || '服务端返回异常（HTTP ' + response.status + '）'); return payload.data }
+async function requestServer<T>(settings: Settings, path: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers)
+  // 请求头。
+  headers.set('Content-Type', 'application/json')
+  const token = settings.serverToken
+  // 本次携带的登录令牌，空串表示这是一个匿名请求（登录、注册、发码）。
+  if (token) headers.set('Authorization', 'Bearer ' + token)
+  const baseUrl = (settings.apiBaseUrl || defaultSettings.apiBaseUrl).replace(/\/+$/, '')
+  // 规范化后的服务端地址。
+  let response: Response
+  // 服务端响应。
+  try {
+    response = await fetch(baseUrl + path, { ...init, headers })
+  } catch {
+    throw new Error('无法连接服务端 ' + baseUrl + '，请检查网络与「设置 - 服务端地址」')
+  }
+
+  // 判据是「带了令牌还被拒」而不是单看 401：登录密码打错同样返回 401，
+  // 那条要如实报「用户名或密码错误」，不能被说成登录过期。
+  if (response.status === 401 && token) {
+    clearExpiredServerSession()
+    throw new Error('登录状态已过期，请重新登录')
+  }
+
+  const payload = await response.json().catch(() => null) as ServerResponse<T> | null
+  // 后端统一响应体。
+  if (!response.ok || !payload || payload.code >= 400) {
+    throw new Error(payload?.message || '服务端返回异常（HTTP ' + response.status + '）')
+  }
+  return payload.data
+}
 /**
  * 获取当前登录用户。
  */
@@ -892,6 +1015,9 @@ function deleteRecentLauncherRecord(data: AppData, id: number): RecentLauncherRe
  */
 function addSearchHistoryRecord(data: AppData, payload: Omit<SearchHistoryRecord, 'id' | 'createdAt'>): SearchHistoryRecord[] {
   if (!data.settings.searchHistoryEnabled) return data.searchHistory
+  // 写入侧的权威闸门放在这里，渲染层那道只是为了少发一次 IPC。
+  // 规则和 normalizeSearchHistory 同源，避免两处各写一份、日后改一处漏一处。
+  if (!isSearchHistoryEligible(payload.resultType)) return data.searchHistory
   const maxSearchHistory = Math.max(1, Number(data.settings.maxSearchHistory || defaultSettings.maxSearchHistory))
   // 最大搜索历史数量。
   data.searchHistory = [{ ...payload, id: nextId(data.searchHistory), createdAt: new Date().toISOString() }, ...data.searchHistory].slice(0, maxSearchHistory)
@@ -901,6 +1027,134 @@ function addSearchHistoryRecord(data: AppData, payload: Omit<SearchHistoryRecord
  * 读取插件清单文件。
  */
 function readPluginManifest(filePath: string): PluginManifest { const manifest = JSON.parse(readFileSync(filePath, 'utf-8')) as PluginManifest; if (!manifest.name || !manifest.code) throw new Error('Plugin manifest requires name and code'); return manifest }
+
+// 调试插件的静态托管服务见 ./devPluginServer：那里没有一行依赖 Electron，才能被冒烟脚本直接验证路径穿越。
+
+
+/**
+ * 把已登记的调试插件同步进插件列表。
+ *
+ * 每次 readData 都跑一遍，原因有二：sync:pull 会用服务端插件列表整体重建 plugins，
+ * 调试插件不在服务端目录里会被冲掉；托管端口每次启动都变，存量记录里的 entry 必然过期。
+ * 让这份登记做唯一事实来源，两个问题一起解决。
+ */
+function applyDevPlugins(data: AppData): void {
+  const records = Array.isArray(data.devPlugins) ? data.devPlugins : []
+  // 已登记的调试插件。
+  data.devPlugins = records
+  setDevPluginRoots(records.map((record) => [record.code, record.directory] as [string, string]))
+  if (!records.length) return
+
+  const byCode = new Map(data.plugins.map((plugin) => [plugin.code, plugin]))
+  // 现有插件按编码索引。
+  // 从当前最大 ID 往上递增，而不是每次都 nextId(data.plugins)：后者读的是没被这轮循环
+  // 改动过的原列表，一次挂两个新插件就会发出同一个 ID，启动器按 id 做 key 会渲染错行。
+  let nextPluginId = nextId(data.plugins)
+  // 下一个可用的插件 ID。
+  for (const record of records) {
+    // 目录被移走或删掉时不再挂进列表：留着只会得到一个点开必然报错的磁贴。
+    if (!existsSync(join(record.directory, record.entryFile))) {
+      byCode.delete(record.code)
+      continue
+    }
+    const existing = byCode.get(record.code)
+    // 同编码的已有插件记录。
+    byCode.set(record.code, {
+      ...existing,
+      id: existing?.id || nextPluginId++,
+      name: record.name,
+      code: record.code,
+      description: record.description,
+      keywords: record.keywords.length ? record.keywords : [record.code],
+      enabled: existing?.enabled ?? true,
+      pluginType: 'local',
+      entry: buildDevPluginEntryUrl(record.code, record.entryFile, record.revision),
+      icon: record.icon,
+      version: record.version,
+      author: existing?.author || 'Local Debug',
+      permissions: record.permissions,
+      config: existing?.config || record.config
+    })
+  }
+  data.plugins = Array.from(byCode.values())
+}
+
+/** 生成开发者专区里展示的调试插件状态。 */
+function listDevPluginStatus(data: AppData): DevPluginStatus[] {
+  return (data.devPlugins || []).map((record) => ({
+    ...record,
+    available: existsSync(join(record.directory, record.entryFile)),
+    entryUrl: buildDevPluginEntryUrl(record.code, record.entryFile, record.revision)
+  }))
+}
+
+/**
+ * 校验选中的目录并生成一条调试插件登记。
+ *
+ * 校验口径与服务端的插件包校验对齐（编码格式、入口必须是包内 .js/.mjs），
+ * 目的是让本地调试能跑通的插件，提交审核时不会再因为这些基本项被打回。
+ */
+function buildDevPluginRecord(directory: string): DevPluginRecord {
+  const manifestPath = join(directory, 'manifest.json')
+  // 插件清单路径。
+  if (!existsSync(manifestPath)) throw new Error('所选目录下没有 manifest.json，请选择插件根目录')
+
+  const manifest = readPluginManifest(manifestPath)
+  // 插件清单。
+  const code = String(manifest.code || '').trim()
+  // 插件编码。
+  if (!/^[a-z][a-z0-9_]{1,49}$/.test(code)) throw new Error('插件编码需为 2-50 位小写字母开头的 snake_case')
+  if (builtinPluginCodes.has(code)) throw new Error(`编码 ${code} 与内置插件冲突，请换一个`)
+  if (isOfficialPluginCode(code)) throw new Error(`编码 ${code} 与官方插件冲突，请换一个`)
+
+  const entryFile = String(manifest.entry || 'index.js').replace(/\\/g, '/').replace(/^\/+/, '')
+  // 包内入口相对路径。
+  if (entryFile.split('/').some((segment) => segment === '..')) throw new Error('入口路径不能跳出插件目录')
+  if (!/\.(js|mjs)$/i.test(entryFile)) throw new Error('入口必须是包内的 .js 或 .mjs 文件')
+  if (!existsSync(join(directory, entryFile))) throw new Error(`入口文件不存在：${entryFile}`)
+
+  return {
+    code,
+    name: String(manifest.name || code).trim() || code,
+    directory,
+    entryFile,
+    version: String(manifest.version || '1.0.0'),
+    description: String(manifest.description || '本地调试插件'),
+    icon: manifest.icon ? String(manifest.icon) : undefined,
+    keywords: Array.isArray(manifest.keywords) ? manifest.keywords.map(String) : [code],
+    permissions: Array.isArray(manifest.permissions) ? manifest.permissions.map(String) : [],
+    config: manifest.config || {},
+    revision: 1,
+    addedAt: new Date().toISOString()
+  }
+}
+
+/**
+ * 登记（或按编码覆盖）一个调试插件目录，并把它挂进当前插件列表。
+ *
+ * 同编码覆盖而不是拒绝：调试期反复选同一个目录是常态，报「已存在」只会逼使用者
+ * 先去删一遍再选一遍。
+ */
+async function registerDevPlugin(directory: string): Promise<{ devPlugins: DevPluginStatus[]; plugins: PluginRecord[]; record: DevPluginRecord }> {
+  const record = buildDevPluginRecord(directory)
+  // 校验通过的登记信息。
+  await ensureDevPluginServer()
+
+  const data = readData()
+  // 当前应用数据。
+  const existing = (data.devPlugins || []).find((item) => item.code === record.code)
+  // 同编码的已有登记。
+  // 保留首次登记时间：这一栏是给人看「什么时候加进来的」，覆盖一次就重置会失去意义。
+  // revision 反过来必须递增——重新选目录本身就是一次「请重新加载」。
+  const next = { ...record, addedAt: existing?.addedAt || record.addedAt, revision: (existing?.revision || 0) + 1 }
+  // 落库的登记信息。
+  data.devPlugins = [...(data.devPlugins || []).filter((item) => item.code !== record.code), next]
+  applyDevPlugins(data)
+  appendLog(data, 'plugin', record.code, `Register debug plugin from ${directory}`)
+  writeData(data)
+  return { devPlugins: listDevPluginStatus(data), plugins: data.plugins, record: next }
+}
+
 /**
  * 递归扫描快捷方式文件。
  */
@@ -932,38 +1186,70 @@ function expandWindowsEnvironmentVariables(value: string): string {
 
 /**
  * 规范化快捷方式图标路径。
+ *
+ * 不再按逗号切分：Electron 已经把图标序号单独放在 iconIndex 里，
+ * 而路径本身完全可能含逗号（如「C:\Program Files\Foo, Inc\app.exe」），
+ * 切一刀反而会把好路径截断。
  */
 function normalizeShortcutIconPath(value: string): string {
-  const iconPath = value.split(',')[0]?.trim() || ''
-  // 去掉索引后的图标路径。
-  return expandWindowsEnvironmentVariables(iconPath)
+  return expandWindowsEnvironmentVariables(value.trim())
+}
+
+/**
+ * 把快捷方式登记的相对图标路径还原成绝对路径。
+ *
+ * 少数安装包会把图标写成「bin\app.ico」这种相对形式（nvm 就是），
+ * 不还原就会因为找不到文件而整个应用没有图标。
+ */
+function resolveShortcutIconPath(iconPath: string, workingDirectory: string, targetPath: string): string {
+  if (!iconPath) return ''
+  if (isAbsolute(iconPath)) return iconPath
+  const baseDirectories = [workingDirectory, targetPath ? dirname(targetPath) : ''].filter(Boolean)
+  // 相对路径可能的基准目录，按可信度排序。
+  for (const baseDirectory of baseDirectories) {
+    const resolvedPath = join(baseDirectory, iconPath)
+    // 按当前基准目录还原出的绝对路径。
+    if (existsSync(resolvedPath)) return resolvedPath
+  }
+  return iconPath
 }
 
 /**
  * 读取快捷方式应用详情。
  */
 function getShortcutApplicationDetails(filePath: string): ShortcutApplicationDetails {
-  if (!filePath.toLowerCase().endsWith('.lnk')) return { targetPath: '', iconPath: '' }
+  if (!filePath.toLowerCase().endsWith('.lnk')) return { targetPath: '', iconPath: '', iconIndex: 0, args: '', workingDirectory: '' }
   try {
     const shortcutDetails = shell.readShortcutLink(filePath)
     // 快捷方式详情。
     const targetPath = expandWindowsEnvironmentVariables(shortcutDetails.target || '')
     // 快捷方式目标路径。
-    const iconPath = normalizeShortcutIconPath(shortcutDetails.icon || '')
+    const workingDirectory = expandWindowsEnvironmentVariables(shortcutDetails.cwd || '')
+    // 快捷方式工作目录。
+    const iconPath = resolveShortcutIconPath(normalizeShortcutIconPath(shortcutDetails.icon || ''), workingDirectory, targetPath)
     // 快捷方式图标路径。
-    return { targetPath, iconPath }
+    return {
+      targetPath,
+      iconPath,
+      iconIndex: Number.isFinite(shortcutDetails.iconIndex) ? Number(shortcutDetails.iconIndex) : 0,
+      args: (shortcutDetails.args || '').trim(),
+      workingDirectory
+    }
   } catch {
-    return { targetPath: '', iconPath: '' }
+    return { targetPath: '', iconPath: '', iconIndex: 0, args: '', workingDirectory: '' }
   }
 }
 
 /**
  * 生成应用去重键。
+ *
+ * 必须带上启动参数：不少入口共用同一个宿主程序，只靠目标路径去重会让
+ * 后来的那个被静默吃掉（便笺被 OneNote 吃掉、PyDoc 被 Python 吃掉都是这么来的）。
  */
-function getApplicationDedupeKey(filePath: string, name: string, targetPath: string): string {
+function getApplicationDedupeKey(filePath: string, name: string, targetPath: string, args: string): string {
   const normalizedTargetPath = targetPath.trim().toLowerCase()
   // 标准化目标路径。
-  if (normalizedTargetPath) return normalizedTargetPath
+  if (normalizedTargetPath) return normalizedTargetPath + '\u0000' + args.trim().toLowerCase()
   const normalizedName = name.trim().toLowerCase()
   // 标准化应用名称。
   return normalizedName || filePath.toLowerCase()
@@ -971,178 +1257,234 @@ function getApplicationDedupeKey(filePath: string, name: string, targetPath: str
 
 /**
  * 判断快捷方式是否为非启动入口。
+ *
+ * 只看应用名与目标文件名，不看快捷方式的完整路径：路径里任何一层目录带上
+ * update / help 之类的词，都会让整个目录下的正常应用一起被误杀。
  */
 function isNonLaunchShortcut(filePath: string, name: string, targetPath: string): boolean {
   const normalizedName = name.trim().toLowerCase()
   // 标准化快捷方式名称。
-  const normalizedFilePath = filePath.trim().toLowerCase()
-  // 标准化快捷方式路径。
-  const normalizedTargetPath = targetPath.trim().toLowerCase()
-  // 标准化目标路径。
-  const targetFileName = basename(normalizedTargetPath)
+  const targetFileName = basename(targetPath.trim().toLowerCase())
   // 目标文件名。
-  const metadataText = [normalizedName, normalizedFilePath, targetFileName].join(' ')
+  const metadataText = [normalizedName, targetFileName].join(' ')
   // 可用于判断的元信息文本。
-  const blockedPattern = /\b(uninstall|uninstaller|unins|uninst|remove|cleanup|repair|modify|maintain|maintenance|update|updater|help|manual|readme|license|website|homepage|documentation|卸载|删除|移除|修复|维护|帮助|说明|文档|许可|官网|网站)\b/i
-  // 非启动入口关键词。
+  const blockedPattern = /\b(uninstall|uninstaller|unins|uninst|remove|repair|modify|maintenance|updater|manual|readme|license|homepage|documentation)\b/i
+  // 非启动入口关键词。注意这里不含 cleanup：磁盘清理是正经的系统工具。
   if (blockedPattern.test(metadataText)) return true
-  if (normalizedName.startsWith('卸载') || normalizedName.endsWith('卸载')) return true
-  if (normalizedName.startsWith('uninstall') || normalizedName.endsWith('uninstall')) return true
+  // 中文关键词只能用包含判断：\b 的词边界基于 [A-Za-z0-9_]，对中文恒不成立。
+  const blockedChineseKeywords = ['卸载', '反安装', '移除', '修复', '帮助', '说明文档', '许可协议', '官网', '访问网站']
+  // 非启动入口的中文关键词。
+  if (blockedChineseKeywords.some((keyword) => normalizedName.includes(keyword))) return true
   if (targetFileName.startsWith('unins') || targetFileName.includes('uninstall')) return true
   return false
 }
 
 /**
- * 读取应用图标。
+ * 计算应用图标的来源文件与序号。
+ *
+ * 快捷方式登记的图标优先，其次是目标程序本身。图标序号只对前者有意义，
+ * 退到目标程序时必须归零，否则会拿着别人的序号去别人的文件里取图标。
  */
+function getApplicationIconSource(application: ScannedApplication): ApplicationIconSource {
+  const iconPath = application.iconPath || ''
+  // 快捷方式登记的图标路径。
+  if (iconPath && existsSync(iconPath)) return { path: iconPath, index: application.iconIndex }
+  const targetPath = application.targetPath || ''
+  // 应用目标路径。
+  if (targetPath && existsSync(targetPath)) return { path: targetPath, index: 0 }
+  return { path: application.path, index: 0 }
+}
+
+let applicationIconBackfillRunning = false
+// 后台图标补齐是否正在进行，避免多次扫描叠加出并行的提取任务。
+
 /**
- * 读取应用图标。
- * 非等比图标由渲染层 object-fit: contain 适配，避免强制拉伸变形。
+ * 后台补齐尚未缓存的应用图标，每完成一批就推给界面。
+ *
+ * 不做数量限制：历史上单次只提取 60 张，应用多于这个数的机器上，剩下的会一直
+ * 退到系统通用图标；而内存缓存又在重启后清空，于是「有些应用图标不对」反复出现。
+ * 现在全部提取并落盘，只用分批来保证界面尽早看到图标。
  */
-async function readApplicationIcon(filePath: string, targetPath: string, shortcutIconPath: string, shellIcon?: string): Promise<string | undefined> {
-  if (shellIcon) return shellIcon
-  const candidatePaths = Array.from(new Set([shortcutIconPath, targetPath, filePath].filter(Boolean)))
-  // 候选图标来源路径。
-  for (const candidatePath of candidatePaths) {
+function scheduleApplicationIconBackfill(applications: ResolvedApplication[]): void {
+  if (process.platform !== 'win32' || applicationIconBackfillRunning) return
+  const missingSources = new Map<string, ApplicationIconSource>()
+  // 尚无图标的应用图标来源，按缓存键去重。
+  for (const applicationItem of applications) {
+    if (applicationItem.icon) continue
+    const source = getApplicationIconSource(applicationItem)
+    // 当前应用的图标来源。
+    if (!source.path) continue
+    missingSources.set(getApplicationIconCacheKey(source), source)
+  }
+  if (missingSources.size === 0) return
+
+  applicationIconBackfillRunning = true
+  void (async () => {
     try {
-      const iconImage = candidatePath.toLowerCase().endsWith('.ico')
-        ? nativeImage.createFromPath(candidatePath)
-        : await app.getFileIcon(candidatePath, { size: 'large' })
-      // Electron 原生图标。
-      if (!iconImage.isEmpty()) return iconImage.toDataURL()
-    } catch {
-      continue
-    }
-  }
-  return undefined
-}
-
-/**
- * 批量通过 Windows Shell 提取应用真实图标。
- */
-async function readApplicationIconsByWindowsShell(iconSourcePaths: string[], maxExtractions: number): Promise<Map<string, string>> {
-  const iconMap = new Map<string, string>()
-  // 提取到的图标映射。
-  // 缓存键版本：正方形画布导出后旧缓存失效，避免继续使用非规范图标。
-  const iconCacheVersion = 'sq1:'
-  const missingPaths = Array.from(new Set(iconSourcePaths.filter((iconSourcePath) => iconSourcePath && existsSync(iconSourcePath) && !iconCache.has(iconCacheVersion + createHash('sha1').update(iconSourcePath.toLowerCase()).digest('hex'))))).slice(0, Math.max(0, maxExtractions))
-  // 未缓存且存在的图标来源路径；单次扫描只提取预算内的数量，其余留给后续扫描补齐。
-  for (const iconSourcePath of iconSourcePaths) {
-    const cacheKey = iconCacheVersion + createHash('sha1').update(iconSourcePath.toLowerCase()).digest('hex')
-    // 图标缓存键。
-    const cachedIcon = iconCache.get(cacheKey)
-    // 已缓存图标。
-    if (cachedIcon) iconMap.set(iconSourcePath, cachedIcon)
-  }
-  if (missingPaths.length === 0) return iconMap
-  // 统一输出为正方形 PNG，避免非等比位图在 UI 中被拉伸变形。
-  const script = [
-    'Add-Type -AssemblyName System.Drawing',
-    '$paths = [Console]::In.ReadToEnd() | ConvertFrom-Json',
-    '$result = @{}',
-    'foreach ($path in $paths) {',
-    'try {',
-    '$icon = [System.Drawing.Icon]::ExtractAssociatedIcon([string]$path)',
-    'if ($null -eq $icon) { continue }',
-    '$source = $icon.ToBitmap()',
-    '$size = [Math]::Max($source.Width, $source.Height)',
-    'if ($size -lt 1) { $source.Dispose(); $icon.Dispose(); continue }',
-    '$canvas = New-Object System.Drawing.Bitmap $size, $size',
-    '$graphics = [System.Drawing.Graphics]::FromImage($canvas)',
-    '$graphics.Clear([System.Drawing.Color]::Transparent)',
-    '$graphics.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic',
-    '$graphics.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality',
-    '$offsetX = [int](($size - $source.Width) / 2)',
-    '$offsetY = [int](($size - $source.Height) / 2)',
-    '$graphics.DrawImage($source, $offsetX, $offsetY, $source.Width, $source.Height)',
-    '$stream = New-Object System.IO.MemoryStream',
-    '$canvas.Save($stream, [System.Drawing.Imaging.ImageFormat]::Png)',
-    '$bytes = $stream.ToArray()',
-    '$result[[string]$path] = "data:image/png;base64," + [Convert]::ToBase64String($bytes)',
-    '$stream.Dispose()',
-    '$graphics.Dispose()',
-    '$canvas.Dispose()',
-    '$source.Dispose()',
-    '$icon.Dispose()',
-    '} catch {}',
-    '}',
-    '$result | ConvertTo-Json -Compress'
-  ].join('; ')
-  // PowerShell 批量图标提取脚本。
-  const output = await new Promise<string>((resolve) => {
-    const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] })
-    // 异步图标提取子进程，避免阻塞全局快捷键所在的主进程事件循环。
-    const outputChunks: Buffer[] = []
-    // PowerShell 标准输出分块。
-    let outputSize = 0
-    // 已接收的输出字节数。
-    let settled = false
-    // 本次提取是否已经完成。
-    let timeoutTimer: NodeJS.Timeout | null = null
-    // 图标提取超时定时器。
-
-    /**
-     * 结束本次图标提取并释放超时定时器。
-     */
-    function finish(value: string): void {
-      if (settled) return
-      settled = true
-      if (timeoutTimer) clearTimeout(timeoutTimer)
-      resolve(value)
-    }
-
-    timeoutTimer = setTimeout(() => {
-      child.kill()
-      finish('')
-    }, 15000)
-    child.stdout.on('data', (chunk: Buffer) => {
-      const outputChunk = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
-      // 当前标准输出分块。
-      outputSize += outputChunk.length
-      if (outputSize > 32 * 1024 * 1024) {
-        child.kill()
-        finish('')
-        return
+      for (const batch of chunkIconSources(Array.from(missingSources.values()), iconExtractionBatchSize)) {
+        const extracted = await extractApplicationIcons(batch)
+        // 本批提取到的图标。
+        if (extracted.size === 0) continue
+        broadcastApplicationIcons(extracted)
       }
-      outputChunks.push(outputChunk)
-    })
-    child.on('error', () => finish(''))
-    child.on('close', (code) => finish(code === 0 ? Buffer.concat(outputChunks).toString('utf8') : ''))
-    child.stdin.on('error', () => finish(''))
-    child.stdin.end(JSON.stringify(missingPaths))
-  })
-  // PowerShell 图标提取输出。
-  if (!output.trim()) return iconMap
-  const parsedIcons = JSON.parse(output) as Record<string, string>
-  // 解析后的图标数据。
-  for (const [iconSourcePath, iconDataUrl] of Object.entries(parsedIcons)) {
-    const cacheKey = iconCacheVersion + createHash('sha1').update(iconSourcePath.toLowerCase()).digest('hex')
-    // 图标缓存键。
-    iconCache.set(cacheKey, iconDataUrl)
-    iconMap.set(iconSourcePath, iconDataUrl)
-  }
-  return iconMap
+    } finally {
+      applicationIconBackfillRunning = false
+    }
+  })()
 }
 
-/** 单次扫描最多提取的图标数量。
- *  路径扫描开销很低，PowerShell 图标提取则有明显的进程启动与 CPU 开销。
- *  提取已放到异步子进程中以保持快捷键响应；这里继续限量，避免一次刷新占用过多资源。 */
-const applicationIconExtractionBudget = 60
+/**
+ * 把新提取到的图标按缓存键推给渲染层。
+ *
+ * 推缓存键而不是整份列表：渲染层据此就地更新对应条目，既不打断当前的搜索输入，
+ * 也不用为几张图标重传整个应用列表。
+ */
+function broadcastApplicationIcons(icons: Map<string, string>): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return
+  mainWindow.webContents.send('application:icons-updated', Object.fromEntries(icons))
+}
 
 /**
- * 扫描本地应用快捷方式。
+ * 本机应用入口目录。
  */
-async function scanLocalApplications(): Promise<LocalApplication[]> {
-  const directories = [
+function getApplicationScanDirectories(): string[] {
+  return [
     join(app.getPath('appData'), 'Microsoft\\Windows\\Start Menu\\Programs'),
     join(process.env.ProgramData || 'C:\\ProgramData', 'Microsoft\\Windows\\Start Menu\\Programs'),
     app.getPath('desktop'),
     join(process.env.PUBLIC || 'C:\\Users\\Public', 'Desktop')
   ]
-  // 本地应用入口目录。
-  const shortcutPaths = Array.from(new Set(directories.flatMap((directory) => scanShortcutFiles(directory))))
+}
+
+const applicationDirectoryWatchers: FSWatcher[] = []
+// 已建立的应用目录监听器。
+let applicationDirectoryChangeTimer: NodeJS.Timeout | null = null
+// 目录变更的防抖定时器。
+
+/** 目录变更后的防抖时长。一次软件安装会连续触发几十个文件事件，
+ *  等它安静下来再扫，比每个事件都扫一遍划算得多。 */
+const applicationDirectoryDebounceMs = 800
+
+/**
+ * 监听应用入口目录，让新装的软件不必等到下次启动就能被搜到。
+ *
+ * 监听建不起来（目录不存在、权限不足、平台不支持递归）时静默降级：
+ * 窗口唤出时还有一次兜底刷新，不至于退回「必须重启客户端」的老问题。
+ */
+function watchApplicationDirectories(): void {
+  if (process.platform !== 'win32') return
+  for (const directory of getApplicationScanDirectories()) {
+    if (!existsSync(directory)) continue
+    try {
+      const watcher = watch(directory, { recursive: true, persistent: false }, (_event, fileName) => {
+        // 只关心应用入口文件；安装过程中的临时文件不必触发重扫。
+        if (fileName && !isLaunchableApplicationFile(String(fileName))) return
+        if (applicationDirectoryChangeTimer) clearTimeout(applicationDirectoryChangeTimer)
+        applicationDirectoryChangeTimer = setTimeout(() => {
+          applicationDirectoryChangeTimer = null
+          const applications = listLocalApplicationsDeduped(true)
+          // 目录变更后的最新应用列表。
+          if (!mainWindow || mainWindow.isDestroyed()) return
+          mainWindow.webContents.send('application:changed', applications)
+        }, applicationDirectoryDebounceMs)
+      })
+      watcher.on('error', () => undefined)
+      applicationDirectoryWatchers.push(watcher)
+    } catch {
+      continue
+    }
+  }
+}
+
+/**
+ * 释放应用目录监听器。
+ */
+function stopWatchingApplicationDirectories(): void {
+  if (applicationDirectoryChangeTimer) {
+    clearTimeout(applicationDirectoryChangeTimer)
+    applicationDirectoryChangeTimer = null
+  }
+  while (applicationDirectoryWatchers.length > 0) {
+    try { applicationDirectoryWatchers.pop()?.close() } catch { continue }
+  }
+}
+
+/**
+ * 构建 Windows 系统管理工具候选项。
+ *
+ * Windows 的系统工具通常不是普通应用快捷方式：它们可能是 .msc、.cpl，
+ * 或者需要参数的 rundll32/control 命令，所以不能只依赖开始菜单快捷方式扫描。
+ */
+function buildWindowsSystemApplications(): Array<Omit<LocalApplication, 'id' | 'icon'>> {
+  if (process.platform !== 'win32') return []
+  const windowsDirectory = process.env.WINDIR || process.env.SystemRoot || 'C:\\Windows'
+  // Windows 系统目录。
+  const systemDirectory = join(windowsDirectory, 'System32')
+  // Windows System32 目录。
+  const powershellPath = join(systemDirectory, 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+  // Windows PowerShell 可执行文件路径。
+  const definitions: WindowsSystemToolDefinition[] = [
+    { name: 'Windows 防火墙', command: join(systemDirectory, 'control.exe'), args: ['/name', 'Microsoft.WindowsFirewall'], keywords: ['防火墙', 'firewall', 'windows firewall', 'defender firewall'] },
+    { name: '高级安全 Windows 防火墙', command: join(systemDirectory, 'wf.msc'), keywords: ['防火墙', '高级防火墙', 'advanced firewall', 'windows defender firewall', 'wf.msc'] },
+    { name: '服务', command: join(systemDirectory, 'services.msc'), keywords: ['服务', '服务管理器', 'services', 'service', 'services.msc'] },
+    { name: '环境变量', command: join(systemDirectory, 'rundll32.exe'), args: ['sysdm.cpl,EditEnvironmentVariables'], keywords: ['环境变量', '系统变量', '用户变量', 'environment variables', 'environment variable', 'env', 'path variable'] },
+    { name: '系统属性', command: join(systemDirectory, 'sysdm.cpl'), keywords: ['系统属性', '高级系统设置', 'system properties', 'advanced system settings'] },
+    { name: '任务管理器', command: join(systemDirectory, 'taskmgr.exe'), keywords: ['任务管理器', 'task manager', 'taskmgr'] },
+    { name: '设备管理器', command: join(systemDirectory, 'devmgmt.msc'), keywords: ['设备管理器', '设备', '硬件', 'device manager', 'devmgmt'] },
+    { name: '磁盘管理', command: join(systemDirectory, 'diskmgmt.msc'), keywords: ['磁盘管理', '磁盘', '分区', 'disk management', 'diskmgmt'] },
+    { name: '计算机管理', command: join(systemDirectory, 'compmgmt.msc'), keywords: ['计算机管理', 'computer management', 'compmgmt'] },
+    { name: '事件查看器', command: join(systemDirectory, 'eventvwr.msc'), keywords: ['事件查看器', '事件日志', '日志', 'event viewer', 'eventvwr'] },
+    { name: '任务计划程序', command: join(systemDirectory, 'taskschd.msc'), keywords: ['任务计划', '计划任务', 'task scheduler', 'taskschd'] },
+    { name: '注册表编辑器', command: join(systemDirectory, 'regedit.exe'), keywords: ['注册表', '注册表编辑器', 'registry', 'registry editor', 'regedit'] },
+    { name: '系统信息', command: join(systemDirectory, 'msinfo32.exe'), keywords: ['系统信息', 'system information', 'msinfo32'] },
+    { name: '资源监视器', command: join(systemDirectory, 'resmon.exe'), keywords: ['资源监视器', '资源', 'resource monitor', 'resmon'] },
+    { name: '性能监视器', command: join(systemDirectory, 'perfmon.msc'), keywords: ['性能监视器', '性能', 'performance monitor', 'perfmon'] },
+    { name: '本地安全策略', command: join(systemDirectory, 'secpol.msc'), keywords: ['本地安全策略', '安全策略', 'local security policy', 'secpol'] },
+    { name: '组策略编辑器', command: join(systemDirectory, 'gpedit.msc'), keywords: ['组策略', '组策略编辑器', 'group policy', 'gpedit'] },
+    { name: '网络连接', command: join(systemDirectory, 'ncpa.cpl'), keywords: ['网络连接', '网卡', '适配器', 'network connections', 'ncpa'] },
+    { name: '程序和功能', command: join(systemDirectory, 'appwiz.cpl'), keywords: ['程序和功能', '卸载程序', '添加删除程序', 'programs and features', 'appwiz'] },
+    { name: '电源选项', command: join(systemDirectory, 'powercfg.cpl'), keywords: ['电源选项', '电源', 'power options', 'powercfg'] },
+    { name: '声音设置', command: join(systemDirectory, 'mmsys.cpl'), keywords: ['声音', '声音设置', '音频', 'sound', 'audio', 'mmsys'] },
+    { name: '日期和时间', command: join(systemDirectory, 'timedate.cpl'), keywords: ['日期和时间', '时间设置', 'date and time', 'timedate'] },
+    { name: 'Internet 选项', command: join(systemDirectory, 'inetcpl.cpl'), keywords: ['internet 选项', '浏览器设置', 'internet options', 'inetcpl'] },
+    { name: '远程桌面连接', command: join(systemDirectory, 'mstsc.exe'), keywords: ['远程桌面', '远程连接', 'remote desktop', 'mstsc'] },
+    { name: '控制面板', command: join(systemDirectory, 'control.exe'), keywords: ['控制面板', 'control panel', 'control'] },
+    { name: '命令提示符', command: join(systemDirectory, 'cmd.exe'), keywords: ['命令提示符', '命令行', 'cmd', 'command prompt', 'terminal'] },
+    { name: 'Windows PowerShell', command: powershellPath, keywords: ['powershell', 'powershell.exe', '命令行', '终端'] },
+    { name: '证书管理器', command: join(systemDirectory, 'certmgr.msc'), keywords: ['证书管理器', '证书', 'certificate manager', 'certmgr'] },
+    { name: '共享文件夹', command: join(systemDirectory, 'fsmgmt.msc'), keywords: ['共享文件夹', '共享', 'shared folders', 'fsmgmt'] },
+    { name: '本地用户和组', command: join(systemDirectory, 'lusrmgr.msc'), keywords: ['本地用户', '用户和组', 'local users and groups', 'lusrmgr'] },
+    { name: '打印管理', command: join(systemDirectory, 'printmanagement.msc'), keywords: ['打印管理', '打印机', 'print management', 'printmanagement'] }
+  ]
+  // Windows 系统工具定义。
+  return definitions
+    .filter((definition) => existsSync(definition.command))
+    .map((definition) => {
+      const keywords = [definition.name, definition.command, ...(definition.args || []), ...definition.keywords].join(',').toLowerCase()
+      // 系统工具可搜索关键词。
+      return {
+        name: definition.name,
+        path: definition.command,
+        targetPath: definition.command,
+        iconPath: definition.command,
+        keywords,
+        launchCommand: definition.command,
+        launchArgs: definition.args
+      }
+    })
+}
+
+/**
+ * 扫描本地应用快捷方式。
+ *
+ * 只做「列表」这一件事：图标取自磁盘缓存，命中不了就先空着，由
+ * scheduleApplicationIconBackfill 在后台补齐后推给界面。扫描本身很快，
+ * 不该被图标提取拖成秒级操作。
+ */
+function scanLocalApplications(): ResolvedApplication[] {
+  const shortcutPaths = Array.from(new Set(getApplicationScanDirectories().flatMap((directory) => scanShortcutFiles(directory))))
   // 去重后的快捷方式路径。
-  const applicationMap = new Map<string, Omit<LocalApplication, 'id' | 'icon'>>()
+  const applicationMap = new Map<string, ScannedApplication>()
   // 去重后的应用映射。
   // 不截断路径：截断会让新装软件因遍历顺序被静默丢弃，导致「搜不到」。
   for (const filePath of shortcutPaths.filter((shortcutPath) => isLaunchableApplicationFile(shortcutPath))) {
@@ -1152,50 +1494,135 @@ async function scanLocalApplications(): Promise<LocalApplication[]> {
     // 快捷方式应用详情。
     const targetPath = shortcutDetails.targetPath
     // 应用目标路径。
-    const iconPath = shortcutDetails.iconPath
-    // 应用图标路径。
     if (isNonLaunchShortcut(filePath, name, targetPath)) continue
-    const dedupeKey = getApplicationDedupeKey(filePath, name, targetPath)
+    const dedupeKey = getApplicationDedupeKey(filePath, name, targetPath, shortcutDetails.args)
     // 应用去重键。
     if (!applicationMap.has(dedupeKey)) {
-      applicationMap.set(dedupeKey, { name, path: filePath, targetPath, iconPath, keywords: [name, filePath, targetPath].filter(Boolean).join(',').toLowerCase() })
+      applicationMap.set(dedupeKey, {
+        name,
+        path: filePath,
+        targetPath,
+        iconPath: shortcutDetails.iconPath,
+        iconIndex: shortcutDetails.iconIndex,
+        shortcutArgs: shortcutDetails.args,
+        keywords: [name, filePath, targetPath, shortcutDetails.args].filter(Boolean).join(',').toLowerCase()
+      })
     }
   }
-  const applications = Array.from(applicationMap.values())
-  // 去重后的应用列表。
-  const iconSourcePaths = applications.map((applicationItem) => applicationItem.iconPath || applicationItem.targetPath || applicationItem.path)
-  // 应用图标来源路径列表。
-  const shellIconMap = await readApplicationIconsByWindowsShell(iconSourcePaths, applicationIconExtractionBudget)
-  // Windows Shell 批量提取的图标映射；每次只提取预算内的未缓存图标，已缓存的全量返回。
-  return Promise.all(applications
-    .map(async (applicationItem, index) => {
-      const iconSourcePath = applicationItem.iconPath || applicationItem.targetPath || applicationItem.path
-      // 当前应用图标来源路径。
-      return { ...applicationItem, id: 'app-' + index, icon: await readApplicationIcon(applicationItem.path, applicationItem.targetPath || '', applicationItem.iconPath || '', shellIconMap.get(iconSourcePath)) }
-    }))
+  const scannedApplications = Array.from(applicationMap.values())
+  // 扫描到的普通应用列表。
+  const existingApplicationNames = new Set(scannedApplications.map((applicationItem) => applicationItem.name.trim().toLowerCase()))
+  // 已存在的应用名称，用于避免系统工具与快捷方式重复显示。
+  const systemApplications = buildWindowsSystemApplications()
+    .filter((applicationItem) => !existingApplicationNames.has(applicationItem.name.trim().toLowerCase()))
+    .map((applicationItem) => ({ ...applicationItem, iconIndex: 0, shortcutArgs: '' }))
+  // 当前系统可用的管理工具列表。
+  const applications = [...scannedApplications, ...systemApplications]
+  // 合并后的本机应用与系统工具列表。
+  return applications.map((applicationItem) => {
+    const iconSource = getApplicationIconSource(applicationItem)
+    // 当前应用的图标来源。
+    return {
+      ...applicationItem,
+      // id 必须只由应用自身决定：图标补齐是增量推送的，用数组下标当 id
+      // 会在列表长度变化时整体错位，图标就贴到别的应用上了。
+      id: getApplicationStableId(applicationItem),
+      // 图标缓存键随列表一起下发，后台补齐时渲染层才知道这张图属于谁。
+      iconKey: getApplicationIconCacheKey(iconSource),
+      icon: readCachedApplicationIcon(iconSource)
+    }
+  })
 }
 
-let pendingApplicationScan: Promise<LocalApplication[]> | null = null
-// 进行中的应用扫描，用于合并并发请求。
+/**
+ * 生成应用的稳定 id。
+ *
+ * 光用路径不够：控制面板与 Windows 防火墙都指向 control.exe，只是参数不同，
+ * 不带上参数会撞出重复 id，列表渲染的 key 也就跟着重复了。
+ */
+function getApplicationStableId(application: ScannedApplication): string {
+  const identity = [
+    application.path.toLowerCase(),
+    (application.launchCommand || '').toLowerCase(),
+    (application.launchArgs || []).join(' ').toLowerCase(),
+    (application.shortcutArgs || '').toLowerCase()
+  ].join(' ')
+  // 参与 id 计算的应用身份信息。
+  return 'app-' + createHash('sha1').update(identity).digest('hex').slice(0, 16)
+}
+
+let pendingApplicationScan: ResolvedApplication[] | null = null
+// 最近一次扫描结果，用于合并短时间内的重复请求。
+let lastApplicationScanAt = 0
+// 最近一次扫描完成的时间戳。
+
+/** 扫描结果的复用窗口。窗口唤出与目录变更可能在同一瞬间到达，
+ *  这段时间内直接复用上一次结果，避免连着扫两遍盘。 */
+const applicationScanReuseWindowMs = 1500
 
 /**
- * 列出本地应用；并发调用共用同一次扫描，避免窗口频繁唤出时重复扫盘。
+ * 列出本地应用；短时间内的重复请求共用同一次扫描，避免窗口频繁唤出时重复扫盘。
  */
-function listLocalApplicationsDeduped(): Promise<LocalApplication[]> {
-  if (pendingApplicationScan) return pendingApplicationScan
-  pendingApplicationScan = scanLocalApplications().finally(() => { pendingApplicationScan = null })
+function listLocalApplicationsDeduped(forceRescan = false): ResolvedApplication[] {
+  const now = Date.now()
+  // 当前时间戳。
+  if (!forceRescan && pendingApplicationScan && now - lastApplicationScanAt < applicationScanReuseWindowMs) return pendingApplicationScan
+  pendingApplicationScan = scanLocalApplications()
+  lastApplicationScanAt = now
+  scheduleApplicationIconBackfill(pendingApplicationScan)
   return pendingApplicationScan
+}
+
+/**
+ * 规范化本机应用启动载荷，兼容旧版只传路径的调用方式。
+ */
+function normalizeApplicationLaunchPayload(payload: unknown): ApplicationLaunchPayload {
+  if (typeof payload === 'string') return { path: payload.trim() }
+  const record = payload && typeof payload === 'object' ? payload as Record<string, unknown> : {}
+  // 外部传入的启动载荷。
+  const path = String(record.path || '').trim()
+  // 应用入口路径。
+  const launchCommand = typeof record.launchCommand === 'string' ? record.launchCommand.trim() : ''
+  // 带参数系统工具的实际命令路径。
+  const launchArgs = Array.isArray(record.launchArgs) ? record.launchArgs.map((item) => String(item)) : []
+  // 系统工具启动参数。
+  return { path, launchCommand: launchCommand || undefined, launchArgs: launchArgs.length > 0 ? launchArgs : undefined }
 }
 
 /**
  * 打开本地应用入口。
  */
-async function openLocalApplication(applicationPath: string): Promise<boolean> {
-  const errorMessage = await shell.openPath(applicationPath)
+async function openLocalApplication(payload: unknown): Promise<boolean> {
+  const launch = normalizeApplicationLaunchPayload(payload)
+  // 规范化后的启动载荷。
+  if (!launch.path) throw new Error('应用路径为空')
+  const commandPath = launch.launchCommand || launch.path
+  // 实际启动命令路径。
+  if (launch.launchArgs?.length) {
+    if (!existsSync(commandPath)) throw new Error('应用路径不存在')
+    const child = spawn(commandPath, launch.launchArgs, { detached: true, stdio: 'ignore', windowsHide: true })
+    // 带参数的系统工具进程。
+    child.unref()
+    return true
+  }
+  const errorMessage = await shell.openPath(commandPath)
   // 打开失败时 Electron 返回的错误文本。
   if (errorMessage) {
     throw new Error(errorMessage)
   }
+  return true
+}
+
+/**
+ * 用系统默认浏览器打开网址。
+ * 这里是信任边界：远程插件代码与渲染层同域运行，协议必须在主进程独立校验，
+ * 只放行 http/https，挡掉 file: / javascript: 之类的危险协议。
+ */
+async function openExternalWebUrl(url: string): Promise<boolean> {
+  const parsed = new URL(String(url || '').trim())
+  // 解析后的网址，格式非法时构造函数直接抛错。
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw new Error('仅支持打开 http/https 网址')
+  await shell.openExternal(parsed.toString())
   return true
 }
 
@@ -1221,23 +1648,32 @@ function showLocalApplicationInFolder(applicationPath: string): boolean {
 }
 
 /**
- * 以管理员身份打开本地应用。
+ * 以管理员身份打开本地应用或系统工具。
  */
-async function openLocalApplicationAsAdmin(applicationPath: string): Promise<boolean> {
-  const actionPath = resolveLocalApplicationActionPath(applicationPath)
+async function openLocalApplicationAsAdmin(payload: unknown): Promise<boolean> {
+  const launch = normalizeApplicationLaunchPayload(payload)
+  // 规范化后的管理员启动载荷。
+  const actionPath = launch.launchCommand || resolveLocalApplicationActionPath(launch.path)
   // 实际用于管理员启动的路径。
   if (!actionPath || !existsSync(actionPath)) throw new Error('应用路径不存在')
-  if (process.platform !== 'win32') return openLocalApplication(actionPath)
-  // 使用参数数组传路径，避免命令拼接注入。
+  if (process.platform !== 'win32') return openLocalApplication(launch)
+  const launchArgs = launch.launchArgs || []
+  // 管理员启动参数。
+  const powershellScript = '$command = [Environment]::GetEnvironmentVariable("ATOOLBOX_ADMIN_COMMAND"); $json = [Environment]::GetEnvironmentVariable("ATOOLBOX_ADMIN_ARGS"); $arguments = @(); if ($json) { $arguments = ConvertFrom-Json $json }; Start-Process -FilePath $command -ArgumentList $arguments -Verb RunAs'
+  // 通过环境变量传递参数，避免拼接用户输入造成命令注入。
   const child = spawn('powershell.exe', [
     '-NoProfile',
+    '-NonInteractive',
     '-ExecutionPolicy',
     'Bypass',
     '-Command',
-    'Start-Process -FilePath $args[0] -Verb RunAs',
-    '--%',
-    actionPath
-  ], { detached: true, stdio: 'ignore', windowsHide: true })
+    powershellScript
+  ], {
+    detached: true,
+    stdio: 'ignore',
+    windowsHide: true,
+    env: { ...process.env, ATOOLBOX_ADMIN_COMMAND: actionPath, ATOOLBOX_ADMIN_ARGS: JSON.stringify(launchArgs) }
+  })
   // 提权启动子进程。
   child.unref()
   return true
@@ -2610,8 +3046,11 @@ function resolvePluginWindowRequest(senderId: number, payload: PluginWindowOpenP
   if (!plugin.enabled) throw new Error('插件已停用，无法打开独立窗口')
   const isBuiltinSupported = plugin.pluginType === 'builtin' && detachableBuiltinPluginCodes.has(plugin.code)
   // 当前插件是否具有客户端内置独立视图。
-  const isRemoteSupported = plugin.pluginType === 'remote' && Boolean(plugin.entry && /^https?:\/\//i.test(plugin.entry))
-  // 当前插件是否为可加载的第三方远程插件。
+  // local 一并放行：调试插件由本机静态服务托管，入口同样是 http，加载链路与远程插件一致。
+  // 判据仍是入口协议本身，旧版直接存磁盘路径的 local 记录照样进不来。
+  const isRemoteSupported = (plugin.pluginType === 'remote' || plugin.pluginType === 'local')
+    && Boolean(plugin.entry && /^https?:\/\//i.test(plugin.entry))
+  // 当前插件是否为可加载的第三方远程插件或本地调试插件。
   if (!isBuiltinSupported && !isRemoteSupported) throw new Error('该插件暂不支持独立窗口')
   const defaultFeatureCode = pluginCode === 'encoding_assistant' ? 'base64_decode' : 'main'
   // 未指定功能时使用的默认功能编码。
@@ -4150,6 +4589,25 @@ async function uploadAvatarToImageBed(payload: { dataBase64: string; mimeType?: 
 }
 
 /**
+ * 弹出插件根目录选择框，取消时返回空串。
+ *
+ * 必须走 runWithVisibleNativeDialog：主窗口是失焦即隐藏的启动器，系统对话框一弹出
+ * 就会把焦点抢走，不占着可见锁的话，用户选目录时身后的窗口已经没了。
+ */
+async function pickPluginDirectory(): Promise<string> {
+  return runWithVisibleNativeDialog(async (ownerWindow) => {
+    const options = { title: '选择插件根目录', properties: ['openDirectory' as const] }
+    // 目录选择参数。
+    // 传 ownerWindow 让对话框挂在主窗口上（模态），而不是变成一个独立的顶层窗口。
+    const result = ownerWindow
+      ? await dialog.showOpenDialog(ownerWindow, options)
+      : await dialog.showOpenDialog(options)
+    // 目录选择结果。
+    return result.canceled ? '' : (result.filePaths[0] || '')
+  })
+}
+
+/**
  * 注册 IPC 接口。
  */
 function registerIpc(): void {
@@ -4222,6 +4680,79 @@ function registerIpc(): void {
     writeData(data)
     return toUserProfile(user)
   })
+  /**
+   * 读取当前账号的插件开发者申请与角色。
+   *
+   * 顺带把服务端的最新角色同步进本地缓存：管理员通过申请后，客户端这边没有任何
+   * 事件能感知到，不在这里刷一次，个人中心会一直停在「申请插件开发者」。
+   */
+  ipcMain.handle('developer:application', async () => {
+    const data = readData()
+    // 当前应用数据。
+    const currentUser = data.users.find((user) => user.id === data.currentUserId)
+    // 当前登录用户。
+    if (!currentUser) throw new Error('请先登录账号')
+    const result = await requestServer<{ application: DeveloperApplicationRecord | null; role: string; isDeveloper: boolean }>(
+      data.settings,
+      '/api/user/developer-application'
+    )
+    // 服务端返回的申请与角色。
+    const role = normalizeUserRole(result.role)
+    // 服务端下发的最新角色。
+    if (currentUser.role !== role) {
+      data.users = data.users.map((user) => (user.id === currentUser.id ? { ...user, role } : user))
+      writeData(data)
+    }
+    return { ...result, currentUser: toUserProfile({ ...currentUser, role }) }
+  })
+  /** 提交插件开发者申请。 */
+  ipcMain.handle('developer:apply', async (_event, payload: { plan: string; contactType: string; contact: string }) => {
+    const data = readData()
+    // 当前应用数据。
+    const currentUser = data.users.find((user) => user.id === data.currentUserId)
+    // 当前登录用户。
+    if (!currentUser) throw new Error('请先登录账号')
+    const result = await requestServer<{ application: DeveloperApplicationRecord; role: string; isDeveloper: boolean }>(
+      data.settings,
+      '/api/user/developer-application',
+      { method: 'POST', body: JSON.stringify({ plan: payload.plan, contactType: payload.contactType, contact: payload.contact }) }
+    )
+    // 服务端返回的申请结果。
+    appendLog(data, 'developer', currentUser.username, 'Submit developer application')
+    writeData(data)
+    return { ...result, currentUser: toUserProfile(currentUser) }
+  })
+  /**
+   * 重新拉取当前账号资料。
+   *
+   * 资料可能在别处改过（后台管理、另一台设备），客户端不主动问就一直显示旧的。
+   * 未登录或没有令牌时返回本地缓存，不当作错误——调用方是「打开个人中心」这种
+   * 顺带动作，不该因为离线就弹错误。
+   */
+  ipcMain.handle('auth:refresh-profile', async () => {
+    const data = readData()
+    // 当前应用数据。
+    const currentUser = data.users.find((user) => user.id === data.currentUserId)
+    // 当前登录用户。
+    if (!currentUser) return null
+    if (!data.settings.serverToken) return toUserProfile(currentUser)
+
+    const profile = await requestServer<ServerUserProfile>(data.settings, '/api/user/profile')
+    // 服务端上的最新资料。
+    const previousSource = normalizeAvatarSourceUrl(currentUser.avatar || '')
+    // 刷新前的头像来源。
+    const user = cacheServerUser(data, profile)
+    // 同步后的本地缓存用户。
+    const nextSource = normalizeAvatarSourceUrl(user.avatar || '')
+    // 刷新后的头像来源。
+    // 只有确实换了头像才等这次下载：地址没变时缓存必然已经在，再下一遍纯属浪费，
+    // 还会让这个「顺手刷新」多等一个网络往返。
+    if (nextSource && nextSource !== previousSource && /^https?:\/\//i.test(nextSource)) {
+      await cacheRemoteAvatar(nextSource)
+    }
+    writeData(data)
+    return toUserProfile(user)
+  })
   ipcMain.handle('avatar:resolve', async (_event, remoteUrl: string) => {
     if (!remoteUrl) return ''
     if (remoteUrl.startsWith('data:') || remoteUrl.startsWith('file:') || remoteUrl.startsWith('blob:')) return remoteUrl
@@ -4267,6 +4798,9 @@ function registerIpc(): void {
     const pluginName = plugin.name
     // 删除前保留名称，用于清理搜索历史。
     data.plugins = data.plugins.filter((item) => item.code !== code)
+    // 调试插件的登记是它进入列表的唯一来源，只删列表项会在下次 readData 时被原样加回来。
+    data.devPlugins = (data.devPlugins || []).filter((item) => item.code !== code)
+    removeDevPluginRoot(code)
     purgePluginRelatedRecords(data, code, pluginName)
     appendLog(data, 'plugin', code, 'Delete local plugin')
     writeData(data)
@@ -4288,7 +4822,73 @@ function registerIpc(): void {
   ipcMain.handle('plugin-window:minimize', (event) => minimizePluginWindow(event.sender.id))
   ipcMain.handle('plugin-window:toggle-maximize', (event) => togglePluginWindowMaximize(event.sender.id))
   ipcMain.handle('plugin-window:close', (event) => closePluginWindow(event.sender.id))
-  ipcMain.handle('plugin:import', async () => { const result = await dialog.showOpenDialog({ title: 'Select plugin manifest', filters: [{ name: 'Plugin Manifest', extensions: ['json'] }], properties: ['openFile'] }); if (result.canceled || !result.filePaths[0]) return readData().plugins; const manifest = readPluginManifest(result.filePaths[0]); const data = readData(); const plugin: PluginRecord = { id: nextId(data.plugins), name: manifest.name, code: manifest.code, description: manifest.description || 'Local plugin', keywords: manifest.keywords || [manifest.code], enabled: true, pluginType: 'local', entry: manifest.entry, icon: manifest.icon, version: manifest.version || '1.0.0', author: manifest.author, permissions: manifest.permissions || [], config: manifest.config || {} }; data.plugins = data.plugins.filter((item) => item.code !== plugin.code); data.plugins.push(plugin); appendLog(data, 'plugin', plugin.code, 'Import local plugin'); writeData(data); return data.plugins })
+  /**
+   * 导入本地插件目录用于调试。
+   *
+   * 选目录而不是选 manifest.json：插件是整个目录（入口 + 资源），只拿到清单路径
+   * 后面照样要回推目录，多一步还多一种「选错文件」的失败方式。
+   */
+  ipcMain.handle('plugin:import', async () => {
+    const directory = await pickPluginDirectory()
+    // 选中的插件根目录，空串表示取消。
+    if (!directory) return readData().plugins
+    return (await registerDevPlugin(directory)).plugins
+  })
+  ipcMain.handle('dev-plugin:list', async () => {
+    // 列表本身就是开发者专区的首屏，顺手把服务拉起来，省掉一次「加载后才可用」的空窗。
+    await ensureDevPluginServer()
+    const data = readData()
+    // 当前应用数据。
+    applyDevPlugins(data)
+    return { devPlugins: listDevPluginStatus(data), plugins: data.plugins, port: getDevPluginServerPort() }
+  })
+  ipcMain.handle('dev-plugin:add', async () => {
+    const directory = await pickPluginDirectory()
+    // 选中的插件根目录，空串表示取消。
+    if (!directory) {
+      const data = readData()
+      // 当前应用数据。
+      return { canceled: true, devPlugins: listDevPluginStatus(data), plugins: data.plugins }
+    }
+    return { canceled: false, ...(await registerDevPlugin(directory)) }
+  })
+  ipcMain.handle('dev-plugin:remove', (_event, code: string) => {
+    const data = readData()
+    // 当前应用数据。
+    const target = String(code || '').trim()
+    // 目标插件编码。
+    data.devPlugins = (data.devPlugins || []).filter((item) => item.code !== target)
+    data.plugins = data.plugins.filter((item) => item.code !== target)
+    removeDevPluginRoot(target)
+    appendLog(data, 'plugin', target, 'Remove debug plugin')
+    writeData(data)
+    return { devPlugins: listDevPluginStatus(data), plugins: data.plugins }
+  })
+  /**
+   * 重新读取磁盘上的插件清单。
+   *
+   * 改了 manifest.json（换入口、改版本）后要靠它把登记刷新；只改插件源码则不必——
+   * 静态服务响应带 no-store，渲染层清掉模块缓存重新 import 就能拿到新代码。
+   */
+  ipcMain.handle('dev-plugin:reload', async (_event, code: string) => {
+    const target = String(code || '').trim()
+    // 目标插件编码。
+    const data = readData()
+    // 当前应用数据。
+    const existing = (data.devPlugins || []).find((item) => item.code === target)
+    // 已登记的调试插件。
+    if (!existing) throw new Error('该调试插件已不在列表中')
+    return await registerDevPlugin(existing.directory)
+  })
+  ipcMain.handle('dev-plugin:open-directory', (_event, code: string) => {
+    const target = String(code || '').trim()
+    // 目标插件编码。
+    const existing = (readData().devPlugins || []).find((item) => item.code === target)
+    // 已登记的调试插件。
+    if (!existing) throw new Error('该调试插件已不在列表中')
+    shell.openPath(existing.directory)
+    return true
+  })
   /**
    * 从商店安装远程 Vue 插件（仅写入元数据 + entryUrl，运行时异步组件加载）。
    */
@@ -4532,10 +5132,13 @@ function registerIpc(): void {
   ipcMain.handle('sync:test', async () => requestServer<{ connected: boolean; storageMode: string; database: string }>(readData().settings, '/api/health/db'))
   ipcMain.handle('sync:login', async (_event, payload: { username: string; password: string }) => { const data = readData(); const user = await loginAgainstServer(data, payload); appendLog(data, 'auth', user.username, 'Login from sync settings'); writeData(data); return data.settings })
   ipcMain.handle('sync:pull', async () => { const data = readData(); const plugins = await requestServer<PluginRecord[]>(data.settings, '/api/plugins'); const nextData = { ...data, plugins: mergeDefaultPlugins(plugins) }; writeData(nextData); return { ...nextData, users: [], currentUser: toUserProfile(nextData.users.find((user) => user.id === nextData.currentUserId)) } })
-  ipcMain.handle('application:list', () => listLocalApplicationsDeduped())
-  ipcMain.handle('application:open', async (_event, applicationPath: string) => launchApplicationAndHideWindow(() => openLocalApplication(applicationPath)))
+  // forceRescan 由渲染层在窗口唤出时传入：目录监听可能因权限或平台限制建不起来，
+  // 这一路兜底保证「装完软件不重启客户端也能搜到」。
+  ipcMain.handle('application:list', (_event, forceRescan?: boolean) => listLocalApplicationsDeduped(Boolean(forceRescan)))
+  ipcMain.handle('application:open', async (_event, payload: unknown) => launchApplicationAndHideWindow(() => openLocalApplication(payload)))
   ipcMain.handle('application:show-item-in-folder', (_event, applicationPath: string) => showLocalApplicationInFolder(applicationPath))
-  ipcMain.handle('application:open-as-admin', async (_event, applicationPath: string) => launchApplicationAndHideWindow(() => openLocalApplicationAsAdmin(applicationPath)))
+  ipcMain.handle('application:open-as-admin', async (_event, payload: unknown) => launchApplicationAndHideWindow(() => openLocalApplicationAsAdmin(payload)))
+  ipcMain.handle('web:open-external', async (_event, url: string) => launchApplicationAndHideWindow(() => openExternalWebUrl(url)))
   ipcMain.handle('recent-launcher:list', () => readData().recentLaunchers)
   ipcMain.handle('recent-launcher:add', (_event, payload: RecentLauncherPayload) => {
     const data = readData()
@@ -4600,11 +5203,20 @@ function registerIpc(): void {
   ipcMain.handle('window:close', () => app.quit())
 }
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   if (process.platform === 'win32') app.setAppUserModelId('AToolBox')
+  // 图标缓存要在任何一次应用扫描之前就位，否则首屏会白白错过所有已落盘的图标。
+  initializeApplicationIconCache(app.getPath('userData'))
   // 移除默认应用菜单，避免 View > Reload / Ctrl+R 触发刷新。
   Menu.setApplicationMenu(null)
   app.on('browser-window-created', (_event, window) => disableWindowSystemMenu(window))
+  // 建窗之前先把调试插件的托管服务拉起来：它们的 entry 由端口现拼，窗口一旦先读到
+  // 端口为 0 时的空 entry，主页磁贴点开就只会得到一次加载失败。
+  try {
+    if (readData().devPlugins?.length) await ensureDevPluginServer()
+  } catch (error) {
+    console.warn('[AToolBox] Failed to start debug plugin server on startup:', error)
+  }
   createWindow()
   createTray()
   registerIpc()
@@ -4615,6 +5227,7 @@ app.whenReady().then(() => {
   screen.on('display-metrics-changed', warmScreenPickOverlays)
   registerShortcut()
   startApplicationUpdateScheduler()
+  watchApplicationDirectories()
   try {
     applyAutoLaunch(readData().settings.autoLaunch)
   } catch (error) {
@@ -4640,5 +5253,5 @@ app.whenReady().then(() => {
   }
 })
 app.on('window-all-closed', () => { hideMainWindow() })
-app.on('will-quit', () => { globalShortcut.unregisterAll(); disposeScreenPickOverlays(); stopWindowHeightAnimation(); stopApplicationUpdateScheduler() })
+app.on('will-quit', () => { globalShortcut.unregisterAll(); disposeScreenPickOverlays(); stopWindowHeightAnimation(); stopApplicationUpdateScheduler(); stopWatchingApplicationDirectories() })
 

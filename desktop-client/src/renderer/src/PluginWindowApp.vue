@@ -150,7 +150,7 @@ onUnmounted(() => {
         @status="setStatus"
       />
       <RemotePluginHost
-        v-else-if="context.pluginType === 'remote' && context.entry"
+        v-else-if="(context.pluginType === 'remote' || context.pluginType === 'local') && context.entry"
         class="remote-plugin-page-host"
         :entry-url="context.entry"
         :plugin-name="context.pluginName"

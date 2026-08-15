@@ -67,6 +67,58 @@ export function dedupeSearchResults(results: SearchResult[]): SearchResult[] {
 }
 
 /**
+ * 常见顶级域名白名单：仅用于判断不带协议的裸域名。
+ * 刻意不收录 md / json / html / sh / txt 等文件扩展名，避免 readme.md、package.json 被当成网址。
+ */
+const commonTopLevelDomains = new Set([
+  'com', 'cn', 'net', 'org', 'io', 'dev', 'app', 'co', 'me', 'ai',
+  'xyz', 'top', 'info', 'biz', 'tv', 'cc', 'edu', 'gov', 'int', 'mil',
+  'site', 'online', 'tech', 'store', 'shop', 'vip', 'ltd', 'group', 'work', 'fun',
+  'link', 'live', 'space', 'website', 'wiki', 'blog', 'design', 'cloud', 'email', 'news',
+  'pro', 'run', 'team', 'today', 'world', 'zone', 'art', 'games', 'media', 'social',
+  'uk', 'us', 'jp', 'kr', 'de', 'fr', 'ru', 'in', 'au', 'ca',
+  'br', 'it', 'es', 'nl', 'se', 'no', 'fi', 'pl', 'tr', 'hk',
+  'tw', 'sg', 'my', 'th', 'vn', 'id', 'ph', 'eu', 'ie', 'ch'
+])
+
+/**
+ * 校验并规范化补全协议后的网址，非 http(s) 或主机名为空时返回 null。
+ */
+function normalizeWebUrl(candidate: string): string | null {
+  try {
+    const parsed = new URL(candidate)
+    // 解析后的网址。
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
+    return parsed.hostname ? parsed.toString() : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 识别输入文本是否为可打开的网址，返回补全协议后的完整地址，不是网址则返回 null。
+ * 显式 http(s):// 与 www. 前缀直接放行；裸域名要求后缀命中常见顶级域，
+ * 以免 readme.md、package.json 这类文件名被误判成网址。
+ */
+export function detectWebUrl(word: string): string | null {
+  const trimmed = word.trim()
+  // 去空白后的输入。网址不含空白字符，含空白直接排除。
+  if (!trimmed || /\s/.test(trimmed)) return null
+  if (/^https?:\/\//i.test(trimmed)) return normalizeWebUrl(trimmed)
+  // 本机开发地址没有点号，命中不了顶级域白名单，单独放行。
+  if (/^localhost(:\d+)?([/?#]|$)/i.test(trimmed)) return normalizeWebUrl('http://' + trimmed)
+  // file: / javascript: / data: 等其他协议一律不识别，也挡掉 C:\path 这类本地路径。
+  if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed)) return null
+  if (/^www\./i.test(trimmed)) return normalizeWebUrl('https://' + trimmed)
+  const domain = trimmed.split(/[/?#]/)[0].split(':')[0]
+  // 去掉路径、查询、哈希与端口后的域名。
+  const topLevelDomain = domain.split('.').pop()?.toLowerCase() || ''
+  // 域名的顶级后缀。
+  if (!domain.includes('.') || !commonTopLevelDomains.has(topLevelDomain)) return null
+  return normalizeWebUrl('https://' + trimmed)
+}
+
+/**
  * 判断文本是否命中关键词。
  */
 export function matchKeyword(values: Array<string | number | boolean | undefined | null>, word: string): boolean {
@@ -102,11 +154,18 @@ export function getEncodingOperationDefinition(operation: EncodingOperation, ope
 
 /**
  * 生成本机应用 itemKey。
+ *
+ * 必须带上快捷方式参数：便笺与 OneNote、PyDoc 与 Python 这类入口共用同一个宿主
+ * 程序，只按目标路径算键会让它们在最近使用与固定列表里互相覆盖。
  */
 export function getApplicationItemKey(item: LocalApplication): string {
-  const stablePath = item.targetPath || item.path
-  // 用于固定和去重的稳定路径。
-  return 'app:' + stablePath.trim().toLowerCase()
+  const stablePath = item.launchCommand
+    ? [item.launchCommand, ...(item.launchArgs || [])].join('|')
+    : item.targetPath || item.path
+  // 用于固定和去重的稳定路径；带参数的系统入口按命令与参数区分。
+  const shortcutArgs = (item.shortcutArgs || '').trim().toLowerCase()
+  // 快捷方式登记的启动参数。
+  return 'app:' + stablePath.trim().toLowerCase() + (shortcutArgs ? '|' + shortcutArgs : '')
 }
 
 /**
@@ -131,6 +190,8 @@ export function buildApplicationContextBase(item: LocalApplication): Omit<Launch
     description: item.path,
     iconUrl: item.icon,
     applicationPath: item.path,
-    targetPath: item.targetPath
+    targetPath: item.targetPath,
+    applicationLaunchCommand: item.launchCommand,
+    applicationLaunchArgs: item.launchArgs
   }
 }

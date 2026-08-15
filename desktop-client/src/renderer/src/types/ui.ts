@@ -4,8 +4,8 @@ export type ViewKey = 'search' | 'apps' | 'plugins' | 'logs'
 /** 可切换的视图目标，含设置入口。 */
 export type ViewTarget = ViewKey | 'settings'
 
-/** 个人中心子页面。 */
-export type PersonalCenterView = 'account' | 'settings'
+/** 个人中心子页面。developer 一栏按当前账号是否为插件开发者切换内容。 */
+export type PersonalCenterView = 'account' | 'developer' | 'settings'
 
 /** 启动项异步动作。 */
 export type LauncherAction = () => Promise<void> | void
@@ -20,6 +20,8 @@ export type LauncherContextItem = {
   keyword?: string
   applicationPath?: string
   targetPath?: string
+  applicationLaunchCommand?: string
+  applicationLaunchArgs?: string[]
   historyId?: number
   action: LauncherAction
 }
@@ -102,4 +104,3 @@ export type ProfileFormState = {
   oldPassword: string
   newPassword: string
 }
-
