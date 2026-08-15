@@ -4,7 +4,7 @@
 | --- | --- | ---: | ---: | --- | ---: | --- |
 | 服务入口与认证/业务 API | `server/src/main.ts` | 5 | 5 | 挖掘中 | 0 | Express、JWT、同步接口 |
 | 数据库核心 | `server/src/db` | 4 | 5 | 未覆盖 | 0 | schema、SQL、事务、反射 |
-| 商店与插件包 | `server/src/store.ts` | 4 | 5 | 挖掘中 | 1 | 已覆盖包内容解码边界；其余上传、审核、发布链待继续 |
+| 商店与插件包 | `server/src/store.ts` | 4 | 5 | 挖掘中 | 3 | 已覆盖包内容解码、公开下载计数边界与并发递增；其余上传、审核、发布链待继续 |
 | 用户与权限 | `server/src/users.ts`; `server/src/admin-permissions.ts` | 3 | 5 | 未覆盖 | 0 | 管理权限、删除恢复 |
 | 审计与日志 | `server/src/audit.ts` | 3 | 4 | 未覆盖 | 0 | 日志、保留策略 |
 | 系统设置 | `server/src/settings.ts` | 3 | 4 | 未覆盖 | 0 | 运行配置、公开配置 |

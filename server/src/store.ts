@@ -1183,6 +1183,27 @@ function sendStoreError(response: Response, error: unknown, fallback: string): v
   response.status(status).json({ code: status, message, data: error instanceof StoreValidationError ? error.issues : null })
 }
 
+/** 原子递增公开第三方插件的下载量；未公开、内置或不存在的编码返回 null。 */
+async function incrementPublicDownloadCount(code: string): Promise<number | null> {
+  const db = getDb()
+  // 当前 SQLite 数据库客户端。
+  const result = await db.exec(
+    `UPDATE store_plugins
+     SET download_count = COALESCE(download_count, 0) + 1,
+         downloads = CAST(COALESCE(download_count, 0) + 1 AS TEXT)
+     WHERE code = ? AND COALESCE(builtin, 0) = 0 AND published_version IS NOT NULL AND TRIM(published_version) <> ''`,
+    [code]
+  )
+  // 原子更新结果。
+  if (Number(result.affectedRows || 0) !== 1) return null
+  const rows = await db.query<{ download_count: number | null }>(
+    'SELECT download_count FROM store_plugins WHERE code = ? LIMIT 1',
+    [code]
+  )
+  // 更新后的下载量。
+  return rows.length ? Number(rows[0].download_count || 0) : null
+}
+
 /** 查找记录并校验作者权限，管理他人记录必须由调用方显式放行。 */
 async function findOwnedRecord(
   code: string,
@@ -1262,15 +1283,10 @@ export function registerStoreRoutes(app: Express, options: StoreModuleOptions): 
     try {
       const code = String(request.params.code || '').trim()
       // 插件编码。
-      const all = await readDevStorePlugins()
-      // 全部记录。
-      const record = all.find((item) => item.code === code)
-      // 目标记录。
-      if (record) {
-        record.downloadCount = (record.downloadCount || 0) + 1
-        record.downloads = String(record.downloadCount)
-        await writeDevStorePlugin(record)
-        response.json(ok({ code, downloadCount: record.downloadCount }))
+      const downloadCount = await incrementPublicDownloadCount(code)
+      // 原子更新后的公开下载量；null 表示该编码不可公开计数。
+      if (downloadCount !== null) {
+        response.json(ok({ code, downloadCount }))
         return
       }
       response.json(ok({ code, downloadCount: null }))

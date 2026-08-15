@@ -248,6 +248,12 @@ async function run() {
     // 服务启动后由官方种子生成的公开目录。
     const seededCatalog = seededCatalogResponse.payload.data
     // 官方商店目录项。
+    const builtinDownloadAttempt = await request('POST', '/api/store/plugins/encoding_assistant/download', null)
+    // 内置插件的公开下载计数上报结果。
+    assert(builtinDownloadAttempt.payload.data.downloadCount === null, 'builtin plugin download reporting must be a no-op')
+    const builtinDetail = await request('GET', '/api/store/plugins/encoding_assistant', null)
+    // 内置插件详情。
+    assert(builtinDetail.payload.data.downloads === '内置' && builtinDetail.payload.data.downloadCount === 0, 'builtin plugin download count was mutated')
     const managedPluginsResponse = await request('GET', '/api/dev/plugins', null, founderToken)
     // 审核后台可见的插件记录。
     const managedPlugins = managedPluginsResponse.payload.data
@@ -323,6 +329,12 @@ async function run() {
     const uploaded = await request('POST', '/api/dev/plugins/' + code + '/package', { files: buildPackageFiles(code, '1.0.0') }, token)
     assert(uploaded.payload.data.status === 'draft', 'uploaded package is not draft')
     assert(uploaded.payload.data.entryUrl === '/store-packages/' + code + '/1.0.0/index.js', 'entryUrl mismatch: ' + uploaded.payload.data.entryUrl)
+    const hiddenDownloadAttempt = await request('POST', '/api/store/plugins/' + code + '/download', null)
+    // 未公开插件的下载计数上报结果。
+    assert(hiddenDownloadAttempt.payload.data.downloadCount === null, 'draft plugin download reporting must be a no-op')
+    const hiddenDeveloperList = await request('GET', '/api/dev/plugins', null, token)
+    // 开发者侧的草稿记录。
+    assert(hiddenDeveloperList.payload.data.find((item) => item.code === code)?.downloadCount === 0, 'draft plugin download count was mutated')
     await request('POST', '/api/dev/plugins/' + code + '/package', {
       officialUpload: true,
       files: buildPackageFiles(code, '2.0.0')
@@ -359,8 +371,11 @@ async function run() {
     // 6. 下载计数。
     await request('POST', '/api/store/plugins/' + code + '/download', null)
     await request('POST', '/api/store/plugins/' + code + '/download', null)
+    const concurrentDownloads = await Promise.all(Array.from({ length: 20 }, () => request('POST', '/api/store/plugins/' + code + '/download', null)))
+    // 同一已发布插件的并发下载计数请求。
+    assert(concurrentDownloads.every((item) => item.payload.data.downloadCount !== null), 'published plugin download requests were not accepted')
     const detail = await request('GET', '/api/store/plugins/' + code, null)
-    assert(detail.payload.data.downloads === '2', 'download count mismatch: ' + detail.payload.data.downloads)
+    assert(detail.payload.data.downloads === '22', 'concurrent download count mismatch: ' + detail.payload.data.downloads)
 
     // 7. 已发布版本不可覆盖上传；bump 版本回到 draft，旧版本仍在目录。
     await request('POST', '/api/dev/plugins/' + code + '/package', { files: buildPackageFiles(code, '1.0.0') }, token, [400])

@@ -1,0 +1,24 @@
+Bug Hunter Round 2
+模式: auto
+日期: 2026-08-15
+
+[中] 公开下载计数接口会修改不可见插件与内置插件
+- 触发: 对内置编码助手、开发者 draft 或已下架记录 POST /api/store/plugins/:code/download。
+- 红测: scripts/smoke-store.mjs 旧实现对内置记录返回递增值，draft 记录也产生下载量；公开目录契约要求内置为 no-op、不可见记录不能被公开接口改变。
+- 根因: server/src/store.ts 只按 code 读取 store_plugins，没有检查 builtin 与 published_version，且绕过了 toPublicCatalogItem 的可见性门槛。
+- 修复: 使用单条条件 UPDATE，仅允许非内置且存在非空 published_version 的记录递增；其他编码返回 downloadCount=null。
+- 绿测/Live: pnpm smoke:store 通过，内置仍显示“内置”，draft 不计数，已下架记录不再可计数。
+- 影响面: 任意匿名请求可污染后台下载统计，甚至修改不应暴露的草稿与历史记录。
+
+[中] 并发下载计数丢失增量
+- 触发: 对同一个已发布插件并发发送 20 个下载计数请求。
+- 红测: 旧实现的 read -> 内存加一 -> upsert 复合操作存在写覆盖，无法保证最终累计 22 次（含前两次串行上报）。
+- 根因: server/src/store.ts 把计数器更新拆成异步读取和整行写回，SQLite 队列只保证单语句顺序，不保证业务复合操作原子性。
+- 修复: 在数据库内用 `download_count = download_count + 1` 的单条条件 UPDATE，并查询更新后的计数返回。
+- 绿测/Live: pnpm smoke:store 通过，20 路并发与前两次串行上报准确得到 22。
+- 影响面: 高并发下载下统计长期偏低，排序、运营报表和推荐决策均会失真。
+
+本轮非重复发现: 2
+已修复: 2
+未修复: 0
+生命周期结算: 无法执行；技能包与仓库均未提供 verify_life.py 及寿命状态文件。
