@@ -3481,6 +3481,8 @@ async function runLocalDataSmoke(): Promise<boolean> {
   // 本地 ZIP 备份烟测文件路径。
   const invalidBackupPath = join(dirname(getDataPath()), 'invalid-backup-smoke.json')
   // 非法备份烟测文件路径。
+  const malformedBackupPath = join(dirname(getDataPath()), 'malformed-backup-smoke.json')
+  // 集合字段类型损坏的备份烟测文件路径。
   const manifestPayload: PluginManifest = { name: 'Local Smoke Plugin', code: 'local_smoke_plugin', description: 'Local smoke plugin', keywords: ['local', 'smoke'], entry: 'index.html', version: '1.0.0', author: 'smoke', permissions: ['clipboard:read', 'file:open'], config: { autoCopy: true } }
   // 本地插件烟测清单。
   const existingRecentLaunchers = originalData.recentLaunchers
@@ -3506,9 +3508,9 @@ async function runLocalDataSmoke(): Promise<boolean> {
   appendLog(nextData, 'plugin', localPlugin.code, 'Import local plugin')
   nextData.plugins = nextData.plugins.map((plugin) => plugin.code === localPlugin.code ? { ...plugin, config: { autoCopy: false, theme: 'compact' } } : plugin)
   appendLog(nextData, 'plugin', localPlugin.code, 'Save plugin config')
-  addSearchHistoryRecord(nextData, { keyword: 'first', resultType: 'plugin', title: 'First', description: 'First history' })
-  addSearchHistoryRecord(nextData, { keyword: 'second', resultType: 'plugin', title: 'Second', description: 'Second history' })
-  addSearchHistoryRecord(nextData, { keyword: 'third', resultType: 'plugin', title: 'Third', description: 'Third history' })
+  addSearchHistoryRecord(nextData, { keyword: 'first', resultType: '应用', title: 'First', description: 'First history' })
+  addSearchHistoryRecord(nextData, { keyword: 'second', resultType: '应用', title: 'Second', description: 'Second history' })
+  addSearchHistoryRecord(nextData, { keyword: 'third', resultType: '应用', title: 'Third', description: 'Third history' })
   writeData(nextData)
   const serializedData = readFileSync(getDataPath(), 'utf-8')
   // 已持久化数据文本。
@@ -3550,6 +3552,18 @@ async function runLocalDataSmoke(): Promise<boolean> {
     invalidBackupRejected = true
   }
   if (!invalidBackupRejected) throw new Error('invalid backup was not rejected')
+  const dataBeforeMalformedImport = readFileSync(getDataPath(), 'utf-8')
+  // 尝试导入结构损坏备份前的完整本地数据文本。
+  writeFileSync(malformedBackupPath, JSON.stringify({ plugins: [], settings: {}, searchHistory: {} }), 'utf-8')
+  let malformedBackupRejected = false
+  // 集合字段类型损坏的备份是否在写盘前被拒绝。
+  try {
+    await importDataFromPath(malformedBackupPath)
+  } catch {
+    malformedBackupRejected = true
+  }
+  if (!malformedBackupRejected) throw new Error('malformed backup was not rejected')
+  if (readFileSync(getDataPath(), 'utf-8') !== dataBeforeMalformedImport) throw new Error('malformed backup overwrote local data before validation failed')
   // 旧版本地账号必须在读取时被作废：服务端删库后旧密码还能登录就是这里没清干净。
   writeFileSync(getDataPath(), JSON.stringify({
     users: [{ id: 7, username: 'legacy_smoke', passwordHash: 'deadbeef', salt: 'cafebabe', nickname: 'Legacy', createdAt: new Date().toISOString() }],
@@ -4445,7 +4459,23 @@ function downloadAndInstallApplicationUpdate(): Promise<boolean> {
 /**
  * 校验导入备份数据。
  */
-function assertBackupData(value: unknown): asserts value is AppData { const candidate = value as Partial<AppData>; if (!candidate || !Array.isArray(candidate.plugins) || !candidate.settings) throw new Error('Invalid backup file') }
+function assertBackupData(value: unknown): asserts value is AppData {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid backup file')
+  const candidate = value as Partial<AppData>
+  // 待校验的备份对象。
+  const arrayFields = ['users', 'plugins', 'devPlugins', 'logs', 'searchHistory', 'recentLaunchers', 'pinnedLaunchers'] as const
+  // 允许缺失、但一旦出现就必须为数组的备份集合字段。
+  for (const field of arrayFields) {
+    if (candidate[field] !== undefined && !Array.isArray(candidate[field])) throw new Error(`Invalid backup field: ${field}`)
+  }
+  if (!Array.isArray(candidate.plugins)) throw new Error('Invalid backup field: plugins')
+  if (!candidate.settings || typeof candidate.settings !== 'object' || Array.isArray(candidate.settings)) {
+    throw new Error('Invalid backup field: settings')
+  }
+  if (candidate.currentUserId !== undefined && candidate.currentUserId !== null && !Number.isFinite(candidate.currentUserId)) {
+    throw new Error('Invalid backup field: currentUserId')
+  }
+}
 /**
  * 导出本地数据到指定文件。
  */
@@ -5249,9 +5279,13 @@ app.whenReady().then(async () => {
   // 烟测环境是否需要主动显示主窗口。
   if (shouldShowForSmoke) {
     showMainWindow()
-    setTimeout(emitSmokeStatus, 1500)
+    setTimeout(() => {
+      void emitSmokeStatus().catch((error) => {
+        console.error('ATOOLBOX_SMOKE_ERROR', error)
+        app.exit(1)
+      })
+    }, 1500)
   }
 })
 app.on('window-all-closed', () => { hideMainWindow() })
 app.on('will-quit', () => { globalShortcut.unregisterAll(); disposeScreenPickOverlays(); stopWindowHeightAnimation(); stopApplicationUpdateScheduler(); stopWatchingApplicationDirectories() })
-

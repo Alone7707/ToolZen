@@ -1,0 +1,40 @@
+Bug Hunter Round 1
+模式: auto
+日期: 2026-08-15
+
+[高] 开发插件静态服务并发首次启动泄漏监听器
+- 触发: 8 路并发调用 ensureDevPluginServer()。
+- 红测: scripts/smoke-dev-plugin-server.ts 观察到多个不同端口，旧进程因丢失监听器引用而无法自然退出。
+- 根因: desktop-client/src/main/devPluginServer.ts 仅在 listen 回调完成后写入全局 server，检查与创建之间存在竞态。
+- 修复: 引入共享 serverStartPromise；stopDevPluginServer() 等待在途启动后关闭唯一实例。
+- 绿测/Live: pnpm smoke:dev-plugin-server 通过。
+- 影响面: 桌面开发者专区重复初始化可能残留本地 HTTP 监听器和端口资源。
+
+[高] 开发插件静态服务可通过目录链接越权读取根目录外文件
+- 触发: 插件根目录内建立指向外部目录的 junction/symlink，再请求链接下文件。
+- 红测: /my_plugin/linked-outside/secret.txt 被旧实现解析为可读文件。
+- 根因: desktop-client/src/main/devPluginServer.ts 只校验词法规范化路径，没有校验链接解析后的实际路径。
+- 修复: 对根目录与目标调用 realpathSync，再按实际路径执行包含关系检查；解析异常直接拒绝。
+- 绿测/Live: pnpm smoke:dev-plugin-server 通过。
+- 影响面: 恶意或误配置的本地插件目录可能向插件页面暴露用户文件。
+
+[中] 插件包上传静默接受非法 Base64
+- 触发: package files 中传入 encoding=base64、content=%%%not-base64%%% 的文件。
+- 红测: scripts/smoke-store.mjs 旧接口错误返回 200，并将损坏内容写入插件包。
+- 根因: server/src/store.ts 直接依赖 Buffer.from 的宽松 Base64 解码行为。
+- 修复: 解码前严格校验字符集、主体长度、填充位置与填充数量，同时保留空文件、空白和无填充合法输入。
+- 绿测/Live: pnpm smoke:store 通过。
+- 影响面: 开发者上传可能成功生成不可用或内容被篡改的插件包。
+
+[高] 结构损坏的备份在失败前覆盖本地数据
+- 触发: 导入 {"plugins":[],"settings":{},"searchHistory":{}}。
+- 红测: 旧实现先覆盖数据文件，readData() 随后对 searchHistory.filter() 抛错；原数据已经丢失。
+- 根因: desktop-client/src/main/index.ts 的 assertBackupData() 只检查 plugins 和 settings 的真值，没有验证其余集合字段类型。
+- 修复: 在任何写入前校验根对象、必需字段、所有可选集合、settings 对象和 currentUserId 数值。
+- 绿测/Live: pnpm smoke:desktop 通过，损坏备份被拒绝且写盘前后原始数据文本一致。
+- 影响面: 本地文件导入与 WebDAV 恢复共享该入口，均可能因损坏备份造成数据破坏。
+
+本轮非重复发现: 4
+已修复: 4
+未修复: 0
+生命周期结算: 无法执行；技能包与仓库均未提供 verify_life.py 及寿命状态文件。

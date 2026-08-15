@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -40,9 +40,15 @@ async function run(): Promise<void> {
   writeFileSync(join(pluginDir, 'assets', 'style.css'), '.smoke { color: red }\n', 'utf8')
   writeFileSync(join(siblingDir, 'index.js'), 'export default { name: "evil" }\n', 'utf8')
   writeFileSync(secretPath, 'TOP SECRET\n', 'utf8')
+  const linkedOutsideDir = join(pluginDir, 'linked-outside')
+  // 指向插件根目录之外的目录链接。
+  symlinkSync(workspace, linkedOutsideDir, process.platform === 'win32' ? 'junction' : 'dir')
 
   setDevPluginRoots([['my_plugin', pluginDir]])
-  const port = await ensureDevPluginServer()
+  const concurrentPorts = await Promise.all(Array.from({ length: 8 }, () => ensureDevPluginServer()))
+  // 并发首次启动返回的端口列表。
+  assert(new Set(concurrentPorts).size === 1, '并发首次启动必须复用同一个服务实例')
+  const port = concurrentPorts[0]
   // 实际监听端口。
 
   try {
@@ -92,6 +98,7 @@ async function run(): Promise<void> {
 
     // 3. 同前缀的兄弟目录不是子目录，必须拒绝。
     assert(resolveDevPluginFile('/my_plugin/../my_plugin_evil/index.js') === null, '同前缀的兄弟目录不得被当成子路径')
+    assert(resolveDevPluginFile('/my_plugin/linked-outside/secret.txt') === null, '目录链接不得绕过插件根目录边界')
 
     // 4. 未登记的编码、不存在的文件、目录本身、坏编码，一律 404。
     assert(resolveDevPluginFile('/other_plugin/index.js') === null, '未登记的插件编码必须拒绝')
@@ -121,5 +128,6 @@ async function run(): Promise<void> {
 
 run().catch((error) => {
   console.error(error)
-  process.exitCode = 1
+  // 并发启动缺陷会留下无法引用的监听器，红测必须强制退出，避免测试进程悬挂。
+  process.exit(1)
 })

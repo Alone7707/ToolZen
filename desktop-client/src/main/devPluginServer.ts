@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import { extname, join, resolve, sep } from 'node:path'
 
@@ -41,6 +41,8 @@ let server: Server | null = null
 // 当前静态服务实例，null 表示尚未启动。
 let serverPort = 0
 // 当前监听端口，0 表示未就绪。
+let serverStartPromise: Promise<number> | null = null
+// 正在进行的启动任务；并发调用共享它，避免创建多个无法回收的监听器。
 
 /** 用登记表整体替换当前托管的插件目录。 */
 export function setDevPluginRoots(roots: Iterable<[string, string]>): void {
@@ -97,6 +99,18 @@ export function resolveDevPluginFile(requestPath: string): string | null {
   // 前缀比对时补上分隔符，否则 /plugins/foo-evil 会被判成 /plugins/foo 的子路径。
   if (normalizedFile !== normalizedRoot && !normalizedFile.startsWith(normalizedRoot + sep)) return null
   if (!existsSync(normalizedFile) || !statSync(normalizedFile).isFile()) return null
+  let realRoot: string
+  // 解析目录链接后的插件根目录。
+  let realFile: string
+  // 解析目录链接后的目标文件。
+  try {
+    realRoot = realpathSync(normalizedRoot)
+    realFile = realpathSync(normalizedFile)
+  } catch {
+    // 断链、链接循环或无读取权限时拒绝，不能回退到未经实际路径校验的结果。
+    return null
+  }
+  if (realFile !== realRoot && !realFile.startsWith(realRoot + sep)) return null
   return normalizedFile
 }
 
@@ -108,6 +122,7 @@ export function resolveDevPluginFile(requestPath: string): string | null {
  */
 export async function ensureDevPluginServer(): Promise<number> {
   if (server && serverPort) return serverPort
+  if (serverStartPromise) return serverStartPromise
 
   const instance = createServer((request, response) => {
     const filePath = resolveDevPluginFile(request.url || '')
@@ -135,28 +150,49 @@ export async function ensureDevPluginServer(): Promise<number> {
   })
   // 静态服务实例。
 
-  await new Promise<void>((resolveListen, rejectListen) => {
-    instance.once('error', rejectListen)
+  const startPromise = new Promise<number>((resolveStart, rejectStart) => {
+    // 本次唯一的监听启动任务。
+    const handleError = (error: Error): void => {
+      // 启动失败处理器。
+      instance.close()
+      rejectStart(error)
+    }
+    instance.once('error', handleError)
     // 只绑 127.0.0.1：插件源码是开发者本机的私有文件，不该对局域网可见。
     instance.listen(0, '127.0.0.1', () => {
-      instance.removeListener('error', rejectListen)
-      resolveListen()
+      instance.removeListener('error', handleError)
+      const address = instance.address()
+      // 实际绑定地址。
+      if (!address || typeof address === 'string') {
+        instance.close()
+        rejectStart(new Error('本地调试服务启动失败'))
+        return
+      }
+      server = instance
+      serverPort = address.port
+      resolveStart(serverPort)
     })
   })
-
-  const address = instance.address()
-  // 实际绑定地址。
-  if (!address || typeof address === 'string') {
-    instance.close()
-    throw new Error('本地调试服务启动失败')
+  // 并发调用共享的启动 Promise。
+  serverStartPromise = startPromise
+  try {
+    return await startPromise
+  } finally {
+    if (serverStartPromise === startPromise) serverStartPromise = null
   }
-  server = instance
-  serverPort = address.port
-  return serverPort
 }
 
 /** 关闭静态服务。冒烟脚本用它收尾，应用退出时进程一并结束不必显式调用。 */
 export async function stopDevPluginServer(): Promise<void> {
+  const pendingStart = serverStartPromise
+  // 可能尚未完成的监听启动任务。
+  if (pendingStart) {
+    try {
+      await pendingStart
+    } catch {
+      // 启动失败时没有可关闭实例，继续按空服务收尾。
+    }
+  }
   const instance = server
   // 待关闭的服务实例。
   server = null

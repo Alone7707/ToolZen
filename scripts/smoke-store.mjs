@@ -313,6 +313,11 @@ async function run() {
     await request('POST', '/api/dev/plugins/' + code + '/package', { files: [{ path: '../evil.js', content: 'x' }] }, token, [400])
     await request('POST', '/api/dev/plugins/' + code + '/package', { files: [{ path: 'run.exe', content: 'x' }] }, token, [400])
     await request('POST', '/api/dev/plugins/' + code + '/package', { files: buildPackageFiles('other_code', '1.0.0') }, token, [400])
+    const invalidBase64Files = buildPackageFiles(code, '1.0.0').map((file) =>
+      file.path === 'README.md' ? { ...file, content: '%%%not-base64%%%', encoding: 'base64' } : file
+    )
+    // 非法 Base64 不得被静默解码为空文件，否则上传成功后插件包已经损坏。
+    await request('POST', '/api/dev/plugins/' + code + '/package', { files: invalidBase64Files }, token, [400])
 
     // 3. 合法上传 → draft，公开目录不可见。
     const uploaded = await request('POST', '/api/dev/plugins/' + code + '/package', { files: buildPackageFiles(code, '1.0.0') }, token)

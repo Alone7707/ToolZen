@@ -754,8 +754,33 @@ function validatePackageFiles(raw: unknown): Array<{ path: string; data: Buffer 
     }
     const encoding = item.encoding === 'base64' ? 'base64' : 'utf8'
     // 内容编码。
-    const data = Buffer.from(item.content, encoding)
+    let data: Buffer
     // 解码后内容。
+    if (encoding === 'base64') {
+      const compactContent = item.content.replace(/\s/g, '')
+      // 去除传输过程中允许出现的空白后的 Base64 文本。
+      const paddingIndex = compactContent.indexOf('=')
+      // 首个填充字符位置；填充只能位于末尾。
+      const base64Body = paddingIndex < 0 ? compactContent : compactContent.slice(0, paddingIndex)
+      // 不含末尾填充的 Base64 主体。
+      const padding = paddingIndex < 0 ? '' : compactContent.slice(paddingIndex)
+      // 末尾填充文本。
+      const paddingValid = padding === ''
+        ? base64Body.length % 4 !== 1
+        : compactContent.length % 4 === 0
+          && ((padding === '=' && base64Body.length % 4 === 3) || (padding === '==' && base64Body.length % 4 === 2))
+      // Base64 尾部填充是否与主体长度严格匹配。
+      if (
+        !/^[A-Za-z0-9+/]*$/.test(base64Body)
+        || !paddingValid
+      ) {
+        issues.push(`Base64 内容非法：${filePath}`)
+        continue
+      }
+      data = Buffer.from(compactContent, 'base64')
+    } else {
+      data = Buffer.from(item.content, 'utf8')
+    }
     if (data.byteLength > PACKAGE_FILE_MAX_BYTES) {
       issues.push(`单文件超过 ${Math.floor(PACKAGE_FILE_MAX_BYTES / 1024)} KB：${filePath}`)
       continue
