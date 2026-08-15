@@ -4,12 +4,15 @@ import { join } from 'node:path'
 import { homedir } from 'node:os'
 
 /**
- * 验证「新安装的软件能被搜到」的底层前提：
- * 主进程的目录扫描逻辑对运行期新增的快捷方式立即可见（无内部缓存），
- * 且渲染层每次唤出窗口都会重新调用 application:list。
+ * 验证「新安装的软件能被搜到」的完整链路：
+ * 1. 主进程的目录扫描对运行期新增的快捷方式立即可见（无内部缓存）；
+ * 2. 主进程监听应用入口目录，装完软件会主动把新列表推给渲染层；
+ * 3. 渲染层订阅了这个推送，并在窗口唤出时还有一次兜底刷新。
  *
- * 这里直接复刻 main/index.ts 的扫描与去重逻辑对同一批目录做两次扫描，
- * 中间插入一个真实 .lnk，断言第二次扫描能发现它。
+ * 第 2、3 条是历史上真正出问题的地方：扫描逻辑一直是对的，但渲染层只在启动和
+ * 登录时各拉一次列表，之后整个会话都不再更新，于是新装的软件必须重启客户端才搜得到。
+ * 这个脚本原本的注释断言「渲染层每次唤出窗口都会重新调用 application:list」，
+ * 而代码里并没有这回事——所以下面改成对源码的实际断言，而不是写在注释里的假设。
  */
 
 const { readdirSync, statSync } = await import('node:fs')
@@ -95,6 +98,27 @@ function run() {
   const scanLoopLine = mainSource.split(/\r?\n/).find((line) => line.includes('for (const filePath of shortcutPaths'))
   assert(scanLoopLine, '未找到快捷方式扫描循环，冒烟需同步更新')
   assert(!/slice\(\s*0\s*,\s*\d+\s*\)/.test(scanLoopLine), '快捷方式扫描仍存在路径截断，超限时新装软件会被丢弃：' + scanLoopLine.trim())
+
+  // 主进程必须监听应用入口目录并把变更推给渲染层，否则装完软件只能等下次唤出。
+  assert(/function watchApplicationDirectories\(/.test(mainSource), '主进程缺少应用目录监听，新装软件无法即时出现')
+  assert(mainSource.includes("watchApplicationDirectories()"), '应用目录监听未在启动时挂载')
+  assert(mainSource.includes("'application:changed'"), '主进程未推送 application:changed 事件')
+  assert(/recursive:\s*true/.test(mainSource), '目录监听未开启递归，子目录里的新快捷方式不会被发现')
+
+  // 图标提取不能再有数量上限：应用多于上限时，超出的部分会一直退到系统通用图标。
+  assert(!/applicationIconExtractionBudget/.test(mainSource), '图标提取仍存在单次数量上限，超限的应用会显示通用图标')
+
+  // 去重键必须带上快捷方式参数，否则同一个宿主程序的不同入口会互相吃掉。
+  const dedupeSignature = mainSource.split(/\r?\n/).find((line) => line.includes('function getApplicationDedupeKey('))
+  assert(dedupeSignature, '未找到应用去重函数，冒烟需同步更新')
+  assert(/args/.test(dedupeSignature), '应用去重键未纳入启动参数，便笺/PyDoc 这类入口会被同目标的应用吃掉：' + dedupeSignature.trim())
+
+  // 渲染层必须订阅推送，并在唤出时兜底刷新——历史上这两条都不存在。
+  const rendererSource = readFileSync(join(process.cwd(), 'desktop-client', 'src', 'renderer', 'src', 'App.vue'), 'utf8')
+  assert(rendererSource.includes('onApplicationsChanged('), '渲染层未订阅应用列表变更事件')
+  assert(rendererSource.includes('onApplicationIconsUpdated('), '渲染层未订阅应用图标补齐事件')
+  assert(/function handleWindowShown\(\): void \{[\s\S]{0,240}?refreshApplicationsOnDemand\(\)/.test(rendererSource), '窗口唤出时未刷新应用列表，新装软件仍需重启客户端才能搜到')
+  assert(/function refreshApplicationsOnDemand\(/.test(rendererSource), '渲染层缺少按需刷新应用列表的实现')
 
   console.log(`smoke-app-rescan: ok (before=${before.length}, after=${after.length}, probe=${probeName})`)
 }
