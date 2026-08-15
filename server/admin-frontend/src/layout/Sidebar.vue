@@ -33,7 +33,7 @@ function handleSelect(info: { key: string | number }): void {
     <div class="brand" :class="{ collapsed: props.collapsed }">
       <span class="logo">A</span>
       <span v-if="!props.collapsed" class="name">
-        {{ isDeveloper ? 'AToolBox 开发者后台' : 'AToolBox 管理后台' }}
+        {{ isDeveloper ? 'AToolBox 插件开发者后台' : 'AToolBox 管理后台' }}
       </span>
     </div>
 

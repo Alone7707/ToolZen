@@ -1,11 +1,25 @@
-import type { PluginStatus, UserRole } from './types'
+import type { DeveloperApplicationContactType, DeveloperApplicationStatus, PluginStatus, UserRole } from './types'
 
 /** 角色的中文名。 */
 export const ROLE_LABELS: Record<UserRole, string> = {
   user: '普通用户',
-  developer: '开发者',
+  developer: '插件开发者',
   admin: '管理员',
   founder: '创始人'
+}
+
+/** 插件开发者申请状态的中文名。 */
+export const DEVELOPER_APPLICATION_STATUS_LABELS: Record<DeveloperApplicationStatus, string> = {
+  pending: '待审核',
+  approved: '已通过',
+  rejected: '已驳回'
+}
+
+/** 申请里联系方式类型的中文名。 */
+export const CONTACT_TYPE_LABELS: Record<DeveloperApplicationContactType, string> = {
+  qq: 'QQ',
+  wechat: '微信',
+  phone: '手机号'
 }
 
 /** 插件状态的中文名。 */
@@ -26,6 +40,8 @@ export const LOG_TYPE_LABELS: Record<string, string> = {
   auth: '账号',
   plugin: '插件',
   admin: '后台操作',
+  developer_guide: '开发指南',
+  developer_application: '开发者申请',
   search: '搜索',
   avatar: '头像'
 }

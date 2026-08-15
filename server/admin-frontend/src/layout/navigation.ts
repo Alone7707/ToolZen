@@ -7,6 +7,7 @@ import {
   ReadOutlined,
   SafetyCertificateOutlined,
   SettingOutlined,
+  SolutionOutlined,
   TeamOutlined
 } from '@ant-design/icons-vue'
 import { computed } from 'vue'
@@ -23,6 +24,7 @@ import type { AdminPermission, UserRole } from '../types'
 export const NAV_ICONS: Record<string, unknown> = {
   dashboard: DashboardOutlined,
   users: TeamOutlined,
+  applications: SolutionOutlined,
   plugins: AppstoreOutlined,
   upload: CloudUploadOutlined,
   guide: ReadOutlined,

@@ -638,7 +638,7 @@ onMounted(load)
 </script>
 
 <template>
-  <PageHeader title="用户管理" subtitle="建号、改资料、授予或回收开发者与管理员权限（管理员由创始人授予）">
+  <PageHeader title="用户管理" subtitle="建号、改资料、授予或回收插件开发者与管理员权限（管理员由创始人授予）">
     <template #actions>
       <a-button :loading="loading" @click="load">刷新</a-button>
       <a-button v-if="canExportUsers" :loading="exporting" @click="handleExport">导出 CSV</a-button>

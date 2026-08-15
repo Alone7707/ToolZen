@@ -47,7 +47,7 @@ const currentTitle = computed(() => breadcrumbs.value[breadcrumbs.value.length -
 const roleTag = computed(() => {
   if (isFounder.value) return { color: 'gold', label: '创始人' }
   if (isAdmin.value) return { color: 'red', label: '管理员' }
-  if (session.user?.isDeveloper) return { color: 'blue', label: '开发者' }
+  if (session.user?.isDeveloper) return { color: 'blue', label: '插件开发者' }
   return { color: 'default', label: '普通用户' }
 })
 

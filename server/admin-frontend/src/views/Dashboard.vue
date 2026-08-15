@@ -101,7 +101,7 @@ const cards = computed(() => [
   },
   { key: 'published', label: '已发布插件', value: stats.value.published },
   { key: 'users', label: '用户总数', value: stats.value.users, to: hasAdminPermission('users.view') ? '/users' : undefined },
-  { key: 'admins', label: '管理员 / 开发者', value: `${stats.value.admins} / ${stats.value.developers}` }
+  { key: 'admins', label: '管理员 / 插件开发者', value: `${stats.value.admins} / ${stats.value.developers}` }
 ])
 
 /** 拉取概览数据。 */

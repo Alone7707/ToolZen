@@ -6,6 +6,8 @@ import type {
   BatchStatusResult,
   CreateBackupResult,
   DeletedUser,
+  DeveloperApplicationReviewResult,
+  DeveloperApplicationsResponse,
   DeveloperGuide,
   DevPlugin,
   DashboardData,
@@ -167,6 +169,25 @@ export async function fetchDeveloperGuide(): Promise<DeveloperGuide> {
 /** 发布插件开发指南 Markdown 正文。 */
 export async function saveDeveloperGuide(content: string): Promise<DeveloperGuide> {
   return request('PUT', '/api/admin/developer-guide', { content })
+}
+
+/** 读取插件开发者申请列表。status 省略或传 all 表示不筛选。 */
+export async function fetchDeveloperApplications(status = 'all'): Promise<DeveloperApplicationsResponse> {
+  return request('GET', `/api/admin/developer-applications?status=${encodeURIComponent(status)}`)
+}
+
+/**
+ * 审核一条插件开发者申请。
+ *
+ * 通过时服务端会顺带把申请人设为插件开发者（admin / founder 保持原角色不动），
+ * 所以这里不需要再调一次 updateUserRole。
+ */
+export async function reviewDeveloperApplication(
+  id: number,
+  decision: 'approved' | 'rejected',
+  note: string
+): Promise<DeveloperApplicationReviewResult> {
+  return request('POST', `/api/admin/developer-applications/${id}/review`, { decision, note })
 }
 
 /** 读取权限定义与管理员授权状态（仅创始人）。 */

@@ -67,6 +67,13 @@ const routes: RouteRecordRaw[] = [
         meta: { requiresAuth: true, title: '用户管理', icon: 'users', keepAlive: true, permission: 'users.view', roles: ['founder', 'admin'] }
       },
       {
+        path: 'developer-applications',
+        name: 'DeveloperApplications',
+        component: () => import('./views/DeveloperApplications.vue'),
+        // 与概览同理：待审队列是实时的，缓存住会看到已经处理过的申请还挂在列表里。
+        meta: { requiresAuth: true, title: '开发者申请', icon: 'applications', keepAlive: false, permission: 'developer-applications.view', roles: ['founder', 'admin'] }
+      },
+      {
         path: 'plugins',
         name: 'Plugins',
         component: () => import('./views/Plugins.vue'),

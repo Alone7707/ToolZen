@@ -10,6 +10,8 @@ export type AdminPermission =
   | 'users.roles'
   | 'users.delete'
   | 'users.export'
+  | 'developer-applications.view'
+  | 'developer-applications.review'
   | 'plugins.view'
   | 'plugins.review'
   | 'plugins.publish'
@@ -47,6 +49,50 @@ export type UserProfile = {
   lastLoginTime: string | null
   /** 注册时间。用于概览的新增用户趋势；老库里可能为空，聚合时要跳过。 */
   createdAt: string | null
+}
+
+/** 插件开发者申请状态。 */
+export type DeveloperApplicationStatus = 'pending' | 'approved' | 'rejected'
+
+/** 插件开发者申请的联系方式类型。 */
+export type DeveloperApplicationContactType = 'qq' | 'wechat' | 'phone'
+
+/** 后台审核列表里的一条插件开发者申请。 */
+export type DeveloperApplication = {
+  id: number
+  userId: number
+  plan: string
+  contactType: DeveloperApplicationContactType
+  contact: string
+  status: DeveloperApplicationStatus
+  reviewNote: string | null
+  reviewedBy: number | null
+  reviewedByName: string | null
+  reviewedAt: string | null
+  createdAt: string
+  username: string
+  nickname: string
+  email: string | null
+  avatar: string | null
+  /** 申请人当前角色，用于识别已经是插件开发者的历史申请。 */
+  userRole: UserRole
+  /** 该申请人累计提交次数，大于 1 说明前面被驳回过。 */
+  attempts: number
+}
+
+/** 开发者申请列表响应。 */
+export type DeveloperApplicationsResponse = {
+  items: DeveloperApplication[]
+  counts: Record<DeveloperApplicationStatus, number>
+  /** 当前账号能否执行通过 / 驳回。只有查看权限时列表只读。 */
+  canReview: boolean
+}
+
+/** 单条申请的审核结果。 */
+export type DeveloperApplicationReviewResult = {
+  application: DeveloperApplication
+  /** 本次是否实际把申请人提升为插件开发者。 */
+  promoted: boolean
 }
 
 /** SQLite 管理接口中的二进制字段值。 */
