@@ -52,6 +52,93 @@ type DeveloperApplicationState = {
   currentUser: UserProfile | null
 }
 
+/** 意见反馈类型。与服务端 FeedbackType 同一口径。 */
+type FeedbackType = 'suggestion' | 'bug' | 'experience' | 'other'
+
+/** 意见反馈状态。 */
+type FeedbackStatus = 'pending' | 'replied' | 'resolved' | 'closed'
+
+/** 反馈对话里的一条回复。 */
+type FeedbackReply = {
+  id: number
+  feedbackId: number
+  authorId: number | null
+  /** 作者昵称；官方回复统一是「官方团队」，不暴露具体管理员账号。 */
+  authorName: string
+  authorAvatar: string | null
+  isStaff: boolean
+  content: string
+  attachments: string[]
+  createdAt: string
+}
+
+/** 一条反馈。列表与详情共用这些字段，详情额外带 replies。 */
+type FeedbackRecord = {
+  id: number
+  userId: number
+  type: FeedbackType
+  title: string
+  /** 首次提交的正文；后续追问都在 replies 里。 */
+  content: string
+  attachments: string[]
+  appVersion: string
+  platform: string
+  arch: string
+  status: FeedbackStatus
+  /** 有官方新回复且本人还没看过。列表红点看这一位。 */
+  userUnread: boolean
+  adminUnread: boolean
+  replyCount: number
+  lastReplyAt: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+/** 反馈详情：记录 + 完整对话。 */
+type FeedbackDetail = FeedbackRecord & {
+  replies: FeedbackReply[]
+}
+
+/**
+ * 提交反馈的表单载荷。
+ *
+ * 不含环境信息：版本、平台、架构由主进程用 app.getVersion() / process 现取，
+ * 渲染进程传什么都不算数——那三项是排查线索，让页面自己填等于放着不准。
+ *
+ * 也不含联系方式：官方一律用账号邮箱联系，邮箱由服务端从库里联查，
+ * 客户端连传的机会都不给（能指定收件人就等于开放中继）。
+ */
+type FeedbackInput = {
+  type: FeedbackType
+  title: string
+  content: string
+  attachments: string[]
+}
+
+/** 反馈列表接口的返回：列表 + 未读总数。 */
+type FeedbackListState = {
+  items: FeedbackRecord[]
+  unread: number
+}
+
+/** 反馈详情、提交与追问的统一返回：单条详情 + 未读总数。 */
+type FeedbackDetailState = {
+  item: FeedbackDetail
+  unread: number
+}
+
+/**
+ * 打赏配置：后台「系统设置 - 打赏」下发。
+ *
+ * 收款码是图床外链而不是图片本身；开关关掉时服务端连地址一起清空，
+ * 所以只判 enabled 就够了，不必再猜「关了但地址还在」这种中间态。
+ */
+type DonationConfig = {
+  enabled: boolean
+  alipayQr: string
+  wechatQr: string
+}
+
 /** 本地调试插件状态。 */
 type DevPluginStatus = {
   code: string
@@ -417,6 +504,22 @@ type AToolBoxApi = {
   getDeveloperApplication: () => Promise<DeveloperApplicationState>
   /** 提交插件开发者申请。 */
   submitDeveloperApplication: (payload: DeveloperApplicationInput) => Promise<DeveloperApplicationState>
+  /** 读取当前账号提交过的意见反馈列表。 */
+  listFeedback: () => Promise<FeedbackListState>
+  /** 读取一条反馈的完整对话，服务端顺手清掉这条的未读位。 */
+  getFeedbackDetail: (id: number) => Promise<FeedbackDetailState>
+  /** 提交一条新反馈；环境信息由主进程补齐。 */
+  submitFeedback: (payload: FeedbackInput) => Promise<FeedbackDetailState>
+  /** 在已有反馈下追问。 */
+  replyFeedback: (payload: { id: number; content: string; attachments?: string[] }) => Promise<FeedbackDetailState>
+  /** 只取未读条数，用于红点；未登录或服务端不可达时返回 0。 */
+  getFeedbackUnread: () => Promise<number>
+  /** 把反馈截图经服务端代理上传到图床，返回可直接访问的地址。 */
+  uploadFeedbackShot: (payload: { dataBase64: string; mimeType?: string; fileName?: string }) => Promise<{ url: string; src: string }>
+  /** 监听主进程推送的未读条数（轮询与提交、追问后都会推一次）。 */
+  onFeedbackUnreadChanged: (callback: (unread: number) => void) => () => void
+  /** 读取打赏配置：关闭时只回 enabled: false，连收款码地址一起是空的。连不上服务端时抛错。 */
+  getDonationConfig: () => Promise<DonationConfig>
   /** 列出本地调试插件，并确保静态托管服务已启动。 */
   listDevPlugins: () => Promise<{ devPlugins: DevPluginStatus[]; plugins: PluginRecord[]; port: number }>
   /** 选择插件根目录并登记为调试插件；取消选择时 canceled 为 true。 */
@@ -492,7 +595,7 @@ type AToolBoxApi = {
   /** 关闭开发者专区窗口；其他窗口调用时不执行关闭。 */
   closeDeveloperWindow: () => Promise<boolean>
   /** 打开（或聚焦）个人中心独立窗口，可指定进来停在哪个子页。 */
-  openAccountWindow: (view?: 'account' | 'developer' | 'settings') => Promise<boolean>
+  openAccountWindow: (view?: 'account' | 'developer' | 'feedback' | 'donation' | 'settings') => Promise<boolean>
   /** 读取个人中心窗口状态：open 给主窗体判断头像该聚焦还是内嵌打开，maximized 给窗口自己对标题栏图形。 */
   getAccountWindowState: () => Promise<{ open: boolean; maximized: boolean }>
   /** 最小化个人中心窗口。 */
@@ -502,7 +605,7 @@ type AToolBoxApi = {
   /** 关闭个人中心窗口；其他窗口调用时不执行关闭。 */
   closeAccountWindow: () => Promise<boolean>
   /** 把个人中心收回启动器：主窗体按同一子页打开个人中心，独立窗口随即关闭。 */
-  reattachAccountWindow: (view?: 'account' | 'developer' | 'settings') => Promise<boolean>
+  reattachAccountWindow: (view?: 'account' | 'developer' | 'feedback' | 'donation' | 'settings') => Promise<boolean>
   /** 监听个人中心窗口的最大化状态变化。 */
   onAccountWindowMaximizedChanged: (callback: (maximized: boolean) => void) => () => void
   /** 主窗体侧：监听个人中心窗口的开关，用来切换头像的行为。 */

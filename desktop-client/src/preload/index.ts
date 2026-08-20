@@ -67,6 +67,26 @@ const api = {
   getDeveloperApplication: () => invoke('developer:application'),
   /** 提交插件开发者申请。 */
   submitDeveloperApplication: (payload: unknown) => invoke('developer:apply', payload),
+  /** 读取当前账号提交过的全部反馈。 */
+  listFeedback: () => invoke('feedback:list'),
+  /** 读取一条反馈的完整对话。 */
+  getFeedbackDetail: (id: number) => invoke('feedback:detail', id),
+  /** 提交一条新反馈；环境信息由主进程补齐。 */
+  submitFeedback: (payload: unknown) => invoke('feedback:submit', payload),
+  /** 在一条反馈里追问。 */
+  replyFeedback: (payload: unknown) => invoke('feedback:reply', payload),
+  /** 主动查一次反馈未读数。 */
+  getFeedbackUnread: () => invoke('feedback:unread'),
+  /** 上传一张反馈截图，返回图床地址。 */
+  uploadFeedbackShot: (payload: unknown) => invoke('feedback:upload-shot', payload),
+  onFeedbackUnreadChanged: (callback: (unread: number) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, unread: number) => callback(unread)
+    // 反馈未读数变更事件监听器。
+    ipcRenderer.on('feedback:unread-changed', listener)
+    return () => ipcRenderer.removeListener('feedback:unread-changed', listener)
+  },
+  /** 读取打赏配置：开关与两张收款码地址，由后台系统设置下发，无需登录。 */
+  getDonationConfig: () => invoke('donation:config'),
   /** 列出本地调试插件，并确保静态托管服务已启动。 */
   listDevPlugins: () => invoke('dev-plugin:list'),
   /** 选择插件根目录并登记为调试插件。 */

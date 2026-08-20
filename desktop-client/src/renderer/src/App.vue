@@ -1,7 +1,7 @@
 <script setup lang='ts'>
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import type { Ref } from 'vue'
-import { ArrowLeft, Code2, ExternalLink, LoaderCircle, Search, Settings as SettingsIcon, Store, UserRound, X } from 'lucide-vue-next'
+import { ArrowLeft, Code2, ExternalLink, HeartHandshake, LoaderCircle, MessageSquare, Search, Settings as SettingsIcon, Store, UserRound, X } from 'lucide-vue-next'
 import StatusToast from './components/common/StatusToast.vue'
 import AvatarCircleButton from './components/common/AvatarCircleButton.vue'
 import AvatarCropDialog from './components/common/AvatarCropDialog.vue'
@@ -12,6 +12,8 @@ import SearchResultsGrid from './components/launcher/SearchResultsGrid.vue'
 import AccountAuthPanel from './components/account/AccountAuthPanel.vue'
 import AccountProfilePanel from './components/account/AccountProfilePanel.vue'
 import DeveloperApplyPanel from './components/account/DeveloperApplyPanel.vue'
+import DonationPanel from './components/account/DonationPanel.vue'
+import FeedbackPanel from './components/account/FeedbackPanel.vue'
 import PreferencesPanel from './components/settings/PreferencesPanel.vue'
 import PluginStorePage from './components/plugins/PluginStorePage.vue'
 import PluginFrameBar from './components/plugins/PluginFrameBar.vue'
@@ -20,6 +22,7 @@ import RemotePluginHost from './components/plugins/RemotePluginHost.vue'
 import EncodingAssistantPlugin from './components/plugins/builtin/EncodingAssistantPlugin.vue'
 import { createAuthForm, createProfileForm, useAvatarUpload } from './composables/useAvatarUpload'
 import { useAsyncAction } from './composables/useAsyncAction'
+import { useFeedbackShots } from './composables/useFeedbackShots'
 import { useStatusToast } from './composables/useStatusToast'
 import { useTitleBarStyle } from './composables/useTitleBarStyle'
 import { useWindowDragSurface } from './composables/useWindowDragSurface'
@@ -70,14 +73,14 @@ const isAccountWindow = windowQuery.get('window') === 'account'
 function readInitialPersonalCenterView(): PersonalCenterView {
   const view = windowQuery.get('view')
   // URL 上带过来的子页名。
-  return view === 'developer' || view === 'settings' ? view : 'account'
+  return view === 'developer' || view === 'feedback' || view === 'donation' || view === 'settings' ? view : 'account'
 }
 
 /**
  * 把主进程给的子页名收敛成合法值（IPC 那头是 string）。
  */
 function normalizePersonalCenterView(view: string): PersonalCenterView {
-  return view === 'developer' || view === 'settings' ? view : 'account'
+  return view === 'developer' || view === 'feedback' || view === 'donation' || view === 'settings' ? view : 'account'
 }
 
 const { statusMessage, setStatus } = useStatusToast()
@@ -131,6 +134,16 @@ const {
   setStatus
 })
 // 头像上传与裁剪。
+const {
+  shotFileInput,
+  shots: feedbackShots,
+  isShotUploading: isFeedbackShotUploading,
+  openShotPicker: openFeedbackShotPicker,
+  handleShotFileChange: handleFeedbackShotFileChange,
+  removeShot: removeFeedbackShot,
+  resetShots: resetFeedbackShots
+} = useFeedbackShots({ setStatus })
+// 反馈截图的选择与上传。
 const plugins = ref<PluginRecord[]>([])
 // 插件列表。
 const logs = ref<OperationLog[]>([])
@@ -250,8 +263,12 @@ let removePersonalCenterOpenRequestListener: (() => void) | null = null
 // 内嵌个人中心打开请求事件清理方法。
 let removeAppDataChangedListener: (() => void) | null = null
 // 本地数据跨窗口变更事件清理方法。
+let removeFeedbackUnreadListener: (() => void) | null = null
+// 反馈未读数推送事件清理方法。
 let adaptiveHeightTimer: number | null = null
 // 主窗口高度更新防抖定时器。
+let pluginFrameLoadingTimer: number | null = null
+// 插件页过场遮罩的兜底撤除定时器。
 let adaptiveHeightInitialized = false
 // 主窗口是否已完成首次无动画高度同步。
 let workspaceMutationObserver: MutationObserver | null = null
@@ -264,6 +281,9 @@ const settingsWindowMinimumHeight = 580
 // 设置模态窗口打开时的最小窗口高度。
 const pluginWindowHeight = 640
 // 插件工作区固定窗口高度。
+const pluginFrameLoadingTimeoutMs = 3000
+// 过场遮罩的兜底上限。高度过渡最长 600ms，三方插件的模块加载没有上限，
+// 超过这个时间就把遮罩撤掉、让插件自己那套加载/失败提示接手——遮罩绝不许卡在屏幕上。
 const mainWindowMaximumHeight = 720
 // 主窗口高度硬上限，需与主进程 mainWindowMaximumHeight 保持一致：
 // 超出部分会被主进程直接裁掉，网格末行会被从标签中间切断。
@@ -302,6 +322,14 @@ const pluginFrameCanDetach = computed(() => {
   return (code === 'encoding_assistant' || isSelectedBuiltinWorkspacePlugin()) && detachablePluginCodes.has(code)
 })
 // 当前插件支不支持双击分离，与改动前「哪些插件的工具栏接了 dblclick」一一对应。
+const pluginFrameHeightPending = ref(false)
+// 进插件页后主窗口的高度过渡还没落地。
+const pluginFrameContentPending = ref(false)
+// 三方插件的远程模块还没出结果（加载成功或失败都算出了结果）。
+const pluginFrameLoading = computed(() => pluginFrameHeightPending.value || pluginFrameContentPending.value)
+// 进插件页时的过场遮罩。插件内容照旧立刻挂载、该拉的远程模块照旧在后台拉，只是先被这层
+// 不透底的幕布盖住：主窗体从启动器高度长到 640 要走一段过渡，不盖住的话用户会先看见插件
+// 按旧高度画一遍、再被窗口顶开，那一下很像界面坏了。
 const filteredApplications = computed(() => filterByKeyword(applications.value, [keyword.value], (item) => [item.name, item.path, item.keywords]))
 // 过滤后的本机应用。
 const filteredLogs = computed(() => filterByKeyword(logs.value, [keyword.value], (item) => [item.type, item.target, item.detail]))
@@ -1786,6 +1814,8 @@ function resetWindowSessionState(): void {
   pluginInput.value = ''
   pluginOutput.value = ''
   pluginConfigText.value = '{}'
+  // 会话重置直接把视图拨回搜索页（没走 switchView），插件页那层过场遮罩得在这里一并收掉。
+  finishPluginFrameLoading()
   collapseAllLauncherGrids()
   scheduleAdaptiveWindowHeight()
 }
@@ -1951,6 +1981,52 @@ function getAdaptiveContentHeight(): number {
 }
 
 /**
+ * 进插件页：挂上过场遮罩，并立刻把高度这一段发出去。
+ *
+ * 只在「从别的视图进来」时挂：同一页里换插件（api.redirect、换编码助手功能）窗口高度根本不变，
+ * 挂了只是白闪一下。waitForRemoteContent 给三方插件用——它们的模块还要现拉，遮罩多等一手，
+ * 免得「插件加载中」刚撤掉又接上一句「正在加载远程插件…」。
+ *
+ * 高度走 flush 不走防抖：插件页的目标高度是个常量（pluginWindowHeight），没什么要量的，
+ * 而防抖会被插件挂载时的 DOM 变动一次次顶到后面——窗口迟迟不动，遮罩就跟着一直挂着。
+ */
+function beginPluginFrameLoading(waitForRemoteContent: boolean): void {
+  // 独立窗口没有这条框架：它自己有外壳标题栏，高度也不由主窗体那套过渡管。
+  if (isAccountWindow) return
+  pluginFrameHeightPending.value = true
+  pluginFrameContentPending.value = waitForRemoteContent
+  if (pluginFrameLoadingTimer !== null) window.clearTimeout(pluginFrameLoadingTimer)
+  pluginFrameLoadingTimer = window.setTimeout(() => finishPluginFrameLoading(), pluginFrameLoadingTimeoutMs)
+  flushAdaptiveWindowHeight()
+}
+
+/** 高度过渡落地：过场遮罩「等高度」这一半可以放了。 */
+function settlePluginFrameHeight(): void {
+  pluginFrameHeightPending.value = false
+  clearPluginFrameLoadingTimer()
+}
+
+/** 三方插件的模块有结果了：过场遮罩「等内容」这一半可以放了。 */
+function settlePluginFrameContent(): void {
+  pluginFrameContentPending.value = false
+  clearPluginFrameLoadingTimer()
+}
+
+/** 撤掉整层过场遮罩（离开插件页、或兜底超时）。 */
+function finishPluginFrameLoading(): void {
+  pluginFrameHeightPending.value = false
+  pluginFrameContentPending.value = false
+  clearPluginFrameLoadingTimer()
+}
+
+/** 两半都放完了就把兜底定时器收掉，别留着到期后空跑一次。 */
+function clearPluginFrameLoadingTimer(): void {
+  if (pluginFrameLoadingTimer === null || pluginFrameLoading.value) return
+  window.clearTimeout(pluginFrameLoadingTimer)
+  pluginFrameLoadingTimer = null
+}
+
+/**
  * 根据当前内容同步主窗口高度。
  * durationMs 用于让窗口边框与内容自身的过渡同时长收尾（如网格展开/收起的 300ms）。
  */
@@ -1967,6 +2043,9 @@ async function syncAdaptiveWindowHeight(durationMs?: number): Promise<void> {
   }
   if (activeView.value === 'plugins') {
     await window.atoolbox.resizeWindowHeight({ height: pluginWindowHeight, minimumHeight: pluginWindowHeight, animate: shouldAnimate, durationMs })
+    // 主进程要等窗口边界真正落到 640 才回这一句（见 resizeMainWindowHeight），所以这里就是
+    // 「高度过渡完成」那一刻——过场遮罩到这里揭开，插件内容一露面就已经在最终高度上了。
+    settlePluginFrameHeight()
     return
   }
   const titlebarElement = document.querySelector<HTMLElement>('.titlebar')
@@ -2035,6 +2114,9 @@ function openPersonalCenter(): void {
   hideContextMenu()
   scheduleAdaptiveWindowHeight()
   void refreshCurrentUserProfile()
+  // 启动时服务端不可达的话开关是读不到的（侧栏就少了打赏那一项），每次打开个人中心补一次；
+  // 已经读到过就是空转，不会重复发请求。
+  void loadDonationConfig()
 }
 
 /**
@@ -2272,7 +2354,7 @@ function requestOpenDeveloperEntry(): void {
 }
 
 /**
- * 切换个人中心内的账号、开发者或设置页面（不打开插件商店）。
+ * 切换个人中心内的账号、开发者、反馈或设置页面（不打开插件商店）。
  */
 function selectPersonalCenterView(view: PersonalCenterView): void {
   if (pluginStoreOpen.value) pluginStoreOpen.value = false
@@ -2280,11 +2362,19 @@ function selectPersonalCenterView(view: PersonalCenterView): void {
   personalCenterView.value = view
   // 开发者那一栏的内容全靠服务端的角色与申请状态决定，进来才拉，不进就不发请求。
   if (view === 'developer') void loadDeveloperState()
+  // 反馈同理。每次进来都从列表开始，而不是停在上次看的那条工单上。
+  if (view === 'feedback') {
+    feedbackDetail.value = null
+    void loadFeedbackList()
+  }
+  // 收款码可能刚在后台换过，进这一页时对齐一次；已经读到的话这次是空转，真要重拉走面板上的「刷新」。
+  if (view === 'donation') void loadDonationConfig()
   if (!personalCenterOpen.value) {
     personalCenterOpen.value = true
     scheduleAdaptiveWindowHeight()
     // 只在「从关闭到打开」这一下刷新资料；已经打开时来回切侧栏不必反复请求。
     void refreshCurrentUserProfile()
+    void loadDonationConfig()
   }
 }
 
@@ -2454,6 +2544,8 @@ function switchView(view: ViewTarget): void {
     remotePluginSeedText.value = ''
     pluginInput.value = ''
     pluginOutput.value = ''
+    // 离开插件页：过场遮罩连同它的兜底定时器一起收掉，不留给下一次进来。
+    finishPluginFrameLoading()
   }
   activeView.value = view
   scheduleAdaptiveWindowHeight()
@@ -2538,6 +2630,8 @@ async function performAuthSubmit(): Promise<void> {
     await loadAuxiliaryData()
     // 登录后静默对齐一次开发者身份，否则侧栏会把已有的开发者也显示成「申请插件开发者」。
     void loadDeveloperState(true)
+    // 未读数同样得先对齐：官方在上次退出后回复过的话，侧栏这会儿就该亮红点。
+    void refreshFeedbackUnread()
     resetAuthForm()
     // 登录成功后立即清掉凭据，避免退出登录时旧信息又出现在表单里。
     setStatus(isRegister ? '注册成功，已自动登录' : '登录成功')
@@ -2727,6 +2821,8 @@ async function performLogout(): Promise<void> {
     pinnedLaunchers.value = []
     resetDeveloperState()
     // 换账号后开发者身份必然不同，留着上一位的状态会让侧栏显示错误的入口。
+    resetFeedbackState()
+    // 工单和未读数同理，都是上一位账号的东西。
     authMode.value = 'login'
     resetAuthForm()
     // 退出后账号页会切回登录/注册面板，这里保证它是干净的登录态。
@@ -2751,6 +2847,7 @@ function handleSessionExpired(): void {
   currentUser.value = null
   pinnedLaunchers.value = []
   resetDeveloperState()
+  resetFeedbackState()
   authMode.value = 'login'
   resetAuthForm()
   resetProfileFormFromUser()
@@ -2814,7 +2911,11 @@ async function openPlugin(code: string, seedText = '', enterAction?: PluginEnter
     return
   }
   selectedPluginCode.value = code
+  const enteringPluginView = activeView.value !== 'plugins'
+  // 是不是从别的视图进来的：只有这一种情况窗口高度要变，也只有这一种要挂过场遮罩。
   activeView.value = 'plugins'
+  // 遮罩要在插件内容第一次绘制之前就立起来，所以紧跟着切视图这一句，不等后面的 await。
+  if (enteringPluginView) beginPluginFrameLoading(isSelectedRemoteVuePlugin())
   const seed = seedText.trim()
   // 规范化后的初始输入。
   remotePluginSeedText.value = seed
@@ -2868,6 +2969,8 @@ async function handlePluginOpenRequest(payload: { pluginCode: string }): Promise
  * 打开编码助手并带入待处理文本；autoRun 为 true 时自动执行转换。
  */
 async function openEncodingAssistant(operation: EncodingOperation, input: string, autoRun = false): Promise<void> {
+  const enteringPluginView = activeView.value !== 'plugins'
+  // 是不是从别的视图进来的：换功能（已经在插件页里）窗口高度不变，不必挂过场遮罩。
   selectedPluginCode.value = 'encoding_assistant'
   // 编码助手插件编码。
   encodingOperation.value = operation
@@ -2880,6 +2983,8 @@ async function openEncodingAssistant(operation: EncodingOperation, input: string
   // 打开插件页后清理主搜索关键词。
   activeView.value = 'plugins'
   // 切换到插件视图。
+  // 编码助手是内置组件，挂载不用等网络，遮罩只等窗口高度落地。
+  if (enteringPluginView) beginPluginFrameLoading(false)
   scheduleAdaptiveWindowHeight()
   await recordRecentEncodingOperation(operation)
   if (autoRun && input.trim()) {
@@ -3017,6 +3122,193 @@ async function importPlugin() {
   }
 }
 
+// ---- 反馈与意见 ----
+
+const feedbackItems = ref<FeedbackRecord[]>([])
+// 当前账号提交过的反馈列表。
+const feedbackDetail = ref<FeedbackDetail | null>(null)
+// 正在查看的那条工单；null 表示停在列表。
+const feedbackUnread = ref(0)
+// 未读回复条数，侧栏红点看它。由主进程轮询推送，也在每次请求回包时顺手更新。
+const isFeedbackLoading = ref(false)
+// 列表加载中。
+const isFeedbackDetailLoading = ref(false)
+// 详情加载中。
+const isFeedbackSubmitting = ref(false)
+// 新反馈提交中。
+const isFeedbackReplying = ref(false)
+// 追问提交中。
+const feedbackError = ref('')
+// 反馈面板的错误提示。
+
+/**
+ * 只把未读条数对齐一次，不动列表。
+ *
+ * 主进程有一条轮询会主动推未读数，这里补的是它推不到的时机：刚登录、刚启动。
+ * 静默失败——红点少亮一会儿不值得弹一条错误，下一轮轮询会补上。
+ */
+async function refreshFeedbackUnread(): Promise<void> {
+  if (!currentUser.value) return
+  try {
+    feedbackUnread.value = await window.atoolbox.getFeedbackUnread()
+  } catch {
+    // 服务端不可达时保持上一次的数字。
+  }
+}
+
+/**
+ * 清空反馈相关状态。换账号时必须调用，否则会把上一位的工单留给下一位。
+ */
+function resetFeedbackState(): void {
+  feedbackItems.value = []
+  feedbackDetail.value = null
+  feedbackUnread.value = 0
+  feedbackError.value = ''
+  resetFeedbackShots()
+  if (personalCenterView.value === 'feedback') personalCenterView.value = 'account'
+}
+
+/**
+ * 拉取反馈列表。
+ *
+ * silent 用于启动与登录后的预热：那两处用户并没有主动要看这一页，服务端不可达时弹一条
+ * 错误只是噪声，等他真点进来再报。
+ */
+async function loadFeedbackList(silent = false): Promise<void> {
+  if (!currentUser.value) return
+  isFeedbackLoading.value = true
+  if (!silent) feedbackError.value = ''
+  try {
+    const state = await window.atoolbox.listFeedback()
+    // 反馈列表与未读条数。
+    feedbackItems.value = state.items
+    feedbackUnread.value = state.unread
+  } catch (error) {
+    if (!silent) feedbackError.value = toErrorMessage(error, '读取反馈列表失败')
+  } finally {
+    isFeedbackLoading.value = false
+  }
+}
+
+/**
+ * 打开一条工单的对话。
+ *
+ * 服务端在这次请求里就把这条的未读位清了，所以本地也要同步改掉列表里那一行——
+ * 否则退回列表还挂着红点，得再刷一次才消失。
+ */
+async function openFeedbackDetail(id: number): Promise<void> {
+  isFeedbackDetailLoading.value = true
+  feedbackError.value = ''
+  try {
+    const state = await window.atoolbox.getFeedbackDetail(id)
+    // 工单详情与未读条数。
+    feedbackDetail.value = state.item
+    feedbackUnread.value = state.unread
+    feedbackItems.value = feedbackItems.value.map(
+      (item) => (item.id === id ? { ...item, userUnread: false } : item)
+    )
+  } catch (error) {
+    feedbackError.value = toErrorMessage(error, '读取反馈详情失败')
+  } finally {
+    isFeedbackDetailLoading.value = false
+  }
+}
+
+/** 从对话退回列表，顺手把列表刷新到最新（状态可能刚被追问推回待处理）。 */
+function closeFeedbackDetail(): void {
+  feedbackDetail.value = null
+  feedbackError.value = ''
+  void loadFeedbackList(true)
+}
+
+/** 提交一条新反馈。成功后直接落在这条工单的对话里，不用再从列表找回去。 */
+async function submitFeedback(payload: FeedbackInput): Promise<void> {
+  isFeedbackSubmitting.value = true
+  feedbackError.value = ''
+  try {
+    const state = await window.atoolbox.submitFeedback(payload)
+    // 新建的工单与未读条数。
+    feedbackDetail.value = state.item
+    feedbackUnread.value = state.unread
+    resetFeedbackShots()
+    setStatus('反馈已提交，官方回复后会在这里提醒你')
+    await loadFeedbackList(true)
+  } catch (error) {
+    feedbackError.value = toErrorMessage(error, '提交反馈失败')
+  } finally {
+    isFeedbackSubmitting.value = false
+  }
+}
+
+/** 在当前工单下追问。 */
+async function replyFeedback(content: string): Promise<void> {
+  const id = feedbackDetail.value?.id
+  // 当前工单 ID。
+  if (!id) return
+  isFeedbackReplying.value = true
+  feedbackError.value = ''
+  try {
+    const state = await window.atoolbox.replyFeedback({ id, content })
+    // 追问后的工单与未读条数。
+    feedbackDetail.value = state.item
+    feedbackUnread.value = state.unread
+    setStatus('追问已提交')
+    await loadFeedbackList(true)
+  } catch (error) {
+    feedbackError.value = toErrorMessage(error, '提交追问失败')
+  } finally {
+    isFeedbackReplying.value = false
+  }
+}
+
+// ---- 打赏 ----
+
+const donationConfig = ref<DonationConfig | null>(null)
+// 后台「系统设置 - 打赏」的当前配置，null 表示还没成功读到（开关状态未知）。
+const isDonationLoading = ref(false)
+// 配置读取中。
+const donationError = ref('')
+// 打赏面板的错误提示，一般是连不上服务端。
+
+/**
+ * 侧栏那一项要不要出现。
+ *
+ * 判据只有后台开关，与登录态无关——打赏不需要账号。配置还没读到（或读失败）时按「没开」算：
+ * 宁可少一项，也不要给出一个点进去只有报错的入口。
+ */
+const donationEnabled = computed(() => Boolean(donationConfig.value?.enabled))
+
+/**
+ * 侧栏那一项的可见性。
+ *
+ * 比 donationEnabled 多一种情况：已经停在打赏页上（独立窗口带着 ?view=donation 起来、
+ * 或配置读取失败）时那一项也得在，否则右侧明明是打赏页、左侧却没有一项是选中的。
+ */
+const isDonationNavVisible = computed(() => donationEnabled.value || personalCenterView.value === 'donation')
+
+/**
+ * 读取打赏配置。
+ *
+ * force 给面板上的「刷新」用：后台刚换了收款码，用户手上这份还是旧的。平时（打开个人中心、
+ * 点进这一页）不强制，读到一次就够，不必每次切侧栏都发一遍请求。
+ * 失败时不清掉已经读到的配置——一次网络抖动不该让整项菜单消失。
+ */
+async function loadDonationConfig(force = false): Promise<void> {
+  if (isDonationLoading.value) return
+  if (donationConfig.value && !force) return
+  isDonationLoading.value = true
+  donationError.value = ''
+  try {
+    donationConfig.value = await window.atoolbox.getDonationConfig()
+    // 后台把开关关掉了：正停在这一页的人要退回账号页，不能留在一个菜单里已经没有的页面上。
+    if (!donationConfig.value.enabled && personalCenterView.value === 'donation') personalCenterView.value = 'account'
+  } catch (error) {
+    donationError.value = toErrorMessage(error, '读取打赏配置失败')
+  } finally {
+    isDonationLoading.value = false
+  }
+}
+
 // ---- 开发者专区 ----
 
 const developerApplication = ref<DeveloperApplication | null>(null)
@@ -3040,9 +3332,11 @@ const isDeveloperAccount = computed(() => Boolean(currentUser.value?.isDeveloper
 /** 个人中心侧栏那一项的文案，也是「申请」与「专区」两态的唯一判据。 */
 const developerNavLabel = computed(() => (isDeveloperAccount.value ? '开发者专区' : '申请插件开发者'))
 
-/** 个人中心顶部标题。三个子页面各自一句，堆在模板里的三元表达式已经读不动了。 */
+/** 个人中心顶部标题。五个子页面各自一句，堆在模板里的三元表达式已经读不动了。 */
 const personalCenterTitle = computed(() => {
   if (personalCenterView.value === 'developer') return developerNavLabel.value
+  if (personalCenterView.value === 'feedback') return '反馈与意见'
+  if (personalCenterView.value === 'donation') return '打赏'
   return personalCenterView.value === 'account' ? '我的账号' : '设置'
 })
 
@@ -3052,6 +3346,10 @@ const personalCenterSubtitle = computed(() => {
     // 与卡片内的说明分工：这里讲「要做什么」，卡片里讲「通过后能得到什么」，避免两处重复。
     return isDeveloperAccount.value ? '在独立窗口中调试本地插件并进入开发者后台' : '说明你想做的插件，并留一个联系方式'
   }
+  if (personalCenterView.value === 'feedback') {
+    return feedbackDetail.value ? '这条反馈的完整对话' : '提建议、报问题，官方会在这里回复你'
+  }
+  if (personalCenterView.value === 'donation') return '完全自愿，打不打赏都能用全部功能'
   if (personalCenterView.value === 'account') {
     return currentUser.value ? '管理账号资料和安全信息' : '登录后可安装插件并同步账号数据'
   }
@@ -3061,6 +3359,8 @@ const personalCenterSubtitle = computed(() => {
 /** 侧栏品牌区的副标题。 */
 const personalCenterBrandHint = computed(() => {
   if (personalCenterView.value === 'developer') return '插件开发'
+  if (personalCenterView.value === 'feedback') return '反馈与意见'
+  if (personalCenterView.value === 'donation') return '打赏支持'
   return personalCenterView.value === 'account' ? '账号信息' : '偏好设置'
 })
 
@@ -3692,6 +3992,10 @@ onMounted(async () => {
   removeApplicationUpdateStateListener = window.atoolbox.onUpdateStateChanged(handleApplicationUpdateState)
   removeSessionExpiredListener = window.atoolbox.onSessionExpired(handleSessionExpired)
   removeAppDataChangedListener = window.atoolbox.onAppDataChanged(() => { void handleAppDataChanged() })
+  // 反馈未读数由主进程轮询后推送，两种形态都要接：启动器点头像那颗红点和个人中心侧栏那颗是同一个数。
+  removeFeedbackUnreadListener = window.atoolbox.onFeedbackUnreadChanged((unread) => {
+    feedbackUnread.value = unread
+  })
   if (isAccountWindow) {
     document.title = '个人中心'
     removeAccountWindowMaximizedChangedListener = window.atoolbox.onAccountWindowMaximizedChanged((maximized) => {
@@ -3733,6 +4037,10 @@ onMounted(async () => {
   // 已登录时静默对齐一次开发者身份：侧栏那一项的文案取决于它，不能等用户点进去才知道。
   // 不 await——服务端不可达时不该拖慢启动，失败只影响那一项的文案。
   void loadDeveloperState(true)
+  // 反馈未读数同理：侧栏那颗红点得在用户点进反馈页之前就亮起来。
+  void refreshFeedbackUnread()
+  // 打赏开关也一样：它决定侧栏最后那一项有没有，必须在用户打开个人中心之前就知道答案。
+  void loadDonationConfig()
   // 以下都是启动器专属：自适应高度、启动项网格溢出测量在独立窗口里没有对应的界面。
   if (isAccountWindow) return
   await nextTick()
@@ -3788,6 +4096,8 @@ onUnmounted(() => {
   removePersonalCenterOpenRequestListener = null
   removeAppDataChangedListener?.()
   removeAppDataChangedListener = null
+  removeFeedbackUnreadListener?.()
+  removeFeedbackUnreadListener = null
   removeSystemThemeChangedListener?.()
   removeSystemThemeChangedListener = null
   workspaceMutationObserver?.disconnect()
@@ -3902,6 +4212,19 @@ onUnmounted(() => {
         @detach='detachPluginFrame'
       />
 
+      <!-- 进插件页的过场遮罩。插件内容照旧立刻挂载（远程模块照旧在后台拉），只是先被这层
+           不透底的幕布盖住，等窗口高度过渡落地才揭开——不盖的话用户会先看见插件按启动器那个
+           矮高度画一遍、再被长高的窗口顶开，那一下很像界面坏了。
+           位置同样必须在下面那条视图链之外（插进链子中间会把 v-else-if 断开）；它靠 CSS 显式
+           占住第二行、与 .plugin-page 叠在同一个栅格格子里，写在链子前面也照样盖在插件上面
+           （栅格项认 z-index）。顶栏那一行露在外面，所以盖着的时候「返回启动器」仍然点得到。 -->
+      <div v-if='!isAccountWindow && isPluginsView() && pluginFrameLoading' class='plugin-frame-loading' role='status'>
+        <p class='plugin-frame-loading-body'>
+          <LoaderCircle :size='18' :stroke-width='2.2' class='plugin-frame-loading-spinner' aria-hidden='true' />
+          插件加载中…
+        </p>
+      </div>
+
       <section v-if='!isAccountWindow && isSearchView()' class='panel'>
         <LauncherHomeBoard
           v-if='!shouldShowSearchResults'
@@ -3982,6 +4305,7 @@ onUnmounted(() => {
           :dark='themeClass === "dark"'
           @status='setStatus'
           @subtitle='remotePluginSubtitle = $event'
+          @ready='settlePluginFrameContent'
         />
         <template v-else>
           <div class='plugin-list'>
@@ -4059,10 +4383,21 @@ onUnmounted(() => {
                 <Code2 :size='18' /><span>{{ developerNavLabel }}</span>
                 <ExternalLink v-if='isDeveloperAccount' :size='13' class='settings-sidebar-external' aria-label='在独立窗口中打开' />
               </button>
+              <button v-if='currentUser' type='button' class='settings-sidebar-button settings-sidebar-feedback'
+                :class='{ active: personalCenterView === "feedback" }'
+                @click='requestSelectPersonalCenterView("feedback")'>
+                <MessageSquare :size='18' /><span>反馈与意见</span>
+                <i v-if='feedbackUnread' class='application-update-dot' aria-label='有新回复'></i>
+              </button>
               <button type='button' class='settings-sidebar-button settings-sidebar-settings'
                 :class='{ active: personalCenterView === "settings" }' @click='requestSelectPersonalCenterView("settings")'>
                 <SettingsIcon :size='18' /><span>设置</span>
                 <i v-if='hasApplicationUpdate' class='application-update-dot' aria-label='有新版本'></i>
+              </button>
+              <!-- 打赏排在最后一项，并且由后台开关决定有没有：作者不想收打赏的时候，客户端连入口都不该出现。 -->
+              <button v-if='isDonationNavVisible' type='button' class='settings-sidebar-button'
+                :class='{ active: personalCenterView === "donation" }' @click='requestSelectPersonalCenterView("donation")'>
+                <HeartHandshake :size='18' /><span>打赏</span>
               </button>
             </nav>
             <button type='button' class='settings-sidebar-back' @click='handlePersonalCenterBack'>
@@ -4158,6 +4493,46 @@ onUnmounted(() => {
                 />
               </section>
 
+              <section v-else-if='personalCenterView === "feedback"' class='settings-view settings-account-view'>
+                <header class='settings-view-header'>
+                  <h2>反馈与意见</h2>
+                  <p>{{ personalCenterSubtitle }}</p>
+                </header>
+                <FeedbackPanel
+                  :items='feedbackItems'
+                  :detail='feedbackDetail'
+                  :shots='feedbackShots'
+                  :contact-email='currentUser?.email || ""'
+                  :is-loading='isFeedbackLoading'
+                  :is-detail-loading='isFeedbackDetailLoading'
+                  :is-submitting='isFeedbackSubmitting'
+                  :is-replying='isFeedbackReplying'
+                  :is-shot-uploading='isFeedbackShotUploading'
+                  :error='feedbackError'
+                  @submit='submitFeedback'
+                  @reply='replyFeedback'
+                  @open='openFeedbackDetail'
+                  @back='closeFeedbackDetail'
+                  @refresh='loadFeedbackList()'
+                  @pick-shot='openFeedbackShotPicker()'
+                  @remove-shot='removeFeedbackShot'
+                />
+              </section>
+
+              <section v-else-if='personalCenterView === "donation"' class='settings-view settings-account-view'>
+                <header class='settings-view-header'>
+                  <h2>打赏</h2>
+                  <p>{{ personalCenterSubtitle }}</p>
+                </header>
+                <DonationPanel
+                  :alipay-qr='donationConfig?.alipayQr || ""'
+                  :wechat-qr='donationConfig?.wechatQr || ""'
+                  :is-loading='isDonationLoading'
+                  :error='donationError'
+                  @refresh='loadDonationConfig(true)'
+                />
+              </section>
+
               <PreferencesPanel
                 v-else
                 :settings='settings'
@@ -4248,6 +4623,9 @@ onUnmounted(() => {
       />
 
       <input ref='avatarFileInput' class='avatar-file-input' type='file' accept='image/*' @change='handleAvatarFileChange' />
+
+      <input ref='shotFileInput' class='avatar-file-input' type='file' accept='image/*' multiple
+        @change='handleFeedbackShotFileChange' />
 
       <AvatarCropDialog
         :open='avatarCropOpen'

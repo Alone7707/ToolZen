@@ -1,5 +1,7 @@
 ﻿const storageKey = 'atoolbox-browser-data'
 // Browser preview storage key.
+const donationFixtureKey = 'atoolbox-browser-donation'
+// Browser preview donation fixture key（见 readBrowserDonation）。
 const previewApplicationIcon = 'data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%2264%22 height=%2264%22 viewBox=%220 0 64 64%22%3E%3Crect width=%2264%22 height=%2264%22 rx=%2214%22 fill=%22%231fb6ff%22/%3E%3Cpath d=%22M18 20h28v24H18z%22 fill=%22white%22 opacity=%22.92%22/%3E%3Cpath d=%22M22 24h20v4H22zm0 8h20v4H22z%22 fill=%22%231fb6ff%22/%3E%3C/svg%3E'
 // Browser preview application icon.
 
@@ -127,6 +129,33 @@ function normalizeBrowserPinnedLaunchers(items: PinnedLauncher[]): PinnedLaunche
     // Plugin code represented by the pinned item.
     return pluginCode !== 'encoding_assistant' && !removedBrowserBuiltinPluginCodes.has(pluginCode)
   })
+}
+
+/**
+ * Read the donation fixture from preview storage.
+ *
+ * 预览模式没有服务端可问，默认按「后台没开打赏」处理：菜单不出现，与真机上关掉开关时一致。
+ * 单独留一个存储键是为了取证脚本（scripts/shot-donation-panel.mjs）——window.atoolbox 在模块
+ * 初始化时就装好了，脚本没办法在应用启动之前替换掉它，只能靠启动前写进去的这份样本。
+ */
+function readBrowserDonation(): DonationConfig {
+  const empty: DonationConfig = { enabled: false, alipayQr: '', wechatQr: '' }
+  // 没有样本时的兜底。
+  try {
+    const stored = localStorage.getItem(donationFixtureKey)
+    // 序列化的打赏样本。
+    if (!stored) return empty
+    const parsed = JSON.parse(stored) as Partial<DonationConfig>
+    // 解析后的样本。
+    return {
+      enabled: Boolean(parsed.enabled),
+      alipayQr: String(parsed.alipayQr || ''),
+      wechatQr: String(parsed.wechatQr || '')
+    }
+  } catch {
+    // 样本坏了就当没配：预览模式下不值得为它抛错。
+    return empty
+  }
 }
 
 /**
@@ -278,6 +307,24 @@ function createBrowserApi(): AToolBoxApi {
     submitDeveloperApplication: async () => {
       throw new Error('浏览器预览模式无法提交申请，请在桌面客户端中操作')
     },
+    // 反馈同理：列表能打开、能看清界面长什么样，但不假装提交真的发出去了。
+    listFeedback: async () => ({ items: [], unread: 0 }),
+    getFeedbackDetail: async () => {
+      throw new Error('浏览器预览模式没有反馈数据，请在桌面客户端中操作')
+    },
+    submitFeedback: async () => {
+      throw new Error('浏览器预览模式无法提交反馈，请在桌面客户端中操作')
+    },
+    replyFeedback: async () => {
+      throw new Error('浏览器预览模式无法提交追问，请在桌面客户端中操作')
+    },
+    getFeedbackUnread: async () => 0,
+    uploadFeedbackShot: async () => {
+      throw new Error('浏览器预览模式无法上传截图，请在桌面客户端中操作')
+    },
+    onFeedbackUnreadChanged: (_callback) => () => undefined,
+    // 浏览器预览模式没有服务端可问，默认按「后台没开打赏」处理；样本见 readBrowserDonation。
+    getDonationConfig: async () => readBrowserDonation(),
     listDevPlugins: async () => ({ devPlugins: [], plugins: readBrowserData().plugins, port: 0 }),
     addDevPlugin: async () => {
       throw new Error('浏览器预览模式无法读取本地目录，请在桌面客户端中操作')

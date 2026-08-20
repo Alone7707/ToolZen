@@ -3082,11 +3082,13 @@ body {
 /*
  * 内容区那一行是 minmax(0, 1fr)，面板不声明 align-content 就会被拉满整列高度，
  * 面板内部的卡片、卡片内部的标题与字段还会跟着逐层分摊多出来的高度——看上去就是
- * 元素之间凭空多出几十像素。三种面板都要这条，缺一个就单独垮一个。
+ * 元素之间凭空多出几十像素。五种面板都要这条，缺一个就单独垮一个。
  */
 .settings-account-view > .settings-auth,
 .settings-account-view > .account-panel,
-.settings-account-view > .developer-panel {
+.settings-account-view > .developer-panel,
+.settings-account-view > .feedback-panel,
+.settings-account-view > .donation-panel {
   align-content: start;
   box-sizing: border-box;
   padding: 20px 24px 24px;
@@ -4221,8 +4223,77 @@ button.search-profile-button {
   grid-template-rows: auto minmax(0, 1fr);
 }
 
-.app-shell .workspace.plugin-active > .plugin-page {
+.app-shell .workspace.plugin-active > .plugin-page,
+.app-shell .workspace.plugin-active > .plugin-frame-loading {
+  /*
+   * 插件内容与过场遮罩叠在同一个格子里，所以两个都得显式钉在第二行：
+   * 少钉一个，栅格自动排布就会把没钉的那个推进凭空多出来的第三行（谁也别想再对齐）。
+   */
+  grid-row: 2;
+  grid-column: 1;
   height: 100%;
+}
+
+/*
+ * 进插件页的过场遮罩（App.vue 里紧跟宿主标题栏那一层 .plugin-frame-loading）。
+ *
+ * 治的是「插件先按启动器那个矮高度画出来、窗口再长高」那一下：插件照旧立刻挂载、远程模块照旧
+ * 在后台拉，只是先被这层幕布盖住，主进程报回「高度已落地」才揭开（三方插件再多等它的模块出结果）。
+ * 因此它必须不透底——background 跟着 .workspace 走（浅 #f4f4f3 / 深 #111417 都在那边定义，
+ * 这里 inherit 过来就不用再跟着主题维护第二份），插件内容一点都不许透出来。
+ * 只盖第二行：第一行的宿主标题栏露在外面，盖着的时候「返回启动器」仍然点得到。
+ */
+.plugin-frame-loading {
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  min-width: 0;
+  background: inherit;
+}
+
+.plugin-frame-loading-body {
+  display: inline-flex;
+  gap: 9px;
+  align-items: center;
+  margin: 0;
+  color: var(--plugin-muted);
+  font-size: 13px;
+  /* 内置插件整段过场只有 ~250ms，字和转圈立刻蹦出来反而闪一下。延一手再淡入，慢的插件才看得清。 */
+  animation: plugin-frame-loading-in 180ms ease-out 110ms both;
+}
+
+.plugin-frame-loading-spinner {
+  display: block;
+  transform-origin: center;
+  animation: plugin-frame-loading-spin 900ms linear infinite;
+  will-change: transform;
+}
+
+@keyframes plugin-frame-loading-in {
+  from {
+    opacity: 0;
+  }
+
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes plugin-frame-loading-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* 关掉动效只关掉「动」：幕布该盖照旧盖，字与转圈直接静态显示。 */
+@media (prefers-reduced-motion: reduce) {
+  .plugin-frame-loading-body {
+    animation: none;
+  }
+
+  .plugin-frame-loading-spinner {
+    animation: none;
+  }
 }
 
 .encoding-workspace {
@@ -4893,6 +4964,7 @@ button.search-profile-button {
 
 .workspace.personal-center-active > .titlebar,
 .workspace.personal-center-active > .plugin-frame-bar,
+.workspace.personal-center-active > .plugin-frame-loading,
 .workspace.personal-center-active > .panel,
 .workspace.personal-center-active > .grid-page,
 .workspace.personal-center-active > .plugin-page {
@@ -4908,6 +4980,7 @@ button.search-profile-button {
 
 .workspace.plugin-store-active > .titlebar,
 .workspace.plugin-store-active > .plugin-frame-bar,
+.workspace.plugin-store-active > .plugin-frame-loading,
 .workspace.plugin-store-active > .panel,
 .workspace.plugin-store-active > .grid-page,
 .workspace.plugin-store-active > .plugin-page,
@@ -8820,6 +8893,12 @@ body,
   padding-right: 34px;
 }
 
+/* 反馈那一项同样要给右侧的未读红点留位，否则红点会压在文字上。 */
+.personal-center-page.settings-modal .settings-sidebar-feedback {
+  position: relative;
+  padding-right: 34px;
+}
+
 .application-update-dot {
   position: absolute;
   top: 50%;
@@ -10824,5 +10903,697 @@ body,
 
 .personal-center-header.personal-center-drag-surface.is-window-dragging {
   cursor: grabbing;
+}
+
+/* ==========================================================================
+   个人中心：反馈与意见。
+   结构与开发者专区同源（.settings-card / .settings-field-block），只多一套工单对话气泡。
+   ========================================================================== */
+
+/*
+ * 类型与状态的强调色。
+ *
+ * 语义与后台那套标签色对齐（待处理=金、已回复=蓝、已解决=绿、已关闭=灰；建议=蓝、
+ * 问题=橙红、吐槽=紫），但 --ps-* 里没有绿与紫，所以在这里补两个局部变量，
+ * 而不是把字面色值撒进十几条规则里——换主题时只要改这两块。
+ *
+ * 类型里的「其他」与状态里的「已关闭」都刻意不给专属色：这两个取值本身就是「没归到
+ * 前面任何一类」，走 .feedback-chip-tag / .feedback-status 的中性基色即可。所以下面
+ * 找不到 .is-other 与 .is-closed 不是漏了。
+ */
+.feedback-panel {
+  --fb-gold: #b26a00;
+  --fb-green: #1b7f4b;
+  --fb-purple: #6d3fc0;
+  --fb-volcano: #c2410c;
+  display: grid;
+  gap: 16px;
+  align-content: start;
+  min-width: 0;
+}
+
+.personal-center-page.dark .feedback-panel {
+  --fb-gold: #f0b429;
+  --fb-green: #6ee7a8;
+  --fb-purple: #c4b0ff;
+  --fb-volcano: #ff9f6b;
+}
+
+/* 卡片自身也钉住行高，理由同 .developer-panel .settings-card。 */
+.feedback-panel .settings-card {
+  align-content: start;
+}
+
+/*
+ * 详情卡比列表卡多喘一口气：里面是一串对话气泡加一个追问框，比几行列表密。
+ * 必须带 .feedback-panel 前缀——裸类是 (0,1,0)，压不过上面
+ * .personal-center-page .settings-card 的 gap: 12px (0,2,0)，不加就是条死规则。
+ */
+.feedback-panel .feedback-detail-card {
+  gap: 14px;
+}
+
+/* 返回列表在标题行里唯一一个元素，要压掉基础规则那条把它顶到最右的 margin-left: auto。 */
+.settings-card-title .feedback-back {
+  margin-right: auto;
+  margin-left: 0;
+}
+
+.feedback-detail-head {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.feedback-detail-title {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  min-width: 0;
+  color: var(--ps-on-surface);
+  font-size: 14px;
+}
+
+.feedback-detail-title strong {
+  min-width: 0;
+  font-weight: 600;
+  word-break: break-word;
+}
+
+/* 环境、时间这些排查信息：小字、灰色，用竖线断开，不跟标题抢注意力。 */
+.feedback-detail-meta {
+  display: flex;
+  gap: 6px 10px;
+  align-items: center;
+  flex-wrap: wrap;
+  color: var(--ps-on-surface-variant);
+  font-size: 11px;
+}
+
+.feedback-detail-meta > span:not(.feedback-status)::before {
+  margin-right: 10px;
+  content: '|';
+  opacity: 0.45;
+}
+
+.feedback-detail-meta > .feedback-status + span::before {
+  content: none;
+}
+
+/* 类型标签：细边胶囊，按类型换字色与边色，底色一律压得很淡。 */
+.feedback-chip-tag {
+  flex: 0 0 auto;
+  padding: 1px 8px;
+  color: var(--ps-on-surface-variant);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 17px;
+  white-space: nowrap;
+  background: color-mix(in srgb, var(--ps-on-surface-variant) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--ps-outline-variant) 70%, transparent);
+  border-radius: 9999px;
+}
+
+.feedback-chip-tag.is-suggestion {
+  color: var(--ps-primary);
+  background: color-mix(in srgb, var(--ps-primary) 12%, transparent);
+  border-color: color-mix(in srgb, var(--ps-primary) 45%, transparent);
+}
+
+.feedback-chip-tag.is-bug {
+  color: var(--fb-volcano);
+  background: color-mix(in srgb, var(--fb-volcano) 12%, transparent);
+  border-color: color-mix(in srgb, var(--fb-volcano) 45%, transparent);
+}
+
+.feedback-chip-tag.is-experience {
+  color: var(--fb-purple);
+  background: color-mix(in srgb, var(--fb-purple) 12%, transparent);
+  border-color: color-mix(in srgb, var(--fb-purple) 45%, transparent);
+}
+
+/* 状态标签：比类型标签更实，一眼能看出这条走到哪一步了。 */
+.feedback-status {
+  flex: 0 0 auto;
+  padding: 2px 9px;
+  color: var(--ps-on-surface-variant);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  white-space: nowrap;
+  background: color-mix(in srgb, var(--ps-on-surface-variant) 12%, transparent);
+  border-radius: 6px;
+}
+
+.feedback-status.is-pending {
+  color: var(--fb-gold);
+  background: color-mix(in srgb, var(--fb-gold) 16%, transparent);
+}
+
+.feedback-status.is-replied {
+  color: var(--ps-primary);
+  background: color-mix(in srgb, var(--ps-primary) 16%, transparent);
+}
+
+.feedback-status.is-resolved {
+  color: var(--fb-green);
+  background: color-mix(in srgb, var(--fb-green) 18%, transparent);
+}
+
+.feedback-loading {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 4px 0;
+  color: var(--ps-on-surface-variant);
+  font-size: 13px;
+}
+
+.feedback-empty {
+  margin: 0;
+  padding: 14px;
+  color: var(--ps-on-surface-variant);
+  font-size: 12px;
+  text-align: center;
+  background: var(--ps-surface-low);
+  border: 1px dashed color-mix(in srgb, var(--ps-outline-variant) 70%, transparent);
+  border-radius: 10px;
+}
+
+/* ---------- 工单对话 ---------- */
+
+.feedback-conversation {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/*
+ * 气泡靠边：自己说的话在右，官方回复在左。
+ * 模板只给官方那侧加了 .staff，所以默认这条就是「我」。
+ */
+.feedback-bubble-row {
+  display: flex;
+  justify-content: flex-end;
+  min-width: 0;
+}
+
+.feedback-bubble-row.staff {
+  justify-content: flex-start;
+}
+
+.feedback-bubble {
+  display: grid;
+  gap: 6px;
+  box-sizing: border-box;
+  max-width: 78%;
+  min-width: 0;
+  padding: 9px 12px;
+  background: color-mix(in srgb, var(--ps-primary) 10%, var(--ps-surface-lowest));
+  border: 1px solid color-mix(in srgb, var(--ps-primary) 22%, transparent);
+  border-radius: 12px 12px 4px 12px;
+  /*
+   * 气泡里的字要能划选复制。.app-shell 给整个桌面端设了 user-select: none（见文件中段
+   * 那条注释：界面文字划选会冒一片蓝底），放行清单只有 input / textarea / pre / code，
+   * 对话气泡是 p 与 span，会继承到 none——官方回复里常带版本号、临时绕法、链接，
+   * 复制不了等于让人对着屏幕手抄。这里只解开气泡，卡片标题与按钮文案仍按全局约定不给选。
+   */
+  user-select: text;
+}
+
+.feedback-bubble-row.staff .feedback-bubble {
+  background: var(--ps-surface-container);
+  border-color: color-mix(in srgb, var(--ps-outline-variant) 55%, transparent);
+  border-radius: 12px 12px 12px 4px;
+}
+
+.feedback-bubble-head {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  justify-content: space-between;
+  color: var(--ps-on-surface-variant);
+  font-size: 11px;
+}
+
+.feedback-bubble-head strong {
+  color: var(--ps-on-surface);
+  font-weight: 600;
+}
+
+/* 官方那条的署名给个主色，翻长对话时能顺着这一列直接跳到回复。 */
+.feedback-bubble-row.staff .feedback-bubble-head strong {
+  color: var(--ps-primary);
+}
+
+.feedback-bubble-body {
+  margin: 0;
+  color: var(--ps-on-surface);
+  font-size: 13px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.feedback-bubble-shots {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.feedback-bubble-shots a {
+  display: block;
+  width: 72px;
+  height: 72px;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--ps-outline-variant) 60%, transparent);
+  border-radius: 8px;
+}
+
+.feedback-bubble-shots img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+/* ---------- 表单 ---------- */
+
+.feedback-error {
+  display: flex;
+  gap: 7px;
+  align-items: flex-start;
+  margin: 0;
+  padding: 9px 12px;
+  color: var(--ps-error);
+  font-size: 12px;
+  line-height: 1.55;
+  background: color-mix(in srgb, var(--ps-error) 12%, transparent);
+  border-radius: 8px;
+}
+
+.feedback-error svg {
+  flex: 0 0 auto;
+  margin-top: 2px;
+}
+
+/* 已解决 / 已关闭时替掉追问框的说明，语气是「说明去处」而不是「报错」，所以不用 error 色。 */
+.feedback-note {
+  margin: 0;
+  padding: 9px 12px;
+  color: var(--ps-on-surface-variant);
+  font-size: 12px;
+  line-height: 1.55;
+  background: var(--ps-surface-low);
+  border: 1px dashed color-mix(in srgb, var(--ps-outline-variant) 70%, transparent);
+  border-radius: 8px;
+}
+
+/* 追问框与上方的对话之间要有断点，否则读起来像是对话又多了一条。 */
+.feedback-reply-field {
+  margin-top: 2px;
+  padding-top: 14px;
+  border-top: 1px solid color-mix(in srgb, var(--ps-outline-variant) 45%, transparent);
+}
+
+.feedback-field-head {
+  display: flex;
+  gap: 12px;
+  align-items: baseline;
+  justify-content: space-between;
+}
+
+.feedback-counter {
+  flex: 0 0 auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.feedback-counter-warn {
+  color: var(--ps-error);
+}
+
+/*
+ * 多行文本框。
+ *
+ * 两点都是踩出来的，别退回去：
+ *
+ * 一是选择器必须带 .personal-center-page。.settings-modal 的基础规则只覆盖 input / select，
+ * textarea 不补这一段就是一块看不出能输入的空白；但只写 .settings-modal .feedback-textarea（0,2,0）
+ * 又会被前面 .app-shell.light textarea（0,2,1，见文件开头那条 #eef3f3）按类型档压掉背景，
+ * 于是描边是自己的、底色是别人的。加上宿主类凑到 0,3,0 才真正拿回这条属性。
+ *
+ * 二是 token 走 --pc-*，不走 --ps-surface-container。个人中心的字段底色整体是 --pc-field-bg
+ * 那一套（单行输入框见上方 .personal-center-page.settings-modal input 那条），而
+ * @media (prefers-reduced-transparency: reduce) 只给 --pc-* 家族备了不透明兜底值——
+ * 用错 token 的直接后果是：在关掉透明效果的机器上，正文框会和它紧邻的标题输入框差出一档底色。
+ * 圆角与内高光也一并对齐，让同一张表单里的字段看起来是一套。
+ */
+.personal-center-page.settings-modal .feedback-textarea {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 132px;
+  padding: 10px 12px;
+  color: var(--ps-on-surface);
+  font-size: 13px;
+  font-family: inherit;
+  line-height: 1.65;
+  background: var(--pc-field-bg);
+  border: 1px solid var(--pc-inner-border);
+  border-radius: 14px;
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--pc-border) 70%, transparent);
+  outline: none;
+  resize: vertical;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+/* 追问是补一句话，不是重写一篇，起始高度压到三行左右。 */
+.personal-center-page.settings-modal .feedback-reply-textarea {
+  min-height: 84px;
+}
+
+.personal-center-page.settings-modal .feedback-textarea::placeholder {
+  color: var(--ps-on-surface-variant);
+}
+
+/* 聚焦环与单行输入框同一组数值，否则在同一张表单里点来点去会看出两种反馈。 */
+.personal-center-page.settings-modal .feedback-textarea:focus {
+  border-color: color-mix(in srgb, var(--ps-primary) 52%, transparent);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--ps-primary) 13%, transparent);
+}
+
+.personal-center-page.settings-modal .feedback-textarea:disabled {
+  color: var(--ps-on-surface-variant);
+  background: var(--ps-surface-low);
+  cursor: not-allowed;
+  resize: none;
+}
+
+/* 反馈类型：胶囊单选组，与开发者申请那组同一形态。 */
+.feedback-chips {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.settings-modal .feedback-chip {
+  min-width: 68px;
+  min-height: 32px;
+  padding: 0 16px;
+  color: var(--ps-on-surface-variant);
+  font-size: 12px;
+  font-weight: 500;
+  background: var(--ps-surface-container);
+  border: 1px solid color-mix(in srgb, var(--ps-outline-variant) 60%, transparent);
+  border-radius: 9999px;
+}
+
+.settings-modal .feedback-chip:hover:not(:disabled) {
+  color: var(--ps-on-surface);
+  background: var(--ps-surface-high);
+}
+
+.settings-modal .feedback-chip.active {
+  color: var(--ps-on-primary);
+  background: var(--ps-primary);
+  border-color: var(--ps-primary);
+}
+
+/* ---------- 截图 ---------- */
+
+.feedback-shots {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+}
+
+.feedback-shot {
+  position: relative;
+  width: 84px;
+  height: 84px;
+  overflow: hidden;
+  background: var(--ps-surface-low);
+  border: 1px solid color-mix(in srgb, var(--ps-outline-variant) 60%, transparent);
+  border-radius: 10px;
+}
+
+.feedback-shot img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+/* 删除角标压在缩略图右上角，用深色底保证压在任何画面上都还看得见。 */
+.settings-modal .feedback-shot-remove {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 18px;
+  height: 18px;
+  min-height: 18px;
+  padding: 0;
+  color: #ffffff;
+  background: rgb(0 0 0 / 55%);
+  border: 0;
+  border-radius: 9999px;
+}
+
+.settings-modal .feedback-shot-remove:hover:not(:disabled) {
+  background: rgb(0 0 0 / 75%);
+}
+
+.settings-modal .feedback-shot-add {
+  display: inline-flex;
+  gap: 4px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  width: 84px;
+  height: 84px;
+  min-height: 84px;
+  padding: 0;
+  color: var(--ps-on-surface-variant);
+  font-size: 11px;
+  font-weight: 500;
+  background: var(--ps-surface-low);
+  border: 1px dashed color-mix(in srgb, var(--ps-outline-variant) 80%, transparent);
+  border-radius: 10px;
+}
+
+.settings-modal .feedback-shot-add:hover:not(:disabled) {
+  color: var(--ps-primary);
+  background: color-mix(in srgb, var(--ps-primary) 8%, transparent);
+  border-color: color-mix(in srgb, var(--ps-primary) 55%, transparent);
+}
+
+.feedback-hint {
+  margin: 0;
+  color: var(--ps-on-surface-variant);
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+/*
+ * 提交行：按钮永远靠右。
+ * 说明文字在模板里排在按钮之前，靠 margin-right: auto 顶到最左；
+ * 只有按钮一个孩子时（工单里的追问）flex-end 直接生效。
+ */
+.feedback-submit-row {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  padding-top: 2px;
+}
+
+.feedback-submit-row .feedback-hint {
+  margin-right: auto;
+}
+
+/* ---------- 我的反馈列表 ---------- */
+
+.feedback-list {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.settings-modal .feedback-item {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 0;
+  padding: 11px 13px;
+  color: var(--ps-on-surface);
+  font-weight: 400;
+  text-align: left;
+  background: var(--ps-surface-low);
+  border: 1px solid color-mix(in srgb, var(--ps-outline-variant) 50%, transparent);
+  border-radius: 10px;
+}
+
+.settings-modal .feedback-item:hover:not(:disabled) {
+  background: var(--ps-surface-container);
+  border-color: color-mix(in srgb, var(--ps-primary) 45%, transparent);
+}
+
+/* 有新回复的那条要能在列表里被一眼挑出来，光靠行尾一颗小红点不够。 */
+.settings-modal .feedback-item.unread {
+  background: color-mix(in srgb, var(--ps-primary) 8%, var(--ps-surface-low));
+  border-color: color-mix(in srgb, var(--ps-primary) 40%, transparent);
+}
+
+.feedback-item-main {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.feedback-item-title {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  min-width: 0;
+  font-size: 13px;
+}
+
+.feedback-item-title strong {
+  overflow: hidden;
+  font-weight: 600;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.feedback-item-sub {
+  color: var(--ps-on-surface-variant);
+  font-size: 11px;
+}
+
+.feedback-unread-dot {
+  flex: 0 0 auto;
+  width: 7px;
+  height: 7px;
+  background: #ff3b30;
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px color-mix(in srgb, #ff3b30 22%, transparent);
+}
+
+/* ==========================================================================
+   个人中心：打赏。
+   一张 .settings-card 里并排两张收款码，加载态 / 空态 / 错误态直接复用反馈那三条
+   （.feedback-loading / .feedback-empty / .feedback-error），不再造一套同样的灰字。
+   ========================================================================== */
+
+.donation-panel {
+  display: grid;
+  gap: 16px;
+  align-content: start;
+  min-width: 0;
+}
+
+/* 卡片自身也钉住行高，理由同 .feedback-panel .settings-card。 */
+.donation-panel .settings-card {
+  align-content: start;
+}
+
+/*
+ * 两张收款码并排。
+ *
+ * 用 auto-fit + minmax 而不是写死两列：个人中心可以拉宽、也可以窄到 767px 以下的那套断点，
+ * 一列放不下 176px 时自己折成一行一张。列宽给 max-content 上限（1fr 会把单张码拉成一整行宽），
+ * 只配了一张时它就靠左待着，不会被抻成一张横条。
+ */
+.donation-codes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(176px, 200px));
+  gap: 14px;
+  justify-content: start;
+  min-width: 0;
+}
+
+.donation-code {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  min-width: 0;
+}
+
+/*
+ * 收款码底色固定为白：图床上那张图多半是白底 PNG，深色主题下若跟着换成深色底，
+ * 二维码四周会出现一圈突兀的白边；而真正透明底的码放在深色上又扫不出来。
+ * 统一给白底 + 一圈浅边框，两种主题下都是一张「纸上的码」。
+ */
+.donation-code-frame {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  aspect-ratio: 1;
+  padding: 10px;
+  background: #fff;
+  border: 1px solid color-mix(in srgb, var(--ps-outline-variant) 60%, transparent);
+  border-radius: 12px;
+  box-shadow: var(--ps-shadow-sm);
+}
+
+.donation-code-frame img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  -webkit-user-drag: none;
+}
+
+/* 图挂了时占住同一个方框：这里不跟着 --ps-* 走，白底上的灰字要自己定死。 */
+.donation-code-fallback {
+  padding: 0 6px;
+  color: #6b7280;
+  font-size: 12px;
+  line-height: 18px;
+  text-align: center;
+}
+
+.donation-code-caption {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  text-align: center;
+}
+
+.donation-code-caption strong {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+/* 渠道各用自家的品牌色，扫之前先分清哪张是哪张。 */
+.donation-code-caption strong.is-alipay {
+  color: #1677ff;
+}
+
+.donation-code-caption strong.is-wechat {
+  color: #07c160;
+}
+
+.donation-code-caption small {
+  color: var(--ps-on-surface-variant);
+  font-size: 11px;
+}
+
+.personal-center-page.dark .donation-code-caption strong.is-alipay {
+  color: #69b1ff;
+}
+
+.personal-center-page.dark .donation-code-caption strong.is-wechat {
+  color: #5ddfa0;
 }
 

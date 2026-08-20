@@ -64,6 +64,14 @@ type DevPluginRecord = { code: string; name: string; directory: string; /** 包�
 type DevPluginStatus = DevPluginRecord & { /** 目录是否还在；被移走或删掉时为 false。 */ available: boolean; entryUrl: string }
 /** 服务端返回的插件开发者申请记录。 */
 type DeveloperApplicationRecord = { id: number; userId: number; plan: string; contactType: 'qq' | 'wechat' | 'phone'; contact: string; status: 'pending' | 'approved' | 'rejected'; reviewNote: string | null; reviewedBy: number | null; reviewedByName: string | null; reviewedAt: string | null; createdAt: string }
+/** 服务端返回的反馈对话记录（工单里的一条气泡）。 */
+type FeedbackReplyRecord = { id: number; feedbackId: number; authorId: number; authorName: string; authorAvatar: string | null; isStaff: boolean; content: string; attachments: string[]; createdAt: string }
+/** 服务端返回的反馈工单。 */
+type FeedbackTicketRecord = { id: number; userId: number; type: string; title: string; content: string; attachments: string[]; appVersion: string; platform: string; arch: string; status: string; userUnread: boolean; adminUnread: boolean; replyCount: number; lastReplyAt: string | null; createdAt: string; updatedAt: string }
+/** 带完整对话的反馈工单。 */
+type FeedbackTicketDetail = FeedbackTicketRecord & { replies: FeedbackReplyRecord[] }
+/** 反馈接口统一返回「这一条 / 这一批」加上当前账号的未读总数。 */
+type FeedbackDetailPayload = { item: FeedbackTicketDetail; unread: number }
 type ServerResponse<T> = { code: number; message: string; data: T }
 type PluginManifest = { name: string; code: string; description?: string; keywords?: string[]; entry?: string; icon?: string; version?: string; author?: string; permissions?: string[]; config?: Record<string, string | number | boolean> }
 type RendererSmokeStatus = { applicationImageCount: number; applicationLetterIconCount: number; qqImageCount: number; qqLetterIconCount: number; iconTitleWhiteSpace: string; launcherTitleWhiteSpace: string; navigationControlCount: number; profileButtonCount: number; profileButtonIsCircular: boolean; profileOpensSettings: boolean; shortcutRerecordCtrlSpace: boolean; shortcutRecordingResetAfterViewChange: boolean; webDavUrlInputPresent: boolean; webDavRemotePathDefault: boolean; webDavTestButtonPresent: boolean; webDavBackupButtonPresent: boolean; webDavBackupSelectPresent: boolean; webDavRefreshButtonPresent: boolean; webDavRestoreButtonPresent: boolean; legacySyncButtonsAbsent: boolean; bodyFontSize: number; searchInputFontSize: number; searchBoxHeight: number; recentTileCount: number; recentTitles: string[]; recentToggleVisible: boolean; recentToggleText: string; recentInitiallyExpanded: boolean; recentCollapsedHeight: number; recentScrollHeight: number; recentFirstRowHeight: number; recentTileWidth: number; recentIconWidth: number; recentColumnGap: number; recentHeightTransitionSmooth: boolean; recentExpanded: boolean; recentExpandedHeight: number; recentExpandedScrollHeight: number; recentCollapseText: string; recentCollapsedAfterToggle: boolean } & PersonalCenterSmokeStatus
@@ -75,8 +83,10 @@ type PluginWindowOpenPayload = { pluginCode?: unknown; title?: unknown; featureC
 type PluginWindowContext = { pluginCode: string; pluginName: string; pluginType: 'builtin' | 'local' | 'remote'; entry?: string; version?: string; config: Record<string, string | number | boolean>; featureCode: string; initialText: string; initialOutput: string; title: string; theme: 'light' | 'dark' | 'system' }
 type ResolvedPluginWindowRequest = { context: PluginWindowContext; width: number; height: number }
 type PluginWindowState = { maximized: boolean }
-type AccountWindowView = 'account' | 'developer' | 'settings'
+type AccountWindowView = 'account' | 'developer' | 'feedback' | 'donation' | 'settings'
 type AccountWindowState = { open: boolean; maximized: boolean }
+/** 打赏配置：后台「系统设置 - 打赏」下发，收款码给的是图床外链而不是图片本身。 */
+type DonationConfig = { enabled: boolean; alipayQr: string; wechatQr: string }
 type AppDataChangeReason = 'settings' | 'auth' | 'profile' | 'import' | 'restore'
 type AppReleaseInfo = { id: number; version: string; notes: string; platform: string; arch: string; fileName: string; sizeBytes: number; sha256: string; status: 'draft' | 'published'; downloadUrl: string | null; publishedAt: string | null }
 type UpdateCheckResult = { currentVersion: string; latestVersion: string | null; updateAvailable: boolean; notes: string; sizeBytes: number; sha256: string; downloadUrl: string | null; publishedAt: string | null; message: string; checkedAt: string }
@@ -110,6 +120,10 @@ let shortcutClipboardImageTimer: NodeJS.Timeout | null = null
 // 剪贴板轮询定时器。
 let windowHeightAnimationTimer: NodeJS.Timeout | null = null
 // 主窗口高度过渡动画定时器。
+let windowHeightSettleResolvers: Array<() => void> = []
+// 等待本轮高度过渡落地的回调（window:resize-height 的 Promise 就挂在这里）。
+let windowHeightAnimationTarget: { y: number; height: number } | null = null
+// 正在播放的高度动画的终点；再来一次同终点的请求就不重排动画，只跟着等落地。
 let windowVisibilityLockCount = 0
 // 需要保持主窗口显示的活动锁数量。
 let windowVisibilityGuardUntil = 0
@@ -152,6 +166,16 @@ const applicationUpdateIntervalMs = 24 * 60 * 60 * 1000
 // 静默更新检查周期：24 小时。
 const applicationUpdateStartupDelayMs = 6000
 // 启动后延迟检查，避免与首屏数据加载争抢网络。
+let feedbackUnreadTimer: NodeJS.Timeout | null = null
+// 轮询反馈未读数的定时器。
+let feedbackUnreadStartupTimer: NodeJS.Timeout | null = null
+// 启动后首次拉取未读数的延迟定时器。
+let feedbackUnreadCount = 0
+// 最近一次已知的反馈未读数，用于判断是不是「又多了」。
+const feedbackUnreadIntervalMs = 5 * 60 * 1000
+// 反馈未读轮询周期：5 分钟。服务端没有推送通道，这个数是「回复后多久能看到红点」与请求量的折中。
+const feedbackUnreadStartupDelayMs = 8000
+// 启动后延迟拉取，排在更新检查之后，同样不与首屏抢网络。
 const initialApplicationUpdateState: AppUpdateState = {
   currentVersion: app.getVersion(),
   latestVersion: null,
@@ -971,6 +995,7 @@ function clearExpiredServerSession(): void {
   mainWindow?.webContents.send('auth:session-expired')
   accountWindow?.webContents.send('auth:session-expired')
   closeDeveloperWindowForSessionEnd()
+  resetFeedbackUnread()
 }
 
 /**
@@ -2894,12 +2919,39 @@ function endMainWindowDrag(): void {
 }
 
 /**
- * 停止正在执行的主窗口高度动画。
+ * 只清掉高度动画的定时器，不碰等落地的队列。
+ *
+ * 给「这一轮被下一次高度调整顶掉」用：等待者要的是「窗口停下来」，而窗口马上要朝新目标继续动，
+ * 这时候叫醒它们，渲染层就会在窗口还在动的半路上把遮罩揭开。
  */
-function stopWindowHeightAnimation(): void {
+function clearWindowHeightAnimationTimer(): void {
+  windowHeightAnimationTarget = null
   if (!windowHeightAnimationTimer) return
   clearInterval(windowHeightAnimationTimer)
   windowHeightAnimationTimer = null
+}
+
+/**
+ * 唤醒所有在等高度过渡落地的调用方。
+ *
+ * 渲染层进插件页时要等这一下：插件内容盖着「插件加载中」，高度停下来才揭开。所以每一条
+ * 「不会再动了」的出口都要走到这里——正常收尾、直接落地、窗口被拖动 / 隐藏 / 退出打断都算，
+ * 少一条渲染层那层遮罩就得等兜底超时才摘。
+ */
+function resolveWindowHeightSettles(): void {
+  if (!windowHeightSettleResolvers.length) return
+  const resolvers = windowHeightSettleResolvers
+  // 本轮等待者快照：resolve 里可能又发起一次高度调整，先摘下来再逐个唤醒。
+  windowHeightSettleResolvers = []
+  for (const resolve of resolvers) resolve()
+}
+
+/**
+ * 停止正在执行的主窗口高度动画。
+ */
+function stopWindowHeightAnimation(): void {
+  clearWindowHeightAnimationTimer()
+  resolveWindowHeightSettles()
 }
 
 /**
@@ -2923,10 +2975,12 @@ function invalidateMainWindow(): void {
  * 将主窗口高度平滑过渡到目标值。
  * 仅动画 height（必要时微调 y），避免每帧改 x 造成卡顿。
  * durationMs 由渲染层给出，用于和内容自身的 CSS 过渡同时长收尾。
+ * 返回值表示这次是否真的排了动画：变化量太小时直接落地，调用方不必再等落地信号。
  */
-function animateMainWindowBounds(targetBounds: { x: number; y: number; width: number; height: number }, finalMinimumHeight: number, durationMs = mainWindowHeightAnimationDuration): void {
-  if (!mainWindow) return
-  stopWindowHeightAnimation()
+function animateMainWindowBounds(targetBounds: { x: number; y: number; width: number; height: number }, finalMinimumHeight: number, durationMs = mainWindowHeightAnimationDuration): boolean {
+  if (!mainWindow) return false
+  // 顶掉上一轮动画，但不叫醒它的等待者：窗口马上朝新目标继续动，它们要等的是新的终点。
+  clearWindowHeightAnimationTimer()
   const startBounds = mainWindow.getBounds()
   // 动画开始时的窗口边界，只取位置。
   const startSize = readMainWindowSize()
@@ -2941,7 +2995,9 @@ function animateMainWindowBounds(targetBounds: { x: number; y: number; width: nu
       applyMainWindowBounds({ x: startBounds.x, y: targetBounds.y, width: startSize.width, height: targetBounds.height })
       invalidateMainWindow()
     }
-    return
+    // 差得太小，直接落地，没有后续动画了：把上一轮继承下来的等待者一并叫醒。
+    resolveWindowHeightSettles()
+    return false
   }
   const effectiveDuration = Math.max(1, Math.min(mainWindowHeightAnimationMaxDuration, Math.round(durationMs) || mainWindowHeightAnimationDuration))
   // 本次动画实际时长。
@@ -2951,6 +3007,8 @@ function animateMainWindowBounds(targetBounds: { x: number; y: number; width: nu
   // 高度动画开始时间。
   const animateY = yDelta >= mainWindowHeightAnimationMinDelta
   // 是否需要同时动画 y（仅在必须夹入工作区时）。
+  windowHeightAnimationTarget = { y: targetBounds.y, height: targetBounds.height }
+  // 记下终点，供下一次同终点的请求判「已经在往那儿动了」。
   windowHeightAnimationTimer = setInterval(() => {
     if (!mainWindow) {
       stopWindowHeightAnimation()
@@ -2970,18 +3028,24 @@ function animateMainWindowBounds(targetBounds: { x: number; y: number; width: nu
     // 分层窗口每帧都要重绘，否则 Windows DWM 会把陈旧内容合成进新暴露的区域（鬼影条带）。
     if (process.platform === 'win32') invalidateMainWindow()
     if (progress < 1) return
+    // 先收尾：清定时器、唤醒等落地的渲染层。唤醒走的是 Promise 的微任务，本轮同步代码
+    // 跑完才会真的送出 IPC 回复，所以下面这两句「落到终点」的操作一定排在渲染层看到之前。
     stopWindowHeightAnimation()
     applyMainWindowBounds({ x: startBounds.x, y: targetBounds.y, width: startSize.width, height: targetBounds.height })
     mainWindow.setMinimumSize(mainWindowMinimumWidth, finalMinimumHeight)
     invalidateMainWindow()
   }, mainWindowHeightAnimationFrameMs)
+  return true
 }
 
 /**
  * 按渲染内容调整主窗口高度。
  * 高度变化只伸长或收缩底部，始终保留用户当前拖动后的窗口坐标。
+ *
+ * 返回的 Promise 等到高度真正落地才 resolve（排了过渡就等过渡收尾，没排就立刻）。渲染层进插件页
+ * 靠它决定什么时候把「插件加载中」揭掉——插件内容先按旧高度画出来、窗口再长高的观感就是从这里治的。
  */
-function resizeMainWindowHeight(payload: WindowHeightPayload): number {
+async function resizeMainWindowHeight(payload: WindowHeightPayload): Promise<number> {
   if (!mainWindow) return 0
   const currentBounds = mainWindow.getBounds()
   // 主窗口当前边界，只取位置。
@@ -3007,8 +3071,18 @@ function resizeMainWindowHeight(payload: WindowHeightPayload): number {
   if (effectiveMinimumHeight < currentMinimumHeight) mainWindow.setMinimumSize(mainWindowMinimumWidth, effectiveMinimumHeight)
   // 分层窗口（setOpacity）逐帧改边界需要每帧整帧重绘，否则 Windows DWM 会留下鬼影条带，
   // 该重绘已放进动画循环内，因此 win32 同样播放过渡，不再单次跳变落地。
-  if (payload.animate) animateMainWindowBounds(targetBounds, effectiveMinimumHeight, payload.durationMs)
-  else {
+  if (payload.animate) {
+    // 已经在朝同一个终点动了（渲染层的 MutationObserver 在插件挂载期间会重复请求同一个高度）：
+    // 再排一次只会把动画从半路按新的时长重新起算，观感就是一段变两段，落地也跟着往后拖。
+    if (windowHeightAnimationTimer && windowHeightAnimationTarget && windowHeightAnimationTarget.height === targetBounds.height && windowHeightAnimationTarget.y === targetBounds.y) {
+      await new Promise<void>((resolve) => { windowHeightSettleResolvers.push(resolve) })
+      return targetHeight
+    }
+    if (animateMainWindowBounds(targetBounds, effectiveMinimumHeight, payload.durationMs)) {
+      // 排上过渡了才挂等待：下一次高度调整、拖窗口、隐藏、退出都会把这个队列清掉，不会悬着。
+      await new Promise<void>((resolve) => { windowHeightSettleResolvers.push(resolve) })
+    }
+  } else {
     stopWindowHeightAnimation()
     mainWindow.setMinimumSize(mainWindowMinimumWidth, effectiveMinimumHeight)
     applyMainWindowBounds(targetBounds)
@@ -3726,7 +3800,7 @@ async function loadAccountWindow(target: BrowserWindow, view: AccountWindowView)
  * 规范化个人中心子页标识。
  */
 function normalizeAccountWindowView(view: unknown): AccountWindowView {
-  return view === 'developer' || view === 'settings' ? view : 'account'
+  return view === 'developer' || view === 'feedback' || view === 'donation' || view === 'settings' ? view : 'account'
 }
 
 /**
@@ -4954,6 +5028,72 @@ function startApplicationUpdateScheduler(): void {
   applicationUpdateTimer = setInterval(runSilentCheck, applicationUpdateIntervalMs)
 }
 
+/**
+ * 记下最新的反馈未读数，并同步给两个 App 窗口。
+ *
+ * notify 只在轮询那条路上传 true：用户正在反馈页里翻列表、点开工单时未读数也会变，
+ * 那时候再弹一条系统通知是在提醒他看眼前的东西。
+ * 数字只在「变大」时通知——从 3 降到 1 是他自己读掉的，不该再响一次。
+ */
+function applyFeedbackUnread(unread: unknown, options: { notify?: boolean } = {}): number {
+  const next = typeof unread === 'number' && Number.isFinite(unread) && unread > 0 ? Math.floor(unread) : 0
+  // 规范化后的未读数。
+  if (next === feedbackUnreadCount) return next
+  const grew = next > feedbackUnreadCount
+  // 是否有新回复进来。
+  feedbackUnreadCount = next
+  broadcastToAppWindows('feedback:unread-changed', next)
+  if (options.notify && grew) {
+    showSystemNotification('AToolBox 反馈有新回复', `你有 ${next} 条反馈收到了官方回复，可在「个人中心 - 反馈与意见」查看。`)
+  }
+  return next
+}
+
+/**
+ * 静默查一次反馈未读数。
+ *
+ * 未登录直接跳过：这个接口要登录态，匿名调只会换回一个 401，还会顺带把本地会话判成过期。
+ * 失败也不抛：红点宁可停在上一次的数字，也不该因为一次网络抖动闪一下。
+ */
+async function pollFeedbackUnread(): Promise<void> {
+  const data = readData()
+  // 当前应用数据。
+  if (data.currentUserId == null || !data.settings.serverToken) return
+  try {
+    const result = await requestServer<{ unread: number }>(data.settings, '/api/user/feedback/unread')
+    // 服务端返回的未读数。
+    applyFeedbackUnread(result.unread, { notify: true })
+  } catch {
+    // 静默失败：这只是一颗红点，不值得打断用户。
+  }
+}
+
+/** 停止启动延迟与反馈未读轮询定时器。 */
+function stopFeedbackUnreadScheduler(): void {
+  if (feedbackUnreadStartupTimer) clearTimeout(feedbackUnreadStartupTimer)
+  if (feedbackUnreadTimer) clearInterval(feedbackUnreadTimer)
+  feedbackUnreadStartupTimer = null
+  feedbackUnreadTimer = null
+}
+
+/** 启动反馈未读轮询。未登录时也照常跑：中途登录了不用等下一次启动才亮红点。 */
+function startFeedbackUnreadScheduler(): void {
+  stopFeedbackUnreadScheduler()
+  const runSilentCheck = (): void => {
+    void pollFeedbackUnread()
+  }
+  // 静默拉取入口。
+  feedbackUnreadStartupTimer = setTimeout(runSilentCheck, feedbackUnreadStartupDelayMs)
+  feedbackUnreadTimer = setInterval(runSilentCheck, feedbackUnreadIntervalMs)
+}
+
+/** 退出登录 / 登录态失效时清掉未读数，红点不能跟着上一个账号留在界面上。 */
+function resetFeedbackUnread(): void {
+  if (!feedbackUnreadCount) return
+  feedbackUnreadCount = 0
+  broadcastToAppWindows('feedback:unread-changed', 0)
+}
+
 /** 根据服务端相对地址生成同源安装包下载 URL。 */
 function resolveApplicationUpdateUrl(settings: Settings, downloadPath: string): string {
   const baseUrl = new URL((settings.apiBaseUrl || defaultSettings.apiBaseUrl).replace(/\/+$/, '') + '/')
@@ -5193,18 +5333,24 @@ function createWebDavBackupData(data: AppData): AppData {
   return backupData
 }
 /**
- * 通过业务后端代理上传头像。
+ * 通过业务后端代理上传图片（头像与反馈截图共用）。
  * 图床 Token 只保存在服务端环境变量，桌面端永不接触密钥。
+ *
+ * scene 只影响服务端那条操作日志和错误提示里的称呼，通道、格式与体积上限两边一致。
  */
-async function uploadAvatarToImageBed(payload: { dataBase64: string; mimeType?: string; fileName?: string }): Promise<{ url: string; src: string }> {
+async function uploadImageToImageBed(payload: { dataBase64: string; mimeType?: string; fileName?: string; scene?: 'avatar' | 'feedback' }): Promise<{ url: string; src: string }> {
   const settings = readData().settings
   // 当前本地设置。
+  const scene = payload.scene === 'feedback' ? 'feedback' : 'avatar'
+  // 上传场景。
+  const subject = scene === 'feedback' ? '截图' : '头像'
+  // 提示语里的主体称呼。
   const mimeType = (payload.mimeType || 'image/jpeg').split(';')[0].trim() || 'image/jpeg'
   // 上传 MIME 类型。
-  if (!/^image\/(jpeg|jpg|png|webp|gif)$/i.test(mimeType)) throw new Error('仅支持 JPG / PNG / WebP / GIF 头像')
+  if (!/^image\/(jpeg|jpg|png|webp|gif)$/i.test(mimeType)) throw new Error(`仅支持 JPG / PNG / WebP / GIF ${subject}`)
   const base64Body = payload.dataBase64.includes(',') ? payload.dataBase64.split(',').pop() || '' : payload.dataBase64
   // 去掉 data URL 前缀后的 base64 内容。
-  if (!base64Body) throw new Error('头像数据为空')
+  if (!base64Body) throw new Error(`${subject}数据为空`)
   const apiBaseUrl = (settings.apiBaseUrl || defaultSettings.apiBaseUrl).replace(/\/+$/, '')
   // 业务后端地址。
   try {
@@ -5217,25 +5363,26 @@ async function uploadAvatarToImageBed(payload: { dataBase64: string; mimeType?: 
       body: JSON.stringify({
         dataBase64: base64Body,
         mimeType,
-        fileName: payload.fileName || `atoolbox-avatar-${Date.now()}.jpg`
+        fileName: payload.fileName || `atoolbox-${scene}-${Date.now()}.jpg`,
+        scene
       })
     })
     // 后端代理上传响应。
     const payloadJson = await response.json() as ServerResponse<{ url: string; src: string }>
     // 后端统一响应体。
     if (!response.ok || payloadJson.code >= 400) {
-      throw new Error(payloadJson.message || `头像上传失败（HTTP ${response.status}）`)
+      throw new Error(payloadJson.message || `${subject}上传失败（HTTP ${response.status}）`)
     }
-    if (!payloadJson.data?.url) throw new Error('后端未返回头像地址')
+    if (!payloadJson.data?.url) throw new Error(`后端未返回${subject}地址`)
     return payloadJson.data
   } catch (error) {
-    const message = error instanceof Error ? error.message : '头像上传失败'
+    const message = error instanceof Error ? error.message : `${subject}上传失败`
     // 后端代理错误信息。
     if (/ECONNREFUSED|fetch failed|Failed to fetch|network|ENOTFOUND/i.test(message)) {
       throw new Error('无法连接业务后端，请先执行 pnpm dev:server，并在 server/.env 配置 IMAGE_BED_TOKEN')
     }
     if (/Unauthorized|未授权|401/i.test(message)) {
-      throw new Error('后端拒绝头像上传，请确认已重启最新 server，且未强制要求登录同步')
+      throw new Error(`后端拒绝${subject}上传，请确认已重启最新 server，且未强制要求登录同步`)
     }
     if (/IMAGE_BED_TOKEN/i.test(message)) {
       throw new Error('服务端未配置 IMAGE_BED_TOKEN，请写入 server/.env 后重启后端')
@@ -5277,7 +5424,7 @@ async function pickPluginDirectory(ownerWindow?: BrowserWindow | null): Promise<
 function registerIpc(): void {
   ipcMain.handle('app:data', () => { const data = readData(); return { ...data, users: [], currentUser: toUserProfile(data.users.find((user) => user.id === data.currentUserId)), pinnedLaunchers: getCurrentUserPinnedLaunchers(data) } })
   ipcMain.handle('avatar:upload', async (_event, payload: { dataBase64: string; mimeType?: string; fileName?: string }) => {
-    const result = await uploadAvatarToImageBed(payload)
+    const result = await uploadImageToImageBed({ ...payload, scene: 'avatar' })
     // 图床上传结果。
     const data = readData()
     // 当前应用数据。
@@ -5323,7 +5470,7 @@ function registerIpc(): void {
     broadcastAppDataChanged('auth', event.sender.id)
     return toUserProfile(user)
   })
-  ipcMain.handle('auth:logout', (event) => { const data = readData(); const user = data.users.find((item) => item.id === data.currentUserId); appendLog(data, 'auth', user?.username || 'unknown', 'Logout'); data.currentUserId = null; data.settings.serverToken = ''; data.settings.syncEnabled = false; writeData(data); closeDeveloperWindowForSessionEnd(); broadcastAppDataChanged('auth', event.sender.id); return true })
+  ipcMain.handle('auth:logout', (event) => { const data = readData(); const user = data.users.find((item) => item.id === data.currentUserId); appendLog(data, 'auth', user?.username || 'unknown', 'Logout'); data.currentUserId = null; data.settings.serverToken = ''; data.settings.syncEnabled = false; writeData(data); closeDeveloperWindowForSessionEnd(); resetFeedbackUnread(); broadcastAppDataChanged('auth', event.sender.id); return true })
   ipcMain.handle('auth:update-profile', async (event, payload: { nickname?: string; email?: string; avatar?: string }) => {
     const data = readData()
     // 当前应用数据。
@@ -5388,6 +5535,123 @@ function registerIpc(): void {
     appendLog(data, 'developer', currentUser.username, 'Submit developer application')
     writeData(data)
     return { ...result, currentUser: toUserProfile(currentUser) }
+  })
+  /**
+   * 读取当前账号提交过的全部反馈。
+   *
+   * 顺带把未读数对齐一次：用户主动点进反馈页时看到的红点必须是这一刻的真值，
+   * 不能等轮询下一轮才对上。
+   */
+  ipcMain.handle('feedback:list', async () => {
+    const data = readData()
+    // 当前应用数据。
+    if (data.currentUserId == null) throw new Error('请先登录账号')
+    const result = await requestServer<{ items: FeedbackTicketRecord[]; unread: number }>(data.settings, '/api/user/feedback')
+    // 服务端返回的反馈列表与未读数。
+    applyFeedbackUnread(result.unread)
+    return result
+  })
+  /** 读取一条反馈的完整对话。服务端会在这次请求里把这条的未读位一并清掉。 */
+  ipcMain.handle('feedback:detail', async (_event, id: unknown) => {
+    const data = readData()
+    // 当前应用数据。
+    if (data.currentUserId == null) throw new Error('请先登录账号')
+    const feedbackId = Number(id)
+    // 要查看的反馈标识。
+    if (!Number.isInteger(feedbackId) || feedbackId <= 0) throw new Error('反馈不存在')
+    const result = await requestServer<FeedbackDetailPayload>(data.settings, `/api/user/feedback/${feedbackId}`)
+    // 服务端返回的工单详情与未读数。
+    applyFeedbackUnread(result.unread)
+    return result
+  })
+  /**
+   * 提交一条新反馈。
+   *
+   * 版本、平台、架构一律在这里取，不接渲染层传上来的：这三个字段存在的意义就是排查问题时
+   * 能对上真实运行环境，让渲染层自己申报等于让它想写什么写什么，一旦对不上就再无参考价值。
+   *
+   * 联系方式同理但更严：表单里压根没有这一栏，官方回复一律发到账号邮箱，而那个邮箱由服务端
+   * 从 users 表联查。这里不要「顺手」把本地缓存的邮箱带上去——能指定收件人的接口就是开放中继。
+   */
+  ipcMain.handle('feedback:submit', async (_event, payload: { type?: string; title?: string; content?: string; attachments?: unknown }) => {
+    const data = readData()
+    // 当前应用数据。
+    const currentUser = data.users.find((user) => user.id === data.currentUserId)
+    // 当前登录用户。
+    if (!currentUser) throw new Error('请先登录账号')
+    const result = await requestServer<FeedbackDetailPayload>(data.settings, '/api/user/feedback', {
+      method: 'POST',
+      body: JSON.stringify({
+        type: payload.type,
+        title: payload.title,
+        content: payload.content,
+        attachments: Array.isArray(payload.attachments) ? payload.attachments : [],
+        appVersion: app.getVersion(),
+        platform: process.platform,
+        arch: process.arch
+      })
+    })
+    // 服务端返回的新建工单与未读数。
+    appendLog(data, 'feedback', `#${result.item.id}`, 'Submit feedback')
+    writeData(data)
+    applyFeedbackUnread(result.unread)
+    return result
+  })
+  /** 在一条反馈里追问。服务端会把这条工单重新置回待处理。 */
+  ipcMain.handle('feedback:reply', async (_event, payload: { id?: unknown; content?: string; attachments?: unknown }) => {
+    const data = readData()
+    // 当前应用数据。
+    if (data.currentUserId == null) throw new Error('请先登录账号')
+    const feedbackId = Number(payload.id)
+    // 要追问的反馈标识。
+    if (!Number.isInteger(feedbackId) || feedbackId <= 0) throw new Error('反馈不存在')
+    const result = await requestServer<FeedbackDetailPayload>(data.settings, `/api/user/feedback/${feedbackId}/replies`, {
+      method: 'POST',
+      body: JSON.stringify({
+        content: payload.content,
+        attachments: Array.isArray(payload.attachments) ? payload.attachments : []
+      })
+    })
+    // 服务端返回的最新工单与未读数。
+    appendLog(data, 'feedback', `#${feedbackId}`, 'Reply feedback')
+    writeData(data)
+    applyFeedbackUnread(result.unread)
+    return result
+  })
+  /** 主动查一次反馈未读数（渲染层启动时对齐红点用）。 */
+  ipcMain.handle('feedback:unread', async () => {
+    const data = readData()
+    // 当前应用数据。
+    if (data.currentUserId == null || !data.settings.serverToken) return 0
+    const result = await requestServer<{ unread: number }>(data.settings, '/api/user/feedback/unread')
+    // 服务端返回的未读数。
+    return applyFeedbackUnread(result.unread)
+  })
+  /**
+   * 上传一张反馈截图。
+   *
+   * 与头像共用服务端那条图床代理：attachments 只收 http(s) 地址，base64 存不进库，
+   * 而图床令牌只在服务端，客户端没有第二条路能拿到 URL。
+   */
+  ipcMain.handle('feedback:upload-shot', async (_event, payload: { dataBase64: string; mimeType?: string; fileName?: string }) => {
+    const data = readData()
+    // 当前应用数据。
+    if (data.currentUserId == null) throw new Error('请先登录账号')
+    return await uploadImageToImageBed({ ...payload, scene: 'feedback' })
+  })
+  /**
+   * 拉取打赏配置：开关加两张收款码地址，由后台「系统设置 - 打赏」下发。
+   *
+   * 刻意不带令牌也不要求登录（requestServer 在 serverToken 为空时就是匿名请求）：
+   * 打赏是纯付出的动作，拦在登录后面没有道理，服务端那条 /api/app/donation 也是公开的。
+   *
+   * 不做进程内缓存：后台改完收款码，客户端下次打开个人中心就该看到新的，
+   * 而这个接口一次只回三个字段，省不下什么。连不上服务端时抛错由渲染层处理成「暂不可用」。
+   */
+  ipcMain.handle('donation:config', async () => {
+    const data = readData()
+    // 当前应用数据。
+    return await requestServer<DonationConfig>(data.settings, '/api/app/donation')
   })
   /**
    * 重新拉取当前账号资料。
@@ -5973,6 +6237,7 @@ app.whenReady().then(async () => {
   screen.on('display-metrics-changed', warmScreenPickOverlays)
   registerShortcut()
   startApplicationUpdateScheduler()
+  startFeedbackUnreadScheduler()
   watchApplicationDirectories()
   try {
     applyAutoLaunch(readData().settings.autoLaunch)
@@ -6008,4 +6273,4 @@ app.whenReady().then(async () => {
   }
 })
 app.on('window-all-closed', () => { hideMainWindow() })
-app.on('will-quit', () => { globalShortcut.unregisterAll(); disposeScreenPickOverlays(); stopWindowHeightAnimation(); stopApplicationUpdateScheduler(); stopWatchingApplicationDirectories() })
+app.on('will-quit', () => { globalShortcut.unregisterAll(); disposeScreenPickOverlays(); stopWindowHeightAnimation(); stopApplicationUpdateScheduler(); stopFeedbackUnreadScheduler(); stopWatchingApplicationDirectories() })
