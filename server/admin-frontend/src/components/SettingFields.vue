@@ -1,11 +1,15 @@
 <script setup lang="ts">
+import { ref } from 'vue'
+import { message } from 'ant-design-vue'
+import { UploadOutlined } from '@ant-design/icons-vue'
+import { ApiError, uploadSettingImage } from '../api'
 import { isSettingDirty, revertLabel, settingValueNote, sourceLabel } from '../settings'
 import type { SettingItem } from '../types'
 
 /**
  * 一组配置项的编辑控件。
  *
- * 抽出来是因为有两个使用方：「配置」页签下的四个分组，以及「数据备份」页签里的运维维护组。
+ * 抽出来是因为有两个使用方：「配置」页签下的几个分组，以及「数据备份」页签里的运维维护组。
  * 后者必须挨着备份列表放——改了周期与保留份数，影响的正是上面那批文件。
  *
  * draft 是父组件的 reactive 记录，这里直接写它的键。这是刻意的：配置项的值本来就归父组件管
@@ -24,9 +28,36 @@ const props = defineProps<{
 
 const emit = defineEmits<{ revert: [item: SettingItem] }>()
 
+const uploadingKey = ref('')
+// 正在上传图片的配置键，用于只给那一行的按钮转圈。
+
 /** 数字输入框回写：它会给出 number | string | null，统一收成字符串。 */
 function setNumber(key: string, value: unknown): void {
   props.draft[key] = value === null || value === undefined ? '' : String(value)
+}
+
+/**
+ * 选中图片后立刻传图床，把返回的地址写进编辑值——但**不**落库。
+ *
+ * 落库仍由分组上方那个「保存」按钮统一提交，与其他配置项一个节奏：
+ * 传完即生效的话，误选一张图就直接换掉了线上的收款码，连反悔的机会都没有。
+ * 所以这里写完 draft 之后该行会亮起「已改动」，提示语也要把这一步说出来。
+ *
+ * before-upload 返回 false 是 antd 里「我自己传，你别动」的写法。
+ */
+async function handleImage(item: SettingItem, file: File): Promise<boolean> {
+  uploadingKey.value = item.key
+  try {
+    const uploaded = await uploadSettingImage(item.key, file)
+    // 图床返回的地址。
+    props.draft[item.key] = uploaded.url
+    message.success(`${item.label}已上传，点「保存」后生效`)
+  } catch (error) {
+    message.error(error instanceof ApiError ? error.message : `${item.label}上传失败`)
+  } finally {
+    uploadingKey.value = ''
+  }
+  return false
 }
 </script>
 
@@ -78,6 +109,39 @@ function setNumber(key: string, value: unknown): void {
           :disabled="props.disabled"
           class="control"
         />
+        <!-- 图片项：控件里存的是图床外链，不是图片本身。缩略图给的是「传对了没有」这个答案，
+             光看一串 URL 是判不出来的；点缩略图开原图，收款码这种要扫的东西必须能看清。 -->
+        <div v-else-if="item.type === 'image'" class="image-control">
+          <a v-if="draft[item.key]" :href="draft[item.key]" target="_blank" rel="noreferrer" class="image-preview">
+            <img :src="draft[item.key]" :alt="item.label" />
+          </a>
+          <span v-else class="image-empty">未上传</span>
+          <div class="image-side">
+            <div class="image-actions">
+              <a-upload
+                :show-upload-list="false"
+                accept="image/*"
+                :disabled="props.disabled"
+                :before-upload="(file: File) => handleImage(item, file)"
+              >
+                <a-button size="small" :loading="uploadingKey === item.key" :disabled="props.disabled">
+                  <UploadOutlined />
+                  {{ draft[item.key] ? '重新上传' : '上传图片' }}
+                </a-button>
+              </a-upload>
+              <a-button
+                v-if="draft[item.key] && !props.disabled"
+                type="link"
+                size="small"
+                class="revert"
+                @click="draft[item.key] = ''"
+              >
+                清除
+              </a-button>
+            </div>
+            <span v-if="draft[item.key]" class="image-url">{{ draft[item.key] }}</span>
+          </div>
+        </div>
         <!-- 密钥项用密码框，且 placeholder 明说留空等于不改：输入框天生是空的，
              不写清楚会让人以为「空着保存就是清掉了」。 -->
         <a-input-password
@@ -167,6 +231,64 @@ function setNumber(key: string, value: unknown): void {
   white-space: nowrap;
 }
 
+/* 图片项：缩略图在左、操作与地址在右。缩略图固定 76px 见方——收款码都是方的，
+   给死尺寸才不会因为两张图长宽不同把两行错开。 */
+.image-control {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  min-width: 0;
+}
+
+.image-preview,
+.image-empty {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 76px;
+  height: 76px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--bg-soft);
+}
+
+.image-preview img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.image-empty {
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
+.image-side {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.image-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* 地址只占一行：图床 URL 动辄上百字符，铺开会把整行配置撑到出现横向滚动条。 */
+.image-url {
+  max-width: 420px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--text-faint);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
 .field-foot {
   display: flex;
   align-items: center;
@@ -225,6 +347,11 @@ function setNumber(key: string, value: unknown): void {
 
   .control {
     max-width: none;
+  }
+
+  /* 手机端整行只有一列，地址跟着容器宽度截断即可。 */
+  .image-url {
+    max-width: 100%;
   }
 }
 </style>

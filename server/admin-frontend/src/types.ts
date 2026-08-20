@@ -19,6 +19,9 @@ export type AdminPermission =
   | 'plugins.official'
   | 'plugins.delete'
   | 'developer-guide.manage'
+  | 'feedback.view'
+  | 'feedback.reply'
+  | 'feedback.delete'
   | 'logs.view'
   | 'logs.clear'
   | 'system.view'
@@ -93,6 +96,77 @@ export type DeveloperApplicationReviewResult = {
   application: DeveloperApplication
   /** 本次是否实际把申请人提升为插件开发者。 */
   promoted: boolean
+}
+
+/** 意见反馈类型。 */
+export type FeedbackType = 'suggestion' | 'bug' | 'experience' | 'other'
+
+/** 意见反馈状态。pending 与 replied 之间可反复流转，resolved / closed 是终态。 */
+export type FeedbackStatus = 'pending' | 'replied' | 'resolved' | 'closed'
+
+/** 反馈对话里的一条回复。 */
+export type FeedbackReply = {
+  id: number
+  feedbackId: number
+  authorId: number | null
+  /** 作者昵称；官方回复统一是「官方团队」，不暴露具体管理员账号。 */
+  authorName: string
+  authorAvatar: string | null
+  /** 是否官方回复，决定气泡靠哪边。 */
+  isStaff: boolean
+  content: string
+  attachments: string[]
+  createdAt: string
+}
+
+/** 后台列表里的一条反馈，含提交人资料与环境信息。 */
+export type FeedbackItem = {
+  id: number
+  userId: number
+  type: FeedbackType
+  title: string
+  content: string
+  attachments: string[]
+  /** 提交时客户端上报的版本、平台与架构，排查问题用。 */
+  appVersion: string
+  platform: string
+  arch: string
+  status: FeedbackStatus
+  /** 提交人那边有没有未读的官方回复。 */
+  userUnread: boolean
+  /** 后台有没有未读的用户发言，列表上打点用。 */
+  adminUnread: boolean
+  replyCount: number
+  lastReplyAt: string | null
+  createdAt: string
+  updatedAt: string
+  username: string
+  nickname: string
+  email: string | null
+  avatar: string | null
+  userRole: UserRole
+}
+
+/** 后台反馈详情：列表项 + 完整对话。 */
+export type FeedbackDetail = FeedbackItem & {
+  replies: FeedbackReply[]
+}
+
+/** 后台反馈列表响应。counts 是不受筛选影响的分状态总数，用于筛选器上的角标。 */
+export type FeedbackListResponse = {
+  items: FeedbackItem[]
+  total: number
+  counts: Record<FeedbackStatus, number>
+  /** 当前账号能否回复与改状态。只有查看权限时抽屉只读。 */
+  canReply: boolean
+  canDelete: boolean
+}
+
+/** 后台反馈详情、回复与改状态的统一响应。 */
+export type FeedbackDetailResponse = {
+  item: FeedbackDetail
+  canReply: boolean
+  canDelete: boolean
 }
 
 /** SQLite 管理接口中的二进制字段值。 */
@@ -276,7 +350,7 @@ export type DashboardPlugin = {
 
 /** 不暴露用户与插件明细的概览聚合数据。 */
 export type DashboardData = {
-  stats: { users: number; admins: number; developers: number; pending: number; published: number }
+  stats: { users: number; admins: number; developers: number; pending: number; published: number; pendingFeedback: number }
   userTrend: { days: string[]; values: number[]; undated: number; total: number }
   pendingQueue: DashboardPlugin[]
   topDownloads: DashboardPlugin[]
@@ -327,10 +401,10 @@ export type LoginLogsResponse = Paged<LoginLog> & {
 }
 
 /** 配置项的值类型，决定用哪种控件渲染。与服务端 settings.ts 的 SettingType 一一对应。 */
-export type SettingType = 'string' | 'number' | 'boolean' | 'select' | 'list'
+export type SettingType = 'string' | 'number' | 'boolean' | 'select' | 'list' | 'image'
 
 /** 配置分组，页面按此分区。maintenance 归到备份 tab 而不是配置 tab。 */
-export type SettingGroup = 'email' | 'imageBed' | 'rateLimit' | 'network' | 'maintenance'
+export type SettingGroup = 'email' | 'imageBed' | 'rateLimit' | 'network' | 'donation' | 'maintenance'
 
 /** 配置值的来源：库里配的 / 环境变量 / 兜底默认值。 */
 export type SettingSource = 'db' | 'env' | 'default'
@@ -343,6 +417,13 @@ export type SettingItem = {
   type: SettingType
   /** 密钥项：value 恒为空串，只能看 configured。 */
   secret: boolean
+  /**
+   * 仅创始人可读可写（打赏收款码）。
+   *
+   * 非创始人拿到的 items 里压根没有这些项——服务端整项不返回，不是返回了让前端藏。
+   * 所以这个字段在界面上只有一个用途：给创始人标一句「这几项别人看不见」。
+   */
+  founderOnly: boolean
   value: string
   /** 当前是否有生效值（含环境变量与默认值）。 */
   configured: boolean

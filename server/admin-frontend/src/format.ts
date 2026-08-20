@@ -1,4 +1,11 @@
-import type { DeveloperApplicationContactType, DeveloperApplicationStatus, PluginStatus, UserRole } from './types'
+import type {
+  DeveloperApplicationContactType,
+  DeveloperApplicationStatus,
+  FeedbackStatus,
+  FeedbackType,
+  PluginStatus,
+  UserRole
+} from './types'
 
 /** 角色的中文名。 */
 export const ROLE_LABELS: Record<UserRole, string> = {
@@ -30,6 +37,22 @@ export const STATUS_LABELS: Record<PluginStatus, string> = {
   rejected: '已驳回'
 }
 
+/** 意见反馈类型的中文名。与服务端 FEEDBACK_TYPE_LABELS 保持一致。 */
+export const FEEDBACK_TYPE_LABELS: Record<FeedbackType, string> = {
+  suggestion: '功能建议',
+  bug: '问题反馈',
+  experience: '体验吐槽',
+  other: '其他'
+}
+
+/** 意见反馈状态的中文名。与服务端 FEEDBACK_STATUS_LABELS 保持一致。 */
+export const FEEDBACK_STATUS_LABELS: Record<FeedbackStatus, string> = {
+  pending: '待处理',
+  replied: '已回复',
+  resolved: '已解决',
+  closed: '已关闭'
+}
+
 /**
  * 操作日志类型的中文名。
  *
@@ -42,6 +65,7 @@ export const LOG_TYPE_LABELS: Record<string, string> = {
   admin: '后台操作',
   developer_guide: '开发指南',
   developer_application: '开发者申请',
+  feedback: '意见反馈',
   search: '搜索',
   avatar: '头像'
 }

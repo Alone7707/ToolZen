@@ -11,6 +11,9 @@ import type {
   DeveloperGuide,
   DevPlugin,
   DashboardData,
+  FeedbackDetailResponse,
+  FeedbackListResponse,
+  FeedbackStatus,
   LoginLogsResponse,
   LogsResponse,
   PermissionAdministrator,
@@ -188,6 +191,54 @@ export async function reviewDeveloperApplication(
   note: string
 ): Promise<DeveloperApplicationReviewResult> {
   return request('POST', `/api/admin/developer-applications/${id}/review`, { decision, note })
+}
+
+/** 意见反馈列表的筛选参数。status / type 传 all 或省略表示不筛选。 */
+export type FeedbackQuery = {
+  status?: string
+  type?: string
+  keyword?: string
+  /** 只看后台未读。 */
+  unreadOnly?: boolean
+  limit?: number
+  offset?: number
+}
+
+/** 读取意见反馈列表（分页）。 */
+export async function fetchFeedbackList(query: FeedbackQuery = {}): Promise<FeedbackListResponse> {
+  const { unreadOnly, ...rest } = query
+  // 除未读开关以外的筛选条件。
+  // 未读开关服务端认的是 unread=1；buildQuery 会把 false 整个丢掉，所以这里显式转成 1。
+  return request('GET', `/api/admin/feedback${buildQuery({ ...rest, unread: unreadOnly ? 1 : undefined })}`)
+}
+
+/** 读取一条反馈的完整对话；服务端会顺带清掉这条的后台未读标记。 */
+export async function fetchFeedbackDetail(id: number): Promise<FeedbackDetailResponse> {
+  return request('GET', `/api/admin/feedback/${id}`)
+}
+
+/**
+ * 回复一条反馈。
+ *
+ * status 省略时服务端落到「已回复」；传 resolved / closed 可以在回复的同时收尾，
+ * 省掉再调一次 updateFeedbackStatus。服务端会给提交人发一封邮件通知。
+ */
+export async function replyFeedback(
+  id: number,
+  content: string,
+  status?: Extract<FeedbackStatus, 'replied' | 'resolved' | 'closed'>
+): Promise<FeedbackDetailResponse> {
+  return request('POST', `/api/admin/feedback/${id}/replies`, { content, status })
+}
+
+/** 只改状态，不产生对话内容。这条路不发邮件。 */
+export async function updateFeedbackStatus(id: number, status: FeedbackStatus): Promise<FeedbackDetailResponse> {
+  return request('PUT', `/api/admin/feedback/${id}/status`, { status })
+}
+
+/** 删除一条反馈及其全部回复。 */
+export async function deleteFeedback(id: number): Promise<{ id: number }> {
+  return request('DELETE', `/api/admin/feedback/${id}`)
 }
 
 /** 读取权限定义与管理员授权状态（仅创始人）。 */
@@ -489,6 +540,19 @@ export async function fetchSystemInfo(): Promise<SystemInfo> {
  */
 export async function saveSystemSettings(patch: Record<string, string | null>): Promise<SaveSettingsResult> {
   return request('PUT', '/api/admin/system/settings', { settings: patch })
+}
+
+/**
+ * 为 image 类型的配置项上传一张图片（管理员），返回图床上的地址。
+ *
+ * 和头像一个套路：图床令牌只在服务端，所以传 base64 走服务端转发；
+ * 拿到 url 之后仍要再调一次 saveSystemSettings 才算落库——上传与保存是两步，
+ * 中途放弃的话图床上多了一张没人引用的图，但线上配置一个字没变。
+ */
+export async function uploadSettingImage(key: string, file: File): Promise<{ url: string; src: string }> {
+  const dataBase64 = await readFileAsBase64(file)
+  // 去掉 data URL 前缀的 base64 内容。
+  return request('POST', '/api/admin/system/settings/image', { key, dataBase64, mimeType: file.type, fileName: file.name })
 }
 
 /**

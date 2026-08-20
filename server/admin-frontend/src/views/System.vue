@@ -65,7 +65,8 @@ const GROUPS: { key: SettingGroup; title: string; description: string }[] = [
   { key: 'email', title: '邮件发信', description: '注册验证码走这套 SMTP；主机、账号、密码缺任意一项，验证码都发不出去' },
   { key: 'imageBed', title: '图床', description: '用户头像上传到这里，地址与令牌要配成一对' },
   { key: 'rateLimit', title: '接口限流', description: '按来访 IP 的固定窗口计数，超出即返回 429' },
-  { key: 'network', title: '网络与代理', description: '跨域白名单与前置反向代理层数' }
+  { key: 'network', title: '网络与代理', description: '跨域白名单与前置反向代理层数' },
+  { key: 'donation', title: '打赏', description: '客户端个人中心的打赏页：开关加两张收款码，图片存到上面那个图床' }
 ]
 
 const info = ref<SystemInfo | null>(null)
@@ -216,6 +217,22 @@ const itemsByGroup = computed(() => {
 /** 取某一组的配置项。 */
 function groupItems(group: SettingGroup): SettingItem[] {
   return itemsByGroup.value.get(group) || []
+}
+
+/**
+ * 「配置」页签里真正要渲染的分组。
+ *
+ * 按实际拿到的配置项过滤，而不是照 GROUPS 全渲染：服务端对非创始人**整项不返回**
+ * 打赏那三项，照单全渲染的话他们会看到一个只有标题和「保存」按钮的空「打赏」区块——
+ * 那比不显示更糟，人会以为是页面坏了。maintenance 那组在「数据备份」下已经这么判了。
+ */
+const visibleGroups = computed(() => GROUPS.filter((group) => groupItems(group.key).length))
+
+/** 某一组是不是仅创始人可见可改——整组都是才算，用于在标题旁标一个提示。 */
+function isFounderOnlyGroup(group: SettingGroup): boolean {
+  const items = groupItems(group)
+  // 该组的配置项。
+  return items.length > 0 && items.every((item) => item.founderOnly)
 }
 
 /** 该项是否被改动过。判定在 settings.ts，与 SettingFields 共用一份。 */
@@ -811,10 +828,14 @@ onMounted(refreshAll)
               <span v-if="totalDirty" class="dirty-count">{{ totalDirty }}</span>
             </template>
 
-            <section v-for="group in GROUPS" :key="group.key" class="block">
+            <section v-for="group in visibleGroups" :key="group.key" class="block">
               <div class="block-head">
                 <div class="block-title">
-                  <h2>{{ group.title }}</h2>
+                  <h2>
+                    {{ group.title }}
+                    <!-- 标出来是给创始人自己看的：这几项别人根本看不见，改动前得知道这一点。 -->
+                    <a-tag v-if="isFounderOnlyGroup(group.key)" color="gold">仅创始人</a-tag>
+                  </h2>
                   <p class="block-desc">{{ group.description }}</p>
                 </div>
                 <div class="block-actions">
@@ -1397,6 +1418,19 @@ h2 {
   margin: 0;
   font-size: 15px;
   font-weight: 500;
+}
+
+/* 分组标题里的「仅创始人」标签：跟标题同一行居中。默认的基线对齐会让它比标题坠下去半格。 */
+.block-title h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.block-title h2 :deep(.ant-tag) {
+  /* 标签自带 8px 右外边距，跟上面的 gap 叠起来就是 16px，看着像跟标题不是一伙的。 */
+  margin: 0;
+  font-weight: 400;
 }
 
 .block-desc {

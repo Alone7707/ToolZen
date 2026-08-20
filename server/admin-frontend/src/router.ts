@@ -80,6 +80,13 @@ const routes: RouteRecordRaw[] = [
         meta: { requiresAuth: true, title: '插件审核', icon: 'plugins', keepAlive: true, permission: 'plugins.view', roles: ['founder', 'admin'] }
       },
       {
+        path: 'feedback',
+        name: 'Feedback',
+        component: () => import('./views/Feedback.vue'),
+        // 与概览同理：待处理队列是实时的，缓存住会看到已经回复完的反馈还挂在待处理里。
+        meta: { requiresAuth: true, title: '意见反馈', icon: 'feedback', keepAlive: false, permission: 'feedback.view', roles: ['founder', 'admin'] }
+      },
+      {
         path: 'logs',
         name: 'Logs',
         component: () => import('./views/Logs.vue'),

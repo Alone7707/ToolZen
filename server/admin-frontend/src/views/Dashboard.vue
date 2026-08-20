@@ -31,7 +31,8 @@ const stats = computed(() => dashboard.value?.stats || {
   admins: 0,
   developers: 0,
   pending: 0,
-  published: 0
+  published: 0,
+  pendingFeedback: 0
 })
 // 概览数字。
 
@@ -90,7 +91,7 @@ const topDownloads = computed(() => dashboard.value?.topDownloads || [])
 /** 榜首的下载量，用来算进度条的相对长度。 */
 const topDownloadMax = computed(() => topDownloads.value[0]?.downloadCount || 0)
 
-/** 概览卡片。第一个点击进审核页，其余只是数字展示。 */
+/** 概览卡片。带 to 的可点击进对应页面，其余只是数字展示。 */
 const cards = computed(() => [
   {
     key: 'pending',
@@ -98,6 +99,13 @@ const cards = computed(() => [
     value: stats.value.pending,
     to: hasAdminPermission('plugins.view') ? '/plugins' : undefined,
     highlight: stats.value.pending > 0
+  },
+  {
+    key: 'pendingFeedback',
+    label: '待处理反馈',
+    value: stats.value.pendingFeedback,
+    to: hasAdminPermission('feedback.view') ? '/feedback' : undefined,
+    highlight: stats.value.pendingFeedback > 0
   },
   { key: 'published', label: '已发布插件', value: stats.value.published },
   { key: 'users', label: '用户总数', value: stats.value.users, to: hasAdminPermission('users.view') ? '/users' : undefined },

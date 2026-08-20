@@ -24,17 +24,22 @@ const PERMISSION_DEPENDENCIES: Partial<Record<AdminPermission, AdminPermission>>
   'users.roles': 'users.view',
   'users.delete': 'users.view',
   'users.export': 'users.view',
+  'developer-applications.review': 'developer-applications.view',
   'plugins.review': 'plugins.view',
   'plugins.publish': 'plugins.view',
   'plugins.operate': 'plugins.view',
   'plugins.official': 'plugins.view',
   'plugins.delete': 'plugins.view',
+  'feedback.reply': 'feedback.view',
+  'feedback.delete': 'feedback.view',
   'logs.clear': 'logs.view',
   'system.settings': 'system.view',
   'system.backups': 'system.view',
   'releases.manage': 'system.view'
 }
-// 操作权限依赖的页面查看权限。
+// 操作权限依赖的页面查看权限。必须与服务端 admin-permissions.ts 的
+// ADMIN_PERMISSION_DEPENDENCIES 一致：这里只负责让勾选框当场联动，
+// 少一条不会造成越权（保存时服务端还会补齐），但会让人以为勾了个能用的组合。
 
 const config = ref<PermissionsConfig | null>(null)
 // 权限定义与管理员授权状态。
