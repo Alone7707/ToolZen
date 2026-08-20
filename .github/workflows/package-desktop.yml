@@ -38,6 +38,9 @@ jobs:
     name: Build ${{ matrix.platform }}
     runs-on: ${{ matrix.platform == 'windows' && 'windows-latest' || matrix.platform == 'macos' && 'macos-15-intel' || 'ubuntu-latest' }}
     timeout-minutes: 60
+    # 打 tag 的构建要把安装包挂到 Release 上，得有写内容的权限。
+    permissions:
+      contents: write
     strategy:
       fail-fast: false
       matrix:
@@ -74,15 +77,44 @@ jobs:
         if: matrix.platform == 'macos'
         run: cp scripts/install-unsigned-macos.sh desktop-client/release/install-unsigned-macos.sh
 
+      - name: Publish installers to release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        # Release 资产不计入 Actions 的 artifact 存储额度，正式版本走这条路才不会再撞额度。
+        # 三个平台的 job 是并行的，谁先到谁建 Release；--clobber 让同一 tag 重跑时覆盖而不是报重名。
+        run: |
+          gh release view "${{ github.ref_name }}" >/dev/null 2>&1 \
+            || gh release create "${{ github.ref_name }}" --verify-tag --title "${{ github.ref_name }}" --notes "自动构建的安装包。" \
+            || gh release view "${{ github.ref_name }}" >/dev/null 2>&1
+          shopt -s nullglob
+          files=(
+            desktop-client/release/AToolBox-Setup-*.exe
+            desktop-client/release/AToolBox-*.dmg
+            desktop-client/release/AToolBox-*.AppImage
+            desktop-client/release/install-unsigned-macos.sh
+          )
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "::error::没有找到任何安装包，构建步骤的产物路径变了？"
+            exit 1
+          fi
+          printf '要上传：%s\n' "${files[@]}"
+          gh release upload "${{ github.ref_name }}" "${files[@]}" --clobber
+
+      # 手动构建是拿来自测的，用 artifact 就够，但保留期必须短：
+      # 一轮全平台是 6 个 Electron 安装包（约 500-700MB），私有仓库免费额度总共才 500MB，
+      # 压着 14 天不放的话下一次构建必定在上传这一步撞「storage quota has been hit」。
       - name: Upload installers
+        if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
         with:
-          name: AToolBox-${{ matrix.platform }}-${{ github.event_name == 'workflow_dispatch' && inputs.architecture != 'all' && inputs.architecture || 'x64-arm64' }}
+          name: AToolBox-${{ matrix.platform }}-${{ inputs.architecture != 'all' && inputs.architecture || 'x64-arm64' }}
           path: |
             desktop-client/release/AToolBox-Setup-*.exe
             desktop-client/release/AToolBox-*.dmg
             desktop-client/release/AToolBox-*.AppImage
             desktop-client/release/install-unsigned-macos.sh
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 3
           compression-level: 0
