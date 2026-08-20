@@ -455,6 +455,172 @@ async function verifyMaintenanceSettings(founderToken) {
   console.log('运维项校验通过：四个维护设置齐备 / 自动备份默认关 / 保留份数实时生效 / 测试邮件不接受任意收件人')
 }
 
+/**
+ * 打赏：三个配置项，加客户端要读的那条公开接口。
+ *
+ * 三条不能松的口径：
+ * 1. 开关默认关。升级上来的实例不该在客户端凭空多出一个打赏入口。
+ * 2. 图片项只收 http(s) 外链。放行 data: 的话一张收款码就是几十 KB base64，
+ *    撞上配置值那条 500 字上限，报出来的会是一句莫名其妙的「长度超限」。
+ * 3. 开关关着时公开接口连地址都不给。客户端只看 enabled，但收款码地址不该在
+ *    作者已经关掉打赏之后，还能被任何人从公网原样读走。
+ *
+ * 第四条口径「这三项仅创始人可改」由 verifyDonationFounderOnly 单独探：那边要临时造一个
+ * 非创始人管理员，混进这里会把上面三条的前置状态搅乱。
+ */
+async function verifyDonationSettings(founderToken) {
+  const info = await request('GET', '/api/admin/system', null, founderToken)
+  const items = info.payload.data.settings.items
+  // 全部配置项。
+
+  const switchItem = findSetting(items, 'DONATION_ENABLED')
+  // 打赏开关项。
+  assert(switchItem.group === 'donation', `DONATION_ENABLED 应属于 donation 分组，实际 ${switchItem.group}`)
+  assert(switchItem.type === 'boolean', `DONATION_ENABLED 应为开关项，实际 ${switchItem.type}`)
+  assert(switchItem.fallback === 'false', `DONATION_ENABLED 的默认值应为 false，实际 ${switchItem.fallback}`)
+  assert(switchItem.value === 'false', `未配置时打赏必须是关的，实际 DONATION_ENABLED=${switchItem.value}`)
+  // founderOnly 是这三项唯一的「仅创始人」信号，而且只有创始人拿得到（别人整项不返回）。
+  // 它悄悄掉成 false，服务端那两道闸还在，但后台页面就不再标出这项别的管理员改不了。
+  assert(switchItem.founderOnly === true, `DONATION_ENABLED 应标记 founderOnly，实际 ${switchItem.founderOnly}`)
+  for (const key of ['DONATION_ALIPAY_QR', 'DONATION_WECHAT_QR']) {
+    const item = findSetting(items, key)
+    // 收款码项。
+    assert(item.group === 'donation', `${key} 应属于 donation 分组，实际 ${item.group}`)
+    assert(item.type === 'image', `${key} 应为图片项，实际 ${item.type}`)
+    assert(item.value === '', `${key} 默认应为空，实际 ${item.value}`)
+    assert(item.founderOnly === true, `${key} 应标记 founderOnly，实际 ${item.founderOnly}`)
+  }
+
+  // 公开接口不需要登录（客户端未登录也能打赏），但关着的时候只有一句 enabled: false。
+  const closed = await request('GET', '/api/app/donation')
+  assert(closed.payload.data.enabled === false, '默认状态下公开接口应报 enabled: false')
+  assert(!closed.payload.data.alipayQr && !closed.payload.data.wechatQr, '关着的时候不该给出任何收款码地址')
+
+  const alipay = smokeImageBedUrl + '/alipay.png'
+  // 冒烟用的支付宝收款码地址。指向不存在的域名即可，这里只走配置链路，不真的取图。
+  const wechat = smokeImageBedUrl + '/wechat.png'
+  // 冒烟用的微信收款码地址。
+  await request('PUT', '/api/admin/system/settings', { settings: { DONATION_ALIPAY_QR: 'data:image/png;base64,AAAA' } }, founderToken, [400])
+  await request('PUT', '/api/admin/system/settings', { settings: { DONATION_ALIPAY_QR: 'javascript:alert(1)' } }, founderToken, [400])
+  await request('PUT', '/api/admin/system/settings', { settings: { DONATION_ALIPAY_QR: smokeImageBedUrl + '/' + 'x'.repeat(500) } }, founderToken, [400])
+
+  const opened = await request(
+    'PUT',
+    '/api/admin/system/settings',
+    { settings: { DONATION_ENABLED: 'true', DONATION_ALIPAY_QR: alipay, DONATION_WECHAT_QR: wechat } },
+    founderToken
+  )
+  assert(opened.payload.data.changed.length === 3, `开启打赏应报 3 项变化，实际 ${opened.payload.data.changed.length}`)
+  const visible = await request('GET', '/api/app/donation')
+  // 开着时的公开配置。
+  assert(visible.payload.data.enabled === true, '开关打开后公开接口应报 enabled: true')
+  assert(visible.payload.data.alipayQr === alipay, `公开接口给出的支付宝收款码应为 ${alipay}，实际 ${visible.payload.data.alipayQr}`)
+  assert(visible.payload.data.wechatQr === wechat, `公开接口给出的微信收款码应为 ${wechat}，实际 ${visible.payload.data.wechatQr}`)
+
+  // 只关开关、两张地址仍留在库里：这时候一个字都不该给出去。
+  await request('PUT', '/api/admin/system/settings', { settings: { DONATION_ENABLED: 'false' } }, founderToken)
+  const hidden = await request('GET', '/api/app/donation')
+  // 关掉之后的公开配置。
+  assert(hidden.payload.data.enabled === false, '关掉开关后公开接口应报 enabled: false')
+  assert(!hidden.payload.data.alipayQr && !hidden.payload.data.wechatQr, '关掉开关后公开接口不该再给出收款码地址')
+
+  // 上传接口：未登录挡掉；键必须是图片类配置项，拿别的键来借用图床凭据走不通。
+  await request('POST', '/api/admin/system/settings/image', { key: 'DONATION_ALIPAY_QR' }, null, [401])
+  await request('POST', '/api/admin/system/settings/image', { key: 'IMAGE_BED_URL' }, founderToken, [400])
+  await request('POST', '/api/admin/system/settings/image', { key: '' }, founderToken, [400])
+
+  // 收拾干净：撤掉这三项的库内覆盖，不给后面的用例留下状态。
+  await request(
+    'PUT',
+    '/api/admin/system/settings',
+    { settings: { DONATION_ENABLED: null, DONATION_ALIPAY_QR: null, DONATION_WECHAT_QR: null } },
+    founderToken
+  )
+
+  console.log('打赏配置校验通过：默认关 / 图片项只收外链 / 只有开着才给收款码 / 上传接口需登录且只认图片项')
+}
+
+/**
+ * 打赏三项仅创始人可改：收款码收的是创始人本人的钱，普通管理员一项都不该看到，更改不得。
+ *
+ * 三处闸门要各探一次，它们在服务端是三段互不相干的代码：GET 那边是「整项不返回」，
+ * PUT 与图片上传各自一道 403。少了上传那道，普通管理员照样能把图片推上图床拿到外链，
+ * 而操作日志上写的却是「上传支付宝收款码」。
+ *
+ * 探这三处的账号必须是**带 system.settings 权限**的管理员：权限不够时 403 是权限闸挡下的，
+ * 创始人闸门整段被删掉断言也照样绿。所以这里既断言授权里含 system.settings，
+ * 也断言 403 文案里有「创始人」——两者合起来才说明挡住它的确实是创始人这道闸。
+ * 账号沿用 verifyFounderInvariants 那条路（创始人授予 admin，新管理员默认权限即含 system.settings），
+ * 探完立刻回收。
+ */
+async function verifyDonationFounderOnly(founderToken, adminId, adminToken) {
+  const donationPatch = {
+    DONATION_ENABLED: 'true',
+    DONATION_ALIPAY_QR: smokeImageBedUrl + '/hijacked-alipay.png',
+    DONATION_WECHAT_QR: smokeImageBedUrl + '/hijacked-wechat.png'
+  }
+  // 三项各自一个能过值校验的合法值。刻意不用随手写的 'x'：闸门一旦拆掉，这几发请求就会
+  // 真把收款账户改成别人的（200）；而 'x' 会先被值校验挡成 400，断言只看「非 200」就漏了。
+
+  const granted = await request('PUT', `/api/admin/users/${adminId}/role`, { role: 'admin' }, founderToken)
+  // 临时管理员的授权结果。
+  assert(
+    granted.payload.data.adminPermissions.includes('system.settings'),
+    '临时管理员的默认权限里应含 system.settings，否则下面几条 403 是权限闸挡的，探不到创始人闸门'
+  )
+
+  // 对非创始人管理员整项不返回，而不是返回后由前端藏起来：收款码地址本身就是要护住的东西，
+  // 返回了再藏等于没藏，F12 一开就在响应体里。
+  const adminView = await request('GET', '/api/admin/system', null, adminToken)
+  const visibleKeys = adminView.payload.data.settings.items.map((item) => item.key)
+  // 该管理员能看到的配置键。
+  for (const key of Object.keys(donationPatch)) {
+    assert(!visibleKeys.includes(key), `${key} 不该出现在非创始人管理员的配置列表里`)
+  }
+  // 反向哨兵：过滤只该摘掉打赏这三项。整页都被误挡的话上面三条同样会绿，两者得能分开。
+  assert(visibleKeys.includes('IMAGE_BED_URL'), '非创始人管理员应仍能看到其余配置项')
+
+  // 保存：三项逐个探，漏掉任一项的闸都要红。
+  for (const [key, value] of Object.entries(donationPatch)) {
+    const rejected = await request('PUT', '/api/admin/system/settings', { settings: { [key]: value } }, adminToken, [403])
+    // 被拒的保存请求。
+    assert(rejected.payload.message.includes('创始人'), `${key} 被拒的理由应是仅限创始人，实际「${rejected.payload.message}」`)
+  }
+
+  // 混在合法项里一起提交：整发请求都得挡掉。只筛掉越权的键、把剩下的照写进去，
+  // 等于留了一个「顺带改配置」的入口，而返回体里只字不提哪一半没生效。
+  await request(
+    'PUT',
+    '/api/admin/system/settings',
+    { settings: { BACKUP_RETENTION: '5', DONATION_ENABLED: 'true' } },
+    adminToken,
+    [403]
+  )
+  const untouched = await request('GET', '/api/admin/system', null, founderToken)
+  const retention = findSetting(untouched.payload.data.settings.items, 'BACKUP_RETENTION')
+  // 混合请求被拒后的保留份数项。
+  assert(retention.dbConfigured === false, '被拒的混合请求把同批的 BACKUP_RETENTION 写进了库')
+
+  // 上传接口同一道闸，且要挡在真去传图之前：这里连图片载荷都不给，拿到的仍应是 403 而不是 400。
+  const uploadRejected = await request(
+    'POST',
+    '/api/admin/system/settings/image',
+    { key: 'DONATION_ALIPAY_QR' },
+    adminToken,
+    [403]
+  )
+  assert(
+    uploadRejected.payload.message.includes('创始人'),
+    `收款码上传被拒的理由应是仅限创始人，实际「${uploadRejected.payload.message}」`
+  )
+
+  // 回收临时管理员：后面的用例不该跑在一个手里还攥着有效令牌的多余管理员之下。
+  const revoked = await request('PUT', `/api/admin/users/${adminId}/role`, { role: 'user' }, founderToken)
+  assert(revoked.payload.data.role === 'user', '临时管理员未被回收')
+
+  console.log('打赏创始人闸门校验通过：非创始人管理员（带 system.settings）整项看不到 / 保存与上传各得 403 / 混合请求整发被拒')
+}
+
 /** 带令牌发一个不解析响应体的请求：下载回的是二进制，穿越探测回的可能是反代的 HTML。 */
 async function rawGet(path, token) {
   const headers = {}
@@ -994,6 +1160,9 @@ async function run() {
     await verifySqliteManagement(founderToken, tokenA)
     await verifySystemInfo(founderToken)
     await verifyMaintenanceSettings(founderToken)
+    await verifyDonationSettings(founderToken)
+    // 紧跟在打赏用例之后：它会把 B 临时提成管理员再回收，中间不能夹别的用例。
+    await verifyDonationFounderOnly(founderToken, idB, tokenB)
     await verifyBackups(founderToken)
     await verifyUserLifecycle(founderToken, suffix)
     await verifyUserExport(founderToken)

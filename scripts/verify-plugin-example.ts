@@ -65,7 +65,7 @@ async function run(): Promise<void> {
   const withoutApi = await renderToString(
     Vue.createSSRApp(component, { config: manifest.config, initialText: '', enterAction: null, api: null })
   )
-  assert(withoutApi.includes('插件开发示例'), 'api 为 null 时应正常渲染标题')
+  assert(withoutApi.includes('重新加载'), 'api 为 null 时应正常渲染说明文案')
   assert(withoutApi.includes('code=main'), '应展示默认进入动作')
   checks.push('api=null 时渲染正常（判空路径没有崩）')
 
@@ -79,37 +79,41 @@ async function run(): Promise<void> {
     isDarkColors: () => true,
     isDetachedWindow: () => false,
     detachWindow: async () => true,
+    setSubtitle: () => {},
+    setDetachPayload: () => {},
     outPlugin: () => {},
     getEnterAction: () => ({ code: 'main', type: 'open', payload: '' })
   }
-  const withApi = await renderToString(
-    Vue.createSSRApp(component, {
-      config: manifest.config,
-      initialText: 'hello 世界\n第二行',
-      enterAction: { code: 'main', type: 'text', payload: 'hello 世界' },
-      api: mockApi
-    })
-  )
+  const hostProps = {
+    config: manifest.config,
+    initialText: 'hello 世界\n第二行',
+    enterAction: { code: 'main', type: 'text', payload: 'hello 世界' },
+    api: mockApi
+  }
+  // 宿主内的一整套 props，独立窗口那次对照渲染要用同一份。
+  const withApi = await renderToString(Vue.createSSRApp(component, hostProps))
   assert(withApi.includes('is-dark'), 'isDarkColors() 为 true 时应挂上深色 class')
   assert(withApi.includes('type=text'), '应展示传入的进入动作类型')
   // 'hello 世界\n第二行' = 5 + 1 + 2 + 1 + 3 = 12，中文与换行都按单个字符计。
   assert(withApi.includes('字符 12'), `字符统计应为 12，实际渲染：${withApi.match(/字符 \d+/)?.[0]}`)
   assert(withApi.includes('行数 2'), '行数统计应为 2')
-  assert(withApi.includes('分离为独立窗口'), '非独立窗口下应显示分离按钮')
   checks.push('api 齐全时渲染正常，统计值与进入动作均正确')
 
-  // 独立窗口内不应再出现分离按钮。
+  // ---- 5. 顶栏契约：标题栏归宿主，插件不许自绘 ----
+  assert(!withApi.includes('返回启动器'), '返回启动器归宿主顶栏，插件不该自己摆这个按钮')
+  assert(!withApi.includes('分离为独立窗口'), '分离归宿主顶栏（双击），插件不该自己摆这个按钮')
+  // 注释里提到这个属性是在警告别用，不算违规，所以先把注释剥掉再查真实声明。
+  const codeWithoutComments = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
+  // 去掉块注释与整行行注释后的源码。
+  assert(!codeWithoutComments.includes('-webkit-app-region'), '窗口拖动归宿主顶栏，插件不该再自己声明拖动区')
+  assert(source.includes('setSubtitle('), '模板应演示 api.setSubtitle 写顶栏副标题')
+  assert(source.includes('setDetachPayload('), '模板应演示 api.setDetachPayload 交出分离载荷')
+  // 插件不再关心自己跑在哪种窗口里，同一份 props 换成独立窗口形态应当渲染出完全一样的内容。
   const detached = await renderToString(
-    Vue.createSSRApp(component, {
-      config: manifest.config,
-      initialText: '',
-      enterAction: null,
-      api: { ...mockApi, isDetachedWindow: () => true }
-    })
+    Vue.createSSRApp(component, { ...hostProps, api: { ...mockApi, isDetachedWindow: () => true } })
   )
-  assert(!detached.includes('分离为独立窗口'), '已在独立窗口内不应再显示分离按钮')
-  assert(detached.includes('关闭窗口'), '独立窗口内退出按钮应显示为关闭窗口')
-  checks.push('独立窗口形态下按钮切换正确')
+  assert(detached === withApi, '标题栏归宿主后，插件内容不该再随窗口形态变化')
+  checks.push('顶栏契约正确：不自绘标题栏，改用 setSubtitle / setDetachPayload')
 
   for (const item of checks) console.log(`  ✅ ${item}`)
   console.log('\nplugin-example: 端到端验证通过')
