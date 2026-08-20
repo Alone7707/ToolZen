@@ -77,44 +77,62 @@ jobs:
         if: matrix.platform == 'macos'
         run: cp scripts/install-unsigned-macos.sh desktop-client/release/install-unsigned-macos.sh
 
-      - name: Publish installers to release
-        if: startsWith(github.ref, 'refs/tags/v')
+      # 安装包统一挂到 Release，一律不走 actions/upload-artifact。
+      #
+      # 私有仓库的 Actions artifact 额度是账号级的、免费版总共 500MB，而一轮全平台构建就是
+      # 6 个 Electron 安装包（约 500-700MB）——一次构建本身就够撑满。撑满之后连传 1 个文件
+      # 都会被拒（`Failed to CreateArtifact: Artifact storage quota has been hit`），而且额度
+      # 6-12 小时才重算，删了也不会马上腾出来。所以缩体积、缩保留期都只是拖延，唯一靠得住的
+      # 是不用 artifact：Release 资产不计入这个额度。
+      - name: Publish installers
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
-        # Release 资产不计入 Actions 的 artifact 存储额度，正式版本走这条路才不会再撞额度。
-        # 三个平台的 job 是并行的，谁先到谁建 Release；--clobber 让同一 tag 重跑时覆盖而不是报重名。
         run: |
-          gh release view "${{ github.ref_name }}" >/dev/null 2>&1 \
-            || gh release create "${{ github.ref_name }}" --verify-tag --title "${{ github.ref_name }}" --notes "自动构建的安装包。" \
-            || gh release view "${{ github.ref_name }}" >/dev/null 2>&1
+          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            # 正式版本：tag 已经推上来了，--verify-tag 防止 tag 名写错时凭空造一个出来。
+            tag="${{ github.ref_name }}"
+            notes="自动构建的安装包。"
+            create_args=(--verify-tag --title "$tag")
+            refresh_notes=0
+          else
+            # 手动自测：所有手动构建共用这一个预发布，同名文件按 --clobber 覆盖，不会越攒越多。
+            # 注意 dev-build 这个 tag 停在第一次创建它的那个提交上、之后不再移动，
+            # 装包真正来自哪一次构建看下面写进 notes 的 run 编号和 commit。
+            tag="dev-build"
+            notes="手动自测构建 · run #${{ github.run_number }} · commit ${{ github.sha }}"
+            create_args=(--prerelease --target "${{ github.sha }}" --title "开发自测构建")
+            refresh_notes=1
+          fi
+
+          # 三个平台的 job 并行跑，谁先到谁建；后到的 create 会因为重名失败，再 view 一次确认真的已经有了。
+          gh release view "$tag" >/dev/null 2>&1 \
+            || gh release create "$tag" "${create_args[@]}" --notes "$notes" \
+            || gh release view "$tag" >/dev/null 2>&1
+
+          # 自测那个预发布是复用的，notes 每轮刷一次才能看出装包是哪次构建产的。
+          # 同一轮里三个 job 写的是同一段文字，抢也无所谓。
+          if [ "$refresh_notes" = 1 ]; then
+            gh release edit "$tag" --notes "$notes" >/dev/null
+          fi
+
           shopt -s nullglob
-          files=(
+          candidates=(
             desktop-client/release/AToolBox-Setup-*.exe
             desktop-client/release/AToolBox-*.dmg
             desktop-client/release/AToolBox-*.AppImage
             desktop-client/release/install-unsigned-macos.sh
           )
+          # 逐个确认文件真的在，别指望 nullglob：它只清理「没匹配上的通配符」，
+          # 而 install-unsigned-macos.sh 是字面路径，不含通配符就照原样留在数组里，
+          # 于是 Windows / Linux 的 job 会把一个不存在的文件交给 gh，上传直接失败。
+          files=()
+          for f in "${candidates[@]}"; do
+            if [ -f "$f" ]; then files+=("$f"); fi
+          done
           if [ ${#files[@]} -eq 0 ]; then
             echo "::error::没有找到任何安装包，构建步骤的产物路径变了？"
             exit 1
           fi
           printf '要上传：%s\n' "${files[@]}"
-          gh release upload "${{ github.ref_name }}" "${files[@]}" --clobber
-
-      # 手动构建是拿来自测的，用 artifact 就够，但保留期必须短：
-      # 一轮全平台是 6 个 Electron 安装包（约 500-700MB），私有仓库免费额度总共才 500MB，
-      # 压着 14 天不放的话下一次构建必定在上传这一步撞「storage quota has been hit」。
-      - name: Upload installers
-        if: github.event_name == 'workflow_dispatch'
-        uses: actions/upload-artifact@v4
-        with:
-          name: AToolBox-${{ matrix.platform }}-${{ inputs.architecture != 'all' && inputs.architecture || 'x64-arm64' }}
-          path: |
-            desktop-client/release/AToolBox-Setup-*.exe
-            desktop-client/release/AToolBox-*.dmg
-            desktop-client/release/AToolBox-*.AppImage
-            desktop-client/release/install-unsigned-macos.sh
-          if-no-files-found: error
-          retention-days: 3
-          compression-level: 0
+          gh release upload "$tag" "${files[@]}" --clobber
