@@ -407,6 +407,74 @@ const developerApplicationsTable: TableDefinition = {
 }
 // 插件开发者申请表定义。
 
+/**
+ * 意见反馈主表。
+ *
+ * 一条反馈就是一张工单：正文只存用户首次提交的内容，后续来回全部落在
+ * feedback_replies 里。这样「原始诉求」不会被追问覆盖，后台点开就能看到
+ * 他最初要的是什么。
+ *
+ * user_unread / admin_unread 是两个独立的未读位，而不是一个「谁最后说话」
+ * 的字段：管理员回复后用户那边要亮红点，用户追问后后台那边要亮，两边各自
+ * 读过就清自己那一位，互不影响。
+ */
+const feedbackTable: TableDefinition = {
+  name: 'feedback',
+  comment: '用户意见反馈工单表',
+  columns: [
+    { name: 'id', kind: 'pk', comment: '反馈ID' },
+    { name: 'user_id', kind: 'bigint', comment: '提交人用户ID' },
+    { name: 'feedback_type', kind: 'varchar', length: 20, default: 'suggestion', comment: '类型：suggestion/bug/experience/other' },
+    { name: 'title', kind: 'varchar', length: 200, default: '', comment: '标题' },
+    { name: 'content', kind: 'text', default: '', comment: '首次提交的正文' },
+    { name: 'attachments_json', kind: 'text', nullable: true, comment: '截图地址数组JSON' },
+    { name: 'app_version', kind: 'varchar', length: 50, default: '', comment: '提交时的客户端版本' },
+    { name: 'platform', kind: 'varchar', length: 20, default: '', comment: '提交时的操作系统平台' },
+    { name: 'arch', kind: 'varchar', length: 20, default: '', comment: '提交时的CPU架构' },
+    { name: 'status', kind: 'varchar', length: 20, default: 'pending', comment: '状态：pending/replied/resolved/closed' },
+    { name: 'user_unread', kind: 'tinyint', default: 0, comment: '用户端是否有未读回复' },
+    { name: 'admin_unread', kind: 'tinyint', default: 1, comment: '后台是否有未读内容（新提交或用户追问）' },
+    { name: 'reply_count', kind: 'int', default: 0, comment: '回复条数' },
+    { name: 'last_reply_at', kind: 'datetime', nullable: true, comment: '最后一条回复时间' },
+    { name: 'handled_by', kind: 'bigint', nullable: true, comment: '最后处理的管理员用户ID' },
+    { name: 'created_at', kind: 'datetime', defaultNow: true, comment: '提交时间' },
+    { name: 'updated_at', kind: 'datetime', defaultNow: true, onUpdateNow: true, comment: '更新时间' }
+  ],
+  indexes: [
+    { name: 'idx_user_created', columns: ['user_id', 'created_at'] },
+    { name: 'idx_status_created', columns: ['status', 'created_at'] },
+    { name: 'idx_admin_unread', columns: ['admin_unread', 'created_at'] }
+  ]
+}
+// 意见反馈主表定义。
+
+/**
+ * 意见反馈回复表。
+ *
+ * 用户追问与管理员回复共用一张表，靠 is_staff 区分气泡方向：分成两张表的话，
+ * 「按时间把两边的话排成一条对话」就得在应用层合并两个结果集再排序，
+ * 而这正是这个功能唯一的读取方式。
+ *
+ * author_id 可空：账号被删除后这条对话仍要能完整读出来，缺的只是作者名。
+ */
+const feedbackRepliesTable: TableDefinition = {
+  name: 'feedback_replies',
+  comment: '意见反馈回复表',
+  columns: [
+    { name: 'id', kind: 'pk', comment: '回复ID' },
+    { name: 'feedback_id', kind: 'bigint', comment: '所属反馈ID' },
+    { name: 'author_id', kind: 'bigint', nullable: true, comment: '作者用户ID' },
+    { name: 'is_staff', kind: 'tinyint', default: 0, comment: '是否为管理员回复：1管理员 0提交人' },
+    { name: 'content', kind: 'text', default: '', comment: '回复正文' },
+    { name: 'attachments_json', kind: 'text', nullable: true, comment: '截图地址数组JSON' },
+    { name: 'created_at', kind: 'datetime', defaultNow: true, comment: '回复时间' }
+  ],
+  indexes: [
+    { name: 'idx_feedback_created', columns: ['feedback_id', 'created_at'] }
+  ]
+}
+// 意见反馈回复表定义。
+
 /** 应用版本发布表。 */
 const appReleasesTable: TableDefinition = {
   name: 'app_releases',
@@ -450,6 +518,8 @@ export const TABLES: TableDefinition[] = [
   systemSettingsTable,
   developerGuidesTable,
   developerApplicationsTable,
+  feedbackTable,
+  feedbackRepliesTable,
   appReleasesTable
 ]
 

@@ -32,11 +32,17 @@ export const ENV_ONLY_KEYS = [
   'ADMIN_SEED_ENABLED'
 ] as const
 
-/** 配置项的值类型，决定校验方式与前端控件。 */
-export type SettingType = 'string' | 'number' | 'boolean' | 'select' | 'list'
+/**
+ * 配置项的值类型，决定校验方式与前端控件。
+ *
+ * image 存的仍是一个普通字符串——图片的**外链地址**，不是图片本身。
+ * 值有 500 字上限（见 normalizeValue），base64 图片放不进来也不该放：
+ * 图片走图床，库里只留那条 URL，与头像的口径一致。
+ */
+export type SettingType = 'string' | 'number' | 'boolean' | 'select' | 'list' | 'image'
 
 /** 配置分组，前端按此分区渲染。 */
-export type SettingGroup = 'email' | 'imageBed' | 'rateLimit' | 'network' | 'maintenance'
+export type SettingGroup = 'email' | 'imageBed' | 'rateLimit' | 'network' | 'donation' | 'maintenance'
 
 /** 单个配置项的定义。 */
 export type SettingDefinition = {
@@ -54,6 +60,15 @@ export type SettingDefinition = {
   fallback: string
   /** 密钥类：值不回给前端，只回是否已配置。 */
   secret?: boolean
+  /**
+   * 仅创始人可见可改。普通管理员既读不到，也写不进。
+   *
+   * 刻意不做成一个新的 AdminPermission 键：resolveAdminPermissions 给「没单独配过权限」的
+   * 管理员发的是 DEFAULT_ADMIN_PERMISSIONS（除 permissions.manage 之外的全部），
+   * 加一个键等于默认就把它发给了所有管理员，跟「只有创始人能改」正好相反。
+   * 所以走 isStoreFounder 直判，与备份下载、SQLite 管理那两处同一口径。
+   */
+  founderOnly?: boolean
   /** number 的取值区间，写入时钳位。 */
   min?: number
   max?: number
@@ -236,6 +251,39 @@ export const SETTING_DEFINITIONS: SettingDefinition[] = [
     min: 0,
     max: 10,
     hint: '限流按真实 IP 计数所需。填大了会让人可以伪造 X-Forwarded-For 绕开限流，填小了则所有请求算到同一个 IP 上'
+  },
+
+  {
+    key: 'DONATION_ENABLED',
+    group: 'donation',
+    label: '开启打赏入口',
+    type: 'boolean',
+    envKeys: ['DONATION_ENABLED'],
+    // 默认关。默认开着的话，所有现存部署升级后都会凭空在客户端个人中心多出一个空空的打赏页。
+    fallback: 'false',
+    // 收款码收的是创始人的钱，不是站点的钱：普通管理员能改的话，等于谁都能把收款账户换成自己的。
+    founderOnly: true,
+    hint: '关闭后客户端个人中心不显示打赏菜单。两张收款码都没上传时，即便开着客户端也只会提示尚未配置'
+  },
+  {
+    key: 'DONATION_ALIPAY_QR',
+    group: 'donation',
+    label: '支付宝收款码',
+    type: 'image',
+    envKeys: ['DONATION_ALIPAY_QR'],
+    fallback: '',
+    founderOnly: true,
+    hint: '图片上传到图床，这里只存那条外链地址，所以图床地址与令牌得先配好'
+  },
+  {
+    key: 'DONATION_WECHAT_QR',
+    group: 'donation',
+    label: '微信收款码',
+    type: 'image',
+    envKeys: ['DONATION_WECHAT_QR'],
+    fallback: '',
+    founderOnly: true,
+    hint: '只上传一张也行，客户端只展示配置了的那张'
   },
 
   {
@@ -426,6 +474,18 @@ function normalizeValue(definition: SettingDefinition, raw: string): { value: st
     return { value: getListItems(trimmed).join(', ') }
   }
 
+  if (definition.type === 'image') {
+    // 空 = 撤掉这张图，是正常操作，不能当校验失败。
+    if (!trimmed) return { value: '' }
+    // 只收外链。前端上传走图床接口，拿回 URL 再存到这里；
+    // 放行 data: 的话一张收款码就是几十 KB base64，撞上下面那条 500 字上限只会得到一句莫名其妙的「长度超限」。
+    if (!/^https?:\/\/\S+$/i.test(trimmed)) {
+      return { error: `${definition.label} 必须是 http/https 图片地址，请用上传按钮而不是直接粘贴图片` }
+    }
+    if (trimmed.length > 500) return { error: `${definition.label} 的地址长度不能超过 500 个字符` }
+    return { value: trimmed }
+  }
+
   if (trimmed.length > 500) return { error: `${definition.label} 长度不能超过 500 个字符` }
   return { value: trimmed }
 }
@@ -506,6 +566,16 @@ export function hasEnvValue(key: string): boolean {
   const definition = definitionMap.get(key)
   // 配置定义。
   return definition ? Boolean(readEnvValue(definition)) : false
+}
+
+/**
+ * 这一项是否仅创始人可读可写（见 SettingDefinition.founderOnly）。
+ *
+ * 未知键按 false 算：它压根不在 SETTING_DEFINITIONS 里，saveSystemSettings 会先把它当
+ * 「不可配置项」拒掉，这里再判一次只会让错误提示变成误导人的「仅限创始人」。
+ */
+export function isFounderOnlySetting(key: string): boolean {
+  return Boolean(definitionMap.get(key)?.founderOnly)
 }
 
 /** 库内覆盖是否被 SYSTEM_SETTINGS_DISABLED 整体停用。界面上要说明白，否则「改了不生效」无从查起。 */

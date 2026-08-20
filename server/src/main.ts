@@ -64,6 +64,8 @@ import {
   readLatestApplication,
   reviewApplication
 } from './developer-applications'
+import { countPendingFeedback } from './feedback'
+import { registerFeedbackRoutes } from './feedback-routes'
 import { registerSqliteAdminRoutes } from './sqlite-admin'
 import {
   ENV_ONLY_KEYS,
@@ -74,6 +76,7 @@ import {
   getSettingString,
   hasDbOverride,
   hasEnvValue,
+  isFounderOnlySetting,
   isSettingsOverrideDisabled,
   loadSystemSettings,
   resolveSetting,
@@ -2272,12 +2275,15 @@ app.get('/api/admin/dashboard', async (request, response) => {
     .sort((left, right) => right.downloadCount - left.downloadCount)
     .slice(0, 10)
   // 已发布插件下载量前十。
+  const pendingFeedback = await countPendingFeedback(requireDbClient())
+  // 待处理的意见反馈条数，走 idx_status_created 索引计数。
   const stats = {
     users: database.users.length,
     admins: database.users.filter((item) => normalizeUserRole(item.role) === 'admin' || isStoreFounder(item)).length,
     developers: database.users.filter((item) => normalizeUserRole(item.role) === 'developer').length,
     pending: plugins.filter((item) => item.status === 'submitted').length,
-    published: plugins.filter((item) => item.status === 'published').length
+    published: plugins.filter((item) => item.status === 'published').length,
+    pendingFeedback
   }
   // 概览数字。
   response.json(ok({ stats, userTrend: buildDashboardUserTrend(database.users), pendingQueue, topDownloads }))
@@ -3211,9 +3217,12 @@ app.delete('/api/admin/logs', async (request, response) => {
  *
  * 密钥项（secret）只回 configured 布尔，value 恒为空串。这条不能松：后台页面跑在浏览器里，
  * 任何一次 XSS 都能把返回体整个顺走，SMTP 密码与图床令牌不出进程，泄露面才封得住。
+ *
+ * founderOnly 的那几项（打赏收款码）对非创始人**整项不返回**，而不是返回后由前端藏起来：
+ * 收款码地址本身就是要保护的东西，返回了再藏等于没藏——F12 一开就在响应体里。
  */
-function describeSettingItems() {
-  return SETTING_DEFINITIONS.map((definition) => {
+function describeSettingItems(includeFounderOnly: boolean) {
+  return SETTING_DEFINITIONS.filter((definition) => includeFounderOnly || !definition.founderOnly).map((definition) => {
     const resolved = resolveSetting(definition.key)
     // 当前生效值与它的来源。
     return {
@@ -3222,6 +3231,8 @@ function describeSettingItems() {
       label: definition.label,
       type: definition.type,
       secret: Boolean(definition.secret),
+      /** 仅创始人可改。能拿到这一项的本来就只有创始人，回这个布尔是为了在界面上标出来。 */
+      founderOnly: Boolean(definition.founderOnly),
       // 密钥不回原值，只回「配没配」。
       value: definition.secret ? '' : resolved.value,
       configured: Boolean(resolved.value),
@@ -3314,7 +3325,7 @@ app.get('/api/admin/system', async (request, response) => {
       settings: {
         // 破窗开关打开时，库内覆盖全部失效。页面必须显著提示，否则「改了不生效」查无可查。
         overrideDisabled: isSettingsOverrideDisabled(),
-        items: describeSettingItems()
+        items: describeSettingItems(isStoreFounder(admin))
       }
     })
   )
@@ -3367,6 +3378,17 @@ app.put('/api/admin/system/settings', async (request, response) => {
     return
   }
 
+  // 仅创始人可改的那几项（打赏收款码）：普通管理员即便手拼请求体也写不进去。
+  // GET 那边已经不返回这些项，所以正常界面根本发不出这种请求——这道闸是给绕过界面的人留的。
+  if (!isStoreFounder(admin)) {
+    const blocked = Object.keys(patch).filter((key) => isFounderOnlySetting(key))
+    // 越权的键。
+    if (blocked.length) {
+      response.status(403).json({ code: 403, message: `配置项 ${blocked.join('、')} 仅限创始人修改`, data: null })
+      return
+    }
+  }
+
   const result = await saveSystemSettings(getDb(), patch, admin.id)
   // 写入结果。
   if ('error' in result) {
@@ -3386,7 +3408,7 @@ app.put('/api/admin/system/settings', async (request, response) => {
 
   response.json(
     ok(
-      { changed: result.changed, overrideDisabled: isSettingsOverrideDisabled(), items: describeSettingItems() },
+      { changed: result.changed, overrideDisabled: isSettingsOverrideDisabled(), items: describeSettingItems(isStoreFounder(admin)) },
       result.changed.length ? `已保存 ${result.changed.length} 项配置` : '配置无变化'
     )
   )
@@ -3448,6 +3470,57 @@ app.post('/api/admin/system/email-test', async (request, response) => {
   }
 
   response.json(ok({ to }, `测试邮件已发往 ${to}，请查收（也看一下垃圾邮件箱）`))
+})
+
+/**
+ * 管理员：为 image 类型的配置项上传一张图片，返回图床外链。
+ *
+ * 只回地址，**不**顺手写库：写库仍走上面那个 PUT，让「上传」与「保存」保持两步。
+ * 一步到位的话，误传一张图就直接换掉了线上的收款码，页面上那个「保存」按钮也就名不副实了。
+ *
+ * 不复用 /api/avatar/upload 的原因有两条：那条路允许匿名调用（客户端本地登录时没有 JWT），
+ * 而改后台配置必须要 system.settings 权限；且它的操作日志写的是 avatar / feedback，
+ * 后台改配置的痕迹落在那两个类别下，审计时根本对不上人。
+ */
+app.post('/api/admin/system/settings/image', async (request, response) => {
+  const admin = requireAdminPermission(request, response, 'system.settings')
+  // 当前具备系统配置权限的管理员。
+  if (!admin) return
+
+  try {
+    const payload = (request.body || {}) as { key?: string; dataBase64?: string; mimeType?: string; fileName?: string }
+    // 上传载荷。
+    const key = String(payload.key || '').trim()
+    // 目标配置键。
+    const definition = SETTING_DEFINITIONS.find((item) => item.key === key && item.type === 'image')
+    // 目标配置定义。限定 image 类型，免得这个接口被当成通用图床用。
+    if (!definition) {
+      response.status(400).json({ code: 400, message: `配置项 ${key || '(空)'} 不是图片类配置`, data: null })
+      return
+    }
+
+    // 与 PUT 同一道闸：只挡「保存」不挡「上传」的话，普通管理员照样能把图片传上图床，
+    // 拿着返回的外链再去别处用，操作日志上写的却是「上传支付宝收款码」。
+    if (definition.founderOnly && !isStoreFounder(admin)) {
+      response.status(403).json({ code: 403, message: `${definition.label}仅限创始人修改`, data: null })
+      return
+    }
+
+    const result = await uploadImageToBed(payload, definition.label, `atoolbox-${key.toLowerCase()}`)
+    // 图床上传结果。
+    if (!result.ok) {
+      response.status(result.status).json({ code: result.status, message: result.message, data: null })
+      return
+    }
+
+    const database = readDatabase()
+    // 当前数据库。
+    appendLog(database, 'admin', 'system_settings', `上传${definition.label}图片`, admin.id)
+    await writeDatabase(database)
+    response.json(ok({ url: result.url, src: result.src }, `${definition.label}已上传，记得点「保存」`))
+  } catch (error) {
+    response.status(500).json({ code: 500, message: error instanceof Error ? error.message : '图片上传失败', data: null })
+  }
 })
 
 /**
@@ -3670,91 +3743,124 @@ function extractImageBedSrc(responseJson: unknown): string {
 }
 
 /**
- * 服务端代理上传头像到 K-Vault，Token 仅存在于服务端。
+ * 把一张图片代理上传到 K-Vault 图床，返回可直接访问的完整 URL。
+ *
+ * 抽出来是因为有两条入口共用它：客户端的头像 / 反馈截图（无需登录），
+ * 与后台的系统配置图片（要 system.settings 权限）。两边只在权限与操作日志上不同，
+ * 「怎么传、传什么才算合法」必须是同一份代码——否则哪天收紧了体积或格式白名单，
+ * 另一条入口会静默地留在旧规则上。
+ *
+ * 不抛异常，失败一律以 { ok: false, status, message } 返回，让调用方决定怎么响应。
+ * subject 只进提示语（「头像」/「截图」/「图片」）。
+ */
+async function uploadImageToBed(
+  payload: { dataBase64?: string; mimeType?: string; fileName?: string },
+  subject: string,
+  fileNamePrefix: string
+): Promise<{ ok: true; url: string; src: string } | { ok: false; status: number; message: string }> {
+  const imageBedToken = getImageBedToken()
+  // 当前生效的图床令牌。
+  if (!imageBedToken) {
+    return { ok: false, status: 500, message: `服务端未配置图床访问令牌，无法上传${subject}` }
+  }
+  const mimeType = String(payload.mimeType || 'image/jpeg').split(';')[0].trim() || 'image/jpeg'
+  // 上传 MIME 类型。
+  if (!/^image\/(jpeg|jpg|png|webp|gif)$/i.test(mimeType)) {
+    return { ok: false, status: 400, message: `仅支持 JPG / PNG / WebP / GIF ${subject}` }
+  }
+  const base64Body = String(payload.dataBase64 || '').includes(',')
+    ? String(payload.dataBase64 || '').split(',').pop() || ''
+    : String(payload.dataBase64 || '')
+  // 去掉 data URL 前缀后的 base64 内容。
+  const fileBuffer = Buffer.from(base64Body, 'base64')
+  // 图片二进制内容。
+  if (!fileBuffer.length) {
+    return { ok: false, status: 400, message: `${subject}数据为空` }
+  }
+  if (fileBuffer.length > 8 * 1024 * 1024) {
+    return { ok: false, status: 400, message: `${subject}文件不能超过 8MB` }
+  }
+  const extension = mimeType.includes('png') ? 'png' : mimeType.includes('webp') ? 'webp' : mimeType.includes('gif') ? 'gif' : 'jpg'
+  // 文件扩展名。
+  const fileName = String(payload.fileName || `${fileNamePrefix}-${Date.now()}.${extension}`).replace(/[^\w.\-]+/g, '_')
+  // 上传文件名。
+  const formData = new FormData()
+  // K-Vault 上传表单。
+  formData.append('file', new Blob([new Uint8Array(fileBuffer)], { type: mimeType }), fileName)
+  const uploadResponse = await fetch(`${getImageBedUrl()}/api/v1/upload`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${imageBedToken}` },
+    body: formData
+  })
+  // 图床上传响应。
+  const responseText = await uploadResponse.text()
+  // 图床原始响应文本。
+  let responseJson: unknown
+  // 解析后的 JSON 响应。
+  try {
+    responseJson = JSON.parse(responseText)
+  } catch {
+    return {
+      ok: false,
+      status: 502,
+      message: uploadResponse.ok ? '图床返回了无法解析的响应' : `图床上传失败（HTTP ${uploadResponse.status}）`
+    }
+  }
+  if (!uploadResponse.ok) {
+    const rawError = typeof responseJson === 'object' && responseJson && 'error' in responseJson
+      ? String((responseJson as { error?: unknown }).error || '图床上传失败')
+      : `图床上传失败（HTTP ${uploadResponse.status}）`
+    // 图床错误信息。
+    return {
+      ok: false,
+      status: 502,
+      message: uploadResponse.status === 401 || uploadResponse.status === 403
+        ? '图床 Token 无效或权限不足，请检查服务端 IMAGE_BED_TOKEN'
+        : rawError
+    }
+  }
+  const src = extractImageBedSrc(responseJson)
+  // 图床返回的相对或绝对路径。
+  if (!src) {
+    return { ok: false, status: 502, message: '图床未返回图片地址' }
+  }
+  const url = /^https?:\/\//i.test(src) ? src : `${getImageBedUrl()}${src.startsWith('/') ? src : `/${src}`}`
+  // 可直接访问的图片完整 URL。
+  return { ok: true, url, src }
+}
+
+/**
+ * 服务端代理上传图片到 K-Vault，Token 仅存在于服务端。
+ *
+ * 路径名留在 avatar 上是为了不动已发布的客户端；实际服务两个场景，用 scene 区分，
+ * 差别只在操作日志与提示措辞。反馈截图必须走这条：attachments 只收 http(s) 地址，
+ * 客户端手里也没有图床令牌。
  */
 app.post('/api/avatar/upload', async (request, response) => {
   try {
     // 桌面端本地登录不一定有后端 JWT；图床密钥仍只在服务端，此接口允许无 JWT 调用。
     const authUser = getAuthenticatedUser(request.headers.authorization)
     // 可选认证用户，用于写操作日志。
-    const imageBedToken = getImageBedToken()
-    // 当前生效的图床令牌。
-    if (!imageBedToken) {
-      response.status(500).json({ code: 500, message: '服务端未配置图床访问令牌，无法上传头像', data: null })
-      return
-    }
-    const payload = request.body as { dataBase64?: string; mimeType?: string; fileName?: string }
+    const payload = request.body as { dataBase64?: string; mimeType?: string; fileName?: string; scene?: string }
     // 客户端上传载荷。
-    const mimeType = String(payload.mimeType || 'image/jpeg').split(';')[0].trim() || 'image/jpeg'
-    // 上传 MIME 类型。
-    if (!/^image\/(jpeg|jpg|png|webp|gif)$/i.test(mimeType)) {
-      response.status(400).json({ code: 400, message: '仅支持 JPG / PNG / WebP / GIF 头像', data: null })
+    const scene = payload.scene === 'feedback' ? 'feedback' : 'avatar'
+    // 上传场景。只决定操作日志与提示措辞，图床通道、格式与体积上限两边完全一致；
+    // 不传就是头像，老客户端的行为一个字都不变。
+    const subject = scene === 'feedback' ? '截图' : '头像'
+    // 提示语里的主体称呼。
+    const result = await uploadImageToBed(payload, subject, `atoolbox-${scene}`)
+    // 图床上传结果。
+    if (!result.ok) {
+      response.status(result.status).json({ code: result.status, message: result.message, data: null })
       return
     }
-    const base64Body = String(payload.dataBase64 || '').includes(',')
-      ? String(payload.dataBase64 || '').split(',').pop() || ''
-      : String(payload.dataBase64 || '')
-    // 去掉 data URL 前缀后的 base64 内容。
-    const fileBuffer = Buffer.from(base64Body, 'base64')
-    // 头像二进制内容。
-    if (!fileBuffer.length) {
-      response.status(400).json({ code: 400, message: '头像数据为空', data: null })
-      return
-    }
-    if (fileBuffer.length > 8 * 1024 * 1024) {
-      response.status(400).json({ code: 400, message: '头像文件不能超过 8MB', data: null })
-      return
-    }
-    const extension = mimeType.includes('png') ? 'png' : mimeType.includes('webp') ? 'webp' : mimeType.includes('gif') ? 'gif' : 'jpg'
-    // 文件扩展名。
-    const fileName = String(payload.fileName || `atoolbox-avatar-${Date.now()}.${extension}`).replace(/[^\w.\-]+/g, '_')
-    // 上传文件名。
-    const formData = new FormData()
-    // K-Vault 上传表单。
-    formData.append('file', new Blob([new Uint8Array(fileBuffer)], { type: mimeType }), fileName)
-    const uploadResponse = await fetch(`${getImageBedUrl()}/api/v1/upload`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${imageBedToken}` },
-      body: formData
-    })
-    // 图床上传响应。
-    const responseText = await uploadResponse.text()
-    // 图床原始响应文本。
-    let responseJson: unknown
-    // 解析后的 JSON 响应。
-    try {
-      responseJson = JSON.parse(responseText)
-    } catch {
-      response.status(502).json({ code: 502, message: uploadResponse.ok ? '图床返回了无法解析的响应' : `图床上传失败（HTTP ${uploadResponse.status}）`, data: null })
-      return
-    }
-    if (!uploadResponse.ok) {
-      const rawError = typeof responseJson === 'object' && responseJson && 'error' in responseJson
-        ? String((responseJson as { error?: unknown }).error || '图床上传失败')
-        : `图床上传失败（HTTP ${uploadResponse.status}）`
-      // 图床错误信息。
-      response.status(502).json({
-        code: 502,
-        message: uploadResponse.status === 401 || uploadResponse.status === 403 ? '图床 Token 无效或权限不足，请检查服务端 IMAGE_BED_TOKEN' : rawError,
-        data: null
-      })
-      return
-    }
-    const src = extractImageBedSrc(responseJson)
-    // 图床返回的相对或绝对路径。
-    if (!src) {
-      response.status(502).json({ code: 502, message: '图床未返回图片地址', data: null })
-      return
-    }
-    const url = /^https?:\/\//i.test(src) ? src : `${getImageBedUrl()}${src.startsWith('/') ? src : `/${src}`}`
-    // 可直接访问的头像完整 URL。
     const database = readDatabase()
     // 当前数据库。
-    appendLog(database, 'avatar', src, 'Upload avatar via image bed', authUser?.id || 1)
+    appendLog(database, scene, result.src, scene === 'feedback' ? 'Upload feedback screenshot via image bed' : 'Upload avatar via image bed', authUser?.id || 1)
     await writeDatabase(database)
-    response.json(ok({ url, src }, '头像上传成功'))
+    response.json(ok({ url: result.url, src: result.src }, `${subject}上传成功`))
   } catch (error) {
-    response.status(500).json({ code: 500, message: error instanceof Error ? error.message : '头像上传失败', data: null })
+    response.status(500).json({ code: 500, message: error instanceof Error ? error.message : '图片上传失败', data: null })
   }
 })
 
@@ -3975,6 +4081,27 @@ app.get('/api/base-features', (_request, response) => {
   response.json(ok(defaultDatabase.plugins.filter(isBaseFeature).map((plugin) => ({ ...plugin, enabled: true }))))
 })
 
+/**
+ * 打赏配置：客户端个人中心的打赏页用它决定「菜单要不要出现、展示哪几张收款码」。
+ *
+ * 不要求登录：打赏是纯付出的动作，没有任何理由拦在登录之后；这也是它放在 /api/app 下的原因。
+ * 关闭时连地址一起清空，只回 enabled: false——收款码地址是公网可访问的图床外链，
+ * 开关都关了还把它交出去，就等于关不掉。
+ *
+ * 三项都在调用点读，后台改完立刻生效（见 server/src/settings.ts 顶部说明）。
+ */
+app.get('/api/app/donation', (_request, response) => {
+  const enabled = getSettingBoolean('DONATION_ENABLED')
+  // 打赏入口是否开启。
+  response.json(
+    ok({
+      enabled,
+      alipayQr: enabled ? getSettingString('DONATION_ALIPAY_QR') : '',
+      wechatQr: enabled ? getSettingString('DONATION_WECHAT_QR') : ''
+    })
+  )
+})
+
 app.get('/api/health/db', async (_request, response) => {
   if (!isDbReady()) {
     response.status(503).json({ code: 503, message: '数据库尚未初始化', data: { connected: false, driver: null, database: null } })
@@ -4006,6 +4133,20 @@ registerAppReleaseRoutes(app, {
   ok,
   requireReleaseAdmin,
   getDb
+})
+
+/** 意见反馈：用户端提交与追问、后台查看与回复（见 server/src/feedback.ts）。 */
+registerFeedbackRoutes(app, {
+  ok,
+  getDb,
+  getAuthenticatedUser,
+  requireAdminPermission,
+  appendAuditLog: async (target, detail, userId) => {
+    const database = readDatabase()
+    // 当前数据库快照。
+    appendLog(database, 'feedback', target, detail, userId)
+    await writeDatabase(database)
+  }
 })
 
 /** SQLite 数据管理：仅创始人可查看和修改全部业务表。 */

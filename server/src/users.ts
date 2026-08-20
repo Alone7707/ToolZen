@@ -160,6 +160,16 @@ export async function purgeUser(db: DbClient, userId: number): Promise<boolean> 
     await connection.exec('DELETE FROM plugin_settings WHERE user_id = ?', [userId])
     await connection.exec('DELETE FROM user_plugins WHERE user_id = ?', [userId])
     await connection.exec('DELETE FROM plugins WHERE user_id = ?', [userId])
+    // 反馈连同对话一起删：里面是这个人写的正文和截图地址，属于他名下的数据，
+    // 不是审计轨迹。回复要先删——外键不存在，顺序反了会留下指向已删反馈的孤儿行。
+    await connection.exec(
+      'DELETE FROM feedback_replies WHERE feedback_id IN (SELECT id FROM feedback WHERE user_id = ?)',
+      [userId]
+    )
+    // 他在别人反馈下的回复（只有管理员账号会有）改成匿名而不是删掉：那是别人工单里的
+    // 一句话，删了会让那条对话缺一段。author_id 可空就是为这种情况留的。
+    await connection.exec('UPDATE feedback_replies SET author_id = NULL WHERE author_id = ?', [userId])
+    await connection.exec('DELETE FROM feedback WHERE user_id = ?', [userId])
     // 日志刻意不删：操作日志与登录日志是审计轨迹，不能随被审计的对象一起消失。
     // 两处查询都用 LEFT JOIN，用户行没了也照样列得出来，只是显示不出用户名。
     // 代价是这个 ID 从此不能再发给别人，否则新账号会继承这些记录——由 reserveNextUserId

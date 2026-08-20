@@ -181,6 +181,58 @@ export async function sendTestMail(to: string): Promise<string | null> {
   }
 }
 
+/** 转义 HTML 里的特殊字符，用于把用户填写的内容安全地拼进邮件正文。 */
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+}
+
+/**
+ * 通知提交人「你的反馈有新回复了」，返回 null 表示成功，否则返回失败原因。
+ *
+ * 与 sendTestMail 同一条约束：收件人由接口层从库里查出的「该反馈提交人自己的邮箱」
+ * 决定，不接受请求体传入，否则这条路就是一个可以给任意地址群发的开放中继。
+ *
+ * 不抛错：反馈已经写进库了，邮件只是附带的提醒，发不出去不该让回复接口整个失败。
+ * 调用方拿到失败原因写进操作日志即可。
+ *
+ * 正文里刻意不带回复全文，只带标题与状态：邮箱不是这个功能的阅读入口，
+ * 客户端里才有完整对话；把回复内容抄进邮件等于把工单内容散到收件箱里。
+ */
+export async function sendFeedbackReplyMail(
+  to: string,
+  title: string,
+  statusLabel: string
+): Promise<string | null> {
+  if (!isEmailSendingConfigured()) return 'SMTP 未配置齐全，未发送邮件通知'
+
+  const config = getEmailConfig()
+  // 当前邮件配置。
+  const safeTitle = escapeHtml(title)
+  // 转义后的反馈标题：标题是用户自己填的，直接拼进 HTML 会把邮件正文结构破坏掉。
+
+  try {
+    await getTransporter().sendMail({
+      from: config.smtpFrom,
+      to,
+      subject: 'AToolBox 反馈有新回复',
+      text: `你提交的反馈「${title}」有了新回复，当前状态：${statusLabel}。打开 AToolBox 客户端的「个人中心 - 意见反馈」即可查看完整对话。`,
+      html: `<div style="font-family:system-ui,-apple-system,'Segoe UI',sans-serif;font-size:14px;line-height:1.8;color:#1f2937">
+        <p>你提交的反馈有了新回复：</p>
+        <p style="font-size:16px;font-weight:600;margin:16px 0 8px">${safeTitle}</p>
+        <p style="color:#6b7280;margin:0 0 16px">当前状态：${escapeHtml(statusLabel)}</p>
+        <p>打开 AToolBox 客户端的「个人中心 - 意见反馈」即可查看完整对话并继续追问。</p>
+      </div>`
+    })
+    return null
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error)
+  }
+}
+
 type VerificationRow = {
   email: string
   code_hash: string
