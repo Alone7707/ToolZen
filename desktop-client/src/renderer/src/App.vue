@@ -1,7 +1,7 @@
 <script setup lang='ts'>
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import type { Ref } from 'vue'
-import { ArrowLeft, Code2, LoaderCircle, Search, Settings as SettingsIcon, Store, UserRound, X } from 'lucide-vue-next'
+import { ArrowLeft, Code2, ExternalLink, LoaderCircle, Search, Settings as SettingsIcon, Store, UserRound, X } from 'lucide-vue-next'
 import StatusToast from './components/common/StatusToast.vue'
 import AvatarCircleButton from './components/common/AvatarCircleButton.vue'
 import AvatarCropDialog from './components/common/AvatarCropDialog.vue'
@@ -12,15 +12,17 @@ import SearchResultsGrid from './components/launcher/SearchResultsGrid.vue'
 import AccountAuthPanel from './components/account/AccountAuthPanel.vue'
 import AccountProfilePanel from './components/account/AccountProfilePanel.vue'
 import DeveloperApplyPanel from './components/account/DeveloperApplyPanel.vue'
-import DeveloperZonePanel from './components/account/DeveloperZonePanel.vue'
 import PreferencesPanel from './components/settings/PreferencesPanel.vue'
 import PluginStorePage from './components/plugins/PluginStorePage.vue'
+import PluginFrameBar from './components/plugins/PluginFrameBar.vue'
 import BuiltinPluginHost from './components/plugins/BuiltinPluginHost.vue'
 import RemotePluginHost from './components/plugins/RemotePluginHost.vue'
 import EncodingAssistantPlugin from './components/plugins/builtin/EncodingAssistantPlugin.vue'
 import { createAuthForm, createProfileForm, useAvatarUpload } from './composables/useAvatarUpload'
 import { useAsyncAction } from './composables/useAsyncAction'
 import { useStatusToast } from './composables/useStatusToast'
+import { useTitleBarStyle } from './composables/useTitleBarStyle'
+import { useWindowDragSurface } from './composables/useWindowDragSurface'
 import type {
   ContextMenuState,
   EncodingOperation,
@@ -51,6 +53,33 @@ import { PLUGIN_REDIRECT_EVENT, type PluginRedirectDetail } from './utils/plugin
 import { resolvePluginIconSource } from './utils/pluginIcon'
 import { detectEncodingOperation, encodingOperations, executeEncodingOperation } from './utils/encoding'
 
+const windowQuery = new URLSearchParams(window.location.search)
+// 本窗口的启动参数。
+
+/**
+ * 本次渲染是不是「个人中心独立窗口」形态（?window=account）。
+ *
+ * 同一份 App.vue 兼两种形态：启动器形态照旧，独立窗口形态只留个人中心那一块。
+ * 判定放在模块顶层——一个窗口从生到死都不会换形态，模板和逻辑都直接读这个常量。
+ */
+const isAccountWindow = windowQuery.get('window') === 'account'
+
+/**
+ * 独立窗口开窗时被指定停在哪个子页（分离时带上当前子页，收回时反向传一次）。
+ */
+function readInitialPersonalCenterView(): PersonalCenterView {
+  const view = windowQuery.get('view')
+  // URL 上带过来的子页名。
+  return view === 'developer' || view === 'settings' ? view : 'account'
+}
+
+/**
+ * 把主进程给的子页名收敛成合法值（IPC 那头是 string）。
+ */
+function normalizePersonalCenterView(view: string): PersonalCenterView {
+  return view === 'developer' || view === 'settings' ? view : 'account'
+}
+
 const { statusMessage, setStatus } = useStatusToast()
 // 全局状态提示。
 const keyword = ref('')
@@ -69,9 +98,9 @@ const activeView = ref<ViewKey>('search')
 // 当前工作区视图。
 const selectedLauncherIndex = ref(-1)
 // 键盘预选中的启动项索引（主页或搜索结果）。
-const personalCenterOpen = ref(false)
-// 个人中心全屏页面是否打开。
-const personalCenterView = ref<PersonalCenterView>('account')
+const personalCenterOpen = ref(isAccountWindow)
+// 个人中心全屏页面是否打开（独立窗口形态下它就是这个窗口的全部内容，恒为打开）。
+const personalCenterView = ref<PersonalCenterView>(isAccountWindow ? readInitialPersonalCenterView() : 'account')
 // 个人中心当前页面。
 const pluginStoreOpen = ref(false)
 // 插件商店独立全屏页面是否打开。
@@ -142,6 +171,12 @@ const remotePluginSeedText = ref('')
 const remotePluginEnterAction = ref<PluginEnterAction | null>(null)
 // 远程插件本次打开的进入动作（feature cmds 命中信息，供 onPluginEnter）。
 // 打开远程插件时带入的剪贴板/搜索文本（粘贴自动格式化由插件自行处理）。
+const remotePluginSubtitle = ref('')
+// 三方插件用 api.setSubtitle 写在宿主标题栏上的当前功能名；换插件时清空。
+const builtinWorkspaceSubtitles: Record<string, string> = { json_toolbox: '格式化与转换', color_picker: '屏幕取色', float_image: '图片置顶' }
+// 内置工作区插件的功能副标题：文案沿用它们各自撤掉的那条工具栏里的浅色标签。
+const detachablePluginCodes = new Set(['encoding_assistant', 'json_toolbox'])
+// 支持双击标题栏分离的官方插件；取色器与悬浮图片本来就没有分离能力，双击不做事。
 const applicationUpdateState = ref<AppUpdateState>({
   currentVersion: '',
   latestVersion: null,
@@ -167,8 +202,10 @@ const selectedWebDavBackupPath = ref('')
 // 当前选择的 WebDAV 备份文件路径。
 const isRecordingShortcut = ref(false)
 // 快捷键录制状态。
-const settings = reactive<Settings>({ shortcut: 'CommandOrControl+Space', theme: 'system', searchHistoryEnabled: true, maxSearchHistory: 100, opacity: 96, sessionResetSeconds: 30, autoLaunch: false, autoUpdate: true, apiBaseUrl: import.meta.env.DEV ? 'http://127.0.0.1:3000' : 'http://192.3.90.246:3000', syncEnabled: false, serverToken: '', webdavUrl: '', webdavUsername: '', webdavPassword: '', webdavRemotePath: '/AToolBox/backups' })
+const settings = reactive<Settings>({ shortcut: 'CommandOrControl+Space', theme: 'system', titleBarStyle: 'win', searchHistoryEnabled: true, maxSearchHistory: 100, opacity: 96, sessionResetSeconds: 30, autoLaunch: false, autoUpdate: true, apiBaseUrl: import.meta.env.DEV ? 'http://127.0.0.1:3000' : 'http://192.3.90.246:3000', syncEnabled: false, serverToken: '', webdavUrl: '', webdavUsername: '', webdavPassword: '', webdavRemotePath: '/AToolBox/backups' })
 // 应用设置。首屏占位值，主进程 loadData 后会被真实设置覆盖，这里也按环境区分免得闪一下错地址。
+const defaultTitleBarStyle = ref<'mac' | 'win'>('win')
+// 本机平台默认的标题栏风格。标题栏风格没有「跟随系统」这一档，恢复默认与选项标注都得靠它。
 const contextMenu = reactive<ContextMenuState>({ visible: false, x: 0, y: 0, item: null })
 // 启动项右键菜单状态。
 const systemTheme = ref<'light' | 'dark'>(getSystemTheme())
@@ -199,6 +236,20 @@ let removeWindowFocusSearchListener: (() => void) | null = null
 // 主窗口请求聚焦搜索框事件清理方法。
 let removeSessionExpiredListener: (() => void) | null = null
 // 登录态失效事件清理方法。
+let removeDevPluginsChangedListener: (() => void) | null = null
+// 调试插件登记变化事件清理方法。
+let removePluginOpenRequestListener: (() => void) | null = null
+// 主进程要求打开某个插件的事件清理方法。
+let removeAccountWindowMaximizedChangedListener: (() => void) | null = null
+// 个人中心窗口最大化状态事件清理方法。
+let removeAccountWindowChangedListener: (() => void) | null = null
+// 个人中心窗口开关事件清理方法。
+let removeAccountWindowViewRequestListener: (() => void) | null = null
+// 个人中心窗口子页切换请求事件清理方法。
+let removePersonalCenterOpenRequestListener: (() => void) | null = null
+// 内嵌个人中心打开请求事件清理方法。
+let removeAppDataChangedListener: (() => void) | null = null
+// 本地数据跨窗口变更事件清理方法。
 let adaptiveHeightTimer: number | null = null
 // 主窗口高度更新防抖定时器。
 let adaptiveHeightInitialized = false
@@ -222,6 +273,35 @@ const enabledPlugins = computed(() => plugins.value.filter((plugin) => plugin.en
 // 已启用插件。
 const selectedPlugin = computed(() => plugins.value.find((plugin) => plugin.code === selectedPluginCode.value) || plugins.value[0])
 // 当前插件。
+const pluginWorkspaceRef = ref<{ requestDetach?: () => void } | null>(null)
+// 当前插件工作区组件实例（编码助手 / 内置插件宿主 / 三方插件宿主同时只存在一个）：
+// 标题栏双击分离时顺着它问插件「现在要带走什么」，载荷仍由插件自己组装。
+const pluginFrameTitle = computed(() => {
+  if (selectedPlugin.value?.code === 'encoding_assistant') return '编码助手'
+  if (isSelectedBuiltinWorkspacePlugin() || isSelectedRemoteVuePlugin()) return selectedPlugin.value?.name || '插件'
+  return '插件'
+})
+// 宿主标题栏上的插件名；落到旧插件管理页那一支时只写「插件」。
+const pluginFrameIcon = computed(() => {
+  if (selectedPlugin.value?.code === 'encoding_assistant') return encodingTileIcon()
+  if (isSelectedBuiltinWorkspacePlugin() || isSelectedRemoteVuePlugin()) return pluginTileIcon(selectedPlugin.value)
+  return pluginTileIcon(undefined, '插件')
+})
+// 宿主标题栏上的插件图标，与启动器磁贴、商店卡片共用同一套一体化图标。
+const pluginFrameSubtitle = computed(() => {
+  if (selectedPlugin.value?.code === 'encoding_assistant') return getEncodingDefinition(encodingOperation.value).label
+  if (isSelectedBuiltinWorkspacePlugin()) return builtinWorkspaceSubtitles[selectedPlugin.value?.code || ''] || ''
+  if (isSelectedRemoteVuePlugin()) return remotePluginSubtitle.value
+  return ''
+})
+// 宿主标题栏上的当前功能名：官方插件由宿主给定，三方插件来自 api.setSubtitle。
+const pluginFrameCanDetach = computed(() => {
+  if (isSelectedRemoteVuePlugin()) return true
+  const code = selectedPlugin.value?.code || ''
+  // 当前插件编码。
+  return (code === 'encoding_assistant' || isSelectedBuiltinWorkspacePlugin()) && detachablePluginCodes.has(code)
+})
+// 当前插件支不支持双击分离，与改动前「哪些插件的工具栏接了 dblclick」一一对应。
 const filteredApplications = computed(() => filterByKeyword(applications.value, [keyword.value], (item) => [item.name, item.path, item.keywords]))
 // 过滤后的本机应用。
 const filteredLogs = computed(() => filterByKeyword(logs.value, [keyword.value], (item) => [item.type, item.target, item.detail]))
@@ -230,6 +310,20 @@ const searchResults = computed<SearchResult[]>(() => buildSearchResults(keyword.
 // 全局搜索结果。
 const themeClass = computed(() => settings.theme === 'system' ? systemTheme.value : settings.theme)
 // 实际渲染主题。
+const { titleBarClass } = useTitleBarStyle()
+// 自绘标题栏的风格类（mac / win）。启动器形态用不到它，但组合式函数只在 setup 里能注册收尾，
+// 这里无条件调一次，代价只是主窗体多挂一个空转的监听。
+const isAccountWindowMaximized = ref(false)
+// 个人中心独立窗口自身是否已最大化：决定标题栏最大化按钮的图形与外壳圆角。
+const accountWindowOpen = ref(false)
+// 启动器侧：个人中心独立窗口是否活着。活着时点头像只把它叫到前面，不在启动器里再开一份。
+const appShellClass = computed(() => isAccountWindow
+  ? [themeClass.value, 'plugin-window-shell', 'account-window-shell', titleBarClass.value, { 'is-maximized': isAccountWindowMaximized.value }]
+  : [themeClass.value])
+// 根节点类名：独立窗口形态直接复用插件窗口那套「标题栏 + 内容」两行外壳。
+const { handlers: personalCenterHeaderDrag, dragging: isPersonalCenterHeaderDragging } = useWindowDragSurface(() => !isAccountWindow)
+// 个人中心顶栏在启动器里既要能拖窗口、又要接双击分离，只能走 JS 拖动通道：
+// 换成 -webkit-app-region: drag 的话按下就被系统当成拖原生标题栏，DOM 侧收不到 dblclick。
 const recentLauncherTiles = computed<LauncherTile[]>(() => buildRecentLauncherTiles())
 // 最近使用启动项。
 const pinnedLauncherTiles = computed<LauncherTile[]>(() => buildPinnedLauncherTiles())
@@ -1235,6 +1329,9 @@ function handleGlobalKeydown(event: KeyboardEvent): void {
     isPinnedExpanded.value = false
     return
   }
+  // 兜底的「Esc 收起窗口」只对启动器成立：window:minimize 不看 sender，独立窗口按下去
+  // 收起的会是主窗体。此形态下上面那条个人中心分支已经把 Esc 接走了，正常走不到这里。
+  if (isAccountWindow) return
   void window.atoolbox.minimizeWindow()
 }
 
@@ -1858,6 +1955,9 @@ function getAdaptiveContentHeight(): number {
  * durationMs 用于让窗口边框与内容自身的过渡同时长收尾（如网格展开/收起的 300ms）。
  */
 async function syncAdaptiveWindowHeight(durationMs?: number): Promise<void> {
+  // 独立窗口形态下一律不改高度：主进程的 window:resize-height 不看 sender、只调主窗体，
+  // 这里不拦住的话，个人中心窗口一动就把启动器的高度改了。
+  if (isAccountWindow) return
   const shouldAnimate = adaptiveHeightInitialized && durationMs !== 0
   // 本次高度同步是否使用过渡动画（durationMs 显式传 0 表示直接落地）。
   adaptiveHeightInitialized = true
@@ -1924,12 +2024,92 @@ function flushAdaptiveWindowHeight(durationMs?: number): void {
  * 打开应用内个人中心页面。
  */
 function openPersonalCenter(): void {
+  // 个人中心已经分离到独立窗口了：点头像只把那个窗口叫到前面，全程只存在一份个人中心。
+  if (accountWindowOpen.value) {
+    void focusAccountWindow('account')
+    return
+  }
   pluginStoreOpen.value = false
   personalCenterView.value = 'account'
   personalCenterOpen.value = true
   hideContextMenu()
   scheduleAdaptiveWindowHeight()
   void refreshCurrentUserProfile()
+}
+
+/**
+ * 把已经分离出去的个人中心窗口叫到前面，并让它切到指定子页。
+ *
+ * 唤起失败（窗口刚好被关掉、主进程报错）时清掉标记并退回内嵌打开：
+ * 点了头像什么都不发生是最糟的结果。
+ */
+async function focusAccountWindow(view: PersonalCenterView): Promise<void> {
+  try {
+    if (await window.atoolbox.openAccountWindow(view)) return
+  } catch (error) {
+    setStatus(error instanceof Error ? error.message : '个人中心窗口唤起失败')
+  }
+  accountWindowOpen.value = false
+  openPersonalCenter()
+}
+
+/**
+ * 双击个人中心顶栏：把个人中心搬到独立窗口。
+ *
+ * 顺序和插件分离那两处一致——先确认独立窗口真开出来了，再关掉内嵌的这一份，
+ * 免得开窗失败时用户手里两边都没有。
+ */
+async function detachPersonalCenter(): Promise<void> {
+  if (isAccountWindow) return
+  if (guardUnsavedProfile({ type: 'detach' })) return
+  try {
+    if (!await window.atoolbox.openAccountWindow(personalCenterView.value)) {
+      setStatus('个人中心窗口打开失败')
+      return
+    }
+    accountWindowOpen.value = true
+    closePersonalCenter()
+  } catch (error) {
+    setStatus(error instanceof Error ? error.message : '个人中心窗口打开失败')
+  }
+}
+
+/**
+ * 独立窗口形态：最小化自己。
+ */
+function handleAccountWindowMinimize(): void {
+  void window.atoolbox.minimizeAccountWindow()
+}
+
+/**
+ * 独立窗口形态：在最大化与还原之间切换自己。
+ */
+async function handleAccountWindowToggleMaximize(): Promise<void> {
+  const state = await window.atoolbox.toggleAccountWindowMaximize()
+  // 切换后的原生状态。
+  if (state) isAccountWindowMaximized.value = state.maximized
+}
+
+/**
+ * 独立窗口形态：把个人中心收回启动器（分离的反向操作）。
+ */
+async function reattachPersonalCenter(): Promise<void> {
+  try {
+    await window.atoolbox.reattachAccountWindow(personalCenterView.value)
+  } catch (error) {
+    setStatus(error instanceof Error ? error.message : '收回启动器失败')
+  }
+}
+
+/**
+ * 启动器形态：独立窗口要收回来了，按它给的子页把内嵌个人中心打开。
+ */
+function handlePersonalCenterOpenRequest(view: PersonalCenterView): void {
+  // 独立窗口紧接着就关，这里先按「已经关了」处理：不然 openPersonalCenter 那条聚焦分支
+  // 会把这次打开又弹回那个正在关闭的窗口。
+  accountWindowOpen.value = false
+  hideContextMenu()
+  selectPersonalCenterView(view)
 }
 
 /**
@@ -1991,8 +2171,15 @@ const discardProfileConfirmOpen = ref(false)
 /** 恢复默认设置确认框是否打开。 */
 const resetPreferencesConfirmOpen = ref(false)
 
+/** 确认放弃草稿后要继续执行的动作。 */
+type PersonalCenterPendingAction =
+  | { type: 'close' }
+  | { type: 'detach' }
+  | { type: 'reattach' }
+  | { type: 'view'; view: PersonalCenterView }
+
 /** 确认放弃后要继续执行的动作。 */
-let pendingPersonalCenterAction: { type: 'close' } | { type: 'view'; view: PersonalCenterView } | null = null
+let pendingPersonalCenterAction: PersonalCenterPendingAction | null = null
 
 /**
  * 把资料表单回滚到账号当前值。
@@ -2009,7 +2196,7 @@ function resetProfileFormFromUser(): void {
  * 离开账号页前的未保存拦截：有草稿则先弹确认框并挂起动作。
  * 返回 true 表示已拦截，调用方应立即结束。
  */
-function guardUnsavedProfile(action: { type: 'close' } | { type: 'view'; view: PersonalCenterView }): boolean {
+function guardUnsavedProfile(action: PersonalCenterPendingAction): boolean {
   if (personalCenterView.value !== 'account') return false
   if (!hasUnsavedProfileChanges.value) return false
   pendingPersonalCenterAction = action
@@ -2028,6 +2215,8 @@ function confirmDiscardProfileChanges(): void {
   pendingPersonalCenterAction = null
   if (!action) return
   if (action.type === 'close') closePersonalCenter()
+  else if (action.type === 'detach') void detachPersonalCenter()
+  else if (action.type === 'reattach') void reattachPersonalCenter()
   else selectPersonalCenterView(action.view)
 }
 
@@ -2054,6 +2243,32 @@ function requestSelectPersonalCenterView(view: PersonalCenterView): void {
 function requestClosePersonalCenter(): void {
   if (guardUnsavedProfile({ type: 'close' })) return
   closePersonalCenter()
+}
+
+/**
+ * 侧栏左下角那颗返回键：启动器里是关掉个人中心，独立窗口里是收回启动器。
+ */
+function handlePersonalCenterBack(): void {
+  if (!isAccountWindow) {
+    requestClosePersonalCenter()
+    return
+  }
+  if (guardUnsavedProfile({ type: 'reattach' })) return
+  void reattachPersonalCenter()
+}
+
+/**
+ * 侧栏「开发者专区 / 申请插件开发者」那一项的入口。
+ *
+ * 开发者账号打开独立窗口而不是切换内嵌页：调试插件要反复在编辑器和插件之间来回切，
+ * 启动器一失焦就收起，这一页留在里面根本用不下去。非开发者仍走内嵌的申请页。
+ */
+function requestOpenDeveloperEntry(): void {
+  if (!isDeveloperAccount.value) {
+    requestSelectPersonalCenterView('developer')
+    return
+  }
+  void openDeveloperWindow()
 }
 
 /**
@@ -2214,6 +2429,11 @@ function isSelectedBuiltinWorkspacePlugin(): boolean {
  */
 function closePersonalCenter(): void {
   if (isRecordingShortcut.value) void stopShortcutRecording()
+  // 独立窗口形态下个人中心就是这个窗口的全部内容，「关闭」只能是关窗，不然会剩一个空壳。
+  if (isAccountWindow) {
+    void window.atoolbox.closeAccountWindow()
+    return
+  }
   personalCenterOpen.value = false
   personalCenterView.value = 'account'
   scheduleAdaptiveWindowHeight()
@@ -2241,8 +2461,16 @@ function switchView(view: ViewTarget): void {
 
 /**
  * 加载应用数据。
+ *
+ * options.keepEditing 是给「另一个窗口改了本地数据」这条路径用的：正在编辑的设置表单
+ * 与资料草稿不覆盖，其余照常对齐——两个窗口共用同一份数据，重读时不能把用户填了一半的
+ * 表单抹掉。
  */
-async function loadData(): Promise<void> {
+async function loadData(options: { keepEditing?: boolean } = {}): Promise<void> {
+  const keepSettings = Boolean(options.keepEditing) && personalCenterOpen.value && personalCenterView.value === 'settings'
+  // 设置页正开着：settings 直接绑在表单上，这一轮不动它。
+  const keepProfileDraft = Boolean(options.keepEditing) && hasUnsavedProfileChanges.value
+  // 资料页有未保存草稿：必须在覆盖 currentUser 之前判断，之后这个比较就失真了。
   const data = await window.atoolbox.getData()
   // 应用持久化数据。
   currentUser.value = data.currentUser
@@ -2251,13 +2479,28 @@ async function loadData(): Promise<void> {
   searchHistory.value = data.searchHistory
   recentLaunchers.value = data.recentLaunchers
   pinnedLaunchers.value = data.pinnedLaunchers
-  Object.assign(settings, data.settings)
-  committedWindowOpacity.value = normalizeWindowOpacity(settings.opacity)
-  // 同步已提交透明度基准，供预览松开后回退。
-  profileForm.nickname = data.currentUser?.nickname || ''
-  profileForm.email = data.currentUser?.email || ''
-  profileForm.avatar = data.currentUser?.avatar || ''
+  if (!keepSettings) {
+    Object.assign(settings, data.settings)
+    committedWindowOpacity.value = normalizeWindowOpacity(settings.opacity)
+    // 同步已提交透明度基准，供预览松开后回退。
+  }
+  if (!keepProfileDraft) {
+    profileForm.nickname = data.currentUser?.nickname || ''
+    profileForm.email = data.currentUser?.email || ''
+    profileForm.avatar = data.currentUser?.avatar || ''
+  }
   if (!selectedPlugin.value && plugins.value.length > 0) selectedPluginCode.value = plugins.value[0].code
+}
+
+/**
+ * 另一个窗口改了本地数据：重新拉一次，让启动器与个人中心窗口看到同一份。
+ */
+async function handleAppDataChanged(): Promise<void> {
+  try {
+    await loadData({ keepEditing: true })
+  } catch (error) {
+    setStatus(error instanceof Error ? error.message : '数据同步失败')
+  }
 }
 
 /**
@@ -2576,6 +2819,8 @@ async function openPlugin(code: string, seedText = '', enterAction?: PluginEnter
   // 规范化后的初始输入。
   remotePluginSeedText.value = seed
   // 远程插件本次打开的初始文本（剪贴板识别 / 搜索）。
+  remotePluginSubtitle.value = ''
+  // 上一个插件写在标题栏上的副标题不能留给下一个插件，等它自己再调 setSubtitle。
   remotePluginEnterAction.value = enterAction || { code: 'main', type: seed ? 'text' : 'open', payload: seed }
   // 本次进入动作（供插件 onPluginEnter / getEnterAction）。
   if (seed) pluginInput.value = seed
@@ -2600,6 +2845,23 @@ function handlePluginRedirect(event: Event): void {
   // 跳转载荷。
   if (!detail?.code) return
   void openPlugin(detail.code, detail.payload || '', { code: 'redirect', type: detail.payload ? 'text' : 'open', payload: detail.payload || '' })
+}
+
+/**
+ * 开发者专区点「打开调试」：主进程唤出本窗体后，要求在这里打开那个调试插件。
+ *
+ * 主进程已经按插件表校验过一遍，这里只负责把界面推到插件页。仍要自己刷一次插件表：
+ * 插件是刚登记 / 刚重载的时候，本窗体可能还停在旧的 plugins 上，openPlugin 会判成「插件不存在」。
+ * 个人中心与插件商店是盖在工作区上的浮层，不收起来就看不到插件页。
+ */
+async function handlePluginOpenRequest(payload: { pluginCode: string }): Promise<void> {
+  const code = String(payload?.pluginCode || '').trim()
+  // 待打开的插件编码。
+  if (!code) return
+  if (!plugins.value.some((item) => item.code === code)) await loadDevPlugins(true)
+  if (personalCenterOpen.value) closePersonalCenter()
+  if (pluginStoreOpen.value) closePluginStore()
+  await openPlugin(code)
 }
 
 /**
@@ -2649,10 +2911,24 @@ function closeEncodingAssistant(): void {
 }
 
 /**
- * 关闭当前内置插件并返回启动器。
+ * 宿主标题栏「返回启动器」：按当前插件分支走各自现成的退出路径。
  */
-function closeBuiltinPlugin(): void {
+function closePluginFrame(): void {
+  if (selectedPlugin.value?.code === 'encoding_assistant') {
+    closeEncodingAssistant()
+    return
+  }
   switchView('search')
+}
+
+/**
+ * 宿主标题栏双击分离：把动作转给当前插件工作区组件。
+ *
+ * 顶栏归宿主，但分离要带走的内容只有插件自己知道，所以统一契约是插件组件暴露 requestDetach，
+ * 宿主顺着这条链路调下来（三方插件那份由 RemotePluginHost 提供，插件不写代码也能被分离）。
+ */
+function detachPluginFrame(): void {
+  pluginWorkspaceRef.value?.requestDetach?.()
 }
 
 /**
@@ -2751,14 +3027,6 @@ const isDeveloperSubmitting = ref(false)
 // 申请提交中。
 const developerError = ref('')
 // 申请面板的错误提示。
-const devPlugins = ref<DevPluginStatus[]>([])
-// 已登记的本地调试插件。
-const devPluginPort = ref(0)
-// 本地静态托管端口，0 表示未就绪。
-const devPluginBusyCode = ref('')
-// 正在处理的调试插件编码；选目录时为固定标记 'add'。
-const devPluginError = ref('')
-// 调试插件区域的错误提示。
 
 /**
  * 当前账号是否具备插件开发者权限（管理员与创始人天然具备）。
@@ -2768,13 +3036,6 @@ const devPluginError = ref('')
  * 服务端不可达时更是一直停在那个错误的入口上。
  */
 const isDeveloperAccount = computed(() => Boolean(currentUser.value?.isDeveloper))
-
-/** 插件开发者后台地址：跟着「设置 - 服务端地址」走，换服务端不用改代码。 */
-const developerAdminUrl = computed(() => {
-  const base = String(settings.apiBaseUrl || '').trim().replace(/\/+$/, '')
-  // 规范化后的服务端地址。
-  return base ? `${base}/admin` : ''
-})
 
 /** 个人中心侧栏那一项的文案，也是「申请」与「专区」两态的唯一判据。 */
 const developerNavLabel = computed(() => (isDeveloperAccount.value ? '开发者专区' : '申请插件开发者'))
@@ -2789,7 +3050,7 @@ const personalCenterTitle = computed(() => {
 const personalCenterSubtitle = computed(() => {
   if (personalCenterView.value === 'developer') {
     // 与卡片内的说明分工：这里讲「要做什么」，卡片里讲「通过后能得到什么」，避免两处重复。
-    return isDeveloperAccount.value ? '进入插件开发者后台并调试本地插件' : '说明你想做的插件，并留一个联系方式'
+    return isDeveloperAccount.value ? '在独立窗口中调试本地插件并进入开发者后台' : '说明你想做的插件，并留一个联系方式'
   }
   if (personalCenterView.value === 'account') {
     return currentUser.value ? '管理账号资料和安全信息' : '登录后可安装插件并同步账号数据'
@@ -2816,9 +3077,6 @@ function toErrorMessage(error: unknown, fallback: string): string {
 function resetDeveloperState(): void {
   developerApplication.value = null
   developerError.value = ''
-  devPlugins.value = []
-  devPluginError.value = ''
-  devPluginBusyCode.value = ''
   if (personalCenterView.value === 'developer') personalCenterView.value = 'account'
 }
 
@@ -2865,100 +3123,37 @@ async function submitDeveloperApplication(payload: DeveloperApplicationInput): P
   }
 }
 
-/** 拉取已登记的调试插件，并确保本地托管服务已启动。 */
+/**
+ * 启动本地调试插件的托管服务，并把调试插件同步进启动器的插件列表。
+ *
+ * 调试插件的登记、重载与移除都搬到了开发者专区独立窗口，启动器这边只关心两件事：
+ * 列表里有它们，以及托管服务已经起来——它们的入口是 127.0.0.1 上的 http 地址，
+ * 服务没起来点开就是一个加载失败的空插件。
+ */
 async function loadDevPlugins(silent = false): Promise<void> {
-  devPluginError.value = ''
   try {
     const result = await window.atoolbox.listDevPlugins()
-    devPlugins.value = result.devPlugins
-    devPluginPort.value = result.port
     plugins.value = result.plugins
   } catch (error) {
-    if (!silent) devPluginError.value = toErrorMessage(error, '读取调试插件失败')
-  }
-}
-
-/** 选择插件根目录并登记为调试插件。 */
-async function addDevPlugin(): Promise<void> {
-  devPluginBusyCode.value = 'add'
-  devPluginError.value = ''
-  try {
-    const result = await window.atoolbox.addDevPlugin()
-    devPlugins.value = result.devPlugins
-    plugins.value = result.plugins
-    if (!result.canceled) setStatus(`调试插件「${result.record?.name || ''}」已加载`)
-  } catch (error) {
-    devPluginError.value = toErrorMessage(error, '加载插件目录失败')
-  } finally {
-    devPluginBusyCode.value = ''
+    if (!silent) developerError.value = toErrorMessage(error, '读取调试插件失败')
   }
 }
 
 /**
- * 重新读取 manifest.json 并换发入口地址。
+ * 打开（或聚焦）开发者专区独立窗口。
  *
- * 只改插件源码其实不必点这里——静态服务响应带 no-store，但 import() 认 URL 缓存模块，
- * 所以主进程每次重载都会把入口的 revision 参数加一，等于换了一个模块地址。
+ * 是否允许打开由主进程按服务端角色判定，这里只负责把失败原因说清楚——
+ * 本地缓存的角色可能已经被后台撤销。
  */
-async function reloadDevPlugin(code: string): Promise<void> {
-  devPluginBusyCode.value = code
-  devPluginError.value = ''
+async function openDeveloperWindow(): Promise<void> {
+  developerError.value = ''
   try {
-    const result = await window.atoolbox.reloadDevPlugin(code)
-    devPlugins.value = result.devPlugins
-    plugins.value = result.plugins
-    setStatus(`「${result.record.name}」已重新加载`)
+    const opened = await window.atoolbox.openDeveloperWindow()
+    // 主进程是否打开了窗口。
+    if (!opened) developerError.value = '打开开发者专区失败，请稍后重试'
   } catch (error) {
-    devPluginError.value = toErrorMessage(error, '重新加载失败')
-  } finally {
-    devPluginBusyCode.value = ''
-  }
-}
-
-/** 移除一个调试插件登记。 */
-async function removeDevPlugin(code: string): Promise<void> {
-  devPluginBusyCode.value = code
-  devPluginError.value = ''
-  try {
-    const result = await window.atoolbox.removeDevPlugin(code)
-    devPlugins.value = result.devPlugins
-    plugins.value = result.plugins
-    setStatus('已移除调试插件')
-  } catch (error) {
-    devPluginError.value = toErrorMessage(error, '移除失败')
-  } finally {
-    devPluginBusyCode.value = ''
-  }
-}
-
-/** 在系统文件管理器中打开该调试插件目录。 */
-async function openDevPluginDirectory(code: string): Promise<void> {
-  try {
-    await window.atoolbox.openDevPluginDirectory(code)
-  } catch (error) {
-    devPluginError.value = toErrorMessage(error, '打开目录失败')
-  }
-}
-
-/** 关掉个人中心并在启动器里打开这个调试插件。 */
-async function openDevPluginWorkspace(code: string): Promise<void> {
-  const plugin = plugins.value.find((item) => item.code === code)
-  // 目标调试插件。
-  if (!plugin) {
-    devPluginError.value = '该插件尚未加载，请先重新加载目录'
-    return
-  }
-  closePersonalCenter()
-  await openPlugin(code)
-}
-
-/** 用系统浏览器打开插件开发者后台。 */
-async function openDeveloperAdmin(): Promise<void> {
-  if (!developerAdminUrl.value) return
-  try {
-    await window.atoolbox.openExternalUrl(developerAdminUrl.value)
-  } catch (error) {
-    devPluginError.value = toErrorMessage(error, '打开后台失败')
+    developerError.value = toErrorMessage(error, '打开开发者专区失败')
+    setStatus(developerError.value, 5000)
   }
 }
 
@@ -3221,7 +3416,8 @@ function cancelResetPreferences(): void {
  */
 async function confirmResetPreferences(): Promise<void> {
   resetPreferencesConfirmOpen.value = false
-  Object.assign(settings, defaultPreferences)
+  // 标题栏风格的「出厂值」是本机平台的风格，不是某个写死的值。
+  Object.assign(settings, defaultPreferences, { titleBarStyle: defaultTitleBarStyle.value })
   try {
     Object.assign(settings, await window.atoolbox.saveSettings({ ...settings }))
     committedWindowOpacity.value = normalizeWindowOpacity(settings.opacity)
@@ -3408,7 +3604,9 @@ async function restoreSelectedWebDavBackup(): Promise<void> {
   if (isWebDavBusy.value || !selectedWebDavBackupPath.value) return
   const selectedBackup = webDavBackups.value.find((item) => item.remotePath === selectedWebDavBackupPath.value)
   // 当前选择的 WebDAV 备份。
-  await window.atoolbox.holdWindowVisible()
+  // 这一对是为了「弹原生确认框期间主窗体不许被失焦收起」；独立窗口不需要，而且这两条 IPC
+  // 只认主窗体，从这里调等于把启动器强行拽到屏幕上。
+  if (!isAccountWindow) await window.atoolbox.holdWindowVisible()
   try {
     if (!window.confirm(`确定使用 ${selectedBackup?.fileName || '所选 ZIP 备份'} 覆盖当前应用数据吗？`)) return
     isWebDavBusy.value = true
@@ -3416,7 +3614,7 @@ async function restoreSelectedWebDavBackup(): Promise<void> {
     try {
       await window.atoolbox.restoreWebDavBackup({ settings: getWebDavConnectionSettings(), remoteFilePath: selectedWebDavBackupPath.value })
       await loadData()
-      await loadAuxiliaryData()
+      if (!isAccountWindow) await loadAuxiliaryData()
       setStatus(`ZIP 备份还原成功：${selectedBackup?.fileName || selectedWebDavBackupPath.value}`, 6000)
     } catch (error) {
       const restoreErrorMessage = error instanceof Error ? error.message : 'WebDAV ZIP 备份还原失败'
@@ -3426,7 +3624,7 @@ async function restoreSelectedWebDavBackup(): Promise<void> {
       isWebDavBusy.value = false
     }
   } finally {
-    await window.atoolbox.releaseWindowVisible()
+    if (!isAccountWindow) await window.atoolbox.releaseWindowVisible()
   }
 }
 
@@ -3483,30 +3681,60 @@ onMounted(async () => {
   themeMediaQuery = window.matchMedia?.('(prefers-color-scheme: light)') || null
   if (themeMediaQuery) themeMediaQuery.addEventListener('change', syncSystemTheme)
   systemTheme.value = await window.atoolbox.getSystemTheme()
+  defaultTitleBarStyle.value = await window.atoolbox.getDefaultTitleBarStyle()
   removeSystemThemeChangedListener = window.atoolbox.onSystemThemeChanged((theme) => {
     systemTheme.value = theme
   })
-  window.addEventListener('click', hideContextMenu)
   window.addEventListener('keydown', handleGlobalKeydown)
-  window.addEventListener('resize', updateAllLauncherOverflow)
-  window.addEventListener(PLUGIN_REDIRECT_EVENT, handlePluginRedirect)
+  // 两种形态都要的几条：设置页要录快捷键、看更新状态，账号页要接登录态失效，
+  // 本地数据被另一个窗口改了两边都得重读。
   removeShortcutRecordingCapturedListener = window.atoolbox.onShortcutRecordingCaptured(handleShortcutRecordingCaptured)
-  removeShortcutClipboardCandidateListener = window.atoolbox.onShortcutClipboardCandidate(handleShortcutClipboardCandidate)
-  removeShortcutClipboardImageCandidateListener = window.atoolbox.onShortcutClipboardImageCandidate(handleShortcutClipboardImageCandidate)
   removeApplicationUpdateStateListener = window.atoolbox.onUpdateStateChanged(handleApplicationUpdateState)
-  removeWindowHiddenListener = window.atoolbox.onWindowHidden(handleWindowHidden)
-  removeWindowShownListener = window.atoolbox.onWindowShown(handleWindowShown)
-  removeApplicationsChangedListener = window.atoolbox.onApplicationsChanged(handleApplicationsChanged)
-  removeApplicationIconsUpdatedListener = window.atoolbox.onApplicationIconsUpdated(handleApplicationIconsUpdated)
-  removeWindowSessionResetListener = window.atoolbox.onWindowSessionReset(handleWindowSessionReset)
-  removeWindowFocusSearchListener = window.atoolbox.onWindowFocusSearch(handleWindowFocusSearch)
   removeSessionExpiredListener = window.atoolbox.onSessionExpired(handleSessionExpired)
+  removeAppDataChangedListener = window.atoolbox.onAppDataChanged(() => { void handleAppDataChanged() })
+  if (isAccountWindow) {
+    document.title = '个人中心'
+    removeAccountWindowMaximizedChangedListener = window.atoolbox.onAccountWindowMaximizedChanged((maximized) => {
+      isAccountWindowMaximized.value = maximized
+    })
+    // 窗口已经开着时又被点了头像：切到请求的那个子页（未保存拦截照旧先跑）。
+    removeAccountWindowViewRequestListener = window.atoolbox.onAccountWindowViewRequest((view) => {
+      requestSelectPersonalCenterView(normalizePersonalCenterView(view))
+    })
+    // 软重载后要把最大化态对回去，否则标题栏图形和实际窗口不一致。
+    isAccountWindowMaximized.value = (await window.atoolbox.getAccountWindowState()).maximized
+  } else {
+    window.addEventListener('click', hideContextMenu)
+    window.addEventListener('resize', updateAllLauncherOverflow)
+    window.addEventListener(PLUGIN_REDIRECT_EVENT, handlePluginRedirect)
+    removeShortcutClipboardCandidateListener = window.atoolbox.onShortcutClipboardCandidate(handleShortcutClipboardCandidate)
+    removeShortcutClipboardImageCandidateListener = window.atoolbox.onShortcutClipboardImageCandidate(handleShortcutClipboardImageCandidate)
+    removeWindowHiddenListener = window.atoolbox.onWindowHidden(handleWindowHidden)
+    removeWindowShownListener = window.atoolbox.onWindowShown(handleWindowShown)
+    removeApplicationsChangedListener = window.atoolbox.onApplicationsChanged(handleApplicationsChanged)
+    removeApplicationIconsUpdatedListener = window.atoolbox.onApplicationIconsUpdated(handleApplicationIconsUpdated)
+    removeWindowSessionResetListener = window.atoolbox.onWindowSessionReset(handleWindowSessionReset)
+    removeWindowFocusSearchListener = window.atoolbox.onWindowFocusSearch(handleWindowFocusSearch)
+    // 开发者专区窗口里登记 / 移除调试插件后，启动器的插件列表要跟着变，否则磁贴还指着旧的入口。
+    removeDevPluginsChangedListener = window.atoolbox.onDevPluginsChanged(() => { void loadDevPlugins(true) })
+    removePluginOpenRequestListener = window.atoolbox.onPluginOpenRequest(handlePluginOpenRequest)
+    removeAccountWindowChangedListener = window.atoolbox.onAccountWindowChanged((open) => {
+      accountWindowOpen.value = open
+    })
+    removePersonalCenterOpenRequestListener = window.atoolbox.onPersonalCenterOpenRequest((view) => {
+      handlePersonalCenterOpenRequest(normalizePersonalCenterView(view))
+    })
+    // 软重载后仍要知道个人中心是不是已经分离出去了，否则点头像会再开一份。
+    accountWindowOpen.value = (await window.atoolbox.getAccountWindowState()).open
+  }
   applicationUpdateState.value = await window.atoolbox.getUpdateState()
   await loadData()
-  await loadAuxiliaryData()
+  if (!isAccountWindow) await loadAuxiliaryData()
   // 已登录时静默对齐一次开发者身份：侧栏那一项的文案取决于它，不能等用户点进去才知道。
   // 不 await——服务端不可达时不该拖慢启动，失败只影响那一项的文案。
   void loadDeveloperState(true)
+  // 以下都是启动器专属：自适应高度、启动项网格溢出测量在独立窗口里没有对应的界面。
+  if (isAccountWindow) return
   await nextTick()
   const workspaceElement = document.querySelector('.workspace')
   // 用于监听内容变化的工作区根元素。
@@ -3546,6 +3774,20 @@ onUnmounted(() => {
   removeWindowFocusSearchListener = null
   removeSessionExpiredListener?.()
   removeSessionExpiredListener = null
+  removeDevPluginsChangedListener?.()
+  removeDevPluginsChangedListener = null
+  removePluginOpenRequestListener?.()
+  removePluginOpenRequestListener = null
+  removeAccountWindowMaximizedChangedListener?.()
+  removeAccountWindowMaximizedChangedListener = null
+  removeAccountWindowChangedListener?.()
+  removeAccountWindowChangedListener = null
+  removeAccountWindowViewRequestListener?.()
+  removeAccountWindowViewRequestListener = null
+  removePersonalCenterOpenRequestListener?.()
+  removePersonalCenterOpenRequestListener = null
+  removeAppDataChangedListener?.()
+  removeAppDataChangedListener = null
   removeSystemThemeChangedListener?.()
   removeSystemThemeChangedListener = null
   workspaceMutationObserver?.disconnect()
@@ -3561,11 +3803,29 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <main class='app-shell' :class='themeClass'>
+  <main class='app-shell' :class='appShellClass'>
     <StatusToast :message='statusMessage' />
+    <!-- 独立窗口形态的自绘标题栏：DOM 顺序固定为 关闭 / 最小化 / 最大化，win 风格靠 CSS order 换位 -->
+    <header v-if='isAccountWindow' class='plugin-window-titlebar'>
+      <div class='plugin-window-traffic-lights' role='group' aria-label='窗口控制' @dblclick.stop>
+        <button type='button' class='plugin-window-control plugin-window-control-close' title='关闭' aria-label='关闭窗口' @click='requestClosePersonalCenter'></button>
+        <button type='button' class='plugin-window-control plugin-window-control-minimize' title='最小化' aria-label='最小化窗口' @click='handleAccountWindowMinimize'></button>
+        <button
+          type='button'
+          class='plugin-window-control plugin-window-control-zoom'
+          :class='{ "is-maximized": isAccountWindowMaximized }'
+          :title='isAccountWindowMaximized ? "还原" : "最大化"'
+          :aria-label='isAccountWindowMaximized ? "还原窗口" : "最大化窗口"'
+          @click='handleAccountWindowToggleMaximize'
+        ></button>
+      </div>
+      <!-- 标题落在拖动区里，收不到鼠标事件：双击放大与 tooltip 都归系统管，这里不要再挂 no-drag 的处理器。 -->
+      <strong class='plugin-window-title'>个人中心</strong>
+      <span class='plugin-window-titlebar-balance' aria-hidden='true'></span>
+    </header>
     <section class='workspace'
       :class='{ "personal-center-active": personalCenterOpen, "plugin-store-active": pluginStoreOpen, "plugin-active": isPluginsView() }'>
-      <header v-if='!isPluginsView() && !pluginStoreOpen' class='titlebar'>
+      <header v-if='!isAccountWindow && !isPluginsView() && !pluginStoreOpen' class='titlebar'>
         <div class='search-box' :class='{ "has-image-candidate": (hasImageCandidate || isImageCandidateLoading) && isSearchView() }'>
           <div class='launcher-brand' role='img' aria-label='AToolBox'>
             <span class='launcher-brand-mark' aria-hidden='true'>
@@ -3629,7 +3889,20 @@ onUnmounted(() => {
         </div>
       </header>
 
-      <section v-if='isSearchView()' class='panel'>
+      <!-- 插件页没有搜索框那条 .titlebar，改由宿主给所有插件铺一条统一的标题栏
+           （图标 / 插件名 / 功能副标题 / 返回启动器 / 按住拖窗口 / 双击分离）。
+           位置必须在插件页那条 v-if / v-else-if 视图链之外，插进链子中间会把 v-else-if 断开。 -->
+      <PluginFrameBar
+        v-if='!isAccountWindow && isPluginsView()'
+        :icon='pluginFrameIcon'
+        :title='pluginFrameTitle'
+        :subtitle='pluginFrameSubtitle'
+        :can-detach='pluginFrameCanDetach'
+        @back='closePluginFrame'
+        @detach='detachPluginFrame'
+      />
+
+      <section v-if='!isAccountWindow && isSearchView()' class='panel'>
         <LauncherHomeBoard
           v-if='!shouldShowSearchResults'
           :recent-tiles='recentLauncherTiles'
@@ -3678,25 +3951,26 @@ onUnmounted(() => {
         :class='{ "encoding-page": selectedPlugin?.code === "encoding_assistant" || isSelectedBuiltinWorkspacePlugin() || isSelectedRemoteVuePlugin() }'>
         <EncodingAssistantPlugin
           v-if='selectedPlugin?.code === "encoding_assistant"'
+          ref='pluginWorkspaceRef'
           v-model:input='pluginInput'
           v-model:output='pluginOutput'
           :operation='encodingOperation'
           :initial-text='pluginInput'
-          @close='closeEncodingAssistant'
           @detach='detachEncodingAssistant'
           @status='setStatus'
         />
         <BuiltinPluginHost
           v-else-if='isSelectedBuiltinWorkspacePlugin() && selectedPlugin'
+          ref='pluginWorkspaceRef'
           class='builtin-plugin-page-host'
           :plugin-code='selectedPlugin.code'
           :initial-text='remotePluginSeedText'
-          @close='closeBuiltinPlugin'
           @detach='detachBuiltinPlugin'
           @status='setStatus'
         />
         <RemotePluginHost
           v-else-if='isSelectedRemoteVuePlugin() && selectedPlugin'
+          ref='pluginWorkspaceRef'
           class='remote-plugin-page-host'
           :entry-url='selectedPlugin.entry || ""'
           :plugin-name='selectedPlugin.name'
@@ -3707,6 +3981,7 @@ onUnmounted(() => {
           :enter-action='remotePluginEnterAction'
           :dark='themeClass === "dark"'
           @status='setStatus'
+          @subtitle='remotePluginSubtitle = $event'
         />
         <template v-else>
           <div class='plugin-list'>
@@ -3780,8 +4055,9 @@ onUnmounted(() => {
               </button>
               <button v-if='currentUser' type='button' class='settings-sidebar-button'
                 :class='{ active: personalCenterView === "developer" }'
-                @click='requestSelectPersonalCenterView("developer")'>
+                @click='requestOpenDeveloperEntry()'>
                 <Code2 :size='18' /><span>{{ developerNavLabel }}</span>
+                <ExternalLink v-if='isDeveloperAccount' :size='13' class='settings-sidebar-external' aria-label='在独立窗口中打开' />
               </button>
               <button type='button' class='settings-sidebar-button settings-sidebar-settings'
                 :class='{ active: personalCenterView === "settings" }' @click='requestSelectPersonalCenterView("settings")'>
@@ -3789,19 +4065,27 @@ onUnmounted(() => {
                 <i v-if='hasApplicationUpdate' class='application-update-dot' aria-label='有新版本'></i>
               </button>
             </nav>
-            <button type='button' class='settings-sidebar-back' @click='requestClosePersonalCenter'>
-              <ArrowLeft :size='16' /><span>返回启动器</span>
+            <button type='button' class='settings-sidebar-back' @click='handlePersonalCenterBack'>
+              <ArrowLeft :size='16' /><span>{{ isAccountWindow ? '收回启动器' : '返回启动器' }}</span>
             </button>
           </aside>
 
           <div class='settings-center-main'>
-            <header class='settings-modal-header personal-center-header'>
+            <!-- 顶栏在启动器里既是拖窗口的把手、也是「双击分离」的手势区，所以走 JS 拖动通道；
+                 独立窗口里它就是一条普通标题条，拖窗口交给上面那条自绘标题栏。 -->
+            <header
+              class='settings-modal-header personal-center-header'
+              :class='{ "personal-center-drag-surface": !isAccountWindow, "is-window-dragging": isPersonalCenterHeaderDragging }'
+              :title='isAccountWindow ? undefined : "按住空白处可拖动窗口，双击把个人中心搬到独立窗口，不随启动器失焦收起"'
+              v-on='personalCenterHeaderDrag'
+              @dblclick='detachPersonalCenter'
+            >
               <div>
                 <strong>{{ personalCenterTitle }}</strong>
                 <span>{{ personalCenterSubtitle }}</span>
               </div>
               <button type='button' class='settings-modal-close personal-center-close' title='关闭'
-                @click='requestClosePersonalCenter'>
+                @click='requestClosePersonalCenter' @dblclick.stop>
                 <X :size='18' />
               </button>
             </header>
@@ -3844,22 +4128,25 @@ onUnmounted(() => {
                   <h2>{{ developerNavLabel }}</h2>
                   <p>{{ personalCenterSubtitle }}</p>
                 </header>
-                <DeveloperZonePanel
-                  v-if='isDeveloperAccount'
-                  :dev-plugins='devPlugins'
-                  :admin-url='developerAdminUrl'
-                  :server-port='devPluginPort'
-                  :is-loading='isDeveloperStateLoading'
-                  :busy-code='devPluginBusyCode'
-                  :error='devPluginError || developerError'
-                  @add-plugin='addDevPlugin'
-                  @open-plugin='openDevPluginWorkspace'
-                  @reload-plugin='reloadDevPlugin'
-                  @remove-plugin='removeDevPlugin'
-                  @open-directory='openDevPluginDirectory'
-                  @open-admin='openDeveloperAdmin'
-                  @refresh='loadDevPlugins'
-                />
+                <div v-if='isDeveloperAccount' class='developer-panel'>
+                  <section class='settings-card'>
+                    <h2 class='settings-card-title'>
+                      <Code2 :size='18' /><span>在独立窗口中打开</span>
+                    </h2>
+                    <p class='settings-card-desc'>
+                      调试插件要在编辑器和插件之间来回切，而启动器一失焦就会收起，所以开发者专区改在独立窗口里打开：
+                      它可以一直摆在屏幕一侧，还能把插件目录直接拖进去登记调试。
+                    </p>
+                    <div class='developer-admin-row'>
+                      <button type='button' class='account-save-button' @click='openDeveloperWindow()'>
+                        <ExternalLink :size='15' /><span>打开开发者专区</span>
+                      </button>
+                    </div>
+                    <p v-if='developerError' class='developer-error'>
+                      <span>{{ developerError }}</span>
+                    </p>
+                  </section>
+                </div>
                 <DeveloperApplyPanel
                   v-else
                   :application='developerApplication'
@@ -3876,6 +4163,7 @@ onUnmounted(() => {
                 :settings='settings'
                 :is-recording-shortcut='isRecordingShortcut'
                 :shortcut-label='formatShortcutLabel(settings.shortcut)'
+                :default-title-bar-style='defaultTitleBarStyle'
                 :update-available='hasApplicationUpdate'
                 :update-busy='isApplicationUpdateBusy'
                 :update-progress='applicationUpdateState.progress'
@@ -3934,6 +4222,7 @@ onUnmounted(() => {
       </section>
 
       <PluginStorePage
+        v-if='!isAccountWindow'
         :open='pluginStoreOpen'
         :theme-class='themeClass'
         :installed-plugins='plugins'
@@ -3945,6 +4234,7 @@ onUnmounted(() => {
       />
 
       <ContextMenuPanel
+        v-if='!isAccountWindow'
         :visible='contextMenu.visible'
         :style-object='contextMenuStyle'
         :item='contextMenu.item'

@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
-import { ArrowLeft, Braces } from 'lucide-vue-next'
 import { convertUrlParamsToJson } from '../../../utils/urlParams'
 
 type SeededContent = { value: string; status: string }
@@ -9,25 +8,22 @@ const props = withDefaults(defineProps<{ initialText?: string; detached?: boolea
 // 宿主传入的初始文本及窗口形态。
 
 const emit = defineEmits<{
-  close: []
   status: [message: string]
   detach: [options: { featureCode: string; initialText: string }]
 }>()
-// JSON 工具关闭、状态提示与分离事件。
+// JSON 工具状态提示与分离事件。
 
 /**
- * 请求关闭当前 JSON 工具视图。
- */
-function requestClose(): void {
-  emit('close')
-}
-
-/**
- * 双击工具栏时请求将 JSON 插件分离为独立窗口。
+ * 请求把 JSON 插件分离为独立窗口。
+ *
+ * 入口是双击宿主标题栏（components/plugins/PluginFrameBar.vue），双击落在宿主身上，
+ * 但要带走的是编辑器里当下的文本——只有本组件知道，所以由宿主顺着 requestDetach 调下来。
  */
 function requestDetach(): void {
   if (!props.detached) emit('detach', { featureCode: 'main', initialText: content.value })
 }
+
+defineExpose({ requestDetach })
 
 /**
  * 尝试格式化 JSON，解析失败时返回 null。
@@ -261,20 +257,6 @@ function handleKeydown(event: KeyboardEvent): void {
 
 <template>
   <div class="plugin-tool-workspace remote-json-workspace remote-json-single">
-    <header class="plugin-tool-header plugin-detachable-titlebar" @dblclick="requestDetach">
-      <div class="plugin-tool-tabs" aria-label="JSON 工具">
-        <span class="plugin-tool-tab plugin-tool-tab-active">
-          <span class="plugin-tool-tab-icon" aria-hidden="true"><Braces :size="15" :stroke-width="2.2" /></span>
-          JSON
-        </span>
-        <span class="plugin-tool-tab plugin-tool-tab-muted">格式化与转换</span>
-      </div>
-      <button v-if="!detached" type="button" class="plugin-tool-return" @click.stop="requestClose" @dblclick.stop>
-        <ArrowLeft :size="15" :stroke-width="2.2" />
-        返回启动器
-      </button>
-    </header>
-
     <section class="plugin-code-card remote-json-single-panel">
       <div class="remote-json-editor">
         <div ref="gutterRef" class="remote-json-gutter" :style="{ width: `${gutterWidth}px` }" aria-hidden="true">

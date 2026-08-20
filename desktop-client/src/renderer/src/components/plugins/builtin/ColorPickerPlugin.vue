@@ -1,17 +1,17 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
-import { ArrowLeft, Pipette } from 'lucide-vue-next'
+import { Pipette } from 'lucide-vue-next'
 
 type EyeDropperResult = { sRGBHex: string }
 type EyeDropperConstructor = new () => { open: () => Promise<EyeDropperResult> }
 
-const props = withDefaults(defineProps<{ detached?: boolean }>(), { detached: false })
-// 当前取色器所在的窗口形态。
+// 只声明不读取：标题栏（含返回 / 拖动）已归宿主，取色器自己不再关心跑在哪种窗口里，
+// 但这个 prop 得留着，免得宿主传下来的 detached 落到根元素上变成一个多余的属性。
+defineProps<{ detached?: boolean }>()
 const emit = defineEmits<{
-  close: []
   status: [message: string]
 }>()
-// 取色器关闭与状态提示事件。
+// 取色器状态提示事件。
 const pickerUnavailable = ref(false)
 // 当前运行环境是否缺少屏幕取色能力。
 
@@ -37,13 +37,6 @@ function normalizeHex(value: string): string {
  */
 function closeWorkspace(): void {
   window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
-}
-
-/**
- * 请求关闭当前取色器视图。
- */
-function requestClose(): void {
-  emit('close')
 }
 
 /**
@@ -86,19 +79,6 @@ onMounted(() => {
 
 <template>
   <div class="plugin-tool-workspace color-picker-workspace">
-    <header class="plugin-tool-header">
-      <div class="plugin-tool-tabs" aria-label="取色器">
-        <span class="plugin-tool-tab plugin-tool-tab-active">
-          <span class="plugin-tool-tab-icon" aria-hidden="true"><Pipette :size="15" :stroke-width="2.2" /></span>
-          取色器
-        </span>
-        <span class="plugin-tool-tab plugin-tool-tab-muted">屏幕取色</span>
-      </div>
-      <button type="button" class="plugin-tool-return" @click="requestClose">
-        <ArrowLeft :size="15" :stroke-width="2.2" />
-        {{ props.detached ? '关闭窗口' : '返回启动器' }}
-      </button>
-    </header>
     <section class="plugin-code-card color-picker-launch-state" role="status">
       <span class="color-picker-launch-icon" aria-hidden="true"><Pipette :size="24" /></span>
       <strong>{{ pickerUnavailable ? '无法启动屏幕取色' : '正在启动屏幕取色…' }}</strong>

@@ -1,5 +1,6 @@
 import { createApp } from 'vue'
 import App from './App.vue'
+import DeveloperWindowApp from './DeveloperWindowApp.vue'
 import PluginWindowApp from './PluginWindowApp.vue'
 import { ensureBrowserMock } from './browserMock'
 import { installScreenEyeDropper } from './utils/screenEyeDropper'
@@ -8,9 +9,9 @@ import './style.css'
 ensureBrowserMock()
 installScreenEyeDropper()
 
-const isPluginWindow = new URLSearchParams(window.location.search).get('window') === 'plugin'
-// 当前渲染页是否为独立插件窗口入口。
-const rootComponent = isPluginWindow ? PluginWindowApp : App
+const windowKind = new URLSearchParams(window.location.search).get('window') || ''
+// 当前渲染页要装载的窗口类型：'plugin' 独立插件窗口、'developer' 开发者专区窗口，空为主窗体。
+const rootComponent = windowKind === 'plugin' ? PluginWindowApp : windowKind === 'developer' ? DeveloperWindowApp : App
 // 当前页面使用的根组件。
 const app = createApp(rootComponent)
 // Vue 应用实例。

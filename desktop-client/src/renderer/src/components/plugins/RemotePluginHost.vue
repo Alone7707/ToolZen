@@ -23,8 +23,12 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   status: [message: string]
+  subtitle: [text: string]
+  ready: []
 }>()
-// 远程插件状态提示事件。
+// 远程插件状态提示、顶栏副标题，以及「模块已出结果」事件。
+// ready 是给宿主那层过场遮罩用的：成功、失败、压根没有入口都算出了结果，遮罩到这里该撤了，
+// 只报成功的话一次加载失败就能把遮罩永久卡在屏幕上（错误提示还被它盖着，用户连重试都点不到）。
 
 /** 将 Vue 运行时挂到 window，供远程 ESM 插件使用。 */
 onMounted(() => {
@@ -49,8 +53,25 @@ const apiContext = computed<PluginApiContext | null>(() => {
     pluginName: props.pluginName,
     getEnterAction: () => resolvedEnterAction.value,
     isDarkColors: () => Boolean(props.dark),
-    closeCurrentPlugin: props.detached ? () => { void window.atoolbox.closePluginWindow() } : undefined
+    closeCurrentPlugin: props.detached ? () => { void window.atoolbox.closePluginWindow() } : undefined,
+    // 插件写的副标题要落到主窗体那条顶栏上；独立窗口里没人接这个事件，自然是空操作。
+    onSubtitleChange: (text) => emit('subtitle', text)
   })
+})
+
+/**
+ * 把「分离」透给宿主顶栏。
+ *
+ * 顶栏的双击落在宿主身上，但带走什么由插件说：注册过 api.setDetachPayload 就用它给的载荷，
+ * 没注册就按 detachWindow 的老规矩落回本次进入动作的默认值——三方插件不写一行代码也能被分离。
+ */
+defineExpose({
+  requestDetach: (): void => {
+    const context = apiContext.value
+    // 当前插件的 API 上下文。
+    if (!context) return
+    void context.api.detachWindow(context.getDetachPayload() ?? undefined)
+  }
 })
 
 /** 组件挂载或进入动作变化时向插件派发 onPluginEnter。 */
@@ -59,7 +80,11 @@ watch(
   ([context, action], previous) => {
     const previousContext = previous?.[0]
     // 上一个 API 上下文。
-    if (previousContext && previousContext !== context) previousContext.emitOut()
+    if (previousContext && previousContext !== context) {
+      previousContext.emitOut()
+      // 换插件了：上一个插件写的副标题不能留在顶栏上。
+      emit('subtitle', '')
+    }
     context?.emitEnter(action)
   },
   { flush: 'post' }
@@ -67,6 +92,7 @@ watch(
 
 onUnmounted(() => {
   apiContext.value?.emitOut()
+  emit('subtitle', '')
 })
 
 const loadError = shallowRef('')
@@ -83,6 +109,7 @@ const AsyncRemotePlugin = computed(() => {
   return defineAsyncComponent({
     loader: () => loadRemotePluginComponent(entryUrl, props.version).then((component) => {
       loadError.value = ''
+      emit('ready')
       return component
     }),
     delay: 80,
@@ -92,6 +119,7 @@ const AsyncRemotePlugin = computed(() => {
       // 远程插件加载失败提示。
       loadError.value = message
       emit('status', `加载失败：${message}`)
+      emit('ready')
       fail()
     }
   })
@@ -106,13 +134,20 @@ function retryLoad(): void {
   if (entryUrl) clearRemotePluginCache(entryUrl)
   loadError.value = ''
   reloadToken.value += 1
+  // 组件重建后插件会重新调 setSubtitle，先把旧的清掉。
+  emit('subtitle', '')
 }
 
 watch(
   () => [props.entryUrl, props.version],
   () => {
     loadError.value = ''
-    if (!props.entryUrl?.trim()) emit('status', '未配置远程插件入口')
+    emit('subtitle', '')
+    // 没有入口就没有要等的东西，直接告诉宿主别再盖着了。
+    if (!props.entryUrl?.trim()) {
+      emit('status', '未配置远程插件入口')
+      emit('ready')
+    }
   },
   { immediate: true }
 )

@@ -75,6 +75,16 @@ type DevPluginStatus = {
   entryUrl: string
 }
 
+/** 拖拽登记调试插件的结果：逐个目录登记，失败的单独回报原因。 */
+type DevPluginDropResult = {
+  devPlugins: DevPluginStatus[]
+  plugins: PluginRecord[]
+  /** 本次登记成功的调试插件（登记记录本身不含目录可用性与运行时入口）。 */
+  records: Omit<DevPluginStatus, 'available' | 'entryUrl'>[]
+  /** 本次登记失败的路径与原因。 */
+  failures: { path: string; message: string }[]
+}
+
 
 /** 插件剪贴板自动识别规则（可执行匹配）。 */
 type PluginClipboardRule = {
@@ -304,6 +314,8 @@ type PinnedLauncherPayload = Omit<PinnedLauncher, 'id' | 'userId' | 'createdAt'>
 type Settings = {
   shortcut: string
   theme: 'light' | 'dark' | 'system'
+  /** 独立窗口自绘标题栏的风格；缺失或非法时由主进程按本机平台补默认。 */
+  titleBarStyle: 'mac' | 'win'
   searchHistoryEnabled: boolean
   maxSearchHistory: number
   opacity: number
@@ -409,12 +421,22 @@ type AToolBoxApi = {
   listDevPlugins: () => Promise<{ devPlugins: DevPluginStatus[]; plugins: PluginRecord[]; port: number }>
   /** 选择插件根目录并登记为调试插件；取消选择时 canceled 为 true。 */
   addDevPlugin: () => Promise<{ canceled: boolean; devPlugins: DevPluginStatus[]; plugins: PluginRecord[]; record?: DevPluginStatus }>
+  /** 把拖入的目录（或目录下的 manifest.json）登记为调试插件；仅开发者专区窗口可用。 */
+  addDevPluginPaths: (paths: string[]) => Promise<DevPluginDropResult>
+  /** 读取拖拽项对应的本地绝对路径；拿不到时返回空串。 */
+  getDroppedPath: (file: File) => string
+  /** 调试插件登记发生变化（另一个窗口登记 / 移除 / 重载后由主进程推送）。 */
+  onDevPluginsChanged: (callback: () => void) => () => void
   /** 移除一个调试插件登记。 */
   removeDevPlugin: (code: string) => Promise<{ devPlugins: DevPluginStatus[]; plugins: PluginRecord[] }>
   /** 重新读取该调试插件目录下的 manifest.json。 */
   reloadDevPlugin: (code: string) => Promise<{ devPlugins: DevPluginStatus[]; plugins: PluginRecord[]; record: DevPluginStatus }>
   /** 在系统文件管理器中打开该调试插件目录。 */
   openDevPluginDirectory: (code: string) => Promise<boolean>
+  /** 唤出主窗体并在其中打开该调试插件；仅开发者专区窗口可用。 */
+  openDevPluginInMainWindow: (code: string) => Promise<boolean>
+  /** 主进程要求本窗口打开某个插件（开发者专区点「打开调试」时推给主窗体）。 */
+  onPluginOpenRequest: (callback: (payload: { pluginCode: string }) => void) => () => void
   togglePlugin: (code: string) => Promise<PluginRecord[]>
   importPlugin: () => Promise<PluginRecord[]>
   /** 安装官方远程 Vue 插件（元数据 + entryUrl）。 */
@@ -457,6 +479,40 @@ type AToolBoxApi = {
   onPluginWindowMaximizedChanged: (callback: (maximized: boolean) => void) => () => void
   /** 关闭当前独立插件窗口；主窗体调用时不执行关闭。 */
   closePluginWindow: () => Promise<boolean>
+  /** 打开（或聚焦）开发者专区独立窗口；非开发者账号会被主进程拒绝。 */
+  openDeveloperWindow: () => Promise<boolean>
+  /** 获取开发者专区窗口的最大化状态。 */
+  getDeveloperWindowState: () => Promise<{ maximized: boolean } | null>
+  /** 最小化开发者专区窗口。 */
+  minimizeDeveloperWindow: () => Promise<boolean>
+  /** 切换开发者专区窗口的最大化与还原状态。 */
+  toggleDeveloperWindowMaximize: () => Promise<{ maximized: boolean } | null>
+  /** 监听开发者专区窗口的最大化状态变化。 */
+  onDeveloperWindowMaximizedChanged: (callback: (maximized: boolean) => void) => () => void
+  /** 关闭开发者专区窗口；其他窗口调用时不执行关闭。 */
+  closeDeveloperWindow: () => Promise<boolean>
+  /** 打开（或聚焦）个人中心独立窗口，可指定进来停在哪个子页。 */
+  openAccountWindow: (view?: 'account' | 'developer' | 'settings') => Promise<boolean>
+  /** 读取个人中心窗口状态：open 给主窗体判断头像该聚焦还是内嵌打开，maximized 给窗口自己对标题栏图形。 */
+  getAccountWindowState: () => Promise<{ open: boolean; maximized: boolean }>
+  /** 最小化个人中心窗口。 */
+  minimizeAccountWindow: () => Promise<boolean>
+  /** 切换个人中心窗口的最大化与还原状态。 */
+  toggleAccountWindowMaximize: () => Promise<{ maximized: boolean } | null>
+  /** 关闭个人中心窗口；其他窗口调用时不执行关闭。 */
+  closeAccountWindow: () => Promise<boolean>
+  /** 把个人中心收回启动器：主窗体按同一子页打开个人中心，独立窗口随即关闭。 */
+  reattachAccountWindow: (view?: 'account' | 'developer' | 'settings') => Promise<boolean>
+  /** 监听个人中心窗口的最大化状态变化。 */
+  onAccountWindowMaximizedChanged: (callback: (maximized: boolean) => void) => () => void
+  /** 主窗体侧：监听个人中心窗口的开关，用来切换头像的行为。 */
+  onAccountWindowChanged: (callback: (open: boolean) => void) => () => void
+  /** 个人中心窗口侧：已经开着时又被请求打开，切到请求的子页。 */
+  onAccountWindowViewRequest: (callback: (view: string) => void) => () => void
+  /** 主窗体侧：收回启动器时按指定子页打开内嵌个人中心。 */
+  onPersonalCenterOpenRequest: (callback: (view: string) => void) => () => void
+  /** 监听「本地数据被另一个窗口改了」，据此重新拉一次数据。 */
+  onAppDataChanged: (callback: (reason: string) => void) => () => void
   /** 全屏取色（Electron 内替代原生 EyeDropper；null 表示取消）。 */
   pickScreenColor: () => Promise<{ sRGBHex: string } | null>
   /** 读取取色覆盖窗当前光标附近的小块像素（仅覆盖窗使用）。 */
@@ -492,6 +548,10 @@ type AToolBoxApi = {
   getSystemTheme: () => Promise<'light' | 'dark'>
   onThemeSettingChanged: (callback: (theme: 'light' | 'dark' | 'system') => void) => () => void
   onSystemThemeChanged: (callback: (theme: 'light' | 'dark') => void) => () => void
+  /** 本机平台默认的独立窗口标题栏风格（macOS 为 mac，其余为 win）。 */
+  getDefaultTitleBarStyle: () => Promise<'mac' | 'win'>
+  /** 标题栏风格设置变化（保存设置后由主进程推给各独立窗口）。 */
+  onTitleBarStyleChanged: (callback: (titleBarStyle: 'mac' | 'win') => void) => () => void
   onWindowHidden: (callback: () => void) => () => void
   onWindowShown: (callback: () => void) => () => void
   onApplicationsChanged: (callback: (applications: unknown) => void) => () => void
@@ -536,6 +596,9 @@ type AToolBoxApi = {
   resizeWindowHeight: (payload: { height: number; minimumHeight?: number; animate?: boolean; durationMs?: number }) => Promise<number>
   holdWindowVisible: () => Promise<boolean>
   releaseWindowVisible: () => Promise<boolean>
+  beginWindowDrag: () => void
+  updateWindowDrag: () => void
+  endWindowDrag: () => void
   minimizeWindow: () => Promise<void>
   closeWindow: () => Promise<void>
 }

@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { screen } from 'electron'
 import { nativeTheme } from 'electron'
 import { spawn } from 'node:child_process'
-import { chmodSync, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, watch, writeFileSync, type FSWatcher } from 'node:fs'
+import { chmodSync, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, watch, writeFileSync, type FSWatcher, type Stats } from 'node:fs'
 import { basename, dirname, extname, isAbsolute, join } from 'node:path'
 import { Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
@@ -51,7 +51,7 @@ type RecentLauncherRecord = { id: number; itemKey: string; itemType: RecentLaunc
 type RecentLauncherPayload = Omit<RecentLauncherRecord, 'id' | 'lastUsedAt'>
 type PinnedLauncherRecord = { id: number; userId: number; itemKey: string; itemType: LauncherItemType; title: string; description: string; icon?: string; keyword?: string; applicationPath?: string; targetPath?: string; applicationLaunchCommand?: string; applicationLaunchArgs?: string[]; createdAt: string }
 type PinnedLauncherPayload = Omit<PinnedLauncherRecord, 'id' | 'userId' | 'createdAt'>
-type Settings = { shortcut: string; theme: 'light' | 'dark' | 'system'; searchHistoryEnabled: boolean; maxSearchHistory: number; opacity: number; sessionResetSeconds: number; autoLaunch: boolean; autoUpdate: boolean; apiBaseUrl: string; syncEnabled: boolean; serverToken: string; webdavUrl: string; webdavUsername: string; webdavPassword: string; webdavRemotePath: string }
+type Settings = { shortcut: string; theme: 'light' | 'dark' | 'system'; /** 独立窗口自绘标题栏的风格；缺失或非法时按本机平台补默认。 */ titleBarStyle: 'mac' | 'win'; searchHistoryEnabled: boolean; maxSearchHistory: number; opacity: number; sessionResetSeconds: number; autoLaunch: boolean; autoUpdate: boolean; apiBaseUrl: string; syncEnabled: boolean; serverToken: string; webdavUrl: string; webdavUsername: string; webdavPassword: string; webdavRemotePath: string }
 type AppData = { users: UserRecord[]; currentUserId: number | null; plugins: PluginRecord[]; devPlugins: DevPluginRecord[]; logs: OperationLog[]; searchHistory: SearchHistoryRecord[]; recentLaunchers: RecentLauncherRecord[]; pinnedLaunchers: PinnedLauncherRecord[]; settings: Settings }
 /**
  * 本地调试插件的登记信息。
@@ -75,6 +75,9 @@ type PluginWindowOpenPayload = { pluginCode?: unknown; title?: unknown; featureC
 type PluginWindowContext = { pluginCode: string; pluginName: string; pluginType: 'builtin' | 'local' | 'remote'; entry?: string; version?: string; config: Record<string, string | number | boolean>; featureCode: string; initialText: string; initialOutput: string; title: string; theme: 'light' | 'dark' | 'system' }
 type ResolvedPluginWindowRequest = { context: PluginWindowContext; width: number; height: number }
 type PluginWindowState = { maximized: boolean }
+type AccountWindowView = 'account' | 'developer' | 'settings'
+type AccountWindowState = { open: boolean; maximized: boolean }
+type AppDataChangeReason = 'settings' | 'auth' | 'profile' | 'import' | 'restore'
 type AppReleaseInfo = { id: number; version: string; notes: string; platform: string; arch: string; fileName: string; sizeBytes: number; sha256: string; status: 'draft' | 'published'; downloadUrl: string | null; publishedAt: string | null }
 type UpdateCheckResult = { currentVersion: string; latestVersion: string | null; updateAvailable: boolean; notes: string; sizeBytes: number; sha256: string; downloadUrl: string | null; publishedAt: string | null; message: string; checkedAt: string }
 type AppUpdatePhase = 'idle' | 'checking' | 'available' | 'downloading' | 'ready' | 'error'
@@ -86,6 +89,11 @@ const pluginWindows = new Map<number, BrowserWindow>()
 // 按 webContents 标识管理的独立窗口集合，每次分离请求对应一个窗口实例。
 const pluginWindowContexts = new Map<number, PluginWindowContext>()
 // 按 webContents 标识隔离的独立插件窗口可信上下文。
+let developerWindow: BrowserWindow | null = null
+// 开发者专区独立窗口。全局单例：它是一个工作台而不是文档窗口，开第二个只会让两份列表互相覆盖。
+let accountWindow: BrowserWindow | null = null
+// 个人中心独立窗口（双击个人中心顶部分离出来的）。同样是全局单例：账号与设置只有一份，
+// 开第二个就会出现两份表单同时编辑、后保存的把先保存的盖掉。
 let mainWindowPresented = false
 // 主窗口当前是否以用户可见、可交互状态呈现。
 let mainWindowTargetOpacity = 1
@@ -242,6 +250,16 @@ const pluginWindowMaximumHeight = 1200
 // 插件可请求的最大初始高度。
 const pluginWindowMaximumInitialTextLength = 4 * 1024 * 1024
 // 独立窗口允许携带的最大初始文本长度。
+const developerWindowMinimumWidth = 720
+// 开发者专区窗口最小宽度：再窄下去调试插件那一行的四个按钮就会换行叠成两排。
+const developerWindowMinimumHeight = 560
+// 开发者专区窗口最小高度。
+const accountWindowMinimumWidth = 860
+// 个人中心窗口最小宽度：个人中心是「侧栏 + 内容」两栏布局，再窄侧栏就会把内容挤没。
+const accountWindowMinimumHeight = 600
+// 个人中心窗口最小高度。
+const devPluginDropLimit = 8
+// 单次拖拽最多登记的插件目录数量，避免误把一个装满目录的父文件夹整批拖进来。
 const detachableBuiltinPluginCodes = new Set(['encoding_assistant', 'json_toolbox'])
 // 当前提供独立窗口视图的内置插件编码。
 const encodingAssistantFeatureCodes = new Set(['date', 'uuid', 'guid', 'md5', 'sha1', 'sha224', 'sha256', 'sha384', 'sha512', 'base64_encode', 'base64_decode', 'url_encode', 'url_decode', 'unicode_encode', 'unicode_decode', 'number_convert', 'html_encode', 'html_decode'])
@@ -271,7 +289,17 @@ function resolveDefaultApiBaseUrl(): string {
   return (process.env.ATOOLBOX_API_BASE_URL || (app.isPackaged ? prodApiBaseUrl : devApiBaseUrl)).replace(/\/+$/, '')
 }
 
-const defaultSettings: Settings = { shortcut: 'CommandOrControl+Space', theme: 'system', searchHistoryEnabled: true, maxSearchHistory: 100, opacity: 96, sessionResetSeconds: 30, autoLaunch: false, autoUpdate: true, apiBaseUrl: resolveDefaultApiBaseUrl(), syncEnabled: false, serverToken: '', webdavUrl: '', webdavUsername: '', webdavPassword: '', webdavRemotePath: '/AToolBox/backups' }
+/**
+ * 本机默认的独立窗口标题栏风格。
+ *
+ * 只有 macOS 用交通灯，Windows 与 Linux 一律按 win 风格来：Linux 各桌面环境的按钮
+ * 造型不统一，但「按钮在右上角」是共同点，跟 win 风格是一路的。
+ */
+function getPlatformTitleBarStyle(): Settings['titleBarStyle'] {
+  return process.platform === 'darwin' ? 'mac' : 'win'
+}
+
+const defaultSettings: Settings = { shortcut: 'CommandOrControl+Space', theme: 'system', titleBarStyle: getPlatformTitleBarStyle(), searchHistoryEnabled: true, maxSearchHistory: 100, opacity: 96, sessionResetSeconds: 30, autoLaunch: false, autoUpdate: true, apiBaseUrl: resolveDefaultApiBaseUrl(), syncEnabled: false, serverToken: '', webdavUrl: '', webdavUsername: '', webdavPassword: '', webdavRemotePath: '/AToolBox/backups' }
 // 默认设置。
 const defaultData: AppData = { users: [], currentUserId: null, plugins: defaultPlugins, devPlugins: [], logs: [], searchHistory: [], recentLaunchers: [], pinnedLaunchers: [], settings: defaultSettings }
 // 默认应用数据。
@@ -304,6 +332,14 @@ function normalizeApiBaseUrl(value?: string): string {
 }
 
 /**
+ * 规范化独立窗口标题栏风格：只认 mac / win，其余（老配置里没有这个字段、或被人改坏）
+ * 一律回落到本机平台的默认风格。
+ */
+function normalizeTitleBarStyle(value?: unknown): Settings['titleBarStyle'] {
+  return value === 'mac' || value === 'win' ? value : getPlatformTitleBarStyle()
+}
+
+/**
  * 规范化设置对象，补齐缺失字段并校正合法范围。
  */
 function normalizeSettings(settings?: Partial<Settings> & Record<string, unknown>): Settings {
@@ -320,6 +356,7 @@ function normalizeSettings(settings?: Partial<Settings> & Record<string, unknown
   return {
     shortcut: merged.shortcut,
     theme: merged.theme,
+    titleBarStyle: normalizeTitleBarStyle(merged.titleBarStyle),
     searchHistoryEnabled: merged.searchHistoryEnabled,
     maxSearchHistory: merged.maxSearchHistory,
     opacity: merged.opacity,
@@ -717,11 +754,32 @@ function isEncodingFeatureRecent(item: { pluginCode?: string; itemKey?: string }
 }
 
 /**
- * 清理已删除插件和旧编码助手整体入口的最近使用记录。
+ * 汇总当前登记的调试插件编码。
+ *
+ * 这份名单只有主进程有：applyDevPlugins 把调试插件按 pluginType: 'local' 并进 plugins，
+ * 到了渲染层它和普通本地插件一模一样，而渲染层的 AppData 里根本没有 devPlugins 字段。
+ * 所以「最近使用别显示调试插件」这道闸门只能在主进程把。
  */
-function normalizeRecentLaunchers(items: RecentLauncherRecord[], plugins: PluginRecord[] = []): RecentLauncherRecord[] {
+function collectDevPluginCodes(devPlugins: DevPluginRecord[] = []): Set<string> {
+  return new Set(devPlugins.map((record) => String(record?.code || '').trim()).filter((code) => code.length > 0))
+}
+
+/**
+ * 清理已删除插件、旧编码助手整体入口和开发者调试插件的最近使用记录。
+ *
+ * 调试插件是开发者临时登记的本地目录，改一版重登记一次、调完就撤，
+ * 留在启动器的最近使用里只会攒下一堆点不开的磁贴，因此读出来就直接滤掉。
+ * readData 末尾会把「规范化后与磁盘不一致」的结果落盘，所以这里滤掉即等于清掉。
+ */
+function normalizeRecentLaunchers(
+  items: RecentLauncherRecord[],
+  plugins: PluginRecord[] = [],
+  devPlugins: DevPluginRecord[] = []
+): RecentLauncherRecord[] {
   const installedCodes = new Set(plugins.map((plugin) => plugin.code))
   // 当前已安装插件编码。
+  const devPluginCodes = collectDevPluginCodes(devPlugins)
+  // 当前登记的调试插件编码。
   const seenPluginKeys = new Set<string>()
   // 已保留的插件最近记录键。
   return items.flatMap((item) => {
@@ -734,6 +792,7 @@ function normalizeRecentLaunchers(items: RecentLauncherRecord[], plugins: Plugin
     // 最近使用项对应的插件编码。
     if (!baseCode || baseCode === 'encoding_assistant') return []
     if (removedBuiltinPluginCodes.has(baseCode)) return []
+    if (devPluginCodes.has(baseCode)) return []
     if (installedCodes.size > 0 && !installedCodes.has(baseCode) && !builtinPluginCodes.has(baseCode)) return []
     const itemKey = `plugin:${baseCode}`
     // 同一插件只保留最近的一条记录。
@@ -843,8 +902,8 @@ function readData(): AppData {
   // 规范化后的设置（官方插件入口按服务端地址拼接）。
   const plugins = mergeDefaultPlugins(parsedData.plugins || [])
   // 合并官方插件后的插件列表。
-  const recentLaunchers = normalizeRecentLaunchers(parsedData.recentLaunchers || [], plugins)
-  // 清理旧版最近记录中的输入内容及重复插件项。
+  const recentLaunchers = normalizeRecentLaunchers(parsedData.recentLaunchers || [], plugins, parsedData.devPlugins || [])
+  // 清理旧版最近记录中的输入内容、重复插件项，以及开发者调试插件。
   const searchHistory = normalizeSearchHistory(parsedData.searchHistory || [])
   // 清理旧版快捷识别的原始内容，以及历史项自我复制出来的重复卡片。
   const data: AppData = {
@@ -910,6 +969,8 @@ function clearExpiredServerSession(): void {
   appendLog(data, 'auth', user?.username || 'unknown', 'Server token rejected, cleared local session')
   writeData(data)
   mainWindow?.webContents.send('auth:session-expired')
+  accountWindow?.webContents.send('auth:session-expired')
+  closeDeveloperWindowForSessionEnd()
 }
 
 /**
@@ -988,6 +1049,14 @@ function deletePinnedLauncherRecord(data: AppData, itemKey: string): PinnedLaunc
  * 记录应用或插件的最近启动信息。
  */
 function addRecentLauncherRecord(data: AppData, payload: RecentLauncherPayload): RecentLauncherRecord[] {
+  // 调试插件不进最近使用。渲染层分不出调试插件和普通本地插件，进插件时是无条件上报的，
+  // 所以写入侧的闸门放在这里；读取侧的 normalizeRecentLaunchers 负责清历史记录。
+  // 直接返回现有列表，渲染层拿到的就是不含它的那一份。
+  if (payload.itemType === 'plugin') {
+    const devPluginCode = resolveBasePluginCode(payload.pluginCode, payload.itemKey)
+    // 本次上报对应的插件编码。
+    if (devPluginCode && collectDevPluginCodes(data.devPlugins).has(devPluginCode)) return data.recentLaunchers
+  }
   const itemKey = String(payload.itemKey || '').trim()
   // 最近启动项去重键。
   const existingItem = data.recentLaunchers.find((item) => item.itemKey === itemKey)
@@ -1776,6 +1845,39 @@ function getMainWindowAvailableMaximumHeight(workArea: Rectangle): number {
 }
 
 /**
+ * 主窗体「应用侧认定」的窗口尺寸（DIP）。
+ *
+ * 为什么不直接问 getBounds：Chromium 在 DIP 与物理像素之间换算用的是「包住取整」——原点向下取整、
+ * 尺寸向上取整，好让 DIP 矩形能盖住整数物理像素。非整数缩放（如 150%）下 getBounds → setBounds
+ * 往返一次，宽高就各被撑大 1px；往返得越多撑得越大。拖动时每个 pointermove 都往返一次，窗口就会
+ * 越拖越大；高度动画、按内容改高、唤出居中每调用一次也会让宽度悄悄 +1。
+ * 所以尺寸改由这里记账：写边界时一并记下，要用时读记账值，永不拿系统读回的尺寸再写回去。
+ */
+let mainWindowAppliedSize: { width: number; height: number } | null = null
+
+/**
+ * 写入主窗体边界，并记下这一次应用的尺寸。
+ * 所有改主窗体边界的地方都要走这里，否则记账值会和窗口真实尺寸脱节。
+ */
+function applyMainWindowBounds(bounds: { x: number; y: number; width: number; height: number }): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return
+  mainWindowAppliedSize = { width: bounds.width, height: bounds.height }
+  mainWindow.setBounds(bounds, false)
+}
+
+/**
+ * 读取主窗体应用侧尺寸；还没记过账（窗口刚建好、边界一次没改过）就以系统当前尺寸开账。
+ */
+function readMainWindowSize(): { width: number; height: number } {
+  if (!mainWindowAppliedSize && mainWindow && !mainWindow.isDestroyed()) {
+    const bounds = mainWindow.getBounds()
+    // 首次开账时的窗口边界。
+    mainWindowAppliedSize = { width: bounds.width, height: bounds.height }
+  }
+  return mainWindowAppliedSize || { width: mainWindowMinimumWidth, height: mainWindowMinimumHeight }
+}
+
+/**
  * 将主窗口移动到鼠标所在屏幕的固定顶部位置，并保持水平居中。
  */
 function positionMainWindowOnCursorDisplay(): void {
@@ -1785,19 +1887,21 @@ function positionMainWindowOnCursorDisplay(): void {
   const workArea = screen.getDisplayNearestPoint(cursorPoint).workArea
   // 鼠标所在显示器的可用工作区。
   const currentBounds = mainWindow.getBounds()
-  // 主窗口当前边界。
-  const targetX = Math.round(workArea.x + (workArea.width - currentBounds.width) / 2)
+  // 主窗口当前边界，只取位置。
+  const currentSize = readMainWindowSize()
+  // 主窗口应用侧尺寸。
+  const targetX = Math.round(workArea.x + (workArea.width - currentSize.width) / 2)
   // 目标水平居中坐标。
   const targetY = getMainWindowFixedTop(workArea)
   // 相对工作区顶部固定的目标坐标。
-  const targetHeight = Math.min(currentBounds.height, getMainWindowAvailableMaximumHeight(workArea))
+  const targetHeight = Math.min(currentSize.height, getMainWindowAvailableMaximumHeight(workArea))
   // 当前屏幕固定位置下允许保留的窗口高度。
-  if (currentBounds.x === targetX && currentBounds.y === targetY && currentBounds.height === targetHeight) return
+  if (currentBounds.x === targetX && currentBounds.y === targetY && currentSize.height === targetHeight) return
   stopWindowHeightAnimation()
   const currentMinimumHeight = mainWindow.getMinimumSize()[1]
   // 当前主窗口最小高度限制。
   if (targetHeight < currentMinimumHeight) mainWindow.setMinimumSize(mainWindowMinimumWidth, targetHeight)
-  mainWindow.setBounds({ x: targetX, y: targetY, width: currentBounds.width, height: targetHeight }, false)
+  applyMainWindowBounds({ x: targetX, y: targetY, width: currentSize.width, height: targetHeight })
 }
 
 /**
@@ -1916,6 +2020,18 @@ async function runWithVisibleNativeDialog<T>(action: (ownerWindow: BrowserWindow
   } finally {
     releaseMainWindowVisibilityLock()
   }
+}
+
+/**
+ * 按 IPC 发送者挑一个能挂系统对话框的宿主窗口。
+ *
+ * 个人中心分离成独立窗口后，「导出/导入本地数据」可能是从那个窗口点的。它自己就是常驻窗口，
+ * 对话框直接挂在它身上；反过来走可见锁只会把隐藏着的启动器硬拽到用户面前（理由同
+ * pickPluginDirectory 的注释）。
+ */
+async function runWithNativeDialogOwner<T>(senderId: number, action: (ownerWindow: BrowserWindow | null) => Promise<T>): Promise<T> {
+  if (isAccountWindowSender(senderId) && accountWindow && !accountWindow.isDestroyed()) return action(accountWindow)
+  return runWithVisibleNativeDialog(action)
 }
 
 let screenPickResolver: ((result: { sRGBHex: string } | null) => void) | null = null
@@ -2730,6 +2846,54 @@ function endFloatImageDrag(contentsId: number): void {
 }
 
 /**
+ * 按住主窗体上某片区域拖动窗口时的起点（窗口边界 + 光标位置）。
+ *
+ * 官方插件的工具栏不能用 -webkit-app-region: drag：拖动区在 Windows 上会被系统当作原生标题栏，
+ * 按下之后鼠标消息全进系统的非客户区处理，DOM 连 dblclick 都收不到——那条带子上「双击分离独立窗口」
+ * 和「按住拖动窗口」就只能二选一。改成渲染层自己接 pointer 事件、位移交给这里算，两个手势才能落在同一片区域上。
+ */
+let mainWindowDragSession: { startPosition: Electron.Point; startCursor: Electron.Point } | null = null
+
+/**
+ * 记录主窗体一次拖动的起点。
+ * 位移在主进程按屏幕光标算，不用渲染层的事件坐标：那份坐标会被页面缩放倍率带偏。
+ */
+function beginMainWindowDrag(contentsId: number): void {
+  if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.id !== contentsId) return
+  const bounds = mainWindow.getBounds()
+  // 按下瞬间的窗口边界，只取位置；尺寸走 readMainWindowSize 的记账值。
+  mainWindowDragSession = { startPosition: { x: bounds.x, y: bounds.y }, startCursor: screen.getCursorScreenPoint() }
+}
+
+/**
+ * 拖动中让主窗体跟上光标。
+ * 尺寸取应用侧记账值：拖动期间插件页可能刚好在跑高度动画，记账值会跟着动画走，不会把窗口拽回旧高度；
+ * 而每帧向系统读回尺寸再写回去会在非整数缩放下把窗口越拖越大（见 mainWindowAppliedSize）。
+ */
+function updateMainWindowDrag(contentsId: number): void {
+  if (!mainWindowDragSession || !mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.id !== contentsId) return
+  const cursor = screen.getCursorScreenPoint()
+  // 当前光标屏幕坐标。
+  const size = readMainWindowSize()
+  // 应用侧认定的窗口尺寸。
+  const start = mainWindowDragSession.startPosition
+  // 按下瞬间的窗口位置。
+  applyMainWindowBounds({
+    x: start.x + (cursor.x - mainWindowDragSession.startCursor.x),
+    y: start.y + (cursor.y - mainWindowDragSession.startCursor.y),
+    width: size.width,
+    height: size.height
+  })
+}
+
+/**
+ * 结束主窗体拖动。
+ */
+function endMainWindowDrag(): void {
+  mainWindowDragSession = null
+}
+
+/**
  * 停止正在执行的主窗口高度动画。
  */
 function stopWindowHeightAnimation(): void {
@@ -2764,15 +2928,17 @@ function animateMainWindowBounds(targetBounds: { x: number; y: number; width: nu
   if (!mainWindow) return
   stopWindowHeightAnimation()
   const startBounds = mainWindow.getBounds()
-  // 动画开始时的窗口边界。
-  const heightDelta = Math.abs(startBounds.height - targetBounds.height)
+  // 动画开始时的窗口边界，只取位置。
+  const startSize = readMainWindowSize()
+  // 动画开始时应用侧认定的窗口尺寸；宽度全程沿用它，不向系统读回再写回。
+  const heightDelta = Math.abs(startSize.height - targetBounds.height)
   // 高度变化量。
   const yDelta = Math.abs(startBounds.y - targetBounds.y)
   // 纵向位置变化量。
   if (heightDelta < mainWindowHeightAnimationMinDelta && yDelta < mainWindowHeightAnimationMinDelta) {
     mainWindow.setMinimumSize(mainWindowMinimumWidth, finalMinimumHeight)
-    if (startBounds.height !== targetBounds.height || startBounds.y !== targetBounds.y) {
-      mainWindow.setBounds({ x: startBounds.x, y: targetBounds.y, width: startBounds.width, height: targetBounds.height }, false)
+    if (startSize.height !== targetBounds.height || startBounds.y !== targetBounds.y) {
+      applyMainWindowBounds({ x: startBounds.x, y: targetBounds.y, width: startSize.width, height: targetBounds.height })
       invalidateMainWindow()
     }
     return
@@ -2780,7 +2946,7 @@ function animateMainWindowBounds(targetBounds: { x: number; y: number; width: nu
   const effectiveDuration = Math.max(1, Math.min(mainWindowHeightAnimationMaxDuration, Math.round(durationMs) || mainWindowHeightAnimationDuration))
   // 本次动画实际时长。
   // 展开时先把窗口最小高度放开，否则中间帧会被旧的 minimumSize 夹住，动画看起来是瞬跳。
-  if (targetBounds.height > startBounds.height) mainWindow.setMinimumSize(mainWindowMinimumWidth, Math.min(finalMinimumHeight, startBounds.height))
+  if (targetBounds.height > startSize.height) mainWindow.setMinimumSize(mainWindowMinimumWidth, Math.min(finalMinimumHeight, startSize.height))
   const startedAt = Date.now()
   // 高度动画开始时间。
   const animateY = yDelta >= mainWindowHeightAnimationMinDelta
@@ -2794,18 +2960,18 @@ function animateMainWindowBounds(targetBounds: { x: number; y: number; width: nu
     // 高度动画线性进度。
     const easedProgress = 1 - Math.pow(1 - progress, 3)
     // 三次缓出，与渲染层网格的 cubic-bezier(0.22, 1, 0.36, 1) 观感一致。
-    const nextHeight = Math.round(startBounds.height + (targetBounds.height - startBounds.height) * easedProgress)
+    const nextHeight = Math.round(startSize.height + (targetBounds.height - startSize.height) * easedProgress)
     // 当前帧高度。
     const nextY = animateY
       ? Math.round(startBounds.y + (targetBounds.y - startBounds.y) * easedProgress)
       : startBounds.y
     // 当前帧 y；水平位置保持不动。
-    mainWindow.setBounds({ x: startBounds.x, y: nextY, width: startBounds.width, height: nextHeight }, false)
+    applyMainWindowBounds({ x: startBounds.x, y: nextY, width: startSize.width, height: nextHeight })
     // 分层窗口每帧都要重绘，否则 Windows DWM 会把陈旧内容合成进新暴露的区域（鬼影条带）。
     if (process.platform === 'win32') invalidateMainWindow()
     if (progress < 1) return
     stopWindowHeightAnimation()
-    mainWindow.setBounds({ x: startBounds.x, y: targetBounds.y, width: startBounds.width, height: targetBounds.height }, false)
+    applyMainWindowBounds({ x: startBounds.x, y: targetBounds.y, width: startSize.width, height: targetBounds.height })
     mainWindow.setMinimumSize(mainWindowMinimumWidth, finalMinimumHeight)
     invalidateMainWindow()
   }, mainWindowHeightAnimationFrameMs)
@@ -2818,7 +2984,9 @@ function animateMainWindowBounds(targetBounds: { x: number; y: number; width: nu
 function resizeMainWindowHeight(payload: WindowHeightPayload): number {
   if (!mainWindow) return 0
   const currentBounds = mainWindow.getBounds()
-  // 主窗口当前边界。
+  // 主窗口当前边界，只取位置。
+  const currentSize = readMainWindowSize()
+  // 主窗口应用侧尺寸。
   const workArea = screen.getDisplayMatching(currentBounds).workArea
   // 主窗口所在屏幕的可用工作区。
   const availableMaximumHeight = getMainWindowAvailableMaximumHeight(workArea)
@@ -2829,9 +2997,9 @@ function resizeMainWindowHeight(payload: WindowHeightPayload): number {
   // 受屏幕工作区限制后的最小窗口高度。
   const targetHeight = Math.min(availableMaximumHeight, Math.max(effectiveMinimumHeight, Math.round(payload.height)))
   // 最终应用的窗口高度。
-  const targetBounds = { x: currentBounds.x, y: currentBounds.y, width: currentBounds.width, height: targetHeight }
-  // 主窗口目标边界，仅允许内容渲染改变高度，不覆盖用户拖动后的横纵坐标。
-  if (Math.abs(currentBounds.height - targetHeight) < 1) {
+  const targetBounds = { x: currentBounds.x, y: currentBounds.y, width: currentSize.width, height: targetHeight }
+  // 主窗口目标边界，仅允许内容渲染改变高度，不覆盖用户拖动后的横纵坐标与宽度。
+  if (Math.abs(currentSize.height - targetHeight) < 1) {
     return targetHeight
   }
   const currentMinimumHeight = mainWindow.getMinimumSize()[1]
@@ -2843,7 +3011,7 @@ function resizeMainWindowHeight(payload: WindowHeightPayload): number {
   else {
     stopWindowHeightAnimation()
     mainWindow.setMinimumSize(mainWindowMinimumWidth, effectiveMinimumHeight)
-    mainWindow.setBounds(targetBounds, false)
+    applyMainWindowBounds(targetBounds)
     invalidateMainWindow()
   }
   return targetHeight
@@ -3107,17 +3275,39 @@ function syncPluginWindowThemeSetting(theme: Settings['theme']): void {
 }
 
 /**
+ * 把新的标题栏风格同步给所有自绘标题栏的独立窗口（插件窗口 + 开发者专区窗口 + 个人中心窗口）。
+ *
+ * 初值走的是加载 URL 上的 titlebar 参数（见 loadPluginWindow / loadDeveloperWindow / loadAccountWindow），
+ * 这里只管开着的窗口在设置保存后立刻换装，不用重开。
+ */
+function syncTitleBarStyleSetting(titleBarStyle: Settings['titleBarStyle']): void {
+  const targets = BrowserWindow.getAllWindows().filter((candidate) => pluginWindowContexts.has(candidate.webContents.id))
+  // 所有独立插件窗口。
+  if (developerWindow && !developerWindow.isDestroyed()) targets.push(developerWindow)
+  if (accountWindow && !accountWindow.isDestroyed()) targets.push(accountWindow)
+  for (const target of targets) {
+    // 当前要换装的独立窗口。
+    if (target.isDestroyed()) continue
+    target.webContents.send('titlebar:style-changed', titleBarStyle)
+  }
+}
+
+/**
  * 加载独立插件窗口专用的渲染入口。
  */
 async function loadPluginWindow(pluginWindow: BrowserWindow): Promise<void> {
+  const titleBarStyle = readData().settings.titleBarStyle
+  // 当前的标题栏风格。跟着加载 URL 一起交给渲染层，第一帧就能画对，
+  // 免得先按默认风格画一帧交通灯再跳到 win 风格。
   if (process.env.ELECTRON_RENDERER_URL) {
     const rendererUrl = new URL(process.env.ELECTRON_RENDERER_URL)
     // 开发环境渲染服务地址。
     rendererUrl.searchParams.set('window', 'plugin')
+    rendererUrl.searchParams.set('titlebar', titleBarStyle)
     await pluginWindow.loadURL(rendererUrl.toString())
     return
   }
-  await pluginWindow.loadFile(join(__dirname, '../renderer/index.html'), { query: { window: 'plugin' } })
+  await pluginWindow.loadFile(join(__dirname, '../renderer/index.html'), { query: { window: 'plugin', titlebar: titleBarStyle } })
 }
 
 /**
@@ -3251,6 +3441,442 @@ function closePluginWindowsByCode(pluginCode: string): void {
     if (pluginWindow && !pluginWindow.isDestroyed()) pluginWindow.close()
   }
 }
+
+/**
+ * 让指定插件已打开的独立窗口换上最新入口并重新加载。
+ *
+ * 调试插件重新登记后入口 URL 的 revision 会加一，旧窗口手上那份上下文却还指向上一版——
+ * 不换掉它，「改完源码点重新加载」在独立窗口里就永远拿不到新代码。整窗 reload 而不是
+ * 只推新上下文：窗口挂载时本来就会重新问一次上下文，reload 一步到位且不引入新协议。
+ */
+function refreshPluginWindowsByCode(pluginCode: string, plugins: PluginRecord[]): void {
+  const plugin = plugins.find((item) => item.code === pluginCode)
+  // 重新登记后的插件记录。
+  if (!plugin) return
+  for (const [contentsId, context] of pluginWindowContexts) {
+    // 当前独立插件窗口标识与上下文。
+    if (context.pluginCode !== pluginCode) continue
+    pluginWindowContexts.set(contentsId, { ...context, entry: plugin.entry, version: plugin.version, config: plugin.config || context.config })
+    const pluginWindow = BrowserWindow.getAllWindows().find((candidate) => candidate.webContents.id === contentsId)
+    // 需要换代码的独立插件窗口。
+    if (!pluginWindow || pluginWindow.isDestroyed()) continue
+    pluginWindow.webContents.reload()
+  }
+}
+
+/**
+ * 通知主窗体与开发者专区窗口：调试插件登记已变化，各自重新拉一次列表。
+ *
+ * 必须广播：调试插件同时出现在启动器（主窗体）和开发者专区（独立窗口）两处，
+ * 在一边登记完不推给另一边，另一边就会一直显示登记之前的样子。
+ */
+function broadcastDevPluginsChanged(originId?: number): void {
+  for (const target of [mainWindow, developerWindow]) {
+    // 需要同步调试插件列表的窗口。
+    if (!target || target.isDestroyed()) continue
+    if (target.webContents.id === originId) continue
+    target.webContents.send('dev-plugin:changed')
+  }
+}
+
+/**
+ * 判断 IPC 发送者是否为开发者专区窗口，拒绝其他窗口越权调用。
+ */
+function isDeveloperWindowSender(senderId: number): boolean {
+  return Boolean(developerWindow && !developerWindow.isDestroyed() && developerWindow.webContents.id === senderId)
+}
+
+/**
+ * 让主窗体打开一个调试插件。
+ *
+ * 调试要看的是插件在主窗体里的样子——自适应高度、返回搜索、进入动作都在那条链上，
+ * 独立窗口是另一套外壳，验不了这些。
+ *
+ * 两处顺序不能反：showMainWindow 在隐藏够久时会先要求渲染层做一次会话重置，重置把界面
+ * 推回初始态，所以打开请求必须排在它之后发（IPC 是有序的，渲染层先处理重置再处理这条，
+ * 否则刚设好的插件页会被重置抹掉）。
+ */
+function openDevPluginInMainWindow(senderId: number, code: unknown): boolean {
+  if (!isDeveloperWindowSender(senderId)) throw new Error('只有开发者专区窗口可以在主窗体里打开调试插件')
+  const target = String(code || '').trim()
+  // 目标插件编码。
+  if (!target) throw new Error('无效的插件编码')
+  const data = readData()
+  // 当前应用数据；readData 已经把目录还在的调试插件对齐进 plugins，与主窗体打开插件的口径一致。
+  if (!(data.devPlugins || []).some((item) => item.code === target)) throw new Error('该插件不在调试插件列表里')
+  const plugin = data.plugins.find((item) => item.code === target)
+  // 插件表里的记录；登记还在但这里没有，只能是入口文件不在了。
+  if (!plugin) throw new Error('插件目录或入口文件已丢失，请重新选择目录')
+  if (!plugin.enabled) throw new Error('插件已停用，请先在插件列表里启用')
+  if (!mainWindow || mainWindow.isDestroyed()) throw new Error('主窗体不可用')
+  showMainWindow()
+  mainWindow.webContents.send('plugin:open-request', { pluginCode: target })
+  return true
+}
+
+/**
+ * 将新的应用主题设置同步到开发者专区窗口。
+ */
+function syncDeveloperWindowThemeSetting(theme: Settings['theme']): void {
+  if (!developerWindow || developerWindow.isDestroyed()) return
+  developerWindow.setBackgroundColor(getPluginWindowBackgroundColor())
+  developerWindow.webContents.send('theme:setting-changed', theme)
+}
+
+/**
+ * 加载开发者专区窗口专用的渲染入口。
+ */
+async function loadDeveloperWindow(target: BrowserWindow): Promise<void> {
+  const titleBarStyle = readData().settings.titleBarStyle
+  // 当前的标题栏风格，理由同 loadPluginWindow：让渲染层第一帧就画对。
+  if (process.env.ELECTRON_RENDERER_URL) {
+    const rendererUrl = new URL(process.env.ELECTRON_RENDERER_URL)
+    // 开发环境渲染服务地址。
+    rendererUrl.searchParams.set('window', 'developer')
+    rendererUrl.searchParams.set('titlebar', titleBarStyle)
+    await target.loadURL(rendererUrl.toString())
+    return
+  }
+  await target.loadFile(join(__dirname, '../renderer/index.html'), { query: { window: 'developer', titlebar: titleBarStyle } })
+}
+
+/**
+ * 打开（或聚焦）开发者专区独立窗口。
+ *
+ * 只允许开发者账号打开：入口在个人中心里已经按角色分流，但 IPC 是公开面，
+ * 主进程这一道校验才是真正管用的那道。
+ */
+async function openDeveloperWindow(): Promise<boolean> {
+  const data = readData()
+  // 当前应用数据。
+  const profile = toUserProfile(data.users.find((user) => user.id === data.currentUserId))
+  // 当前登录账号资料。
+  if (!profile?.isDeveloper) throw new Error('当前账号还没有插件开发者权限')
+  if (developerWindow && !developerWindow.isDestroyed()) {
+    if (developerWindow.isMinimized()) developerWindow.restore()
+    developerWindow.show()
+    developerWindow.focus()
+    return true
+  }
+  const target = new BrowserWindow({
+    width: 1000,
+    height: 720,
+    minWidth: developerWindowMinimumWidth,
+    minHeight: developerWindowMinimumHeight,
+    resizable: true,
+    maximizable: true,
+    minimizable: true,
+    show: false,
+    skipTaskbar: false,
+    frame: false,
+    transparent: true,
+    roundedCorners: false,
+    title: '开发者专区',
+    icon: applicationIconPath,
+    backgroundColor: getPluginWindowBackgroundColor(),
+    webPreferences: {
+      preload: join(__dirname, '../preload/index.js'),
+      contextIsolation: true,
+      nodeIntegration: false
+    }
+  })
+  // 与主窗体没有父子关系的开发者专区窗口。
+  developerWindow = target
+  target.center()
+  disableWindowReloadShortcuts(target)
+  target.on('maximize', () => emitDeveloperWindowState())
+  target.on('unmaximize', () => emitDeveloperWindowState())
+  target.once('ready-to-show', () => {
+    if (!target.isDestroyed()) target.show()
+  })
+  target.on('closed', () => {
+    if (developerWindow === target) developerWindow = null
+  })
+  try {
+    await loadDeveloperWindow(target)
+    if (!target.isDestroyed() && !target.isVisible()) target.show()
+    return true
+  } catch (error) {
+    if (developerWindow === target) developerWindow = null
+    if (!target.isDestroyed()) target.destroy()
+    throw error
+  }
+}
+
+/**
+ * 向开发者专区窗口同步当前最大化状态。
+ */
+function emitDeveloperWindowState(): void {
+  if (!developerWindow || developerWindow.isDestroyed()) return
+  developerWindow.webContents.send('developer-window:maximized-changed', developerWindow.isMaximized())
+}
+
+/**
+ * 获取开发者专区窗口的原生状态。
+ */
+function getDeveloperWindowState(senderId: number): PluginWindowState | null {
+  if (!isDeveloperWindowSender(senderId) || !developerWindow) return null
+  return { maximized: developerWindow.isMaximized() }
+}
+
+/**
+ * 最小化开发者专区窗口。
+ */
+function minimizeDeveloperWindow(senderId: number): boolean {
+  if (!isDeveloperWindowSender(senderId) || !developerWindow) return false
+  developerWindow.minimize()
+  return true
+}
+
+/**
+ * 在最大化与还原之间切换开发者专区窗口。
+ */
+function toggleDeveloperWindowMaximize(senderId: number): PluginWindowState | null {
+  if (!isDeveloperWindowSender(senderId) || !developerWindow) return null
+  if (developerWindow.isMaximized()) developerWindow.unmaximize()
+  else developerWindow.maximize()
+  return { maximized: developerWindow.isMaximized() }
+}
+
+/**
+ * 关闭开发者专区窗口；非该窗口调用时不执行关闭。
+ */
+function closeDeveloperWindow(senderId: number): boolean {
+  if (!isDeveloperWindowSender(senderId) || !developerWindow) return false
+  developerWindow.close()
+  return true
+}
+
+/**
+ * 登出或登录态失效时关掉开发者专区窗口。
+ *
+ * 那个窗口是按开发者身份放出来的，账号一走就不该继续留在屏幕上——
+ * 更不该让下一个登录进来的普通账号接着用它登记调试插件。
+ */
+function closeDeveloperWindowForSessionEnd(): void {
+  if (developerWindow && !developerWindow.isDestroyed()) developerWindow.close()
+}
+
+/**
+ * 判断 IPC 发送者是否为个人中心独立窗口，拒绝其他窗口越权调用。
+ */
+function isAccountWindowSender(senderId: number): boolean {
+  return Boolean(accountWindow && !accountWindow.isDestroyed() && accountWindow.webContents.id === senderId)
+}
+
+/**
+ * 把一条通知发给所有承载 App.vue 的窗口（主窗体 + 个人中心独立窗口）。
+ *
+ * 个人中心分离出去以后，账号与设置这两块数据同时存在于两个窗口里，谁改了都得让另一边知道。
+ * 发起方自己已经拿到了返回值，再收一遍只会把它正在编辑的表单冲掉，所以要跳过。
+ */
+function broadcastToAppWindows(channel: string, payload?: unknown, excludeSenderId?: number): void {
+  for (const target of [mainWindow, accountWindow]) {
+    // 需要同步的 App 窗口。
+    if (!target || target.isDestroyed()) continue
+    if (excludeSenderId != null && target.webContents.id === excludeSenderId) continue
+    if (payload === undefined) target.webContents.send(channel)
+    else target.webContents.send(channel, payload)
+  }
+}
+
+/**
+ * 广播「本地数据变了，请重新拉一次」。
+ *
+ * reason 只用于渲染层判断要不要避让：正停在设置页编辑时，settings 那部分不能被覆盖。
+ */
+function broadcastAppDataChanged(reason: AppDataChangeReason, excludeSenderId?: number): void {
+  broadcastToAppWindows('app:data-changed', reason, excludeSenderId)
+}
+
+/**
+ * 将新的应用主题设置同步到个人中心窗口。
+ *
+ * 它和插件窗口一样是 transparent + 自绘外壳，背景色得跟着换，否则深浅切换时
+ * 圆角外那一圈会留着上一套主题的底色。
+ */
+function syncAccountWindowThemeSetting(theme: Settings['theme']): void {
+  if (!accountWindow || accountWindow.isDestroyed()) return
+  accountWindow.setBackgroundColor(getPluginWindowBackgroundColor())
+  accountWindow.webContents.send('theme:setting-changed', theme)
+}
+
+/**
+ * 加载个人中心窗口专用的渲染入口。
+ *
+ * 渲染层按 ?window= 选根组件，account 这个值会落到 App.vue —— 个人中心那上千行
+ * 模板与逻辑就在里面，复用它比再抽一份组件安全得多。view 决定进来停在哪个子页。
+ */
+async function loadAccountWindow(target: BrowserWindow, view: AccountWindowView): Promise<void> {
+  const titleBarStyle = readData().settings.titleBarStyle
+  // 当前的标题栏风格，理由同 loadDeveloperWindow：让渲染层第一帧就画对。
+  if (process.env.ELECTRON_RENDERER_URL) {
+    const rendererUrl = new URL(process.env.ELECTRON_RENDERER_URL)
+    // 开发环境渲染服务地址。
+    rendererUrl.searchParams.set('window', 'account')
+    rendererUrl.searchParams.set('titlebar', titleBarStyle)
+    rendererUrl.searchParams.set('view', view)
+    await target.loadURL(rendererUrl.toString())
+    return
+  }
+  await target.loadFile(join(__dirname, '../renderer/index.html'), { query: { window: 'account', titlebar: titleBarStyle, view } })
+}
+
+/**
+ * 规范化个人中心子页标识。
+ */
+function normalizeAccountWindowView(view: unknown): AccountWindowView {
+  return view === 'developer' || view === 'settings' ? view : 'account'
+}
+
+/**
+ * 打开（或聚焦）个人中心独立窗口。
+ *
+ * 这里不做登录校验：个人中心本身就是登录的地方，未登录时它显示的是登录/注册页。
+ * 已经开着时只聚焦并切到请求的子页——「点头像聚焦独立窗口」走的就是这条。
+ */
+async function openAccountWindow(view: unknown): Promise<boolean> {
+  const target = normalizeAccountWindowView(view)
+  // 要停留的子页。
+  if (accountWindow && !accountWindow.isDestroyed()) {
+    if (accountWindow.isMinimized()) accountWindow.restore()
+    accountWindow.show()
+    accountWindow.focus()
+    accountWindow.webContents.send('account-window:view-request', target)
+    return true
+  }
+  const created = new BrowserWindow({
+    width: 1040,
+    height: 760,
+    minWidth: accountWindowMinimumWidth,
+    minHeight: accountWindowMinimumHeight,
+    resizable: true,
+    maximizable: true,
+    minimizable: true,
+    show: false,
+    skipTaskbar: false,
+    frame: false,
+    transparent: true,
+    roundedCorners: false,
+    title: '个人中心',
+    icon: applicationIconPath,
+    backgroundColor: getPluginWindowBackgroundColor(),
+    webPreferences: {
+      preload: join(__dirname, '../preload/index.js'),
+      contextIsolation: true,
+      nodeIntegration: false
+    }
+  })
+  // 与主窗体没有父子关系的个人中心窗口：主窗体失焦收起时它必须留在屏幕上，这正是分离的意义。
+  accountWindow = created
+  created.center()
+  disableWindowReloadShortcuts(created)
+  created.on('maximize', () => emitAccountWindowState())
+  created.on('unmaximize', () => emitAccountWindowState())
+  created.once('ready-to-show', () => {
+    if (!created.isDestroyed()) created.show()
+  })
+  created.on('closed', () => {
+    if (accountWindow !== created) return
+    accountWindow = null
+    // 主窗体要靠这条把头像的行为切回「在启动器里打开个人中心」。
+    mainWindow?.webContents.send('account-window:changed', false)
+  })
+  try {
+    await loadAccountWindow(created, target)
+    if (!created.isDestroyed() && !created.isVisible()) created.show()
+    mainWindow?.webContents.send('account-window:changed', true)
+    return true
+  } catch (error) {
+    if (accountWindow === created) accountWindow = null
+    if (!created.isDestroyed()) created.destroy()
+    throw error
+  }
+}
+
+/**
+ * 向个人中心窗口同步当前最大化状态。
+ */
+function emitAccountWindowState(): void {
+  if (!accountWindow || accountWindow.isDestroyed()) return
+  accountWindow.webContents.send('account-window:maximized-changed', accountWindow.isMaximized())
+}
+
+/**
+ * 获取个人中心窗口状态。
+ *
+ * 一个接口同时服务两种问法：主窗体问「开着吗」（用来决定点头像是聚焦还是内嵌打开），
+ * 独立窗口自己问「最大化了吗」（软重载后要把标题栏图形对回去）。
+ */
+function getAccountWindowState(): AccountWindowState {
+  const alive = Boolean(accountWindow && !accountWindow.isDestroyed())
+  // 窗口是否还活着。
+  return { open: alive, maximized: alive ? accountWindow!.isMaximized() : false }
+}
+
+/**
+ * 最小化个人中心窗口。
+ */
+function minimizeAccountWindow(senderId: number): boolean {
+  if (!isAccountWindowSender(senderId) || !accountWindow) return false
+  accountWindow.minimize()
+  return true
+}
+
+/**
+ * 在最大化与还原之间切换个人中心窗口。
+ */
+function toggleAccountWindowMaximize(senderId: number): PluginWindowState | null {
+  if (!isAccountWindowSender(senderId) || !accountWindow) return null
+  if (accountWindow.isMaximized()) accountWindow.unmaximize()
+  else accountWindow.maximize()
+  return { maximized: accountWindow.isMaximized() }
+}
+
+/**
+ * 关闭个人中心窗口；非该窗口调用时不执行关闭。
+ */
+function closeAccountWindow(senderId: number): boolean {
+  if (!isAccountWindowSender(senderId) || !accountWindow) return false
+  accountWindow.close()
+  return true
+}
+
+/**
+ * 把个人中心收回启动器：显示主窗体、在里面按同一子页打开个人中心，再关掉独立窗口。
+ *
+ * 两处顺序不能反，理由和 openDevPluginInMainWindow 那段一样：showMainWindow 在隐藏够久时
+ * 会先要求渲染层做一次会话重置，重置会把界面推回初始态，所以打开请求必须排在它之后发。
+ */
+function reattachAccountWindow(senderId: number, view: unknown): boolean {
+  if (!isAccountWindowSender(senderId) || !accountWindow) return false
+  if (!mainWindow || mainWindow.isDestroyed()) throw new Error('主窗体不可用')
+  showMainWindow()
+  mainWindow.webContents.send('personal-center:open', normalizeAccountWindowView(view))
+  accountWindow.close()
+  return true
+}
+
+/**
+ * 把拖入的路径归一成插件根目录。
+ *
+ * 容许直接拖 manifest.json：从资源管理器里拖文件比拖目录更顺手，而清单所在目录
+ * 就是插件根目录，没有歧义。
+ */
+function resolveDevPluginDirectory(target: string): string {
+  let stat: Stats
+  // 拖入路径的文件信息。
+  try {
+    stat = statSync(target)
+  } catch {
+    // 原始的 ENOENT 文案会连着整条路径一起摆到面板上，读起来像报错日志而不是提示。
+    throw new Error('这个路径已经不存在了')
+  }
+  if (stat.isDirectory()) return target
+  if (basename(target).toLowerCase() === 'manifest.json') return dirname(target)
+  throw new Error('请拖入插件根目录，或目录下的 manifest.json')
+}
+
 /**
  * 注册全局快捷键。
  */
@@ -4621,16 +5247,24 @@ async function uploadAvatarToImageBed(payload: { dataBase64: string; mimeType?: 
 /**
  * 弹出插件根目录选择框，取消时返回空串。
  *
- * 必须走 runWithVisibleNativeDialog：主窗口是失焦即隐藏的启动器，系统对话框一弹出
+ * 无宿主窗口时必须走 runWithVisibleNativeDialog：主窗口是失焦即隐藏的启动器，系统对话框一弹出
  * 就会把焦点抢走，不占着可见锁的话，用户选目录时身后的窗口已经没了。
+ *
+ * 开发者专区窗口自己就是常驻窗口，直接把对话框挂在它身上——反过来走可见锁只会把
+ * 隐藏着的主窗口硬拽出来，用户身后凭空多一个启动器。
  */
-async function pickPluginDirectory(): Promise<string> {
-  return runWithVisibleNativeDialog(async (ownerWindow) => {
-    const options = { title: '选择插件根目录', properties: ['openDirectory' as const] }
-    // 目录选择参数。
-    // 传 ownerWindow 让对话框挂在主窗口上（模态），而不是变成一个独立的顶层窗口。
-    const result = ownerWindow
-      ? await dialog.showOpenDialog(ownerWindow, options)
+async function pickPluginDirectory(ownerWindow?: BrowserWindow | null): Promise<string> {
+  const options = { title: '选择插件根目录', properties: ['openDirectory' as const] }
+  // 目录选择参数。
+  if (ownerWindow && !ownerWindow.isDestroyed()) {
+    const result = await dialog.showOpenDialog(ownerWindow, options)
+    // 目录选择结果。
+    return result.canceled ? '' : (result.filePaths[0] || '')
+  }
+  return runWithVisibleNativeDialog(async (mainOwnerWindow) => {
+    // 传 mainOwnerWindow 让对话框挂在主窗口上（模态），而不是变成一个独立的顶层窗口。
+    const result = mainOwnerWindow
+      ? await dialog.showOpenDialog(mainOwnerWindow, options)
       : await dialog.showOpenDialog(options)
     // 目录选择结果。
     return result.canceled ? '' : (result.filePaths[0] || '')
@@ -4661,7 +5295,7 @@ function registerIpc(): void {
       { method: 'POST', body: JSON.stringify({ email: payload.email }) }
     )
   })
-  ipcMain.handle('auth:register', async (_event, payload: { username: string; password: string; nickname?: string; email: string; emailCode: string }) => {
+  ipcMain.handle('auth:register', async (event, payload: { username: string; password: string; nickname?: string; email: string; emailCode: string }) => {
     const data = readData()
     // 当前应用数据。
     // 注册与查重都交给服务端：本地没有账号表，重名/重邮箱与验证码只有服务端能判定。
@@ -4676,19 +5310,21 @@ function registerIpc(): void {
     // 注册后登录得到的当前用户。
     appendLog(data, 'auth', user.username, 'Register and login')
     writeData(data)
+    broadcastAppDataChanged('auth', event.sender.id)
     return toUserProfile(user)
   })
-  ipcMain.handle('auth:login', async (_event, payload: { username: string; password: string }) => {
+  ipcMain.handle('auth:login', async (event, payload: { username: string; password: string }) => {
     const data = readData()
     // 当前应用数据。
     const user = await loginAgainstServer(data, payload)
     // 服务端校验通过的当前用户。
     appendLog(data, 'auth', user.username, 'Login')
     writeData(data)
+    broadcastAppDataChanged('auth', event.sender.id)
     return toUserProfile(user)
   })
-  ipcMain.handle('auth:logout', () => { const data = readData(); const user = data.users.find((item) => item.id === data.currentUserId); appendLog(data, 'auth', user?.username || 'unknown', 'Logout'); data.currentUserId = null; data.settings.serverToken = ''; data.settings.syncEnabled = false; writeData(data); return true })
-  ipcMain.handle('auth:update-profile', async (_event, payload: { nickname?: string; email?: string; avatar?: string }) => {
+  ipcMain.handle('auth:logout', (event) => { const data = readData(); const user = data.users.find((item) => item.id === data.currentUserId); appendLog(data, 'auth', user?.username || 'unknown', 'Logout'); data.currentUserId = null; data.settings.serverToken = ''; data.settings.syncEnabled = false; writeData(data); closeDeveloperWindowForSessionEnd(); broadcastAppDataChanged('auth', event.sender.id); return true })
+  ipcMain.handle('auth:update-profile', async (event, payload: { nickname?: string; email?: string; avatar?: string }) => {
     const data = readData()
     // 当前应用数据。
     const currentUser = getCurrentUser(data)
@@ -4708,6 +5344,7 @@ function registerIpc(): void {
     if (user.avatar && /^https?:\/\//i.test(user.avatar)) await cacheRemoteAvatar(user.avatar)
     appendLog(data, 'auth', user.username, 'Update profile')
     writeData(data)
+    broadcastAppDataChanged('profile', event.sender.id)
     return toUserProfile(user)
   })
   /**
@@ -4852,6 +5489,17 @@ function registerIpc(): void {
   ipcMain.handle('plugin-window:minimize', (event) => minimizePluginWindow(event.sender.id))
   ipcMain.handle('plugin-window:toggle-maximize', (event) => togglePluginWindowMaximize(event.sender.id))
   ipcMain.handle('plugin-window:close', (event) => closePluginWindow(event.sender.id))
+  ipcMain.handle('developer-window:open', () => openDeveloperWindow())
+  ipcMain.handle('developer-window:state', (event) => getDeveloperWindowState(event.sender.id))
+  ipcMain.handle('developer-window:minimize', (event) => minimizeDeveloperWindow(event.sender.id))
+  ipcMain.handle('developer-window:toggle-maximize', (event) => toggleDeveloperWindowMaximize(event.sender.id))
+  ipcMain.handle('developer-window:close', (event) => closeDeveloperWindow(event.sender.id))
+  ipcMain.handle('account-window:open', (_event, view: unknown) => openAccountWindow(view))
+  ipcMain.handle('account-window:state', () => getAccountWindowState())
+  ipcMain.handle('account-window:minimize', (event) => minimizeAccountWindow(event.sender.id))
+  ipcMain.handle('account-window:toggle-maximize', (event) => toggleAccountWindowMaximize(event.sender.id))
+  ipcMain.handle('account-window:close', (event) => closeAccountWindow(event.sender.id))
+  ipcMain.handle('account-window:reattach', (event, view: unknown) => reattachAccountWindow(event.sender.id, view))
   /**
    * 导入本地插件目录用于调试。
    *
@@ -4862,7 +5510,11 @@ function registerIpc(): void {
     const directory = await pickPluginDirectory()
     // 选中的插件根目录，空串表示取消。
     if (!directory) return readData().plugins
-    return (await registerDevPlugin(directory)).plugins
+    const result = await registerDevPlugin(directory)
+    // 登记结果。
+    refreshPluginWindowsByCode(result.record.code, result.plugins)
+    broadcastDevPluginsChanged()
+    return result.plugins
   })
   ipcMain.handle('dev-plugin:list', async () => {
     // 列表本身就是开发者专区的首屏，顺手把服务拉起来，省掉一次「加载后才可用」的空窗。
@@ -4872,17 +5524,55 @@ function registerIpc(): void {
     applyDevPlugins(data)
     return { devPlugins: listDevPluginStatus(data), plugins: data.plugins, port: getDevPluginServerPort() }
   })
-  ipcMain.handle('dev-plugin:add', async () => {
-    const directory = await pickPluginDirectory()
+  ipcMain.handle('dev-plugin:add', async (event) => {
+    const directory = await pickPluginDirectory(isDeveloperWindowSender(event.sender.id) ? developerWindow : null)
     // 选中的插件根目录，空串表示取消。
     if (!directory) {
       const data = readData()
       // 当前应用数据。
       return { canceled: true, devPlugins: listDevPluginStatus(data), plugins: data.plugins }
     }
-    return { canceled: false, ...(await registerDevPlugin(directory)) }
+    const result = await registerDevPlugin(directory)
+    // 登记结果。
+    refreshPluginWindowsByCode(result.record.code, result.plugins)
+    broadcastDevPluginsChanged(event.sender.id)
+    return { canceled: false, ...result }
   })
-  ipcMain.handle('dev-plugin:remove', (_event, code: string) => {
+  /**
+   * 把拖入开发者专区窗口的目录登记为调试插件。
+   *
+   * 只认开发者专区窗口的发送者：这个通道直接吃渲染层给的绝对路径，其他窗口（尤其是
+   * 插件自己的独立窗口）没有理由能调它。逐个登记、逐个收集失败原因，一个目录不合格
+   * 不该把同批拖入的其他目录一起废掉。
+   */
+  ipcMain.handle('dev-plugin:add-paths', async (event, paths: unknown) => {
+    if (!isDeveloperWindowSender(event.sender.id)) throw new Error('只有开发者专区窗口可以拖拽登记调试插件')
+    const targets = (Array.isArray(paths) ? paths : [])
+      .map((item) => String(item || '').trim())
+      .filter(Boolean)
+      .slice(0, devPluginDropLimit)
+    // 本次拖入的路径列表。
+    if (!targets.length) throw new Error('没有识别到可用的本地路径，请从资源管理器拖入插件目录')
+    const records: DevPluginRecord[] = []
+    // 登记成功的调试插件。
+    const failures: { path: string; message: string }[] = []
+    // 登记失败的路径与原因。
+    for (const target of targets) {
+      try {
+        const result = await registerDevPlugin(resolveDevPluginDirectory(target))
+        // 单个目录的登记结果。
+        records.push(result.record)
+        refreshPluginWindowsByCode(result.record.code, result.plugins)
+      } catch (error) {
+        failures.push({ path: target, message: error instanceof Error ? error.message : '登记失败' })
+      }
+    }
+    const data = readData()
+    // 登记后的应用数据。
+    if (records.length) broadcastDevPluginsChanged(event.sender.id)
+    return { devPlugins: listDevPluginStatus(data), plugins: data.plugins, records, failures }
+  })
+  ipcMain.handle('dev-plugin:remove', (event, code: string) => {
     const data = readData()
     // 当前应用数据。
     const target = String(code || '').trim()
@@ -4892,6 +5582,9 @@ function registerIpc(): void {
     removeDevPluginRoot(target)
     appendLog(data, 'plugin', target, 'Remove debug plugin')
     writeData(data)
+    // 插件已经不在列表里了，它开着的调试窗口只会对着一个不再托管的地址报错。
+    closePluginWindowsByCode(target)
+    broadcastDevPluginsChanged(event.sender.id)
     return { devPlugins: listDevPluginStatus(data), plugins: data.plugins }
   })
   /**
@@ -4900,7 +5593,7 @@ function registerIpc(): void {
    * 改了 manifest.json（换入口、改版本）后要靠它把登记刷新；只改插件源码则不必——
    * 静态服务响应带 no-store，渲染层清掉模块缓存重新 import 就能拿到新代码。
    */
-  ipcMain.handle('dev-plugin:reload', async (_event, code: string) => {
+  ipcMain.handle('dev-plugin:reload', async (event, code: string) => {
     const target = String(code || '').trim()
     // 目标插件编码。
     const data = readData()
@@ -4908,7 +5601,11 @@ function registerIpc(): void {
     const existing = (data.devPlugins || []).find((item) => item.code === target)
     // 已登记的调试插件。
     if (!existing) throw new Error('该调试插件已不在列表中')
-    return await registerDevPlugin(existing.directory)
+    const result = await registerDevPlugin(existing.directory)
+    // 重新登记的结果。
+    refreshPluginWindowsByCode(result.record.code, result.plugins)
+    broadcastDevPluginsChanged(event.sender.id)
+    return result
   })
   ipcMain.handle('dev-plugin:open-directory', (_event, code: string) => {
     const target = String(code || '').trim()
@@ -4919,6 +5616,8 @@ function registerIpc(): void {
     shell.openPath(existing.directory)
     return true
   })
+  /** 唤出主窗体并在其中打开这个调试插件；仅开发者专区窗口可用。 */
+  ipcMain.handle('dev-plugin:open-in-main', (event, code: unknown) => openDevPluginInMainWindow(event.sender.id, code))
   /**
    * 从商店安装远程 Vue 插件（仅写入元数据 + entryUrl，运行时异步组件加载）。
    */
@@ -5072,7 +5771,7 @@ function registerIpc(): void {
     if (isMainWindowPresented()) mainWindow.setOpacity(mainWindowTargetOpacity)
     return true
   })
-  ipcMain.handle('settings:save', async (_event, settings: Settings) => {
+  ipcMain.handle('settings:save', async (event, settings: Settings) => {
     const data = readData()
     // 当前应用数据。
     const previousSettings = data.settings
@@ -5106,6 +5805,10 @@ function registerIpc(): void {
       throw error instanceof Error ? error : new Error('开机自启配置失败')
     }
     syncPluginWindowThemeSetting(data.settings.theme)
+    syncDeveloperWindowThemeSetting(data.settings.theme)
+    syncAccountWindowThemeSetting(data.settings.theme)
+    syncTitleBarStyleSetting(data.settings.titleBarStyle)
+    broadcastAppDataChanged('settings', event.sender.id)
     startApplicationUpdateScheduler()
     if (data.settings.syncEnabled && data.settings.serverToken) await requestServer(data.settings, '/api/user/settings', { method: 'PUT', body: JSON.stringify({ settings: data.settings }) })
     return data.settings
@@ -5126,7 +5829,7 @@ function registerIpc(): void {
   ipcMain.handle('settings:update-state', () => applicationUpdateState)
   ipcMain.handle('settings:check-update', async () => checkApplicationUpdate(readData().settings))
   ipcMain.handle('settings:download-update', async () => downloadAndInstallApplicationUpdate())
-  ipcMain.handle('data:export', async () => runWithVisibleNativeDialog(async (ownerWindow) => {
+  ipcMain.handle('data:export', async (event) => runWithNativeDialogOwner(event.sender.id, async (ownerWindow) => {
     const result = ownerWindow
       ? await dialog.showSaveDialog(ownerWindow, { title: 'Export AToolBox data', defaultPath: 'atoolbox-backup-' + new Date().toISOString().slice(0, 10) + '.json', filters: [{ name: 'JSON', extensions: ['json'] }] })
       : await dialog.showSaveDialog({ title: 'Export AToolBox data', defaultPath: 'atoolbox-backup-' + new Date().toISOString().slice(0, 10) + '.json', filters: [{ name: 'JSON', extensions: ['json'] }] })
@@ -5134,13 +5837,16 @@ function registerIpc(): void {
     if (result.canceled || !result.filePath) return false
     return exportDataToPath(result.filePath)
   }))
-  ipcMain.handle('data:import', async () => runWithVisibleNativeDialog(async (ownerWindow) => {
+  ipcMain.handle('data:import', async (event) => runWithNativeDialogOwner(event.sender.id, async (ownerWindow) => {
     const result = ownerWindow
       ? await dialog.showOpenDialog(ownerWindow, { title: 'Import AToolBox data', filters: [{ name: 'AToolBox Backup', extensions: ['json', 'zip'] }], properties: ['openFile'] })
       : await dialog.showOpenDialog({ title: 'Import AToolBox data', filters: [{ name: 'AToolBox Backup', extensions: ['json', 'zip'] }], properties: ['openFile'] })
     // 数据导入文件选择结果。
     if (result.canceled || !result.filePaths[0]) return readData()
-    return importDataFromPath(result.filePaths[0])
+    const imported = await importDataFromPath(result.filePaths[0])
+    // 导入后的完整应用数据。
+    broadcastAppDataChanged('import', event.sender.id)
+    return imported
   }))
   ipcMain.handle('webdav:test', async (_event, settings: WebDavConnectionSettings) => testWebDavConnection(settings))
   ipcMain.handle('webdav:backup', async (_event, settings: WebDavConnectionSettings) => {
@@ -5158,7 +5864,12 @@ function registerIpc(): void {
     return result
   })
   ipcMain.handle('webdav:list-backups', async (_event, settings: WebDavConnectionSettings) => listWebDavBackups(settings))
-  ipcMain.handle('webdav:restore', async (_event, payload: { settings: WebDavConnectionSettings; remoteFilePath: string }) => restoreWebDavBackup(payload.settings, payload.remoteFilePath))
+  ipcMain.handle('webdav:restore', async (event, payload: { settings: WebDavConnectionSettings; remoteFilePath: string }) => {
+    const restored = await restoreWebDavBackup(payload.settings, payload.remoteFilePath)
+    // 还原后的完整应用数据。
+    broadcastAppDataChanged('restore', event.sender.id)
+    return restored
+  })
   ipcMain.handle('sync:test', async () => requestServer<{ connected: boolean; storageMode: string; database: string }>(readData().settings, '/api/health/db'))
   ipcMain.handle('sync:login', async (_event, payload: { username: string; password: string }) => { const data = readData(); const user = await loginAgainstServer(data, payload); appendLog(data, 'auth', user.username, 'Login from sync settings'); writeData(data); return data.settings })
   ipcMain.handle('sync:pull', async () => { const data = readData(); const plugins = await requestServer<PluginRecord[]>(data.settings, '/api/plugins'); const nextData = { ...data, plugins: mergeDefaultPlugins(plugins) }; writeData(nextData); return { ...nextData, users: [], currentUser: toUserProfile(nextData.users.find((user) => user.id === nextData.currentUserId)) } })
@@ -5212,6 +5923,8 @@ function registerIpc(): void {
     flushPendingShow()
   })
   ipcMain.handle('theme:system', () => nativeTheme.shouldUseDarkColors ? 'dark' : 'light')
+  // 标题栏风格没有「跟随系统」这一档，渲染层要标注「当前系统」、以及恢复默认时都得知道本机默认是哪个。
+  ipcMain.handle('settings:default-titlebar-style', () => getPlatformTitleBarStyle())
   ipcMain.handle('screen:pick-color', () => pickScreenColorFromScreen())
   ipcMain.handle('screen-pick:sample', (event, payload: { x?: unknown; y?: unknown }) => sampleScreenPick(event.sender.id, payload))
   ipcMain.on('screen-pick:complete', (_event, hex: unknown) => finishScreenPick(typeof hex === 'string' && /^#[0-9A-Fa-f]{6}$/.test(hex) ? hex.toUpperCase() : null))
@@ -5227,6 +5940,9 @@ function registerIpc(): void {
     return showSystemNotification(String(payload?.title || 'AToolBox'), String(payload?.body || ''))
   })
   ipcMain.handle('window:resize-height', (_event, payload: WindowHeightPayload) => resizeMainWindowHeight(payload))
+  ipcMain.on('window:drag-begin', (event) => beginMainWindowDrag(event.sender.id))
+  ipcMain.on('window:drag-update', (event) => updateMainWindowDrag(event.sender.id))
+  ipcMain.on('window:drag-end', () => endMainWindowDrag())
   ipcMain.handle('window:hold-visible', () => acquireMainWindowVisibilityLock())
   ipcMain.handle('window:release-visible', () => releaseMainWindowVisibilityLock())
   ipcMain.handle('window:minimize', () => hideMainWindow())
@@ -5273,6 +5989,10 @@ app.whenReady().then(async () => {
       if (!pluginWindow || pluginWindow.isDestroyed()) continue
       pluginWindow.setBackgroundColor(getPluginWindowBackgroundColor())
       pluginWindow.webContents.send('theme:system-changed', nativeTheme.shouldUseDarkColors ? 'dark' : 'light')
+    }
+    if (developerWindow && !developerWindow.isDestroyed()) {
+      developerWindow.setBackgroundColor(getPluginWindowBackgroundColor())
+      developerWindow.webContents.send('theme:system-changed', nativeTheme.shouldUseDarkColors ? 'dark' : 'light')
     }
   })
   const shouldShowForSmoke = process.env.ATOOLBOX_SMOKE === '1'

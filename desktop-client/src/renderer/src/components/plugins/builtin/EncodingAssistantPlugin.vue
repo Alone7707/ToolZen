@@ -1,17 +1,15 @@
 <script setup lang="ts">
 import { computed, watch } from 'vue'
-import { ArrowLeft, CodeXml } from 'lucide-vue-next'
 import type { EncodingOperation } from '../../../types/ui'
 import { encodingOperations, executeEncodingOperation } from '../../../utils/encoding'
 
 const props = withDefaults(defineProps<{ operation: EncodingOperation; initialText?: string; detached?: boolean }>(), { initialText: '', detached: false })
 // 当前编码操作、初始文本及窗口形态。
 const emit = defineEmits<{
-  close: []
   detach: [options: { featureCode: string; initialText: string; initialOutput: string }]
   status: [message: string]
 }>()
-// 编码助手关闭、分离与状态事件。
+// 编码助手分离与状态事件。
 const input = defineModel<string>('input', { default: '' })
 // 当前待转换文本。
 const output = defineModel<string>('output', { default: '' })
@@ -50,39 +48,21 @@ async function copyOutput(): Promise<void> {
 }
 
 /**
- * 请求关闭当前编码助手视图。
- */
-function requestClose(): void {
-  emit('close')
-}
-
-/**
- * 双击工具栏时请求将当前功能分离为独立窗口。
+ * 请求把当前功能分离为独立窗口。
+ *
+ * 入口是双击宿主标题栏（components/plugins/PluginFrameBar.vue），双击落在宿主身上，
+ * 但要带走的是当下的输入与结果——只有本组件知道，所以由宿主顺着 requestDetach 调下来。
  */
 function requestDetach(): void {
   if (props.detached) return
   emit('detach', { featureCode: props.operation, initialText: input.value, initialOutput: output.value })
 }
 
-defineExpose({ run })
+defineExpose({ run, requestDetach })
 </script>
 
 <template>
   <div class="plugin-tool-workspace encoding-workspace">
-    <header class="plugin-tool-header plugin-detachable-titlebar" @dblclick="requestDetach">
-      <div class="plugin-tool-tabs" aria-label="编码助手">
-        <span class="plugin-tool-tab plugin-tool-tab-active">
-          <span class="plugin-tool-tab-icon" aria-hidden="true"><CodeXml :size="15" :stroke-width="2.2" /></span>
-          编码助手
-        </span>
-        <span class="plugin-tool-tab plugin-tool-tab-muted">{{ selectedOperation.label }}</span>
-      </div>
-      <button v-if="!detached" type="button" class="plugin-tool-return" @click.stop="requestClose" @dblclick.stop>
-        <ArrowLeft :size="15" :stroke-width="2.2" />
-        返回启动器
-      </button>
-    </header>
-
     <div class="plugin-tool-dual-pane">
       <section class="plugin-text-card encoding-input-panel">
         <header class="plugin-text-card-header">

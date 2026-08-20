@@ -18,6 +18,8 @@ defineProps<{
   settings: Settings
   isRecordingShortcut: boolean
   shortcutLabel: string
+  /** 本机平台默认的标题栏风格，用来在选项上标注哪个是当前系统的风格。 */
+  defaultTitleBarStyle: 'mac' | 'win'
   updateAvailable: boolean
   updateBusy: boolean
   updateProgress: number
@@ -127,6 +129,17 @@ function cancelOpacity(): void {
             <option value="light">浅色</option>
             <option value="dark">深色</option>
             <option value="system">跟随系统</option>
+          </select>
+        </label>
+
+        <div class="settings-row-divider" aria-hidden="true"></div>
+
+        <!-- 只影响插件独立窗口与开发者专区窗口的自绘标题栏；主窗体没有这套标题栏。 -->
+        <label class="settings-row">
+          <span class="settings-row-label">窗口标题栏</span>
+          <select v-model="settings.titleBarStyle" class="settings-inline-select" data-testid="titlebar-style-select">
+            <option value="mac">mac 风格{{ defaultTitleBarStyle === 'mac' ? '（当前系统）' : '' }}</option>
+            <option value="win">win 风格{{ defaultTitleBarStyle === 'win' ? '（当前系统）' : '' }}</option>
           </select>
         </label>
 

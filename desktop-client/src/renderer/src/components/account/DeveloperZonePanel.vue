@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import {
   ExternalLink,
+  FolderInput,
   FolderOpen,
   FolderPlus,
   Loader2,
@@ -33,6 +34,8 @@ const props = defineProps<{
   busyCode: string
   /** 面板级错误提示。 */
   error: string
+  /** 是否正在把目录拖到窗口上；独立窗口整窗接收拖拽，这里只负责把落点标出来。 */
+  dropActive?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -69,7 +72,7 @@ const missingCount = computed(() => props.devPlugins.filter((item) => !item.avai
       </div>
     </section>
 
-    <section class="settings-card">
+    <section class="settings-card developer-debug-card" :class="{ 'is-drop-active': dropActive }">
       <h2 class="settings-card-title">
         <Play :size="18" /><span>本地插件调试</span>
         <button type="button" class="settings-reset-button" :disabled="isLoading" @click="emit('refresh')">
@@ -77,15 +80,19 @@ const missingCount = computed(() => props.devPlugins.filter((item) => !item.avai
         </button>
       </h2>
       <p class="settings-card-desc">
-        选择插件根目录（含 manifest.json）后即可在启动器中打开调试，改完源码点「重新加载」就能拿到新代码。
+        选择插件根目录（含 manifest.json）后即可打开调试，改完源码点「重新加载」就能拿到新代码。
       </p>
 
-      <div class="developer-admin-row">
+      <div class="developer-admin-row developer-drop-row" :class="{ 'is-drop-active': dropActive }">
         <button type="button" class="account-save-button" :disabled="isAdding" @click="emit('add-plugin')">
           <Loader2 v-if="isAdding" :size="15" class="action-spinner" />
           <FolderPlus v-else :size="15" />
           <span>{{ isAdding ? '读取中...' : '选择插件目录' }}</span>
         </button>
+        <span class="developer-drop-hint">
+          <FolderInput :size="13" />
+          <span>{{ dropActive ? '松手即登记为调试插件' : '也可以把插件目录拖到窗口任意位置' }}</span>
+        </span>
         <span v-if="serverPort" class="developer-port">
           <Server :size="13" />
           <span>本地托管 127.0.0.1:{{ serverPort }}</span>
@@ -124,6 +131,7 @@ const missingCount = computed(() => props.devPlugins.filter((item) => !item.avai
             <button
               type="button"
               class="secondary-action"
+              title="唤出主窗体并在里面打开这个插件"
               :disabled="!item.available || busyCode === item.code"
               @click="emit('open-plugin', item.code)"
             >

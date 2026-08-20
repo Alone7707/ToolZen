@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
 
 const ERROR_WRAPPER_PREFIXES = [
   /^Error invoking remote method '[^']*':\s*/,
@@ -71,12 +71,43 @@ const api = {
   listDevPlugins: () => invoke('dev-plugin:list'),
   /** 选择插件根目录并登记为调试插件。 */
   addDevPlugin: () => invoke('dev-plugin:add'),
+  /** 把拖入的目录（或目录下的 manifest.json）登记为调试插件；仅开发者专区窗口可用。 */
+  addDevPluginPaths: (paths: string[]) => invoke('dev-plugin:add-paths', paths),
+  /**
+   * 读取拖拽项对应的本地绝对路径。
+   *
+   * Electron 32 起移除了 File.path，拖进来的目录只能靠 webUtils 反查；
+   * 拿不到路径（例如拖的是浏览器内的选区）时返回空串，由调用方给出提示。
+   */
+  getDroppedPath: (file: File) => {
+    try {
+      return webUtils.getPathForFile(file)
+    } catch {
+      return ''
+    }
+  },
+  /** 调试插件登记发生变化（另一个窗口登记 / 移除 / 重载后由主进程推送）。 */
+  onDevPluginsChanged: (callback: () => void) => {
+    const listener = () => callback()
+    // 调试插件列表变化事件监听器。
+    ipcRenderer.on('dev-plugin:changed', listener)
+    return () => ipcRenderer.removeListener('dev-plugin:changed', listener)
+  },
   /** 移除一个调试插件登记。 */
   removeDevPlugin: (code: string) => invoke('dev-plugin:remove', code),
   /** 重新读取该调试插件目录下的 manifest.json。 */
   reloadDevPlugin: (code: string) => invoke('dev-plugin:reload', code),
   /** 在系统文件管理器中打开该调试插件目录。 */
   openDevPluginDirectory: (code: string) => invoke('dev-plugin:open-directory', code),
+  /** 唤出主窗体并在其中打开该调试插件；仅开发者专区窗口可用。 */
+  openDevPluginInMainWindow: (code: string) => invoke('dev-plugin:open-in-main', code),
+  /** 主进程要求本窗口打开某个插件（开发者专区点「打开调试」时推给主窗体）。 */
+  onPluginOpenRequest: (callback: (payload: { pluginCode: string }) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: { pluginCode: string }) => callback(payload)
+    // 打开插件请求监听器。
+    ipcRenderer.on('plugin:open-request', listener)
+    return () => ipcRenderer.removeListener('plugin:open-request', listener)
+  },
   togglePlugin: (code: string) => invoke('plugin:toggle', code),
   importPlugin: () => invoke('plugin:import'),
   installRemotePlugin: (payload: unknown) => invoke('plugin:install-remote', payload),
@@ -105,6 +136,70 @@ const api = {
   },
   /** 关闭当前独立插件窗口。 */
   closePluginWindow: () => invoke('plugin-window:close'),
+  /** 打开（或聚焦）开发者专区独立窗口；非开发者账号会被主进程拒绝。 */
+  openDeveloperWindow: () => invoke('developer-window:open'),
+  /** 获取开发者专区窗口的原生状态。 */
+  getDeveloperWindowState: () => invoke('developer-window:state'),
+  /** 最小化开发者专区窗口。 */
+  minimizeDeveloperWindow: () => invoke('developer-window:minimize'),
+  /** 切换开发者专区窗口的最大化与还原状态。 */
+  toggleDeveloperWindowMaximize: () => invoke('developer-window:toggle-maximize'),
+  /** 监听开发者专区窗口的最大化状态变化。 */
+  onDeveloperWindowMaximizedChanged: (callback: (maximized: boolean) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, maximized: boolean) => callback(maximized)
+    // 开发者专区窗口最大化状态监听器。
+    ipcRenderer.on('developer-window:maximized-changed', listener)
+    return () => ipcRenderer.removeListener('developer-window:maximized-changed', listener)
+  },
+  /** 关闭开发者专区窗口。 */
+  closeDeveloperWindow: () => invoke('developer-window:close'),
+  /** 打开（或聚焦）个人中心独立窗口，可指定进来停在哪个子页。 */
+  openAccountWindow: (view?: string) => invoke('account-window:open', view),
+  /** 读取个人中心窗口状态：open 给主窗体判断头像该聚焦还是内嵌打开，maximized 给窗口自己对标题栏图形。 */
+  getAccountWindowState: () => invoke('account-window:state'),
+  /** 最小化个人中心窗口。 */
+  minimizeAccountWindow: () => invoke('account-window:minimize'),
+  /** 切换个人中心窗口的最大化与还原状态。 */
+  toggleAccountWindowMaximize: () => invoke('account-window:toggle-maximize'),
+  /** 关闭个人中心窗口。 */
+  closeAccountWindow: () => invoke('account-window:close'),
+  /** 把个人中心收回启动器：主窗体按同一子页打开个人中心，独立窗口随即关闭。 */
+  reattachAccountWindow: (view?: string) => invoke('account-window:reattach', view),
+  /** 监听个人中心窗口的最大化状态变化。 */
+  onAccountWindowMaximizedChanged: (callback: (maximized: boolean) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, maximized: boolean) => callback(maximized)
+    // 个人中心窗口最大化状态监听器。
+    ipcRenderer.on('account-window:maximized-changed', listener)
+    return () => ipcRenderer.removeListener('account-window:maximized-changed', listener)
+  },
+  /** 主窗体侧：监听个人中心窗口的开关，用来切换头像的行为。 */
+  onAccountWindowChanged: (callback: (open: boolean) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, open: boolean) => callback(open)
+    // 个人中心窗口开关监听器。
+    ipcRenderer.on('account-window:changed', listener)
+    return () => ipcRenderer.removeListener('account-window:changed', listener)
+  },
+  /** 个人中心窗口侧：已经开着时又被请求打开，切到请求的子页。 */
+  onAccountWindowViewRequest: (callback: (view: string) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, view: string) => callback(view)
+    // 个人中心窗口子页切换请求监听器。
+    ipcRenderer.on('account-window:view-request', listener)
+    return () => ipcRenderer.removeListener('account-window:view-request', listener)
+  },
+  /** 主窗体侧：收回启动器时按指定子页打开内嵌个人中心。 */
+  onPersonalCenterOpenRequest: (callback: (view: string) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, view: string) => callback(view)
+    // 内嵌个人中心打开请求监听器。
+    ipcRenderer.on('personal-center:open', listener)
+    return () => ipcRenderer.removeListener('personal-center:open', listener)
+  },
+  /** 监听「本地数据被另一个窗口改了」，据此重新拉一次数据。 */
+  onAppDataChanged: (callback: (reason: string) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, reason: string) => callback(reason)
+    // 本地数据变更监听器。
+    ipcRenderer.on('app:data-changed', listener)
+    return () => ipcRenderer.removeListener('app:data-changed', listener)
+  },
   /** 全屏取色（主进程 desktopCapturer 抓屏 + 覆盖窗点选）。 */
   pickScreenColor: () => invoke('screen:pick-color'),
   /** 读取取色覆盖窗当前光标附近的小块像素。 */
@@ -158,6 +253,13 @@ const api = {
     // 系统主题变化事件监听器。
     ipcRenderer.on('theme:system-changed', listener)
     return () => ipcRenderer.removeListener('theme:system-changed', listener)
+  },
+  getDefaultTitleBarStyle: () => invoke('settings:default-titlebar-style'),
+  onTitleBarStyleChanged: (callback: (titleBarStyle: 'mac' | 'win') => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, titleBarStyle: 'mac' | 'win') => callback(titleBarStyle)
+    // 标题栏风格设置变化事件监听器。
+    ipcRenderer.on('titlebar:style-changed', listener)
+    return () => ipcRenderer.removeListener('titlebar:style-changed', listener)
   },
   getUpdateState: () => invoke('settings:update-state'),
   checkUpdate: () => invoke('settings:check-update'),
@@ -248,6 +350,17 @@ const api = {
   resizeWindowHeight: (payload: { height: number; minimumHeight?: number; animate?: boolean; durationMs?: number }) => invoke('window:resize-height', payload),
   holdWindowVisible: () => invoke('window:hold-visible'),
   releaseWindowVisible: () => invoke('window:release-visible'),
+  /**
+   * 按住主窗体上某片区域开始拖动窗口。
+   *
+   * 这条通道是给「同一片区域既要拖窗口、又要接双击」的地方用的：换成
+   * -webkit-app-region: drag 的话按下就被系统当成拖原生标题栏，DOM 侧一点事件都收不到。
+   */
+  beginWindowDrag: () => { ipcRenderer.send('window:drag-begin') },
+  /** 拖动中让主窗体跟上光标，位移由主进程按屏幕坐标算。 */
+  updateWindowDrag: () => { ipcRenderer.send('window:drag-update') },
+  /** 结束主窗体拖动。 */
+  endWindowDrag: () => { ipcRenderer.send('window:drag-end') },
   minimizeWindow: () => invoke('window:minimize'),
   closeWindow: () => invoke('window:close'),
 }

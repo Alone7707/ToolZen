@@ -4133,18 +4133,102 @@ button.search-profile-button {
   padding: 8px 18px 18px;
 }
 
-.workspace.plugin-active {
-  grid-template-rows: minmax(0, 1fr);
+/*
+ * 宿主给所有插件铺的标题栏（components/plugins/PluginFrameBar.vue），也是插件页唯一的窗口拖动区。
+ *
+ * 它是 .workspace 的第一行、和其他视图里那条 .titlebar 同一个位置——插件页把 .titlebar 整条撤掉了，
+ * 这里不管窗口拖动的话整个窗口一处都拖不动。刻意不画背景与下边框：同底色、无分隔线才是「融合在
+ * 主窗体上」，层次交给插件内容自己那些卡片边框。
+ *
+ * 拖动不用 -webkit-app-region: drag：拖动区在 Windows 上被系统当成原生标题栏，按下之后鼠标消息
+ * 不再进 DOM，同一片区域上的双击分离会安静地失灵。所以改挂 .plugin-tool-drag-surface（no-drag）
+ * 由渲染层自己接 pointer 事件拖窗口，两个手势才能共用整条带子。详见 composables/useWindowDragSurface.ts。
+ */
+.plugin-frame-bar {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+  justify-content: space-between;
+  min-width: 0;
+  height: 48px;
+  padding: 0 14px 0 18px;
+  user-select: none;
 }
 
-.workspace.plugin-active > .plugin-page {
-  height: 100vh;
+.plugin-frame-identity {
+  display: flex;
+  flex: 1 1 auto;
+  gap: 8px;
+  align-items: center;
+  min-width: 0;
+}
+
+.plugin-frame-icon {
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+}
+
+/* 插件名可以很长，副标题也可以：两段各自截断，谁都别把对方挤没。 */
+.plugin-frame-title {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--plugin-text);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.plugin-frame-dot,
+.plugin-frame-subtitle {
+  color: var(--plugin-muted);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.plugin-frame-dot {
+  flex: 0 0 auto;
+}
+
+.plugin-frame-subtitle {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.plugin-frame-actions {
+  display: inline-flex;
+  flex: 0 0 auto;
+  gap: 8px;
+  align-items: center;
+}
+
+/*
+ * 插件页的两行栅格：第一行是宿主标题栏（按内容 48px），第二行是插件内容。
+ *
+ * 选择器前面那个 .app-shell 不是装饰：@media (max-width: 980px) 里有一条
+ * `.app-shell.dark .workspace { grid-template-rows: 76px 1fr }`（三个类），
+ * 而主窗体宽 860 恒命中那条媒体查询。只写 .workspace.plugin-active（两个类）会被它按优先级压掉，
+ * 第一行被钉死成 76px，48px 的标题栏底下就凭空多出 28px 的死带。
+ * 下面那条给 .plugin-page 的高度同理，一起提上来，免得将来又被同一类规则压回去。
+ */
+.app-shell .workspace.plugin-active {
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+.app-shell .workspace.plugin-active > .plugin-page {
+  height: 100%;
 }
 
 .encoding-workspace {
   display: grid;
-  /* 顶部工具栏 + 输入/输出上下各 50% */
-  grid-template-rows: auto minmax(0, 1fr) minmax(0, 1fr);
+  /* 输入/输出上下各 50%（顶部标题栏已归宿主，不再占这里的行） */
+  grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
   gap: 14px;
   height: 100%;
   min-height: 510px;
@@ -4379,20 +4463,16 @@ button.search-profile-button {
   }
 }
 
-/* 可分离插件的功能工具栏；独立窗口外壳统一负责拖动与窗口控制。 */
-.plugin-detachable-titlebar {
-  cursor: default;
-  user-select: none;
-}
-
 .plugin-window-shell,
 .app-shell.plugin-window-shell {
   --app-window-radius: 24px;
+  /* 标题栏高度：外壳的首行、标题栏自身、win 风格的通高按钮都得对齐到同一个值。 */
+  --plugin-window-titlebar-height: 48px;
   --plugin-window-titlebar-bg: rgba(246, 247, 249, 0.8);
   --plugin-window-titlebar-edge: rgba(55, 65, 81, 0.12);
   --plugin-window-title: rgba(37, 41, 46, 0.82);
   display: grid;
-  grid-template-rows: 48px minmax(0, 1fr);
+  grid-template-rows: var(--plugin-window-titlebar-height) minmax(0, 1fr);
   width: 100vw;
   height: 100vh;
   min-width: 0;
@@ -4423,7 +4503,7 @@ button.search-profile-button {
   align-items: center;
   width: 100%;
   min-width: 0;
-  height: 48px;
+  height: var(--plugin-window-titlebar-height);
   padding: 0 16px;
   overflow: hidden;
   color: var(--plugin-window-title);
@@ -4557,6 +4637,14 @@ button.search-profile-button {
   outline-offset: 2px;
 }
 
+/*
+ * 标题必须跟着标题栏一起可拖动。
+ *
+ * 它撑满了中间那一整列（88px | 1fr | 88px 的中列，48px 高），一旦写成 no-drag，
+ * 标题栏上最顺手的那一大片就成了死区，只剩交通灯右边的缝和右侧 88px 还能拖窗口。
+ * 双击放大交给系统：拖动区在 Windows 上就是标准的标题栏命中区，双击由 DefWindowProc
+ * 处理，macOS 也按系统偏好缩放，主进程监听了 maximize/unmaximize，状态照样能同步回来。
+ */
 .plugin-window-title {
   width: 100%;
   height: 100%;
@@ -4571,9 +4659,10 @@ button.search-profile-button {
   text-overflow: ellipsis;
   white-space: nowrap;
   cursor: default;
-  -webkit-app-region: no-drag;
+  -webkit-app-region: drag;
 }
 
+/* 右侧配平位：只占宽度，不要声明 app-region，否则又在标题栏上挖出一块不能拖的。 */
 .plugin-window-titlebar-balance {
   width: 88px;
   height: 1px;
@@ -4630,6 +4719,171 @@ button.search-profile-button {
   }
 }
 
+/*
+ * win 风格标题栏（个人中心 - 设置 - 窗口标题栏）。
+ *
+ * 上面那一整套是 mac 风格，也是这套标题栏的默认长相；这里只做覆盖，不改动它。
+ * 三个按钮的 DOM 顺序仍是 mac 的「关闭 / 最小化 / 最大化」，win 风格靠 flex order
+ * 摆成「最小化 / 最大化 / 关闭」——代价是 win 下 Tab 会先到关闭键，换来的是模板零改动，
+ * 两个烟测脚本按 DOM 取 .plugin-window-control 的写法也不受影响。
+ */
+.titlebar-win .plugin-window-titlebar {
+  /* 标题左对齐 + 按钮贴右上角：右侧不留内边距，按钮自己顶到窗口边。 */
+  grid-template-columns: minmax(0, 1fr) auto;
+  padding: 0 0 0 16px;
+}
+
+.titlebar-win .plugin-window-title {
+  /*
+   * grid-row 必须写死。
+   *
+   * DOM 顺序是「交通灯 → 标题」，而 win 风格把交通灯指到了第 2 列：grid 的稀疏放置
+   * 走到标题时游标已经过了第 2 列，只指定 grid-column: 1 的话它只能落到自动生成的第二行，
+   * 高度归零、被标题栏的 overflow: hidden 裁掉——看起来就是标题整个消失了。
+   */
+  grid-row: 1;
+  grid-column: 1;
+  padding-right: 12px;
+  text-align: left;
+}
+
+/* mac 风格用它给居中的标题配平，win 风格标题本来就靠左，配平位是多余的。 */
+.titlebar-win .plugin-window-titlebar-balance {
+  display: none;
+}
+
+.titlebar-win .plugin-window-traffic-lights {
+  grid-row: 1;
+  grid-column: 2;
+  gap: 0;
+  /*
+   * 通高得写死到标题栏高度那个变量上，不能用 height: 100% 或 align-self: stretch：
+   * 标题栏这一行的高度是 grid 拉出来的，容器的跨轴尺寸对里面的 flex 项来说不算确定值，
+   * 单行 flex 的行高会退回「按内容算」——按钮里没有内容，量出来就是 0。
+   */
+  align-self: stretch;
+  height: var(--plugin-window-titlebar-height);
+}
+
+.titlebar-win .plugin-window-control {
+  flex: 0 0 46px;
+  width: 46px;
+  height: var(--plugin-window-titlebar-height);
+  min-width: 46px;
+  min-height: 0;
+  color: var(--plugin-window-title);
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  transition: background-color 100ms ease-out, color 100ms ease-out;
+}
+
+.titlebar-win .plugin-window-control-minimize {
+  order: 1;
+}
+
+.titlebar-win .plugin-window-control-zoom {
+  order: 2;
+}
+
+.titlebar-win .plugin-window-control-close {
+  order: 3;
+  /*
+   * 不给它自己配圆角：外壳 .plugin-window-shell 是 overflow: hidden + border-radius，
+   * hover 的红底会被外壳按窗口圆角裁好，按钮本身保持方的（Win11 也是方的）。
+   */
+}
+
+/* mac 风格的图形是 hover 才浮现在圆点上，win 风格的图形本身就是按钮内容，一直可见。 */
+.titlebar-win .plugin-window-control::before,
+.titlebar-win .plugin-window-control::after {
+  opacity: 1;
+}
+
+.titlebar-win .plugin-window-control-minimize::before {
+  width: 10px;
+  height: 1px;
+  background: currentColor;
+  border-radius: 0;
+  transform: translate(-50%, -50%);
+}
+
+.titlebar-win .plugin-window-control-close::before,
+.titlebar-win .plugin-window-control-close::after {
+  width: 10px;
+  height: 1px;
+  background: currentColor;
+  border-radius: 0;
+}
+
+/* 最大化是一个方框，还原是两个错开的方框；mac 那两个箭头在这里被改写成方框的边。 */
+.titlebar-win .plugin-window-control-zoom::before {
+  width: 10px;
+  height: 10px;
+  background: transparent;
+  border: 1px solid currentColor;
+  transform: translate(-50%, -50%);
+}
+
+.titlebar-win .plugin-window-control-zoom::after {
+  display: none;
+}
+
+.titlebar-win .plugin-window-control-zoom.is-maximized::before {
+  width: 8px;
+  height: 8px;
+  transform: translate(-65%, -35%);
+}
+
+.titlebar-win .plugin-window-control-zoom.is-maximized::after {
+  display: block;
+  width: 8px;
+  height: 8px;
+  background: transparent;
+  border: 1px solid currentColor;
+  transform: translate(-35%, -65%);
+}
+
+/* win 风格是压深底色，不是 mac 那样缩放圆点。 */
+.titlebar-win .plugin-window-control:hover {
+  background: rgba(0, 0, 0, 0.06);
+  filter: none;
+}
+
+.titlebar-win .plugin-window-control:active {
+  background: rgba(0, 0, 0, 0.1);
+  filter: none;
+  transform: none;
+}
+
+.app-shell.plugin-window-shell.dark.titlebar-win .plugin-window-control:hover {
+  background: rgba(255, 255, 255, 0.09);
+}
+
+.app-shell.plugin-window-shell.dark.titlebar-win .plugin-window-control:active {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.titlebar-win .plugin-window-control-close:hover,
+.app-shell.plugin-window-shell.dark.titlebar-win .plugin-window-control-close:hover {
+  color: #fff;
+  background: #c42b1c;
+}
+
+.titlebar-win .plugin-window-control-close:active,
+.app-shell.plugin-window-shell.dark.titlebar-win .plugin-window-control-close:active {
+  color: #fff;
+  background: #c83c30;
+}
+
+/* 上面那条 reduced-motion 规则权重比 win 覆盖低，压不住这里新加的过渡，得再关一次。 */
+@media (prefers-reduced-motion: reduce) {
+  .titlebar-win .plugin-window-control {
+    transition: none;
+  }
+}
+
 /* Personal center replaces the launcher workspace instead of floating above it. */
 .workspace.personal-center-active {
   position: relative;
@@ -4638,6 +4892,7 @@ button.search-profile-button {
 }
 
 .workspace.personal-center-active > .titlebar,
+.workspace.personal-center-active > .plugin-frame-bar,
 .workspace.personal-center-active > .panel,
 .workspace.personal-center-active > .grid-page,
 .workspace.personal-center-active > .plugin-page {
@@ -4652,6 +4907,7 @@ button.search-profile-button {
 }
 
 .workspace.plugin-store-active > .titlebar,
+.workspace.plugin-store-active > .plugin-frame-bar,
 .workspace.plugin-store-active > .panel,
 .workspace.plugin-store-active > .grid-page,
 .workspace.plugin-store-active > .plugin-page,
@@ -9518,7 +9774,8 @@ body,
 .plugin-tool-workspace.encoding-workspace,
 .plugin-tool-workspace.remote-json-workspace.remote-json-single {
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr) auto;
+  /* 内容 + 底部操作条；顶部标题栏归宿主（PluginFrameBar.vue），不在这张栅格里 */
+  grid-template-rows: minmax(0, 1fr) auto;
   gap: 12px;
   width: 100%;
   height: 100%;
@@ -9526,6 +9783,13 @@ body,
   color: var(--plugin-text);
 }
 
+/*
+ * 官方插件曾各自手搓的功能工具栏。宿主已统一提供标题栏（PluginFrameBar.vue），内置插件不再用它，
+ * 这里只为「插件可复用宿主 class」这条约定留着外观。
+ *
+ * 特意不写 -webkit-app-region: drag：拖动区在 Windows 上被系统当成原生标题栏、会吞掉整片区域的
+ * 鼠标事件，留着这句的话将来谁复用这个类名就会凭空造出一片点不动、也收不到双击的带子。
+ */
 .plugin-tool-header {
   display: flex;
   gap: 14px;
@@ -9534,6 +9798,31 @@ body,
   min-width: 0;
   min-height: 56px;
   padding: 4px 0;
+}
+
+/*
+ * 主窗体里的工具栏：拖动与双击都由渲染层自己接，所以要把系统拖动区关掉。
+ *
+ * 写成 no-drag 而不是留空：留空的话将来谁在祖先上加一句 drag，这条带子就又被系统接走，
+ * 双击分离会安静地失灵，界面上完全看不出来。里面的按钮不用再各自挖洞了，
+ * 拖动面自己会认落点，落在按钮、输入框、可划选文本上就不拖窗口。
+ */
+.plugin-tool-drag-surface {
+  -webkit-app-region: no-drag;
+}
+
+/* 按住拖动时给个反馈：窗口是被自己驱动着走的，光标得让人看出来手里正拎着窗口。 */
+.plugin-tool-drag-surface.is-window-dragging {
+  cursor: grabbing;
+}
+
+/* 工具栏右侧的按钮组；no-drag 是防御性的，免得哪层祖先声明了 drag 把按钮变成点不动的拖动区。 */
+.plugin-tool-header-actions {
+  display: inline-flex;
+  flex: 0 0 auto;
+  gap: 8px;
+  align-items: center;
+  -webkit-app-region: no-drag;
 }
 
 .plugin-tool-tabs {
@@ -9616,6 +9905,8 @@ body,
   cursor: pointer;
   backdrop-filter: saturate(155%) blur(16px);
   -webkit-backdrop-filter: saturate(155%) blur(16px);
+  /* 摆在拖动区里的按钮（如宿主标题栏的返回启动器）自己挖洞，落到哪一侧都不会失灵。 */
+  -webkit-app-region: no-drag;
   transition: color 140ms ease, background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease, transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
@@ -9924,8 +10215,9 @@ body,
   min-height: 120px;
 }
 
+/* 取色器只有一块启动态卡片（没有底部操作条）。 */
 .plugin-tool-workspace.color-picker-workspace {
-  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
 }
 
 .color-picker-launch-state {
@@ -10425,4 +10717,112 @@ body,
   .developer-admin-url {
     flex-basis: 100%;
   }
-}
+}
+
+/*
+ * 开发者专区独立窗口。
+ *
+ * 内容整块沿用个人中心那套 token 与控件样式（`settings-modal personal-center-page`），
+ * 只把「浮在启动器工作区上的整页」这一身份去掉：这里它自己就是窗口，不需要绝对定位、
+ * 边框、圆角和投影——外层 plugin-window-shell 已经给了窗口该有的圆角与背景。
+ */
+.developer-window-shell .plugin-window-content {
+  padding: 0;
+  overflow: hidden;
+}
+
+.personal-center-page.settings-modal.developer-window-page {
+  position: static;
+  z-index: auto;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+/* 顶栏由窗口标题栏承担，内容区的标题条只留一行文字，不再需要给关闭按钮留位置。 */
+.developer-window-page .personal-center-header {
+  -webkit-app-region: no-drag;
+}
+
+/* 整窗接收拖拽，落点高亮落在「本地插件调试」这张卡片上。 */
+.developer-panel .settings-card.is-drop-active {
+  border-color: color-mix(in srgb, var(--ps-primary) 55%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ps-primary) 16%, transparent);
+}
+
+.developer-drop-row {
+  padding: 10px;
+  border: 1px dashed color-mix(in srgb, var(--ps-outline-variant) 85%, transparent);
+  border-radius: 12px;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.developer-drop-row.is-drop-active {
+  background: color-mix(in srgb, var(--ps-primary) 8%, transparent);
+  border-color: color-mix(in srgb, var(--ps-primary) 60%, transparent);
+}
+
+.developer-drop-hint {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  min-width: 0;
+  color: var(--ps-on-surface-variant);
+  font-size: 12px;
+}
+
+.developer-drop-row.is-drop-active .developer-drop-hint {
+  color: var(--ps-primary);
+}
+
+/* 侧栏「开发者专区」会另开窗口，用一枚外链角标说明它不是就地切换。 */
+.personal-center-page.settings-modal .settings-sidebar-button .settings-sidebar-external {
+  flex: 0 0 auto;
+  margin-left: auto;
+  opacity: 0.6;
+}
+
+/*
+ * 个人中心独立窗口。
+ *
+ * 外壳沿用 plugin-window-shell（标题栏 + 内容两行），第二行塞的还是启动器那套 .workspace：
+ * 模板一份两用，样式上只需把「铺满视口」改成「铺满第二行」——.workspace 原本写死了
+ * 100vw / 100vh，放进两行栅格里会正好溢出一条标题栏的高度，末尾被裁掉。
+ * 圆角也归外壳管，这里一律清零，最大化时才不会露出一圈旧圆角。
+ */
+.app-shell.account-window-shell > .workspace {
+  width: 100%;
+  height: 100%;
+  border-radius: 0;
+}
+
+/*
+ * 内容区不再是「浮在启动器工作区上的整页」：这里它自己就是窗口，边框、圆角与投影都由外壳给。
+ * 带上 .account-window-shell 是为了压过后面那条给内嵌态补边框圆角的规则。
+ */
+.account-window-shell .personal-center-page.settings-modal,
+.account-window-shell .personal-center-page.settings-center-modal {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+/* 拖窗口的活儿交给上面那条自绘标题栏，内容区里的顶栏与侧栏品牌区不再抢原生拖动。 */
+.account-window-shell .personal-center-header,
+.account-window-shell .settings-sidebar-brand {
+  -webkit-app-region: no-drag;
+}
+
+/*
+ * 启动器里的个人中心顶栏：同一片区域既要拖窗口、又要接双击分离，只能关掉原生拖动，
+ * 拖动改由 useWindowDragSurface 走 IPC 驱动——-webkit-app-region: drag 一按下就被系统
+ * 接管，DOM 侧连 dblclick 都收不到。
+ */
+.personal-center-header.personal-center-drag-surface {
+  -webkit-app-region: no-drag;
+}
+
+.personal-center-header.personal-center-drag-surface.is-window-dragging {
+  cursor: grabbing;
+}
+

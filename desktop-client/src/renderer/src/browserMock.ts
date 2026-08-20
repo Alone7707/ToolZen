@@ -24,6 +24,7 @@ const initialData: AppData = {
   settings: {
     shortcut: 'CommandOrControl+Space',
     theme: 'system',
+    titleBarStyle: 'win',
     searchHistoryEnabled: true,
     maxSearchHistory: 100,
     opacity: 96,
@@ -281,11 +282,18 @@ function createBrowserApi(): AToolBoxApi {
     addDevPlugin: async () => {
       throw new Error('浏览器预览模式无法读取本地目录，请在桌面客户端中操作')
     },
+    addDevPluginPaths: async () => {
+      throw new Error('浏览器预览模式无法读取本地目录，请在桌面客户端中操作')
+    },
+    getDroppedPath: () => '',
+    onDevPluginsChanged: (_callback) => () => undefined,
     removeDevPlugin: async () => ({ devPlugins: [], plugins: readBrowserData().plugins }),
     reloadDevPlugin: async () => {
       throw new Error('浏览器预览模式无法读取本地目录，请在桌面客户端中操作')
     },
     openDevPluginDirectory: async () => false,
+    openDevPluginInMainWindow: async () => false,
+    onPluginOpenRequest: (_callback) => () => undefined,
     togglePlugin: async (code) => {
       const data = readBrowserData()
       // Current preview data.
@@ -565,6 +573,24 @@ function createBrowserApi(): AToolBoxApi {
     togglePluginWindowMaximize: async () => ({ maximized: false }),
     onPluginWindowMaximizedChanged: (_callback) => () => undefined,
     closePluginWindow: async () => false,
+    openDeveloperWindow: async () => false,
+    getDeveloperWindowState: async () => ({ maximized: false }),
+    minimizeDeveloperWindow: async () => false,
+    toggleDeveloperWindowMaximize: async () => ({ maximized: false }),
+    onDeveloperWindowMaximizedChanged: (_callback) => () => undefined,
+    closeDeveloperWindow: async () => false,
+    // 浏览器预览没有多窗口：分离请求直接失败，个人中心留在页面里（App.vue 先开成功才关内嵌）。
+    openAccountWindow: async () => false,
+    getAccountWindowState: async () => ({ open: false, maximized: false }),
+    minimizeAccountWindow: async () => false,
+    toggleAccountWindowMaximize: async () => ({ maximized: false }),
+    closeAccountWindow: async () => false,
+    reattachAccountWindow: async () => false,
+    onAccountWindowMaximizedChanged: (_callback) => () => undefined,
+    onAccountWindowChanged: (_callback) => () => undefined,
+    onAccountWindowViewRequest: (_callback) => () => undefined,
+    onPersonalCenterOpenRequest: (_callback) => () => undefined,
+    onAppDataChanged: (_callback) => () => undefined,
     /** Browser preview keeps the native Chromium EyeDropper. */
     pickScreenColor: async () => {
       if (typeof window.EyeDropper !== 'function') return null
@@ -627,6 +653,8 @@ function createBrowserApi(): AToolBoxApi {
     getSystemTheme: async () => window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light',
     onThemeSettingChanged: () => () => undefined,
     onSystemThemeChanged: () => () => undefined,
+    getDefaultTitleBarStyle: async () => /mac/i.test(navigator.platform) ? 'mac' : 'win',
+    onTitleBarStyleChanged: () => () => undefined,
     onWindowHidden: () => () => undefined,
     onWindowShown: () => () => undefined,
     onApplicationsChanged: () => () => undefined,
@@ -751,6 +779,10 @@ function createBrowserApi(): AToolBoxApi {
     resizeWindowHeight: async (payload) => payload.height,
     holdWindowVisible: async () => true,
     releaseWindowVisible: async () => true,
+    // 浏览器里没有窗口可拖，三个都是空实现：插件工具栏照样能收到双击。
+    beginWindowDrag: () => {},
+    updateWindowDrag: () => {},
+    endWindowDrag: () => {},
     minimizeWindow: async () => undefined,
     closeWindow: async () => undefined
   }

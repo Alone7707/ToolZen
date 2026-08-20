@@ -1,14 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { ArrowLeft, ImageIcon } from 'lucide-vue-next'
+import { ImageIcon } from 'lucide-vue-next'
 
 const props = withDefaults(defineProps<{ initialText?: string; detached?: boolean }>(), { initialText: '', detached: false })
 // 宿主传入的图片数据及窗口形态。
 const emit = defineEmits<{
-  close: []
   status: [message: string]
 }>()
-// 悬浮图片关闭与状态提示事件。
+// 悬浮图片状态提示事件。
 const fileInput = ref<HTMLInputElement | null>(null)
 // 隐藏的图片文件选择框。
 const isDragOver = ref(false)
@@ -62,13 +61,6 @@ async function releaseWindow(): Promise<void> {
  */
 function closeWorkspace(): void {
   window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
-}
-
-/**
- * 请求关闭当前悬浮图片视图。
- */
-function requestClose(): void {
-  emit('close')
 }
 
 /**
@@ -214,20 +206,6 @@ onUnmounted(() => {
 <template>
   <div v-if="seededImage" class="float-image-placeholder" aria-hidden="true"></div>
   <div v-else class="plugin-tool-workspace float-image-plugin">
-    <header class="plugin-tool-header">
-      <div class="plugin-tool-tabs" aria-label="悬浮图片">
-        <span class="plugin-tool-tab plugin-tool-tab-active">
-          <span class="plugin-tool-tab-icon" aria-hidden="true"><ImageIcon :size="15" :stroke-width="2.2" /></span>
-          悬浮图片
-        </span>
-        <span class="plugin-tool-tab plugin-tool-tab-muted">图片置顶</span>
-      </div>
-      <button type="button" class="plugin-tool-return" @click="requestClose">
-        <ArrowLeft :size="15" :stroke-width="2.2" />
-        {{ detached ? '关闭窗口' : '返回启动器' }}
-      </button>
-    </header>
-
     <section
       class="plugin-code-card float-image-drop-zone"
       :class="{ active: isDragOver }"

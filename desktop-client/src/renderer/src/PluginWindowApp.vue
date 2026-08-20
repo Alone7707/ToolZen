@@ -5,11 +5,14 @@ import BuiltinPluginHost from './components/plugins/BuiltinPluginHost.vue'
 import RemotePluginHost from './components/plugins/RemotePluginHost.vue'
 import EncodingAssistantPlugin from './components/plugins/builtin/EncodingAssistantPlugin.vue'
 import { useStatusToast } from './composables/useStatusToast'
+import { useTitleBarStyle } from './composables/useTitleBarStyle'
 import type { EncodingOperation } from './types/ui'
 import { encodingOperations } from './utils/encoding'
 
 const { statusMessage, setStatus } = useStatusToast()
 // 独立插件窗口状态提示。
+const { titleBarClass } = useTitleBarStyle()
+// 标题栏风格（mac 交通灯 / win 右上角按钮），跟着设置走。
 const context = ref<PluginWindowContext | null>(null)
 // 主进程绑定到当前窗口的插件上下文。
 const loadError = ref('')
@@ -109,7 +112,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <main class="app-shell plugin-window-shell" :class="[themeClass, { 'is-maximized': isMaximized }]">
+  <main class="app-shell plugin-window-shell" :class="[themeClass, titleBarClass, { 'is-maximized': isMaximized }]">
     <StatusToast :message="statusMessage" />
     <header class="plugin-window-titlebar">
       <div class="plugin-window-traffic-lights" role="group" aria-label="窗口控制" @dblclick.stop>
@@ -124,7 +127,8 @@ onUnmounted(() => {
           @click="togglePluginWindowMaximize"
         ></button>
       </div>
-      <strong class="plugin-window-title" title="双击放大或还原窗口" @dblclick.stop="togglePluginWindowMaximize">{{ context?.title || 'AToolBox' }}</strong>
+      <!-- 标题落在拖动区里，收不到鼠标事件：双击放大与 tooltip 都归系统管，这里不要再挂 no-drag 的处理器。 -->
+      <strong class="plugin-window-title">{{ context?.title || 'AToolBox' }}</strong>
       <span class="plugin-window-titlebar-balance" aria-hidden="true"></span>
     </header>
     <div v-if="loadError" class="plugin-window-state">{{ loadError }}</div>
@@ -137,7 +141,6 @@ onUnmounted(() => {
         :operation="encodingOperation"
         :initial-text="context.initialText"
         detached
-        @close="closePluginWindow"
         @status="setStatus"
       />
       <BuiltinPluginHost
@@ -146,7 +149,6 @@ onUnmounted(() => {
         :plugin-code="context.pluginCode"
         :initial-text="context.initialText"
         detached
-        @close="closePluginWindow"
         @status="setStatus"
       />
       <RemotePluginHost
