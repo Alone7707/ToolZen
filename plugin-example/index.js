@@ -2,7 +2,13 @@
  * AToolBox 插件开发示例模板。
  *
  * 这是一个可以直接拿去改的最小可运行插件：一个文本工作台，顺带把宿主提供的
- * 大部分能力都演示了一遍（进入动作、剪贴板、隔离存储、系统通知、独立窗口）。
+ * 大部分能力都演示了一遍（进入动作、剪贴板、隔离存储、系统通知、顶栏副标题与分离载荷）。
+ *
+ * 注意这里**没有**标题栏：插件在主窗体里跑的时候，顶上那条 48px 的标题栏
+ * （插件图标 / 插件名 / 功能副标题 / 返回启动器 / 按住拖窗口 / 双击分离成独立窗口）
+ * 由宿主渲染，插件不用也不该自绘。插件能往那条顶栏里塞的只有两样东西，本文件都演示了：
+ *   api.setSubtitle('文本工作台')       —— 写「·」后面那个当前功能名
+ *   api.setDetachPayload(() => ({…}))  —— 交出「双击分离时要带走什么」
  *
  * 三条硬约束，改这个文件时别破坏：
  * 1. 必须是原生 ESM，且**不能有任何 TypeScript 语法**。宿主用 import() 直接加载
@@ -45,6 +51,10 @@ const STYLE_TEXT = `
   background: #292a2f;
 }
 
+/* 这只是插件内容的第一行（一句提示 + 进入动作卡片），不是标题栏——标题栏归宿主。
+   千万别在这里写 -webkit-app-region: drag：那片区域在 Windows 上会被系统当成原生标题栏，
+   按下之后鼠标消息不再进 DOM，里面的按钮点不动、文字划不动、双击也收不到。
+   要拖窗口直接按住宿主那条顶栏就行，插件一行 CSS 都不用写。 */
 .plugin-example__header {
   display: flex;
   flex-wrap: wrap;
@@ -52,16 +62,13 @@ const STYLE_TEXT = `
   align-items: flex-start;
   justify-content: space-between;
 }
-.plugin-example__title {
-  margin: 0;
-  font-size: 17px;
-  font-weight: 600;
-  line-height: 1.3;
-}
 .plugin-example__subtitle {
-  margin: 4px 0 0;
+  flex: 1 1 180px;
+  min-width: 0;
+  margin: 0;
   color: #7b7e86;
   font-size: 12px;
+  line-height: 1.6;
 }
 .plugin-example.is-dark .plugin-example__subtitle { color: #adb0b8; }
 
@@ -253,8 +260,6 @@ export default defineComponent({
     // 行数。
     const showStats = computed(() => props.config.showStats !== false)
     // 是否显示统计条，对应 manifest.config.showStats。
-    const isDetached = computed(() => Boolean(props.api && props.api.isDetachedWindow && props.api.isDetachedWindow()))
-    // 当前是否已经运行在独立窗口里。
 
     /**
      * 统一写操作反馈。
@@ -332,27 +337,6 @@ export default defineComponent({
     }
 
     /**
-     * 把当前插件分离成独立窗口：可缩放，且不会随主窗体失焦一起隐藏。
-     */
-    async function detachWindow() {
-      if (!props.api || !props.api.detachWindow) {
-        setStatus('当前环境不支持独立窗口', true)
-        return
-      }
-      // initialText 显式带过去，否则新窗口拿到的是一个空编辑区。
-      const opened = await props.api.detachWindow({ initialText: text.value, width: 720, height: 560 })
-      // 窗口是否已创建或聚焦。
-      if (!opened) setStatus('独立窗口打开失败', true)
-    }
-
-    /**
-     * 退出插件。主窗体内返回搜索页，独立窗口内关掉窗口。
-     */
-    function closePlugin() {
-      if (props.api && props.api.outPlugin) props.api.outPlugin()
-    }
-
-    /**
      * 清空编辑区。
      */
     function clearText() {
@@ -374,6 +358,15 @@ export default defineComponent({
       if (props.api && props.api.onPluginEnter) {
         stopEnterListener = props.api.onPluginEnter(handlePluginEnter)
       }
+      // 顶栏是宿主的，插件只往里塞两样东西。
+      // 1. 副标题：显示在插件名后面那个「·」的右边，一般就写当前功能名。
+      if (props.api && props.api.setSubtitle) props.api.setSubtitle('文本工作台')
+      // 2. 分离载荷：用户双击顶栏分离成独立窗口时，宿主回头问这个函数「现在要带走什么」。
+      //    注册的是函数而不是值，所以取到的永远是此刻的编辑区内容；不注册的话新窗口只会
+      //    拿到本次进入动作里的那份 payload（对本插件来说就是个空编辑区）。
+      if (props.api && props.api.setDetachPayload) {
+        props.api.setDetachPayload(() => ({ initialText: text.value, width: 720, height: 560 }))
+      }
     })
 
     onBeforeUnmount(() => {
@@ -385,10 +378,7 @@ export default defineComponent({
 
     return () => h('main', { class: ['plugin-example', { 'is-dark': isDark.value }] }, [
       h('header', { class: 'plugin-example__header' }, [
-        h('div', null, [
-          h('h1', { class: 'plugin-example__title' }, '插件开发示例'),
-          h('p', { class: 'plugin-example__subtitle' }, '改完 index.js 回开发者专区点「重新加载」即可看到新代码')
-        ]),
+        h('p', { class: 'plugin-example__subtitle' }, '改完 index.js 回开发者专区点「重新加载」即可看到新代码'),
         h('pre', { class: 'plugin-example__enter' }, enterInfo.value)
       ]),
 
@@ -422,12 +412,8 @@ export default defineComponent({
           h('button', { class: 'plugin-example__button', type: 'button', onClick: saveDraft }, '保存草稿'),
           h('button', { class: 'plugin-example__button', type: 'button', onClick: restoreDraft }, '恢复草稿'),
           h('button', { class: 'plugin-example__button', type: 'button', disabled: !text.value, onClick: clearText }, '清空'),
-          h('button', { class: 'plugin-example__button', type: 'button', onClick: notifyHost }, '系统通知'),
-          // 已经在独立窗口里就没必要再分离一次了。
-          isDetached.value
-            ? null
-            : h('button', { class: 'plugin-example__button', type: 'button', onClick: detachWindow }, '分离为独立窗口'),
-          h('button', { class: 'plugin-example__button', type: 'button', onClick: closePlugin }, isDetached.value ? '关闭窗口' : '返回启动器')
+          h('button', { class: 'plugin-example__button', type: 'button', onClick: notifyHost }, '系统通知')
+          // 这里不用摆「返回启动器」和「分离为独立窗口」：宿主顶栏右边就是返回，双击顶栏就是分离。
         ]),
 
         h('p', {

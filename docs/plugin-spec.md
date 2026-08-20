@@ -186,10 +186,22 @@ const { defineComponent, ref, h } = window.Vue
 | `screenColorPick` | `() => Promise<{ hex } \| null>` | `utools.screenColorPick` | 全屏取色，取消返回 null |
 | `shellOpenExternal` | `(url) => void` | `utools.shellOpenExternal` | 系统浏览器打开 http(s) 链接 |
 | `isDarkColors` | `() => boolean` | `utools.isDarkColors` | 宿主当前是否深色主题 |
+| `setSubtitle` | `(text) => void` | — | 写宿主标题栏上的副标题（当前功能名），≤ 40 字；传 `''` 清掉。独立窗口内为无害空操作 |
+| `setDetachPayload` | `(fn \| null) => void` | — | 注册「双击标题栏分离时带走什么」，回调返回 `{ title?, featureCode?, initialText?, width?, height? }`；传 `null` 取消，此时落回本次进入动作的默认值 |
 
 `api` 由 `RemotePluginHost` 创建（实现见 `desktop-client/src/renderer/src/utils/pluginApi.ts`），存储命名空间为 `atoolbox-plugin-db:<code>:`。
 
-`detachWindow` 的 `options` 支持 `{ title?, featureCode?, initialText?, width?, height? }`。插件编码由宿主自动绑定，第三方插件不能替换自身身份或指定任意页面地址；同一 `pluginCode + featureCode` 重复调用时聚焦已有窗口。
+`detachWindow` 的 `options` 支持 `{ title?, featureCode?, initialText?, width?, height? }`。插件编码由宿主自动绑定，第三方插件不能替换自身身份或指定任意页面地址；同一 `pluginCode + featureCode` 重复调用时聚焦已有窗口。`setDetachPayload` 的回调返回值走同一份字段白名单，超出的字段一律丢弃。
+
+### 标题栏由宿主渲染，插件不要自绘
+
+插件在主窗体内运行时，顶部 48px 的标题栏由宿主提供（`components/plugins/PluginFrameBar.vue`），与主窗体同底色：左侧 `插件图标 + 插件名 · 功能副标题`，右侧 `← 返回启动器`，整条可按住拖动窗口、双击分离为独立窗口。独立窗口内则由窗口外壳自带标题栏。
+
+因此插件**必须**遵守：
+
+1. 不要自己画标题栏，也不要摆「返回启动器」/「分离为独立窗口」按钮——这两件事顶栏已经提供。
+2. 不要声明 `-webkit-app-region: drag`。该区域在 Windows 上被系统当作原生标题栏，按下后鼠标消息不再进入 DOM，区域内的按钮、划选与双击全部失效；窗口拖动已由宿主顶栏负责。
+3. 需要显示当前功能名就调 `api.setSubtitle(name)`；需要让双击分离带走当前内容就调 `api.setDetachPayload(fn)`（注册函数而非值，宿主在分离那一刻才调用它）。
 
 4. **多文件**：入口内用相对路径 `import('./helper.mjs')`，同版本目录下解析。
 5. **样式**：可复用宿主 class（如 `encoding-workspace`），自建样式请用 `plugin-` 前缀类名，禁止覆盖宿主全局样式。

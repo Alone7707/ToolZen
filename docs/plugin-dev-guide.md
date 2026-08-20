@@ -250,6 +250,8 @@ setup(props) {
 | `api.showNotification(body, title?)` | `utools.showNotification` | 系统通知 |
 | `api.hideMainWindow()` | `utools.hideMainWindow` | 最小化主窗口 |
 | `api.outPlugin()` | `utools.outPlugin` | 主窗体内返回搜索页；独立窗口内关闭当前窗口 |
+| `api.setSubtitle(text)` | — | 写宿主标题栏上的副标题（当前功能名），≤ 40 字 |
+| `api.setDetachPayload(fn)` | — | 注册「双击标题栏分离时带走什么」，传 `null` 取消 |
 | `api.detachWindow(options?)` | — | 分离为可缩放、失焦不隐藏的独立插件窗口，返回是否成功 |
 | `api.isDetachedWindow()` | — | 当前插件实例是否已位于独立窗口 |
 | `api.redirect(code, payload?)` | `utools.redirect` | 跳转到其他插件并携带文本 |
@@ -276,7 +278,8 @@ setup(props) {
 - **剪贴板**：优先 `api.copyText` 而不是 `navigator.clipboard.writeText`——后者在应用窗口隐藏/失焦时会失败（浏览器安全策略）。
 - **取色**：桌面端已把 `window.EyeDropper` 替换为全屏实现（原生 Electron 只能取本窗口内像素），按标准 API 调用即可取全屏任意位置颜色；取消时抛 `AbortError`。
 - **通知**：Electron 系统通知；浏览器预览环境降级为 Web Notification（需用户授权）。
-- **独立窗口**：`await api.detachWindow({ title, featureCode, initialText, width, height })`；插件身份和入口由宿主从安装记录绑定，同一功能重复调用只聚焦已有窗口。独立窗口内调用 `api.outPlugin()` 会关闭当前窗口。
+- **独立窗口**：`await api.detachWindow({ title, featureCode, initialText, width, height })`；插件身份和入口由宿主从安装记录绑定，同一功能重复调用只聚焦已有窗口。独立窗口内调用 `api.outPlugin()` 会关闭当前窗口。一般不用自己调——用户双击宿主标题栏就能分离，只要用 `api.setDetachPayload(() => ({ initialText: 当前内容 }))` 告诉宿主要带走什么。
+- **标题栏**：插件在主窗体里运行时，顶部 48px 的标题栏由宿主渲染（图标 / 插件名 / 功能副标题 / 返回启动器 / 按住拖窗口 / 双击分离），和主窗体同底色。插件**不要**自绘标题栏、不要摆「返回启动器」/「分离为独立窗口」按钮，也**不要**声明 `-webkit-app-region: drag`（该区域在 Windows 上被系统当成原生标题栏，按下后鼠标消息不再进 DOM，里面的按钮、划选、双击全部失效）。插件能定制的只有 `api.setSubtitle(功能名)` 与 `api.setDetachPayload(fn)` 两项，示例见 `plugin-example/index.js` 的 `onMounted`。
 
 ---
 

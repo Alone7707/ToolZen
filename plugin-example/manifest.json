@@ -2,7 +2,7 @@
   "code": "plugin_example",
   "name": "插件开发示例",
   "version": "1.0.0",
-  "description": "可直接运行的插件模板：演示进入动作、剪贴板、隔离存储、系统通知与独立窗口。",
+  "description": "可直接运行的插件模板：演示进入动作、剪贴板、隔离存储、系统通知与宿主顶栏的副标题 / 分离载荷。",
   "author": "AToolBox",
   "entry": "index.js",
   "runtime": "vue",
