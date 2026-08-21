@@ -394,8 +394,12 @@ server {
     ssl_certificate     /etc/letsencrypt/live/atoolbox.example.com/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/atoolbox.example.com/privkey.pem;
 
-    # 插件包与头像上传体积可能偏大
-    client_max_body_size 20m;
+    # 客户端安装包上传走 PUT /api/admin/app-releases/:id/package，一个 Windows 安装包两百兆上下，
+    # 服务端自己的上限是 2GB（MAX_RELEASE_SIZE_BYTES），这里必须跟上，否则 nginx 会先回 413。
+    # 413 的响应体是 nginx 的 HTML 错误页而不是接口的 JSON，后台只能显示「安装包上传失败（413）」。
+    client_max_body_size 2g;
+    # 不缓冲请求体：否则 nginx 要先把整个安装包落到自己的临时目录再转发，既慢又多占一份磁盘。
+    proxy_request_buffering off;
 
     location / {
         proxy_pass http://127.0.0.1:3000;
@@ -404,7 +408,9 @@ server {
         proxy_set_header X-Real-IP         $remote_addr;
         proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_read_timeout 60s;
+        # 上传两百兆的安装包按分钟计，默认 60s 不够。
+        proxy_send_timeout 600s;
+        proxy_read_timeout 600s;
     }
 }
 
