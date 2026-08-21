@@ -84,6 +84,12 @@ jobs:
       # 都会被拒（`Failed to CreateArtifact: Artifact storage quota has been hit`），而且额度
       # 6-12 小时才重算，删了也不会马上腾出来。所以缩体积、缩保留期都只是拖延，唯一靠得住的
       # 是不用 artifact：Release 资产不计入这个额度。
+      #
+      # ⚠️ 手动构建现在也把 Release 建在 v<版本号> 上，而这个 tag 名正好匹配本 workflow 顶上的
+      # `push: tags: v*`——也就是说建 Release 顺带创建的那个 tag，形式上够资格再触发一轮构建。
+      # 唯一挡住这个死循环的是「用 GITHUB_TOKEN 触发的事件不会启动新的 workflow run」这条规则，
+      # 所以下面的 GH_TOKEN 必须一直是 github.token。换成 PAT 或 App token 就会开始自我触发、
+      # 无限套娃，那时得先给 workflow 加 tag 名判断再换。
       - name: Publish installers
         env:
           GH_TOKEN: ${{ github.token }}
@@ -94,15 +100,33 @@ jobs:
             tag="${{ github.ref_name }}"
             notes="自动构建的安装包。"
             create_args=(--verify-tag --title "$tag")
-            refresh_notes=0
+            # 同一个版本号很可能已经被手动自测建成预发布了，正式构建负责把它转正、并把标题正过来。
+            # 但不带 --notes：Release 建好之后手写的更新日志，不该被上面那句占位文字覆盖掉。
+            edit_args=(--title "$tag" --prerelease=false)
           else
-            # 手动自测：所有手动构建共用这一个预发布，同名文件按 --clobber 覆盖，不会越攒越多。
-            # 注意 dev-build 这个 tag 停在第一次创建它的那个提交上、之后不再移动，
-            # 装包真正来自哪一次构建看下面写进 notes 的 run 编号和 commit。
-            tag="dev-build"
-            notes="手动自测构建 · run #${{ github.run_number }} · commit ${{ github.sha }}"
-            create_args=(--prerelease --target "${{ github.sha }}" --title "开发自测构建")
-            refresh_notes=1
+            # 手动自测也按版本号归档：标题就是 v<版本号>，一个版本一个 Release。
+            #
+            # 之前所有手动构建共用 dev-build 那一个预发布，结果反倒是最会堆积的：安装包文件名里
+            # 带版本号（AToolBox-Setup-0.0.2-x64.exe），跨版本就不同名，--clobber 覆盖不到，
+            # 于是每升一版就往同一个 Release 里多塞 6 个文件。按版本分开之后，同一个 Release 里
+            # 的文件名每轮都一样，--clobber 真能覆盖，一个 Release 稳定就是那 6 个装包。
+            #
+            # 版本号读 desktop-client/package.json：上面那个「Use tag as application version」
+            # 步骤只在打 tag 时回写版本号，手动构建时这个文件里的值就是当前版本，
+            # 也正是 electron-builder 拿去拼安装包文件名的那个值，两边天然对得上。
+            version=$(node -p "JSON.parse(require('fs').readFileSync('desktop-client/package.json','utf8')).version")
+            if [ -z "$version" ]; then
+              echo "::error::读不到 desktop-client/package.json 里的版本号，没法决定挂到哪个 Release。"
+              exit 1
+            fi
+            tag="v$version"
+            # 同一版本反复自测会命中同一个 Release；tag 停在第一次创建它的那个提交上、之后不再移动，
+            # 当前挂着的装包究竟来自哪一次构建，看 notes 里的 run 编号和 commit。
+            notes="自测构建 · run #${{ github.run_number }} · commit ${{ github.sha }}"
+            create_args=(--prerelease --target "${{ github.sha }}" --title "$tag")
+            # notes 每轮都刷，否则看不出装包是哪次构建产的。
+            # 但绝不碰 --prerelease：这个版本万一已经正式发布了，重跑一次自测不该把它打回预发布。
+            edit_args=(--title "$tag" --notes "$notes")
           fi
 
           # 三个平台的 job 并行跑，谁先到谁建；后到的 create 会因为重名失败，再 view 一次确认真的已经有了。
@@ -110,11 +134,13 @@ jobs:
             || gh release create "$tag" "${create_args[@]}" --notes "$notes" \
             || gh release view "$tag" >/dev/null 2>&1
 
-          # 自测那个预发布是复用的，notes 每轮刷一次才能看出装包是哪次构建产的。
-          # 同一轮里三个 job 写的是同一段文字，抢也无所谓。
-          if [ "$refresh_notes" = 1 ]; then
-            gh release edit "$tag" --notes "$notes" >/dev/null
-          fi
+          # 复用已有 Release 时，上面的 create 被跳过，标题/预发布标记/notes 就得在这里对齐。
+          # 同一轮里三个 job 写的是同一段内容，抢也无所谓。
+          #
+          # 故意不让它致命：这一步改的全是元信息，而装包是花了几十分钟才构建出来的，
+          # 没有任何理由让一次改标题失败把上传一起拖下水——出问题就报个 warning，人去页面上点两下。
+          gh release edit "$tag" "${edit_args[@]}" >/dev/null \
+            || echo "::warning::Release 元信息没改成功（标题/预发布标记/说明），装包照常上传，去 Release 页面确认一下。"
 
           shopt -s nullglob
           candidates=(
