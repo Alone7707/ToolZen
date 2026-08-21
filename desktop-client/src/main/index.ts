@@ -162,6 +162,8 @@ let availableApplicationRelease: AppReleaseInfo | null = null
 // 当前检测到且高于本地版本的发布记录。
 let applicationUpdateDownloadTask: Promise<boolean> | null = null
 // 正在执行的安装包下载与启动任务，避免重复点击并发下载。
+let applicationUpdateAbortController: AbortController | null = null
+// 当前下载的中止句柄，供渲染层「取消下载」使用；只在下载阶段有效。
 const applicationUpdateIntervalMs = 24 * 60 * 60 * 1000
 // 静默更新检查周期：24 小时。
 const applicationUpdateStartupDelayMs = 6000
@@ -5127,6 +5129,61 @@ async function launchApplicationInstaller(filePath: string): Promise<void> {
   setTimeout(() => app.quit(), 300)
 }
 
+/** 安装包的下载目录。下载和清理必须共用这一个来源，否则改了一处、另一处就在删别的地方。 */
+function getApplicationUpdateDirectory(): string {
+  return join(app.getPath('temp'), 'AToolBox', 'updates')
+}
+
+/**
+ * 清掉更新目录里的历史安装包。
+ *
+ * 一个安装包两百兆上下，而下载目录在系统临时区——只有系统自己的磁盘清理会去动它，不主动删
+ * 就是每升一级版本在盘上多留一份。顺带也清掉崩溃留下的 `.download` 半成品：那种残件只有
+ * 下载流程自己的 catch 会删，进程被杀就永远留着了。
+ *
+ * keepNames 里的三样都不能删：
+ * - keepPath 是本次正要拉起的安装包，删了就没得装；
+ * - process.execPath / APPIMAGE 是正在运行的自己。Linux 的 AppImage 更新是下载完直接 spawn，
+ *   新版本就跑在这个目录里；而 AppImage 会自挂载，execPath 指向挂载点而不是原文件，真实路径
+ *   只在 APPIMAGE 环境变量里。POSIX 下删掉正在运行的文件既不报错、进程也照跑，所以这里不拦
+ *   一下就会把用户刚更新好的客户端从盘上抹掉，下次直接没得启动。
+ *
+ * 按文件名比而不是按全路径：只处理这一个目录里的东西，宁可多留一个同名文件也不能少留一个。
+ */
+function cleanupApplicationUpdateDirectory(keepPath?: string): void {
+  const updateDirectory = getApplicationUpdateDirectory()
+  // 应用更新临时目录。
+  const keepNames = new Set(
+    [keepPath, process.execPath, process.env.APPIMAGE]
+      .filter((value): value is string => Boolean(value))
+      .map((value) => basename(value))
+  )
+  // 这一轮必须留下的文件名。
+  let removed = 0
+  // 真正删掉的个数。
+  let busy = 0
+  // 被占用、删不掉的个数。
+  try {
+    if (!existsSync(updateDirectory)) return
+    for (const entry of readdirSync(updateDirectory, { withFileTypes: true })) {
+      // 只动这一层的普通文件：目录和符号链接一概不碰，别让一个清缓存的函数变成递归删除。
+      if (!entry.isFile() || keepNames.has(entry.name)) continue
+      try {
+        rmSync(join(updateDirectory, entry.name), { force: true })
+        removed += 1
+      } catch {
+        // Windows 上安装器可能还锁着 exe，macOS 上 dmg 可能还挂载着，Linux 上 AppImage 可能还在跑。
+        // 删不掉一个不该连累其余的，也不值得报错——下次启动再删就是了。
+        busy += 1
+      }
+    }
+  } catch (error) {
+    // 清理是纯家务事：无论失败在哪一步，都不能让更新流程或启动流程跟着出错。
+    console.warn('[AToolBox] Failed to clean update cache:', error)
+  }
+  if (removed || busy) console.log(`[AToolBox] Update cache cleaned: removed ${removed}, in use ${busy}`)
+}
+
 /** 流式下载安装包、校验 SHA-256 并启动系统安装流程。 */
 async function performApplicationUpdate(): Promise<boolean> {
   const release = availableApplicationRelease
@@ -5137,7 +5194,7 @@ async function performApplicationUpdate(): Promise<boolean> {
   // 当前服务端连接设置。
   const downloadUrl = resolveApplicationUpdateUrl(settings, release.downloadUrl)
   // 受控的安装包下载地址。
-  const updateDirectory = join(app.getPath('temp'), 'AToolBox', 'updates')
+  const updateDirectory = getApplicationUpdateDirectory()
   // 应用更新临时目录。
   mkdirSync(updateDirectory, { recursive: true })
   const installerName = basename(release.fileName) || `AToolBox-${release.version}${process.platform === 'win32' ? '.exe' : ''}`
@@ -5190,6 +5247,8 @@ async function performApplicationUpdate(): Promise<boolean> {
     if (actualSha256.toLowerCase() !== release.sha256.toLowerCase()) throw new Error('安装包校验失败，文件可能损坏')
     if (existsSync(installerPath)) rmSync(installerPath, { force: true })
     renameSync(temporaryPath, installerPath)
+    // 校验过了，从这一刻起旧版本的安装包再没用处；本次要拉起的这个当然要留着。
+    cleanupApplicationUpdateDirectory(installerPath)
     applicationUpdateState = {
       ...applicationUpdateState,
       phase: 'ready',
@@ -6236,6 +6295,9 @@ app.whenReady().then(async () => {
   screen.on('display-removed', warmScreenPickOverlays)
   screen.on('display-metrics-changed', warmScreenPickOverlays)
   registerShortcut()
+  // 上一次更新用完的安装包、以及崩溃留下的 .download 半成品，这时候基本没人再用了，顺手清掉。
+  // Windows 上安装器有可能还没退出、锁着 exe，那次删不掉也无所谓，下次启动再删。
+  cleanupApplicationUpdateDirectory()
   startApplicationUpdateScheduler()
   startFeedbackUnreadScheduler()
   watchApplicationDirectories()
