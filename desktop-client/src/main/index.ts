@@ -1003,6 +1003,36 @@ function clearExpiredServerSession(): void {
 }
 
 /**
+ * 登录态过期专用错误。
+ *
+ * 单独一个类型，是为了让启动时的后台预热请求能把它和真正的故障分开：出到这一步时
+ * clearExpiredServerSession 已经清掉本地登录态、也已经通知渲染层退回未登录，
+ * 那类没人在等结果的请求再往上抛，只会让 ipcMain.handle 在控制台留一串看着像崩溃的堆栈。
+ * message 与原先逐字一致，用户亲手点出来的操作照旧能看到「请重新登录」。
+ */
+class SessionExpiredError extends Error {
+  /** 创建一个登录态过期错误。 */
+  constructor() {
+    super('登录状态已过期，请重新登录')
+  }
+}
+
+/**
+ * 跑一次后台预热请求；登录态过期时返回 null，别的错照旧往上抛。
+ *
+ * 启动那一瞬间开发者身份、反馈红点这几路请求是并发出去的，令牌过期时它们会各自撞上
+ * 同一个 401。第一个撞上的已经把登录态收拾干净了，其余的抛错除了在控制台刷屏没有别的作用。
+ */
+async function probeServer<T>(run: () => Promise<T>): Promise<T | null> {
+  try {
+    return await run()
+  } catch (error) {
+    if (error instanceof SessionExpiredError) return null
+    throw error
+  }
+}
+
+/**
  * 请求远程服务。
  */
 async function requestServer<T>(settings: Settings, path: string, init: RequestInit = {}): Promise<T> {
@@ -1026,7 +1056,7 @@ async function requestServer<T>(settings: Settings, path: string, init: RequestI
   // 那条要如实报「用户名或密码错误」，不能被说成登录过期。
   if (response.status === 401 && token) {
     clearExpiredServerSession()
-    throw new Error('登录状态已过期，请重新登录')
+    throw new SessionExpiredError()
   }
 
   const payload = await response.json().catch(() => null) as ServerResponse<T> | null
@@ -5623,11 +5653,16 @@ function registerIpc(): void {
     const currentUser = data.users.find((user) => user.id === data.currentUserId)
     // 当前登录用户。
     if (!currentUser) throw new Error('请先登录账号')
-    const result = await requestServer<{ application: DeveloperApplicationRecord | null; role: string; isDeveloper: boolean }>(
-      data.settings,
-      '/api/user/developer-application'
+    const result = await probeServer(() =>
+      requestServer<{ application: DeveloperApplicationRecord | null; role: string; isDeveloper: boolean }>(
+        data.settings,
+        '/api/user/developer-application'
+      )
     )
-    // 服务端返回的申请与角色。
+    // 服务端返回的申请与角色；令牌过期时是 null。
+    // 过期这一路必须回「未登录」的空结果：auth:session-expired 已经发出去了，
+    // 这时候再把本地缓存里的 currentUser 回给渲染层，等于把刚退掉的登录态又顶回来。
+    if (!result) return { application: null, role: 'user', isDeveloper: false, currentUser: null }
     const role = normalizeUserRole(result.role)
     // 服务端下发的最新角色。
     if (currentUser.role !== role) {
@@ -5740,8 +5775,11 @@ function registerIpc(): void {
     const data = readData()
     // 当前应用数据。
     if (data.currentUserId == null || !data.settings.serverToken) return 0
-    const result = await requestServer<{ unread: number }>(data.settings, '/api/user/feedback/unread')
-    // 服务端返回的未读数。
+    const result = await probeServer(() => requestServer<{ unread: number }>(data.settings, '/api/user/feedback/unread'))
+    // 服务端返回的未读数；令牌过期时是 null。
+    // 过期不算故障：上面那句 return 0 本来就是「没登录就没红点」的口径，令牌刚被判过期
+    // 只是同一件事晚一步被发现，红点清零由 clearExpiredServerSession 一并做了。
+    if (!result) return 0
     return applyFeedbackUnread(result.unread)
   })
   /**
