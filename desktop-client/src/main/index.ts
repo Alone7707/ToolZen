@@ -91,7 +91,7 @@ type AppDataChangeReason = 'settings' | 'auth' | 'profile' | 'import' | 'restore
 type AppReleaseInfo = { id: number; version: string; notes: string; platform: string; arch: string; fileName: string; sizeBytes: number; sha256: string; status: 'draft' | 'published'; downloadUrl: string | null; publishedAt: string | null }
 type UpdateCheckResult = { currentVersion: string; latestVersion: string | null; updateAvailable: boolean; notes: string; sizeBytes: number; sha256: string; downloadUrl: string | null; publishedAt: string | null; message: string; checkedAt: string }
 type AppUpdatePhase = 'idle' | 'checking' | 'available' | 'downloading' | 'ready' | 'error'
-type AppUpdateState = UpdateCheckResult & { phase: AppUpdatePhase; progress: number }
+type AppUpdateState = UpdateCheckResult & { phase: AppUpdatePhase; progress: number; downloadedBytes: number }
 
 let mainWindow: BrowserWindow | null = null
 // 主窗口实例。
@@ -190,7 +190,8 @@ const initialApplicationUpdateState: AppUpdateState = {
   message: '',
   checkedAt: '',
   phase: 'idle',
-  progress: 0
+  progress: 0,
+  downloadedBytes: 0
 }
 // 主进程启动时的更新状态。
 let applicationUpdateState: AppUpdateState = initialApplicationUpdateState
@@ -226,7 +227,8 @@ function seedSmokeApplicationUpdate(): void {
     message: `发现新版本 ${release.version}`,
     checkedAt: new Date().toISOString(),
     phase: 'available',
-    progress: 0
+    progress: 0,
+    downloadedBytes: 0
   }
 }
 
@@ -4968,6 +4970,7 @@ async function checkApplicationUpdate(settings: Settings): Promise<UpdateCheckRe
     currentVersion,
     phase: 'checking',
     progress: 0,
+    downloadedBytes: 0,
     message: '正在检查更新'
   }
   emitApplicationUpdateState()
@@ -4991,7 +4994,8 @@ async function checkApplicationUpdate(settings: Settings): Promise<UpdateCheckRe
       message: updateAvailable ? `发现新版本 ${release?.version}` : '当前已是最新版本',
       checkedAt,
       phase: updateAvailable ? 'available' : 'idle',
-      progress: 0
+      progress: 0,
+      downloadedBytes: 0
     }
     emitApplicationUpdateState()
     return toUpdateCheckResult(applicationUpdateState)
@@ -5023,6 +5027,9 @@ function startApplicationUpdateScheduler(): void {
   stopApplicationUpdateScheduler()
   if (!readData().settings.autoUpdate) return
   const runSilentCheck = (): void => {
+    // 下载中不碰更新状态：静默检查会整体重写 applicationUpdateState，
+    // 会把 phase 从 downloading 拨走，进度弹窗跟着消失，而下载还在后台跑。
+    if (applicationUpdateDownloadTask) return
     void checkApplicationUpdate(readData().settings)
   }
   // 静默检查入口；只更新状态，不触发任何渲染层弹窗。
@@ -5208,11 +5215,17 @@ async function performApplicationUpdate(): Promise<boolean> {
     ...applicationUpdateState,
     phase: 'downloading',
     progress: 0,
+    downloadedBytes: 0,
     message: `正在下载 ${release.version}`
   }
   emitApplicationUpdateState()
+  const abortController = new AbortController()
+  // 本次下载的中止句柄，「取消下载」按钮通过它掐断 fetch 与落盘管道。
+  applicationUpdateAbortController = abortController
+  // 下载期间锁住主窗口可见性：安装包动辄几百 MB，用户切去干别的不该让进度弹窗跟着窗口一起消失。
+  acquireMainWindowVisibilityLock()
   try {
-    const response = await fetch(downloadUrl)
+    const response = await fetch(downloadUrl, { signal: abortController.signal })
     // 安装包下载响应。
     if (!response.ok || !response.body) throw new Error(`安装包下载失败（HTTP ${response.status}）`)
     const declaredSize = Number(response.headers.get('content-length') || release.sizeBytes || 0)
@@ -5233,14 +5246,14 @@ async function performApplicationUpdate(): Promise<boolean> {
         // 当前整数下载进度；完成校验前最多显示 99%。
         if (progress !== emittedProgress) {
           emittedProgress = progress
-          applicationUpdateState = { ...applicationUpdateState, progress }
+          applicationUpdateState = { ...applicationUpdateState, progress, downloadedBytes }
           emitApplicationUpdateState()
         }
         callback(null, buffer)
       }
     })
     // 同步计算哈希与下载进度的透传流。
-    await pipeline(response.body as never, verifier, createWriteStream(temporaryPath, { flags: 'wx' }))
+    await pipeline(response.body as never, verifier, createWriteStream(temporaryPath, { flags: 'wx' }), { signal: abortController.signal })
     if (release.sizeBytes > 0 && downloadedBytes !== release.sizeBytes) throw new Error('安装包下载不完整')
     const actualSha256 = digest.digest('hex')
     // 下载文件的实际 SHA-256。
@@ -5253,23 +5266,68 @@ async function performApplicationUpdate(): Promise<boolean> {
       ...applicationUpdateState,
       phase: 'ready',
       progress: 100,
+      downloadedBytes,
       message: `新版本 ${release.version} 已下载，正在启动安装程序`
     }
     emitApplicationUpdateState()
     await launchApplicationInstaller(installerPath)
     return true
   } catch (error) {
-    if (existsSync(temporaryPath)) rmSync(temporaryPath, { force: true })
+    removeApplicationUpdateTemporaryFile(temporaryPath)
+    // 用户主动取消不算故障：退回「有新版本可装」，红点留着，随时能重来。
+    if (abortController.signal.aborted) {
+      applicationUpdateState = {
+        ...applicationUpdateState,
+        phase: applicationUpdateState.updateAvailable ? 'available' : 'idle',
+        progress: 0,
+        downloadedBytes: 0,
+        message: `已取消下载 ${release.version}`
+      }
+      emitApplicationUpdateState()
+      return false
+    }
     const reason = error instanceof Error ? error.message : '更新安装失败'
     // 下载或安装失败原因。
     applicationUpdateState = {
       ...applicationUpdateState,
       phase: 'error',
       progress: 0,
+      downloadedBytes: 0,
       message: reason
     }
     emitApplicationUpdateState()
     throw new Error(reason)
+  } finally {
+    // 只在自己还是当前下载时清句柄，别把后一轮下载的句柄误清了。
+    if (applicationUpdateAbortController === abortController) applicationUpdateAbortController = null
+    releaseMainWindowVisibilityLock()
+  }
+}
+
+/**
+ * 取消正在进行的安装包下载。
+ *
+ * 只负责掐断下载：临时文件交给 performApplicationUpdate 的 catch 统一删，
+ * 免得两处都去动同一个路径。进到 'ready'（已校验完、正在拉起安装器）就不再受理，那一步撤不回来。
+ */
+function cancelApplicationUpdateDownload(): boolean {
+  if (!applicationUpdateAbortController || applicationUpdateState.phase !== 'downloading') return false
+  applicationUpdateAbortController.abort()
+  return true
+}
+
+/**
+ * 删除下载中断后残留的 .download 临时文件。
+ *
+ * Windows 上取消下载时写入流的句柄可能还没关，rmSync 会抛 EBUSY/EPERM。
+ * 删不掉不该把「已取消」变成「更新失败」——留着，交给下次启动的 cleanupApplicationUpdateDirectory 扫掉。
+ */
+function removeApplicationUpdateTemporaryFile(temporaryPath: string): void {
+  if (!existsSync(temporaryPath)) return
+  try {
+    rmSync(temporaryPath, { force: true })
+  } catch (error) {
+    console.warn('[AToolBox] 清理更新临时文件失败，留待下次启动清理：', error)
   }
 }
 
@@ -6152,6 +6210,7 @@ function registerIpc(): void {
   ipcMain.handle('settings:update-state', () => applicationUpdateState)
   ipcMain.handle('settings:check-update', async () => checkApplicationUpdate(readData().settings))
   ipcMain.handle('settings:download-update', async () => downloadAndInstallApplicationUpdate())
+  ipcMain.handle('settings:cancel-update', () => cancelApplicationUpdateDownload())
   ipcMain.handle('data:export', async (event) => runWithNativeDialogOwner(event.sender.id, async (ownerWindow) => {
     const result = ownerWindow
       ? await dialog.showSaveDialog(ownerWindow, { title: 'Export AToolBox data', defaultPath: 'atoolbox-backup-' + new Date().toISOString().slice(0, 10) + '.json', filters: [{ name: 'JSON', extensions: ['json'] }] })

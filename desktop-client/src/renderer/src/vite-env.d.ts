@@ -461,6 +461,8 @@ type UpdateCheckResult = {
 type AppUpdateState = UpdateCheckResult & {
   phase: 'idle' | 'checking' | 'available' | 'downloading' | 'ready' | 'error'
   progress: number
+  /** 已下载字节数，供进度弹窗显示「已下载 / 总大小」。 */
+  downloadedBytes: number
 }
 
 type EyeDropperConstructor = new () => {
@@ -665,6 +667,8 @@ type AToolBoxApi = {
   getUpdateState: () => Promise<AppUpdateState>
   checkUpdate: () => Promise<UpdateCheckResult>
   downloadUpdate: () => Promise<boolean>
+  /** 取消正在进行的安装包下载；未在下载中返回 false。 */
+  cancelUpdate: () => Promise<boolean>
   onUpdateStateChanged: (callback: (state: AppUpdateState) => void) => () => void
   exportData: () => Promise<boolean>
   importData: () => Promise<AppData>

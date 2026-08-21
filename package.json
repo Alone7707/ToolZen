@@ -30,6 +30,7 @@
     "smoke:desktop": "node scripts/smoke-desktop.mjs",
     "smoke:app-update": "pnpm --filter server build && node scripts/smoke-app-update.mjs",
     "smoke:update-cleanup": "pnpm --filter desktop-client build && node scripts/smoke-update-cleanup.mjs",
+    "smoke:app-update-download": "pnpm --filter desktop-client build && node scripts/smoke-app-update-download.mjs",
     "smoke:app-rescan": "node scripts/smoke-app-rescan.mjs",
     "smoke:app-icons": "tsx scripts/smoke-app-icons.ts",
     "smoke:app-live-watch": "pnpm --filter desktop-client build && electron scripts/smoke-app-live-watch.mjs",

@@ -284,6 +284,7 @@ const api = {
   getUpdateState: () => invoke('settings:update-state'),
   checkUpdate: () => invoke('settings:check-update'),
   downloadUpdate: () => invoke('settings:download-update'),
+  cancelUpdate: () => invoke('settings:cancel-update'),
   onUpdateStateChanged: (callback: (state: unknown) => void) => {
     const listener = (_event: Electron.IpcRendererEvent, state: unknown) => callback(state)
     // 应用更新状态变化事件监听器。

@@ -3682,7 +3682,8 @@ button.search-profile-button {
 }
 
 .action-spinner,
-.avatar-crop-spinner {
+.avatar-crop-spinner,
+.app-update-progress-spinner {
   flex: none;
   animation: atoolbox-action-spin 900ms linear infinite;
 }
@@ -5178,6 +5179,134 @@ button.search-profile-button {
 }
 
 /* ==========================================================================
+   应用更新下载进度弹窗。
+   z-index 压过头像裁剪（40）与确认框（60）：下载期间它就是最上层，Esc 到它为止。
+   ========================================================================== */
+
+.app-update-progress-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 70;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: color-mix(in srgb, var(--ps-on-surface) 42%, transparent);
+  backdrop-filter: blur(4px);
+}
+
+.app-update-progress-dialog {
+  display: grid;
+  gap: 14px;
+  box-sizing: border-box;
+  width: min(400px, 100%);
+  padding: 20px;
+  color: var(--ps-on-surface);
+  background: var(--ps-surface-lowest);
+  border: 1px solid color-mix(in srgb, var(--ps-outline-variant) 55%, transparent);
+  border-radius: 12px;
+  box-shadow: var(--ps-shadow-xl);
+}
+
+.app-update-progress-header {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: center;
+}
+
+.app-update-progress-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  color: var(--ps-on-primary);
+  background: var(--ps-primary);
+  border-radius: 9999px;
+}
+
+.app-update-progress-heading {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.app-update-progress-heading strong {
+  color: var(--ps-on-surface);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.app-update-progress-heading span {
+  overflow: hidden;
+  color: var(--ps-on-surface-variant);
+  font-size: 12px;
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 百分比用等宽数字，进度跳动时标题不会跟着左右晃。 */
+.app-update-progress-percent {
+  color: var(--ps-on-surface);
+  font-size: 18px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.app-update-progress-track {
+  overflow: hidden;
+  height: 6px;
+  background: var(--ps-surface-container);
+  border-radius: 9999px;
+}
+
+.app-update-progress-bar {
+  display: block;
+  height: 100%;
+  background: var(--ps-primary);
+  border-radius: inherit;
+  transition: width 180ms ease-out;
+}
+
+.app-update-progress-size {
+  margin: 0;
+  color: var(--ps-on-surface-variant);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  line-height: 18px;
+}
+
+.app-update-progress-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.app-update-progress-cancel {
+  min-height: 32px;
+  padding: 0 16px;
+  color: var(--ps-on-surface);
+  font-size: 12px;
+  font-family: inherit;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  background: var(--ps-surface-container);
+  border: 1px solid color-mix(in srgb, var(--ps-outline-variant) 60%, transparent);
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.app-update-progress-cancel:hover:not(:disabled) {
+  background: var(--ps-surface-high);
+}
+
+/* 校验完、安装器正在拉起时取消已经没有意义，按钮同步变灰。 */
+.app-update-progress-cancel:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* ==========================================================================
    插件商店 —— 对齐 Stitch「插件商店 - 发现」原型的 Material 3 风格重构。
    布局：左侧全高侧栏（品牌 + 导航）│ 右侧顶栏（搜索）+ 分类 pill 行 + 分区卡片流。
    ========================================================================== */
@@ -5186,7 +5315,8 @@ button.search-profile-button {
    插件商店与个人中心共用同一套 --ps-* 令牌。 */
 .plugin-store-page.light,
 .personal-center-page.light,
-.avatar-crop-overlay.light {
+.avatar-crop-overlay.light,
+.app-update-progress-overlay.light {
   --ps-primary: #1a146b;
   --ps-on-primary: #ffffff;
   --ps-primary-hover: #251d8c;
@@ -5215,7 +5345,8 @@ button.search-profile-button {
 
 .plugin-store-page.dark,
 .personal-center-page.dark,
-.avatar-crop-overlay.dark {
+.avatar-crop-overlay.dark,
+.app-update-progress-overlay.dark {
   --ps-primary: #c3c0ff;
   --ps-on-primary: #100563;
   --ps-primary-hover: #d5d3ff;

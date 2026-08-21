@@ -5,6 +5,7 @@ import { ArrowLeft, Code2, ExternalLink, HeartHandshake, LoaderCircle, MessageSq
 import StatusToast from './components/common/StatusToast.vue'
 import AvatarCircleButton from './components/common/AvatarCircleButton.vue'
 import AvatarCropDialog from './components/common/AvatarCropDialog.vue'
+import AppUpdateProgressDialog from './components/common/AppUpdateProgressDialog.vue'
 import ContextMenuPanel from './components/common/ContextMenuPanel.vue'
 import ConfirmDialog from './components/common/ConfirmDialog.vue'
 import LauncherHomeBoard from './components/launcher/LauncherHomeBoard.vue'
@@ -202,7 +203,8 @@ const applicationUpdateState = ref<AppUpdateState>({
   message: '',
   checkedAt: '',
   phase: 'idle',
-  progress: 0
+  progress: 0,
+  downloadedBytes: 0
 })
 // 主进程维护的应用更新状态。
 const applicationUpdateConfirmOpen = ref(false)
@@ -374,6 +376,15 @@ const applicationUpdateDescription = computed(() => {
   return `当前版本：${state.currentVersion || '未知'}\n目标版本：${state.latestVersion || '未知'}\n安装包：${packageText}`
 })
 // 新版本确认框的当前版本、目标版本与安装包大小。
+const isApplicationUpdateDownloading = computed(() => applicationUpdateState.value.phase === 'downloading')
+// 是否还处在可中断的下载阶段；校验与拉起安装器那一步撤不回来。
+const applicationUpdateDownloadOpen = computed(() => isApplicationUpdateDownloading.value || applicationUpdateState.value.phase === 'ready')
+// 下载进度弹窗是否显示。直接由主进程阶段推导而不另存一个 ref：会话重置、个人中心开合、
+// 开发期热重载都不会让弹窗和真实下载状态错位，取消或失败后主进程一改阶段它自己就收了。
+const applicationUpdateDownloadedText = computed(() => formatApplicationUpdateSize(applicationUpdateState.value.downloadedBytes))
+// 已下载体积文案。
+const applicationUpdateTotalText = computed(() => applicationUpdateState.value.sizeBytes > 0 ? formatApplicationUpdateSize(applicationUpdateState.value.sizeBytes) : '')
+// 安装包总体积文案；服务端没给大小时留空，免得显示成「/ 未知」。
 const shouldShowSearchResults = computed(() => hasSearchKeyword.value || hasImageCandidate.value)
 // 是否应该显示搜索结果网格：输入了关键词或有图片候选。
 const searchResultsTitle = computed(() => hasSearchKeyword.value ? '搜索结果' : '剪贴板图片')
@@ -1310,6 +1321,9 @@ function handleGlobalKeydown(event: KeyboardEvent): void {
     hideContextMenu()
     return
   }
+  // 下载进度弹窗盖在所有浮层之上，Esc 在这里到头：几百 MB 的下载不能被一次误按取消掉，
+  // 想中断必须点「取消下载」；同时也不能让 Esc 穿过去把背后的个人中心关了。
+  if (applicationUpdateDownloadOpen.value) return
   // 头像裁剪弹层是最上层浮层，Esc 只关闭它（等同「取消」），不冒泡到个人中心。
   if (avatarCropOpen.value) {
     // 上传中不允许中断，与「取消」按钮的禁用态保持一致。
@@ -3784,11 +3798,8 @@ function formatApplicationUpdateSize(sizeBytes: number): string {
 /** 接收静默检查或下载阶段的主进程状态，不主动打开确认框。 */
 function handleApplicationUpdateState(state: AppUpdateState): void {
   applicationUpdateState.value = state
-  if (state.phase === 'downloading') {
-    setStatus(`${state.message}${state.progress > 0 ? ` ${state.progress}%` : ''}`)
-  } else if (state.phase === 'ready' || state.phase === 'error') {
-    setStatus(state.message, 6000)
-  }
+  // 下载与启动安装器阶段由进度弹窗承担展示，别再叠一层 toast 抢注意力。
+  if (state.phase === 'error') setStatus(state.message, 6000)
 }
 
 /** 取消本次手动更新确认，保留红点供稍后处理。 */
@@ -3796,10 +3807,17 @@ function cancelApplicationUpdate(): void {
   applicationUpdateConfirmOpen.value = false
 }
 
+/** 中断正在进行的安装包下载；主进程收尾后阶段会离开 downloading，弹窗自行关闭。 */
+async function cancelApplicationUpdateDownload(): Promise<void> {
+  if (!isApplicationUpdateDownloading.value) return
+  const cancelled = await window.atoolbox.cancelUpdate()
+  // 主进程是否受理了本次取消。
+  if (cancelled) setStatus('已取消下载', 4000)
+}
+
 /** 确认更新后交给主进程下载安装包、校验并启动安装器。 */
 async function confirmApplicationUpdate(): Promise<void> {
   applicationUpdateConfirmOpen.value = false
-  setStatus(`正在下载 ${applicationUpdateState.value.latestVersion || '新版本'}...`)
   try {
     await window.atoolbox.downloadUpdate()
   } catch (error) {
@@ -4641,6 +4659,20 @@ onUnmounted(() => {
         @drag-move='moveAvatarCropDrag'
         @drag-end='endAvatarCropDrag'
         @zoom-change='handleAvatarCropZoomChange'
+      />
+
+      <!-- 下载进度弹窗挂在 workspace 这一层而不是个人中心里面：关掉个人中心时下载还在主进程跑，
+           弹窗不能跟着一起卸载。 -->
+      <AppUpdateProgressDialog
+        :open='applicationUpdateDownloadOpen'
+        :version='applicationUpdateState.latestVersion || ""'
+        :progress='applicationUpdateState.progress'
+        :downloaded-text='applicationUpdateDownloadedText'
+        :total-text='applicationUpdateTotalText'
+        :message='applicationUpdateState.message'
+        :cancellable='isApplicationUpdateDownloading'
+        :theme-class='themeClass'
+        @cancel='cancelApplicationUpdateDownload'
       />
     </section>
   </main>
