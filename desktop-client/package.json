@@ -1,6 +1,6 @@
 {
   "name": "desktop-client",
-  "version": "0.0.3",
+  "version": "0.0.4",
   "description": "Personal desktop productivity toolbox",
   "author": "AToolBox",
   "private": true,
