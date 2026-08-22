@@ -14,6 +14,8 @@ import type {
   FeedbackDetailResponse,
   FeedbackListResponse,
   FeedbackStatus,
+  GithubReleaseSummary,
+  ImportedAppRelease,
   LoginLogsResponse,
   LogsResponse,
   PermissionAdministrator,
@@ -695,6 +697,23 @@ export async function createAppRelease(payload: {
   fileName: string
 }): Promise<AppReleaseDraft> {
   return request('POST', '/api/admin/app-releases', payload)
+}
+
+/** 拉取一个 GitHub Release 上的资产列表，标签留空即取仓库最新的正式 Release。 */
+export async function fetchGithubReleaseAssets(tag: string): Promise<GithubReleaseSummary> {
+  const trimmed = tag.trim()
+  // 去空白后的 Release 标签。
+  return request('GET', `/api/admin/app-releases/github/assets${trimmed ? `?tag=${encodeURIComponent(trimmed)}` : ''}`)
+}
+
+/**
+ * 把一个 GitHub Release 资产登记为发布记录。
+ *
+ * 安装包不会落到服务器磁盘上，客户端下载时由服务端现换一条 GitHub 签名地址。
+ * GitHub 没给出摘要时服务端要流式拉一遍算哈希，这个请求可能要跑上几分钟。
+ */
+export async function importGithubRelease(payload: { tag: string; assetId: number }): Promise<ImportedAppRelease> {
+  return request('POST', '/api/admin/app-releases/github/import', payload)
 }
 
 /**

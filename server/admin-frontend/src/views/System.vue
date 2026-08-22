@@ -3,8 +3,10 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { message } from 'ant-design-vue'
 import {
   CheckCircleOutlined,
+  CloudDownloadOutlined,
   CopyOutlined,
   DeleteOutlined,
+  GithubOutlined,
   InboxOutlined,
   ReloadOutlined
 } from '@ant-design/icons-vue'
@@ -20,7 +22,9 @@ import {
   fetchBackups,
   fetchAppReleases,
   fetchDbHealth,
+  fetchGithubReleaseAssets,
   fetchSystemInfo,
+  importGithubRelease,
   saveBlobAsFile,
   saveSystemSettings,
   sendTestEmail,
@@ -31,7 +35,17 @@ import { formatBytes, formatDuration, formatTime } from '../format'
 import { hasAdminPermission, session } from '../session'
 import { isSettingDirty } from '../settings'
 import { isMobile } from '../stores/responsive'
-import type { AppRelease, BackupFile, BackupsInfo, SaveSettingsResult, SettingGroup, SettingItem, SystemInfo } from '../types'
+import type {
+  AppRelease,
+  BackupFile,
+  BackupsInfo,
+  GithubReleaseAsset,
+  GithubReleaseSummary,
+  SaveSettingsResult,
+  SettingGroup,
+  SettingItem,
+  SystemInfo
+} from '../types'
 
 /**
  * 系统设置：服务端当前生效的配置与运行状态。
@@ -66,7 +80,8 @@ const GROUPS: { key: SettingGroup; title: string; description: string }[] = [
   { key: 'imageBed', title: '图床', description: '用户头像上传到这里，地址与令牌要配成一对' },
   { key: 'rateLimit', title: '接口限流', description: '按来访 IP 的固定窗口计数，超出即返回 429' },
   { key: 'network', title: '网络与代理', description: '跨域白名单与前置反向代理层数' },
-  { key: 'donation', title: '打赏', description: '客户端个人中心的打赏页：开关加两张收款码，图片存到上面那个图床' }
+  { key: 'donation', title: '打赏', description: '客户端个人中心的打赏页：开关加两张收款码，图片存到上面那个图床' },
+  { key: 'release', title: '应用发布', description: '配好仓库与令牌后，「应用版本」页签就能直接从私有仓库的 Release 导入安装包' }
 ]
 
 const info = ref<SystemInfo | null>(null)
@@ -135,6 +150,16 @@ type AppReleasePackageItem = {
   error: string
 }
 
+/** 导入队列里的一个 GitHub 资产：服务端给的判定 + 本地的勾选与导入状态。 */
+type GithubAssetItem = {
+  asset: GithubReleaseAsset
+  selected: boolean
+  status: 'idle' | 'importing' | 'success' | 'error'
+  error: string
+  /** 导入成功后服务端回的哈希来源，github-digest 是照抄摘要，stream 是服务器现拉一遍算的。 */
+  hashSource: '' | 'github-digest' | 'stream'
+}
+
 type AppReleaseArchitectureGroup = {
   arch: AppRelease['arch']
   label: string
@@ -150,6 +175,20 @@ type AppReleasePlatformGroup = {
 
 const appReleasePackages = ref<AppReleasePackageItem[]>([])
 // 待批量发布的安装包队列及每个文件的识别、上传状态。
+const githubTag = ref('')
+// 要拉取的 Release 标签，留空取仓库最新的正式 Release。
+const githubRelease = ref<GithubReleaseSummary | null>(null)
+// 已拉取到的 Release 概要。
+const githubAssets = ref<GithubAssetItem[]>([])
+// 该 Release 上的资产及其勾选与导入状态。
+const githubLoadingAssets = ref(false)
+// 正在拉取资产列表。
+const githubImporting = ref(false)
+// 正在按勾选顺序逐个导入。
+const githubError = ref('')
+// GitHub 导入区块的错误提示。与 appReleaseError 分开：拉取失败不该把发布记录那边的提示顶掉。
+const githubOverwriteConfirming = ref(false)
+// 是否正在显示「将改为直链并删除本地安装包」的确认框。
 const APP_RELEASE_PLATFORM_ORDER: AppRelease['platform'][] = ['win32', 'darwin', 'linux']
 // 发布记录中的系统展示顺序。
 const APP_RELEASE_ARCHITECTURE_ORDER: AppRelease['arch'][] = ['x64', 'arm64']
@@ -200,6 +239,47 @@ const appReleaseReadyCount = computed(() => appReleasePackages.value.filter((ite
 // 当前队列中可以开始或重新开始上传的安装包数量。
 const appReleaseGroups = computed<AppReleasePlatformGroup[]>(() => groupAppReleases(appReleases.value))
 // 按系统和处理器架构整理后的发布记录。
+
+/**
+ * 「应用发布」那组配置里的仓库项，用于判断能不能开始导入。
+ *
+ * 刻意只看仓库不看令牌：令牌是 founderOnly 的，服务端对非创始人**整项不返回**，
+ * 拿不到不等于没配。令牌缺失由导入接口回一句可读的中文错误来兜。
+ */
+const githubRepoSetting = computed(() => info.value?.settings.items.find((item) => item.key === 'GITHUB_RELEASE_REPO') || null)
+// GitHub 发布仓库配置项。
+const githubRepoConfigured = computed(() => Boolean(githubRepoSetting.value?.configured))
+// 是否已配好发布仓库。
+const githubSelectedItems = computed(() => githubAssets.value.filter((item) => item.selected && item.asset.importable && item.status !== 'success'))
+// 本次要导入的资产：勾上了、能解析出版本平台架构、且还没导入成功的。
+const githubImportableCount = computed(() => githubAssets.value.filter((item) => item.asset.importable).length)
+// 可导入的资产总数。
+const githubAllSelected = computed(() => githubImportableCount.value > 0 && githubAssets.value.every((item) => !item.asset.importable || item.selected))
+// 可导入的资产是否已全部勾上。
+const githubSomeSelected = computed(() => githubAssets.value.some((item) => item.asset.importable && item.selected))
+// 是否至少勾了一个。用于表头那个复选框的半选态。
+
+/**
+ * 本次导入会覆盖掉的本地记录。
+ *
+ * 只在已加载的发布记录里找，是尽力而为的提醒——真正的覆盖判定在服务端。
+ * 但这一句提醒必须有：覆盖会把记录改成 GitHub 直链，并删掉服务器上那个几百兆的安装包。
+ */
+const githubOverwriteTargets = computed(() => {
+  const targets: AppRelease[] = []
+  // 会被改成直链的本地记录。
+  for (const item of githubSelectedItems.value) {
+    const existing = appReleases.value.find((release) => (
+      release.source === 'local'
+      && release.version === item.asset.version
+      && release.platform === item.asset.platform
+      && release.arch === item.asset.arch
+    ))
+    // 同版本、同平台、同架构的本地记录。
+    if (existing) targets.push(existing)
+  }
+  return targets
+})
 
 /** 按分组归拢配置项。 */
 const itemsByGroup = computed(() => {
@@ -379,6 +459,102 @@ async function loadAppReleases(): Promise<void> {
   }
 }
 
+/** 拉取一个 Release 的资产列表；标签留空取仓库最新的正式 Release。 */
+async function loadGithubAssets(): Promise<void> {
+  githubLoadingAssets.value = true
+  githubError.value = ''
+  try {
+    const summary = await fetchGithubReleaseAssets(githubTag.value)
+    // Release 概要与资产列表。
+    githubRelease.value = summary
+    githubAssets.value = summary.assets.map((asset) => ({
+      asset,
+      // 默认把能导入的都勾上：一次构建就是 6 个包，逐个去点没有意义。
+      selected: asset.importable,
+      status: 'idle',
+      error: '',
+      hashSource: ''
+    }))
+    // 回填实际取到的标签：留空取最新时，得让人看清导的到底是哪一版。
+    githubTag.value = summary.tag
+    if (!summary.assets.length) githubError.value = `Release ${summary.tag} 上没有挂任何资产`
+  } catch (caught) {
+    githubRelease.value = null
+    githubAssets.value = []
+    githubError.value = caught instanceof Error ? caught.message : '拉取 GitHub 资产失败'
+  } finally {
+    githubLoadingAssets.value = false
+  }
+}
+
+/** 全选或全不选可导入的资产。 */
+function toggleAllGithubAssets(selected: boolean): void {
+  for (const item of githubAssets.value) {
+    if (item.asset.importable && item.status !== 'success') item.selected = selected
+  }
+}
+
+/** 点「导入选中」：会覆盖本地记录时先确认，否则直接开始。 */
+function startGithubImport(): void {
+  if (!githubSelectedItems.value.length) {
+    githubError.value = '请先勾选至少一个可导入的资产'
+    return
+  }
+  if (githubOverwriteTargets.value.length) {
+    githubOverwriteConfirming.value = true
+    return
+  }
+  void runGithubImport()
+}
+
+/**
+ * 按勾选顺序逐个调导入接口。
+ *
+ * 一个请求一个资产，与本地上传那条队列同一个节奏：每个请求都有界，能逐项显示状态，
+ * 也不会让一个几分钟的大请求撞上反向代理的超时。
+ */
+async function runGithubImport(): Promise<void> {
+  const release = githubRelease.value
+  // 当前 Release 概要。
+  const targets = githubSelectedItems.value
+  // 本次要导入的资产。
+  if (!release || !targets.length) return
+
+  githubOverwriteConfirming.value = false
+  githubImporting.value = true
+  githubError.value = ''
+  let successCount = 0
+  // 本次导入成功的资产数量。
+  let failureCount = 0
+  // 本次导入失败的资产数量。
+
+  for (const item of targets) {
+    item.status = 'importing'
+    item.error = ''
+    item.hashSource = ''
+    try {
+      const imported = await importGithubRelease({ tag: release.tag, assetId: item.asset.id })
+      // 服务端登记好的发布记录。
+      item.status = 'success'
+      item.hashSource = imported.hashSource
+      successCount += 1
+    } catch (caught) {
+      item.status = 'error'
+      item.error = caught instanceof Error ? caught.message : '导入失败'
+      failureCount += 1
+    }
+  }
+
+  githubImporting.value = false
+  if (successCount) await loadAppReleases()
+  if (!failureCount) {
+    message.success(`已从 ${release.tag} 导入 ${successCount} 个安装包`)
+    return
+  }
+  githubError.value = `${failureCount} 个资产导入失败，请查看下面每一项的错误信息`
+  if (successCount) message.warning(`已导入 ${successCount} 个安装包，${failureCount} 个失败`)
+}
+
 /** 从安装包文件名识别版本号、运行平台与处理器架构。 */
 function detectAppReleaseMetadata(fileName: string): AppReleaseMetadata {
   const normalizedFileName = String(fileName || '').trim()
@@ -410,11 +586,17 @@ function detectAppReleaseMetadata(fileName: string): AppReleaseMetadata {
   }
 }
 
-/** 返回后台展示的应用发布平台名称。 */
-function formatAppReleasePlatform(platform: AppRelease['platform']): string {
+/**
+ * 返回后台展示的应用发布平台名称。
+ *
+ * 收 string 而不是 AppRelease['platform']：GitHub 资产的平台是服务端按文件名解析出来的，
+ * 类型上就是个字符串，解析不出时原样显示比硬归到 Linux 好。
+ */
+function formatAppReleasePlatform(platform: string): string {
   if (platform === 'win32') return 'Windows'
   if (platform === 'darwin') return 'macOS'
-  return 'Linux'
+  if (platform === 'linux') return 'Linux'
+  return platform || '未知平台'
 }
 
 /** 返回后台展示的应用发布架构名称。 */
@@ -995,6 +1177,7 @@ onMounted(refreshAll)
           <a-tab-pane v-if="canManageReleases" key="release" tab="应用版本">
             <p class="pane-desc">
               发布桌面端安装包；客户端按运行平台和架构读取最高版本，并在下载后校验 SHA-256。
+              两条路都能用：从私有仓库的 Release 一键导入（服务器只存直链），或直接把安装包上传到服务器。
             </p>
 
             <a-alert
@@ -1010,8 +1193,153 @@ onMounted(refreshAll)
             <section class="block">
               <div class="block-head">
                 <div class="block-title">
-                  <h2>发布新版</h2>
-                  <p class="block-desc">安装包上传完成并计算校验值后立即对对应平台生效</p>
+                  <h2>从 GitHub 导入</h2>
+                  <p class="block-desc">
+                    登记私有仓库 Release 上的安装包，服务器只记一条直链，不下载、不占磁盘
+                  </p>
+                </div>
+              </div>
+
+              <!-- 只判仓库不判令牌：令牌仅创始人可读，普通管理员这边压根拿不到那一项。 -->
+              <a-alert
+                v-if="!githubRepoConfigured"
+                type="info"
+                show-icon
+                class="alert"
+                message="还没有配置发布仓库"
+                description="到「配置 → 应用发布」里填好 GitHub 发布仓库与访问令牌，再回来拉取资产。"
+              />
+
+              <a-alert
+                v-if="githubError"
+                type="error"
+                :message="githubError"
+                show-icon
+                closable
+                class="alert"
+                @close="githubError = ''"
+              />
+
+              <div class="github-toolbar">
+                <a-input
+                  v-model:value="githubTag"
+                  placeholder="Release 标签，如 v0.0.2；留空取最新的正式版"
+                  allow-clear
+                  :disabled="githubLoadingAssets || githubImporting"
+                  class="github-tag-input"
+                  @press-enter="loadGithubAssets"
+                />
+                <a-button
+                  :loading="githubLoadingAssets"
+                  :disabled="githubImporting"
+                  @click="loadGithubAssets"
+                >
+                  <GithubOutlined />
+                  拉取资产
+                </a-button>
+              </div>
+
+              <template v-if="githubRelease">
+                <div class="github-release-head">
+                  <div class="github-release-title">
+                    <strong class="mono">{{ githubRelease.tag }}</strong>
+                    <span v-if="githubRelease.name" class="break">{{ githubRelease.name }}</span>
+                    <a-tag v-if="githubRelease.prerelease" color="orange">预发布</a-tag>
+                    <a-tag v-if="githubRelease.draft" color="red">草稿</a-tag>
+                  </div>
+                  <span class="github-release-meta">
+                    <span class="mono">{{ githubRelease.repo }}</span>
+                    <span>{{ githubRelease.publishedAt ? formatTime(githubRelease.publishedAt) : '尚未发布' }}</span>
+                    <span>{{ githubRelease.assets.length }} 个资产，{{ githubImportableCount }} 个可导入</span>
+                  </span>
+                </div>
+
+                <a-alert
+                  v-if="githubRelease.prerelease"
+                  type="warning"
+                  show-icon
+                  class="alert"
+                  message="这是一个预发布版本"
+                  description="CI 的自测构建也挂在 Release 上。导入后它会立刻成为对应平台的最新版本，客户端下一次检查更新就会取到它。"
+                />
+              </template>
+
+              <div v-if="githubAssets.length" class="github-import-panel">
+                <div class="release-package-list">
+                  <div class="github-asset-toolbar">
+                    <a-checkbox
+                      :checked="githubAllSelected"
+                      :indeterminate="githubSomeSelected && !githubAllSelected"
+                      :disabled="githubImporting || !githubImportableCount"
+                      @change="toggleAllGithubAssets(!githubAllSelected)"
+                    >
+                      全选可导入的资产
+                    </a-checkbox>
+                    <span class="github-release-meta">更新日志取自 Release 正文，导入后直接出现在客户端的更新弹窗里</span>
+                  </div>
+
+                  <div
+                    v-for="item in githubAssets"
+                    :key="item.asset.id"
+                    class="release-package-item"
+                    :class="{ 'github-asset-muted': !item.asset.importable }"
+                  >
+                    <div class="release-package-head">
+                      <div class="release-package-info">
+                        <div class="release-package-title">
+                          <a-checkbox
+                            v-model:checked="item.selected"
+                            :disabled="!item.asset.importable || githubImporting || item.status === 'success'"
+                          />
+                          <strong class="mono break">{{ item.asset.name }}</strong>
+                          <a-tag
+                            v-if="item.status !== 'idle'"
+                            :color="item.status === 'success' ? 'green' : item.status === 'error' ? 'red' : 'blue'"
+                          >
+                            {{ item.status === 'success' ? '已导入' : item.status === 'error' ? '导入失败' : '正在导入' }}
+                          </a-tag>
+                          <a-tag v-else-if="!item.asset.importable">不可导入</a-tag>
+                        </div>
+                        <span class="release-package-size">{{ formatBytes(item.asset.sizeBytes) }}</span>
+                      </div>
+                    </div>
+
+                    <div v-if="item.asset.importable" class="release-package-meta">
+                      <span>版本 v{{ item.asset.version }}</span>
+                      <span>{{ formatAppReleasePlatform(item.asset.platform) }}</span>
+                      <span>{{ item.asset.arch }}</span>
+                      <!-- 哈希是照抄 GitHub 摘要还是服务器现拉一遍算的，得能看出来。 -->
+                      <span v-if="item.hashSource">
+                        {{ item.hashSource === 'github-digest' ? '校验值取自 GitHub 摘要' : '校验值由服务器现算' }}
+                      </span>
+                    </div>
+                    <div v-else-if="item.asset.reason" class="release-package-meta">
+                      <span>{{ item.asset.reason }}</span>
+                    </div>
+
+                    <p v-if="item.error" class="release-package-error">{{ item.error }}</p>
+                  </div>
+                </div>
+
+                <div class="release-submit-row">
+                  <a-button
+                    type="primary"
+                    :loading="githubImporting"
+                    :disabled="!githubSelectedItems.length"
+                    @click="startGithubImport"
+                  >
+                    <CloudDownloadOutlined />
+                    导入选中（{{ githubSelectedItems.length }}）
+                  </a-button>
+                </div>
+              </div>
+            </section>
+
+            <section class="block">
+              <div class="block-head">
+                <div class="block-title">
+                  <h2>上传安装包</h2>
+                  <p class="block-desc">安装包上传完成并计算校验值后立即对对应平台生效；GitHub 不通时走这条路</p>
                 </div>
               </div>
 
@@ -1148,6 +1476,7 @@ onMounted(refreshAll)
                                   {{ release.status === 'published' ? '已发布' : '草稿' }}
                                 </a-tag>
                                 <a-tag v-if="release.isLatest" color="blue">最新版本</a-tag>
+                                <a-tag v-if="release.source === 'github'" color="purple">GitHub 直链</a-tag>
                               </div>
                               <span class="release-file mono break">{{ release.fileName }}</span>
                             </div>
@@ -1332,9 +1661,32 @@ onMounted(refreshAll)
     >
       <p class="confirm">
         将删除版本 <strong>v{{ appReleaseDeleteTarget?.version }}</strong>
-        （{{ appReleaseDeleteTarget?.platform }} / {{ appReleaseDeleteTarget?.arch }}）的发布记录与安装包。
+        （{{ appReleaseDeleteTarget?.platform }} / {{ appReleaseDeleteTarget?.arch }}）的发布记录{{ appReleaseDeleteTarget?.source === 'github' ? '' : '与安装包' }}。
       </p>
-      <p class="muted">此操作不可撤销。</p>
+      <p v-if="appReleaseDeleteTarget?.source === 'github'" class="muted">
+        这条记录只是一条 GitHub 直链，删掉不影响仓库 Release 上的资产，随时可以再导入一次。
+      </p>
+      <p v-else class="muted">此操作不可撤销。</p>
+    </a-modal>
+
+    <a-modal
+      :open="githubOverwriteConfirming"
+      title="会覆盖已有的本地记录"
+      ok-text="继续导入"
+      cancel-text="取消"
+      :ok-button-props="{ danger: true }"
+      @ok="runGithubImport"
+      @cancel="githubOverwriteConfirming = false"
+    >
+      <p class="confirm">以下记录会改成 GitHub 直链，服务器上那份安装包会被删除：</p>
+      <ul class="confirm-list">
+        <li v-for="target in githubOverwriteTargets" :key="target.id">
+          <strong class="mono">v{{ target.version }}</strong>
+          （{{ formatAppReleasePlatform(target.platform) }} / {{ target.arch }}）
+          <span class="mono break">{{ target.fileName }}</span>
+        </li>
+      </ul>
+      <p class="muted">版本号、平台与架构都相同的记录只保留一条，所以重复导入同一版是安全的。</p>
     </a-modal>
 
     <a-modal
@@ -1518,6 +1870,76 @@ h2 {
 
 .release-form {
   max-width: 820px;
+}
+
+.github-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: 820px;
+  margin-bottom: 14px;
+}
+
+.github-import-panel {
+  max-width: 820px;
+}
+
+.github-tag-input {
+  max-width: 420px;
+}
+
+.github-release-head {
+  max-width: 820px;
+  margin-bottom: 14px;
+}
+
+.github-release-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.github-release-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+  color: var(--text-dim);
+  font-size: 12px;
+}
+
+.github-release-meta span + span::before {
+  margin-right: 8px;
+  color: var(--text-faint);
+  content: "·";
+}
+
+.github-asset-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--border-soft);
+  background: var(--bg-soft);
+}
+
+.github-asset-toolbar .github-release-meta {
+  margin-top: 0;
+}
+
+/* 解析不出版本平台架构的资产（辅助脚本之类）只置灰，不从列表里抹掉——看得见才知道没漏东西。 */
+.github-asset-muted {
+  opacity: 0.6;
+}
+
+.confirm-list {
+  margin: 0 0 8px;
+  padding-left: 20px;
+  line-height: 1.9;
 }
 
 .release-dropzone {

@@ -42,7 +42,7 @@ export const ENV_ONLY_KEYS = [
 export type SettingType = 'string' | 'number' | 'boolean' | 'select' | 'list' | 'image'
 
 /** 配置分组，前端按此分区渲染。 */
-export type SettingGroup = 'email' | 'imageBed' | 'rateLimit' | 'network' | 'donation' | 'maintenance'
+export type SettingGroup = 'email' | 'imageBed' | 'rateLimit' | 'network' | 'donation' | 'release' | 'maintenance'
 
 /** 单个配置项的定义。 */
 export type SettingDefinition = {
@@ -284,6 +284,52 @@ export const SETTING_DEFINITIONS: SettingDefinition[] = [
     fallback: '',
     founderOnly: true,
     hint: '只上传一张也行，客户端只展示配置了的那张'
+  },
+
+  {
+    key: 'GITHUB_RELEASE_REPO',
+    group: 'release',
+    label: 'GitHub 发布仓库',
+    type: 'string',
+    envKeys: ['GITHUB_RELEASE_REPO'],
+    fallback: '',
+    placeholder: 'owner/repo',
+    hint: '填 owner/repo。配好这一项和访问令牌后，「应用版本」页就能直接从该仓库的 Release 导入安装包'
+  },
+  {
+    key: 'GITHUB_RELEASE_TOKEN',
+    group: 'release',
+    label: 'GitHub 访问令牌',
+    type: 'string',
+    envKeys: ['GITHUB_RELEASE_TOKEN'],
+    fallback: '',
+    secret: true,
+    // 这枚令牌能读私有仓库的全部源码，与 JWT 密钥同一量级，普通管理员不该读到。
+    founderOnly: true,
+    hint: '建议用 fine-grained PAT，只勾这一个仓库的 Contents 只读权限。私有仓库的 Release 资产必须带令牌才能下载'
+  },
+  {
+    key: 'GITHUB_API_BASE_URL',
+    group: 'release',
+    label: 'GitHub API 地址',
+    type: 'string',
+    envKeys: ['GITHUB_API_BASE_URL'],
+    fallback: 'https://api.github.com',
+    hint: '服务器直连不了 GitHub 时改成自建反代地址，尾部斜杠会自动去掉'
+  },
+  {
+    key: 'RELEASE_DOWNLOAD_MODE',
+    group: 'release',
+    label: 'GitHub 安装包下载方式',
+    type: 'select',
+    envKeys: ['RELEASE_DOWNLOAD_MODE'],
+    // 默认 302：不占服务器带宽，字节从 GitHub CDN 直达用户。
+    fallback: 'redirect',
+    options: [
+      { value: 'redirect', label: '302 跳转到 GitHub（不占服务器带宽）' },
+      { value: 'proxy', label: '服务器转发（用户连不上 GitHub 时用）' }
+    ],
+    hint: '只影响从 GitHub 导入的记录。302 跳转要求用户本机能连上 objects.githubusercontent.com，连不上就改成服务器转发'
   },
 
   {

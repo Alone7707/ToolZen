@@ -7,6 +7,20 @@ import { pipeline } from 'node:stream/promises'
 import type { DbClient, DbConnection } from './db'
 import { getDataDir } from './db'
 import { buildInsert } from './db/sql'
+import {
+  GithubReleaseError,
+  fetchGithubRelease,
+  getGithubReleaseConfig,
+  openGithubAsset,
+  parseAssetDigest,
+  requireGithubReleaseConfig,
+  type GithubRelease,
+  type GithubReleaseAsset
+} from './github-releases'
+import { getSettingString } from './settings'
+
+/** 安装包来源：本地上传，或私有仓库 Release 直链。 */
+type AppReleaseSource = 'local' | 'github'
 
 /** 应用版本数据库记录。 */
 type AppReleaseRow = {
@@ -19,6 +33,9 @@ type AppReleaseRow = {
   file_path: string
   size_bytes: number
   sha256: string | null
+  source: AppReleaseSource | null
+  github_repo: string | null
+  github_asset_id: number | null
   status: 'draft' | 'published'
   is_latest: number
   created_by: number | null
@@ -37,6 +54,7 @@ export type AppReleaseDescriptor = {
   fileName: string
   sizeBytes: number
   sha256: string
+  source: AppReleaseSource
   status: 'draft' | 'published'
   isLatest: boolean
   downloadUrl: string | null
@@ -87,6 +105,8 @@ const RELEASE_FILE_PATTERN = /(?:^|[-_\s])v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:[.-
 // 从不含扩展名的安装包文件名末尾提取语义版本号与处理器架构别名。
 const MAX_RELEASE_SIZE_BYTES = 2 * 1024 * 1024 * 1024
 // 单个安装包最大 2GB，流式计数避免绕过 Content-Length。
+const MAX_RELEASE_NOTES_LENGTH = 4000
+// 从 Release 正文抄过来的更新说明上限，客户端更新弹窗读的就是这一段。
 
 /** 规范化并校验应用版本号。 */
 function normalizeVersion(raw: unknown): string {
@@ -218,6 +238,16 @@ function resolveReleasePath(relativePath: string): string {
   return target
 }
 
+/** 取记录的安装包来源，老库补列前的记录按本地上传算。 */
+function getReleaseSource(row: AppReleaseRow): AppReleaseSource {
+  return row.source === 'github' ? 'github' : 'local'
+}
+
+/** 该记录是否已经具备可下载的安装包。 */
+function hasDownloadablePackage(row: AppReleaseRow): boolean {
+  return getReleaseSource(row) === 'github' ? Boolean(row.github_asset_id) : Boolean(row.file_path)
+}
+
 /** 把数据库记录转换为稳定的接口字段命名。 */
 function describeRelease(row: AppReleaseRow): AppReleaseDescriptor {
   return {
@@ -229,6 +259,7 @@ function describeRelease(row: AppReleaseRow): AppReleaseDescriptor {
     fileName: row.file_name,
     sizeBytes: Number(row.size_bytes || 0),
     sha256: row.sha256 || '',
+    source: getReleaseSource(row),
     status: row.status,
     isLatest: Boolean(row.is_latest),
     downloadUrl: row.status === 'published' ? `/api/app/releases/${row.id}/download` : null,
@@ -313,9 +344,188 @@ async function appendReleaseAudit(db: DbConnection, request: Request, userId: nu
 
 /** 向响应写入发布业务错误，并返回是否已处理。 */
 function respondWithReleaseError(response: Response, error: unknown): boolean {
-  if (!(error instanceof AppReleaseRequestError)) return false
+  // GitHub 访问失败也是业务错误：令牌配错、标签写错都该回一句能照着改的中文，而不是 500。
+  if (!(error instanceof AppReleaseRequestError) && !(error instanceof GithubReleaseError)) return false
+  // 转发安装包时字节已经开始发了，这时候再写状态码只会撞 ERR_HTTP_HEADERS_SENT，只能记一笔。
+  if (response.headersSent) {
+    console.warn('[app-release] 响应已开始发送，无法回写错误：' + error.message)
+    response.destroy()
+    return true
+  }
   response.status(error.status).json({ code: error.status, message: error.message, data: null })
   return true
+}
+
+/** 一个 GitHub 资产在后台列表里的可导入判定结果。 */
+type GithubAssetDescriptor = {
+  id: number
+  name: string
+  sizeBytes: number
+  updatedAt: string
+  importable: boolean
+  version: string
+  platform: string
+  arch: string
+  /** 不可导入的原因，可导入时为空串。 */
+  reason: string
+}
+
+/** 把 Release 正文裁成可以写进更新说明的长度。 */
+function truncateReleaseNotes(body: string): string {
+  const notes = String(body || '').replace(/\r\n/g, '\n').trim()
+  // 规范换行后的 Release 正文。
+  if (notes.length <= MAX_RELEASE_NOTES_LENGTH) return notes
+  return `${notes.slice(0, MAX_RELEASE_NOTES_LENGTH)}\n……（更新说明过长已截断，完整内容见 GitHub Release）`
+}
+
+/**
+ * 判断一个资产能不能导入。
+ *
+ * 识别不出来只是「这个文件不是安装包」，不是错误：Release 上除了六个装包还挂着
+ * install-unsigned-macos.sh 之类的辅助文件，遇到它们应该在列表里置灰，而不是让整个列表报错。
+ */
+function inspectGithubAsset(asset: GithubReleaseAsset): GithubAssetDescriptor {
+  const base: GithubAssetDescriptor = {
+    id: asset.id,
+    name: asset.name,
+    sizeBytes: asset.sizeBytes,
+    updatedAt: asset.updatedAt,
+    importable: false,
+    version: '',
+    platform: '',
+    arch: '',
+    reason: ''
+  }
+  // 未识别时的资产描述。
+  try {
+    const metadata = detectReleaseMetadata(asset.name)
+    // 从资产文件名识别出的发布元数据。
+    return { ...base, importable: true, version: metadata.version, platform: metadata.platform, arch: metadata.arch }
+  } catch (error) {
+    return { ...base, reason: error instanceof AppReleaseRequestError ? error.message : '无法识别为安装包' }
+  }
+}
+
+/** 组装后台「从 GitHub 导入」需要的 Release 概要。 */
+function describeGithubRelease(release: GithubRelease, repo: string): {
+  repo: string
+  tag: string
+  name: string
+  notes: string
+  prerelease: boolean
+  draft: boolean
+  publishedAt: string
+  assets: GithubAssetDescriptor[]
+} {
+  return {
+    repo,
+    tag: release.tag,
+    name: release.name,
+    notes: truncateReleaseNotes(release.body),
+    // 预发布与草稿标记要如实带到界面上：CI 的自测构建也挂在 Release 上，别把它当正式版推给用户。
+    prerelease: release.prerelease,
+    draft: release.draft,
+    publishedAt: release.publishedAt,
+    assets: release.assets.map(inspectGithubAsset)
+  }
+}
+
+/**
+ * 取一个资产的真实字节数与 SHA-256。
+ *
+ * 客户端会硬校验这两个值（desktop-client/src/main/index.ts 的 performApplicationUpdate），
+ * 记错一位就等于这条更新永远装不上，所以这里宁可多花一次带宽也不能猜。
+ *
+ * 快路：GitHub 自己给出了 `sha256:<hex>` 摘要就直接用——那是它对已存储 blob 算的，比服务器
+ * 再拉一遍更可信，也省下几百兆的来回。但仍然打开一次资产确认令牌真能取到它，否则会登记出一条
+ * 「客户端一点下载就 404」的记录。
+ *
+ * 兜底：没有摘要时流式拉一遍现算，字节收完即丢，不落盘。
+ */
+async function measureGithubAsset(
+  asset: GithubReleaseAsset,
+  config: { repo: string; token: string; apiBaseUrl: string }
+): Promise<{ sha256: string; sizeBytes: number; hashSource: 'github-digest' | 'stream' }> {
+  const declaredHash = parseAssetDigest(asset.digest)
+  // GitHub 元数据里已经算好的 SHA-256。
+  if (declaredHash) {
+    if (asset.sizeBytes <= 0) throw new AppReleaseRequestError(502, 'GitHub 给出的资产大小为 0，无法导入')
+    if (asset.sizeBytes > MAX_RELEASE_SIZE_BYTES) throw new AppReleaseRequestError(413, '安装包不能超过 2GB')
+    const handle = await openGithubAsset(asset.id, config)
+    // 仅用于验证令牌可达的一次探测。
+    if (handle.kind === 'body') handle.body.destroy()
+    return { sha256: declaredHash, sizeBytes: asset.sizeBytes, hashSource: 'github-digest' }
+  }
+
+  const handle = await openGithubAsset(asset.id, config, { follow: true })
+  // 资产字节流。
+  if (handle.kind !== 'body') throw new AppReleaseRequestError(502, 'GitHub 没有返回安装包内容')
+  const digest = createHash('sha256')
+  // 资产内容的 SHA-256 计算器。
+  let sizeBytes = 0
+  // 实际收到的字节数。
+  try {
+    for await (const chunk of handle.body) {
+      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+      // 当前流数据块。
+      sizeBytes += buffer.length
+      if (sizeBytes > MAX_RELEASE_SIZE_BYTES) throw new AppReleaseRequestError(413, '安装包不能超过 2GB')
+      digest.update(buffer)
+    }
+  } finally {
+    handle.body.destroy()
+  }
+  if (!sizeBytes) throw new AppReleaseRequestError(502, 'GitHub 返回的安装包内容为空')
+  return { sha256: digest.digest('hex'), sizeBytes, hashSource: 'stream' }
+}
+
+/**
+ * 把一条 GitHub 直链记录的安装包交给客户端。
+ *
+ * 默认 302 到 GitHub 的短期签名 URL：字节流从 GitHub CDN 直达用户，服务器既不占带宽也不占磁盘。
+ * 客户端那侧不用改——resolveApplicationUpdateUrl 只在拼 URL 那一刻校验同源，重定向是 fetch
+ * 之后的事，跨源时 fetch 还会自动把 Authorization 头摘掉，正合签名 URL 的要求。
+ *
+ * 用户那头连不上 objects.githubusercontent.com 时，把「下载方式」改成 proxy 走服务器转发。
+ */
+async function serveGithubRelease(release: AppReleaseRow, response: Response): Promise<void> {
+  const assetId = Number(release.github_asset_id || 0)
+  // 记录里的 GitHub 资产 ID。
+  if (!assetId) throw new AppReleaseRequestError(404, '该版本缺少 GitHub 资产信息，请在后台重新导入')
+  const config = getGithubReleaseConfig()
+  // 当前 GitHub 访问配置。
+  // 仓库以记录里存的为准：后台后来改了发布仓库，老记录也不该被悄悄指到新仓库上去。
+  const repo = release.github_repo || config.repo
+  // 本次取资产要用的仓库。
+  if (!repo || !config.token) {
+    throw new AppReleaseRequestError(503, '服务器尚未配置 GitHub 访问令牌，暂时无法提供安装包下载')
+  }
+  const proxied = getSettingString('RELEASE_DOWNLOAD_MODE') === 'proxy'
+  // 是否改由服务器转发字节。
+  const handle = await openGithubAsset(assetId, { ...config, repo }, { follow: proxied })
+  // 资产入口。
+
+  // 签名 URL 只有几分钟有效期，绝不能被缓存住：本地文件那条路上的 immutable 头搬到这里，
+  // 等于给更新链路装了个定时炸弹——缓存命中时拿到的是一条早已过期的地址。
+  response.setHeader('Cache-Control', 'no-store')
+  if (handle.kind === 'url') {
+    response.redirect(302, handle.url)
+    return
+  }
+
+  response.setHeader('Content-Type', 'application/octet-stream')
+  // 文件名里的引号与控制字符在 detectReleaseMetadata 那关就被挡掉了，可以直接引起来。
+  response.setHeader('Content-Disposition', `attachment; filename="${release.file_name}"`)
+  if (handle.sizeBytes > 0) response.setHeader('Content-Length', String(handle.sizeBytes))
+  try {
+    await pipeline(handle.body, response)
+  } catch (error) {
+    handle.body.destroy()
+    const code = (error as NodeJS.ErrnoException)?.code
+    // 用户在更新弹窗上点了取消就是这几种，属于正常操作，不当故障。
+    if (code === 'ERR_STREAM_PREMATURE_CLOSE' || code === 'ECONNRESET' || code === 'EPIPE') return
+    throw error
+  }
 }
 
 /** 注册应用版本管理、查询与下载路由。 */
@@ -334,6 +544,147 @@ export function registerAppReleaseRoutes(app: Express, dependencies: AppReleaseR
       response.json(ok(rows.map(describeRelease)))
     } catch (error) {
       next(error)
+    }
+  })
+
+  /**
+   * 管理员列出某个 GitHub Release 上的资产。
+   *
+   * 注册在 `/:id` 那批之前：路由按注册顺序匹配，以后要是加了 `GET /api/admin/app-releases/:id`，
+   * `github` 会被它当成一个 ID 吃掉。
+   */
+  app.get('/api/admin/app-releases/github/assets', async (request, response, next: NextFunction) => {
+    const admin = requireReleaseAdmin(request, response)
+    // 当前具备应用版本发布权限的管理员。
+    if (!admin) return
+    try {
+      const config = requireGithubReleaseConfig()
+      // 当前 GitHub 访问配置。
+      const release = await fetchGithubRelease(String(request.query.tag || ''), config)
+      // 目标 Release 的元数据与资产列表。
+      response.json(ok(describeGithubRelease(release, config.repo)))
+    } catch (error) {
+      if (!respondWithReleaseError(response, error)) next(error)
+    }
+  })
+
+  /**
+   * 管理员把一个 GitHub Release 资产登记为发布记录。
+   *
+   * 一次只导一个资产：与后台现有的逐个上传队列同一个节奏，每个请求都有界，前端能逐项显示进度，
+   * 也不会让一个几分钟的大请求撞上反向代理的超时。
+   *
+   * 安装包本身不下载也不落盘，只记下 asset id；客户端来要的时候再现换签名 URL。
+   */
+  app.post('/api/admin/app-releases/github/import', async (request, response, next: NextFunction) => {
+    const admin = requireReleaseAdmin(request, response)
+    // 当前具备应用版本发布权限的管理员。
+    if (!admin) return
+    try {
+      const body = request.body || {}
+      // 导入请求体。
+      const assetId = Number(body.assetId)
+      // 待导入的 GitHub 资产 ID。
+      if (!Number.isInteger(assetId) || assetId <= 0) throw new AppReleaseRequestError(400, 'GitHub 资产 ID 无效')
+      const config = requireGithubReleaseConfig()
+      // 当前 GitHub 访问配置。
+      const release = await fetchGithubRelease(String(body.tag || ''), config)
+      // 目标 Release。
+      const asset = release.assets.find((item) => item.id === assetId)
+      // 待导入的资产。
+      if (!asset) {
+        throw new AppReleaseRequestError(404, `Release ${release.tag || '(最新)'} 上找不到该资产，它可能已经被替换，请重新拉取资产列表`)
+      }
+      const { fileName, version, platform, arch } = detectReleaseMetadata(asset.name)
+      // 从资产文件名识别出的可信发布元数据。
+      const notes = truncateReleaseNotes(release.body)
+      // 从 Release 正文抄来的更新说明，客户端更新弹窗直接就有内容了。
+      const measured = await measureGithubAsset(asset, config)
+      // 资产的真实字节数与哈希。
+
+      const db = getDb()
+      // 当前数据库客户端。
+      const existingRows = await db.query<AppReleaseRow>(
+        'SELECT * FROM app_releases WHERE version = ? AND platform = ? AND arch = ? LIMIT 1',
+        [version, platform, arch]
+      )
+      // 相同版本与目标的既有记录。CI 的 --clobber 会原地换掉同名资产，重复导入必须是幂等的。
+      const existing = existingRows[0] || null
+      // 可复用的发布记录。
+      const staleLocalDirectory = existing && getReleaseSource(existing) === 'local' && existing.file_path
+        ? resolveReleasePath(String(existing.id))
+        : ''
+      // 原本是本地上传、这次改成 GitHub 直链后再没人指向的安装包目录。
+      const publishedAt = new Date().toISOString()
+      // 本次导入的发布时间。
+
+      const releaseId = await db.transaction(async (connection) => {
+        await connection.exec(
+          'UPDATE app_releases SET is_latest = 0 WHERE platform = ? AND arch = ? AND is_latest <> 0',
+          [platform, arch]
+        )
+        if (existing) {
+          const updated = await connection.exec(
+            "UPDATE app_releases SET notes = ?, file_name = ?, file_path = '', size_bytes = ?, sha256 = ?, source = 'github', github_repo = ?, github_asset_id = ?, status = 'published', is_latest = 1, created_by = ?, published_at = ? WHERE id = ?",
+            [notes, fileName, measured.sizeBytes, measured.sha256, config.repo, asset.id, admin.id, publishedAt, existing.id]
+          )
+          // 既有记录改写结果。
+          if (updated.affectedRows !== 1) throw new AppReleaseRequestError(409, '应用版本记录已发生变化，请刷新后重试')
+          return existing.id
+        }
+        const statement = buildInsert('app_releases', {
+          version,
+          notes,
+          platform,
+          arch,
+          file_name: fileName,
+          file_path: '',
+          size_bytes: measured.sizeBytes,
+          sha256: measured.sha256,
+          source: 'github',
+          github_repo: config.repo,
+          github_asset_id: asset.id,
+          status: 'published',
+          is_latest: 1,
+          created_by: admin.id,
+          published_at: publishedAt
+        })
+        // 新发布记录插入语句。
+        const inserted = await connection.exec(statement.sql, statement.params)
+        // 插入结果。
+        return inserted.insertId
+      })
+      // 本次导入落库的版本记录 ID。
+
+      // 事务提交之后再动磁盘：先删文件万一事务回滚，就把还在用的安装包删掉了。
+      if (staleLocalDirectory && existsSync(staleLocalDirectory)) {
+        try {
+          rmSync(staleLocalDirectory, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
+        } catch (cleanupError) {
+          console.warn('[app-release] 导入成功，但旧安装包目录清理失败：' + (cleanupError instanceof Error ? cleanupError.message : String(cleanupError)))
+        }
+      }
+
+      const imported = await findRelease(db, releaseId)
+      // 导入完成后的版本记录。
+      if (!imported) throw new Error('GitHub 版本导入后无法读取')
+      try {
+        await appendReleaseAudit(
+          db,
+          request,
+          admin.id,
+          `app_release:${imported.version}`,
+          `从 GitHub 导入应用版本 ${imported.version}（${imported.platform}/${imported.arch}，${imported.file_name}，${config.repo} 资产 ${asset.id}，哈希来源 ${measured.hashSource}）`
+        )
+      } catch (auditError) {
+        console.warn('[app-release] 导入成功，但审计日志写入失败：' + (auditError instanceof Error ? auditError.message : String(auditError)))
+      }
+      response.json(ok(
+        { ...describeRelease(imported), hashSource: measured.hashSource, tag: release.tag, prerelease: release.prerelease },
+        `应用版本 ${imported.version} 已从 GitHub 导入`
+      ))
+    } catch (error) {
+      if (!respondWithReleaseError(response, error)) next(error)
     }
   })
 
@@ -364,8 +715,10 @@ export function registerAppReleaseRoutes(app: Express, dependencies: AppReleaseR
       let releaseId = existing?.id || 0
       // 本次草稿的版本记录 ID。
       if (existing) {
+        // 顺手把 GitHub 来源字段清掉：草稿要走的是本地上传那条路，留着旧的 asset id
+        // 会让上传完成后的下载请求跑去 GitHub 找一个早就不对应的资产。
         await db.exec(
-          "UPDATE app_releases SET notes = ?, file_name = ?, file_path = '', size_bytes = 0, sha256 = NULL, status = 'draft', is_latest = 0, created_by = ?, published_at = NULL WHERE id = ?",
+          "UPDATE app_releases SET notes = ?, file_name = ?, file_path = '', size_bytes = 0, sha256 = NULL, source = 'local', github_repo = '', github_asset_id = NULL, status = 'draft', is_latest = 0, created_by = ?, published_at = NULL WHERE id = ?",
           [notes, fileName, admin.id, existing.id]
         )
       } else {
@@ -500,8 +853,8 @@ export function registerAppReleaseRoutes(app: Express, dependencies: AppReleaseR
         const release = await findRelease(connection, releaseId)
         // 待设置为最新版本的发布记录。
         if (!release) throw new AppReleaseRequestError(404, '应用版本记录不存在')
-        if (release.status !== 'published' || !release.file_path) {
-          throw new AppReleaseRequestError(409, '只有已上传安装包的发布记录可以设为最新版本')
+        if (release.status !== 'published' || !hasDownloadablePackage(release)) {
+          throw new AppReleaseRequestError(409, '只有已上传安装包或已从 GitHub 导入的发布记录可以设为最新版本')
         }
         await connection.exec(
           'UPDATE app_releases SET is_latest = 0 WHERE platform = ? AND arch = ? AND is_latest <> 0',
@@ -631,9 +984,15 @@ export function registerAppReleaseRoutes(app: Express, dependencies: AppReleaseR
       if (!Number.isInteger(releaseId) || releaseId <= 0) throw new AppReleaseRequestError(400, '版本记录 ID 无效')
       const release = await findRelease(getDb(), releaseId)
       // 待下载的应用版本。
-      if (!release || release.status !== 'published' || !release.file_path) {
+      if (!release || release.status !== 'published' || !hasDownloadablePackage(release)) {
         throw new AppReleaseRequestError(404, '应用版本不存在')
       }
+
+      if (getReleaseSource(release) === 'github') {
+        await serveGithubRelease(release, response)
+        return
+      }
+
       const filePath = resolveReleasePath(release.file_path)
       // 安装包绝对路径。
       if (!existsSync(filePath)) throw new AppReleaseRequestError(404, '安装包文件不存在')

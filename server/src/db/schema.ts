@@ -486,9 +486,14 @@ const appReleasesTable: TableDefinition = {
     { name: 'platform', kind: 'varchar', length: 20, comment: '目标平台：win32/darwin/linux' },
     { name: 'arch', kind: 'varchar', length: 20, comment: '目标架构：x64/arm64' },
     { name: 'file_name', kind: 'varchar', length: 255, comment: '原始安装包文件名' },
-    { name: 'file_path', kind: 'varchar', length: 500, default: '', comment: '数据目录内的相对文件路径' },
+    { name: 'file_path', kind: 'varchar', length: 500, default: '', comment: '数据目录内的相对文件路径，GitHub 直链记录为空' },
     { name: 'size_bytes', kind: 'bigint', default: 0, comment: '安装包字节数' },
     { name: 'sha256', kind: 'varchar', length: 64, nullable: true, comment: '安装包SHA-256' },
+    // 默认 local：老库补上这一列时，既有记录的安装包都在自己盘上。
+    { name: 'source', kind: 'varchar', length: 20, default: 'local', comment: '安装包来源：local本地上传 github私有仓库直链' },
+    // 记下导入时用的仓库，日后改了 GITHUB_RELEASE_REPO 也不会把老记录悄悄指到别的仓库去。
+    { name: 'github_repo', kind: 'varchar', length: 200, default: '', comment: 'GitHub 来源仓库 owner/repo' },
+    { name: 'github_asset_id', kind: 'bigint', nullable: true, comment: 'GitHub Release 资产ID' },
     { name: 'status', kind: 'varchar', length: 20, default: 'draft', comment: '状态：draft/published' },
     { name: 'is_latest', kind: 'tinyint', default: 0, comment: '是否为对应平台与架构当前推送的最新版本' },
     { name: 'created_by', kind: 'bigint', nullable: true, comment: '发布管理员用户ID' },

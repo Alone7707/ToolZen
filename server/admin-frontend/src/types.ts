@@ -404,7 +404,7 @@ export type LoginLogsResponse = Paged<LoginLog> & {
 export type SettingType = 'string' | 'number' | 'boolean' | 'select' | 'list' | 'image'
 
 /** 配置分组，页面按此分区。maintenance 归到备份 tab 而不是配置 tab。 */
-export type SettingGroup = 'email' | 'imageBed' | 'rateLimit' | 'network' | 'donation' | 'maintenance'
+export type SettingGroup = 'email' | 'imageBed' | 'rateLimit' | 'network' | 'donation' | 'release' | 'maintenance'
 
 /** 配置值的来源：库里配的 / 环境变量 / 兜底默认值。 */
 export type SettingSource = 'db' | 'env' | 'default'
@@ -544,6 +544,8 @@ export type AppRelease = {
   fileName: string
   sizeBytes: number
   sha256: string
+  /** 安装包在哪：local 存在服务器数据目录里，github 是私有仓库 Release 的直链。 */
+  source: 'local' | 'github'
   status: 'draft' | 'published'
   isLatest: boolean
   downloadUrl: string | null
@@ -555,4 +557,40 @@ export type AppRelease = {
 /** 创建版本草稿后返回的安装包上传地址。 */
 export type AppReleaseDraft = AppRelease & {
   uploadUrl: string
+}
+
+/** GitHub Release 上的一个资产及其可导入判定。 */
+export type GithubReleaseAsset = {
+  id: number
+  name: string
+  sizeBytes: number
+  updatedAt: string
+  /** 文件名能解析出版本与平台架构才可导入，辅助脚本之类的置灰。 */
+  importable: boolean
+  version: string
+  platform: string
+  arch: string
+  /** 不可导入的原因，可导入时为空串。 */
+  reason: string
+}
+
+/** 一个 GitHub Release 的概要与资产列表（GET /api/admin/app-releases/github/assets）。 */
+export type GithubReleaseSummary = {
+  repo: string
+  tag: string
+  name: string
+  notes: string
+  /** 预发布：CI 的自测构建也挂在 Release 上，导入前要看清这一项。 */
+  prerelease: boolean
+  draft: boolean
+  publishedAt: string
+  assets: GithubReleaseAsset[]
+}
+
+/** 导入完成后的发布记录，额外带上哈希来源与来源标签。 */
+export type ImportedAppRelease = AppRelease & {
+  /** github-digest 用的是 GitHub 给的摘要，stream 是服务器现拉一遍算的。 */
+  hashSource: 'github-digest' | 'stream'
+  tag: string
+  prerelease: boolean
 }
