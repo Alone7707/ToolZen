@@ -103,6 +103,8 @@ async function run() {
           assert(status.windowRecallAfterBlurSmoke === true, 'window required more than one shortcut press after blur hiding')
           assert(status.nativeDialogVisibilitySmoke === true, 'native file dialog blur still hides the main window')
           assert(status.restoreVisibilitySmoke === true, 'data restore blur still hides the main window')
+          assert(status.updateDialogVisibilitySmoke === true, 'update check and confirm dialog blur still hides the main window')
+          assert(status.updateVisibilityHandoffSmoke === true, 'renderer did not claim and release the update visibility hold around the confirm dialog')
           assert(status.trayReady, 'tray is not ready')
           assert(Array.isArray(status.trayMenuLabels), 'tray menu labels were not reported')
           assert(status.trayMenuLabels.includes('显示 / 隐藏'), 'tray menu is missing show/hide item')

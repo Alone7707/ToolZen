@@ -372,6 +372,13 @@ const api = {
   holdWindowVisible: () => invoke('window:hold-visible'),
   releaseWindowVisible: () => invoke('window:release-visible'),
   /**
+   * 声明「检查更新 / 更新确认框」是否需要主窗体保持显示。
+   *
+   * 与上面那对计数锁分开：确认框会一直开着等用户按，占锁与还锁跨了多次往返，只能由渲染层
+   * 按状态声明。主进程侧是单槽幂等的，重复声明同一个值不做事。
+   */
+  holdUpdateWindowVisible: (held: boolean) => invoke('window:hold-update-visible', held),
+  /**
    * 按住主窗体上某片区域开始拖动窗口。
    *
    * 这条通道是给「同一片区域既要拖窗口、又要接双击」的地方用的：换成

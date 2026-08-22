@@ -703,6 +703,8 @@ type AToolBoxApi = {
   resizeWindowHeight: (payload: { height: number; minimumHeight?: number; animate?: boolean; durationMs?: number }) => Promise<number>
   holdWindowVisible: () => Promise<boolean>
   releaseWindowVisible: () => Promise<boolean>
+  /** 声明检查更新与更新确认框是否需要主窗体保持显示；主进程侧单槽幂等。 */
+  holdUpdateWindowVisible: (held: boolean) => Promise<boolean>
   beginWindowDrag: () => void
   updateWindowDrag: () => void
   endWindowDrag: () => void

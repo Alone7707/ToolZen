@@ -128,6 +128,10 @@ let windowVisibilityLockCount = 0
 // 需要保持主窗口显示的活动锁数量。
 let windowVisibilityGuardUntil = 0
 // 可见性锁释放后继续忽略失焦隐藏的截止时间。
+let applicationUpdateVisibilityHeld = false
+// 检查更新与更新确认框是否正占着可见性锁；单槽，渲染层重复声明不累加。
+let applicationUpdateVisibilityClaimed = false
+// 渲染层是否声明过占锁。只作烟测取证：证明那条 watch 真把状态推过来了，而不是光有主进程这一半。
 let mainWindowFocusGuardTimer: NodeJS.Timeout | null = null
 // 主窗口唤出后等待系统焦点交接完成的保护定时器。
 let mainWindowRevealTimer: NodeJS.Timeout | null = null
@@ -2079,6 +2083,23 @@ async function runWithVisibleNativeDialog<T>(action: (ownerWindow: BrowserWindow
   } finally {
     releaseMainWindowVisibilityLock()
   }
+}
+
+/**
+ * 按渲染层声明的状态占住「检查更新 / 更新确认框」这一把可见性锁。
+ *
+ * 不复用 window:hold-visible 那对计数锁：确认框要跨多次 IPC 往返一直开着，没有哪个
+ * try/finally 兜得住它，而渲染层一旦重载（托盘「重新启动」）计数就永久漏掉一把，失焦隐藏
+ * 从此彻底失效。所以这里只有一个槽位且幂等——渲染层挂载时会再声明一次，上一条命留下的
+ * 槽随即归还。声明值没变时直接返回，免得启动那一声 false 把隐藏着的启动器拽上屏幕。
+ */
+function setApplicationUpdateVisibilityHold(held: boolean): boolean {
+  if (held) applicationUpdateVisibilityClaimed = true
+  if (held === applicationUpdateVisibilityHeld) return held
+  applicationUpdateVisibilityHeld = held
+  if (held) acquireMainWindowVisibilityLock()
+  else releaseMainWindowVisibilityLock()
+  return held
 }
 
 /**
@@ -4197,6 +4218,26 @@ function runRestoreVisibilitySmoke(): boolean {
   releaseMainWindowVisibilityLock()
   return remainedVisible && isMainWindowPresented()
 }
+
+/**
+ * 验证检查更新与确认框开着期间失焦不会隐藏主窗口。
+ */
+function runUpdateDialogVisibilitySmoke(): boolean {
+  if (!mainWindow) return false
+  showMainWindow()
+  const baseline = windowVisibilityLockCount
+  // 声明之前的活动锁数量。
+  setApplicationUpdateVisibilityHold(true)
+  setApplicationUpdateVisibilityHold(true)
+  const singleSlot = windowVisibilityLockCount === baseline + 1
+  // 重复声明是否仍只占一个槽位；渲染层每次状态变化都会推一遍，累加就等于漏锁。
+  handleMainWindowBlur()
+  const remainedVisible = isMainWindowPresented()
+  // 模拟确认框开着时失焦后的主窗口可见状态。
+  setApplicationUpdateVisibilityHold(false)
+  return singleSlot && remainedVisible && windowVisibilityLockCount === baseline && isMainWindowPresented()
+}
+
 /**
  * 验证本地账号、剪贴板和日志数据持久化。
  */
@@ -4368,6 +4409,11 @@ async function emitSmokeStatus(): Promise<void> {
   // 原生文件对话框打开期间主窗口可见性烟测结果。
   const restoreVisibilitySmoke = runRestoreVisibilitySmoke()
   // 数据还原期间主窗口可见性烟测结果。
+  const updateVisibilityHandoffSmoke = applicationUpdateVisibilityClaimed && !applicationUpdateVisibilityHeld
+  // 渲染层在设置页点「检查更新」时是否真的把占锁推给了主进程、按「稍后」关掉确认框后又还了回来。
+  // 必须在下面那个探针之前取样：探针自己也会声明占锁，取样晚了这一位就永远是真。
+  const updateDialogVisibilitySmoke = runUpdateDialogVisibilitySmoke()
+  // 检查更新与确认框开着期间主窗口可见性烟测结果。
   const windowBounds = mainWindow?.getBounds()
   // 主窗口实际尺寸。
   const windowWorkArea = windowBounds ? screen.getDisplayMatching(windowBounds).workArea : null
@@ -4382,7 +4428,7 @@ async function emitSmokeStatus(): Promise<void> {
   // 当前显示器尺寸下预期使用的固定顶部距离。
   const configuredShortcut = readData().settings.shortcut
   // 当前配置的全局快捷键。
-  const status = { windowVisible: isMainWindowPresented(), windowBounds, windowVerticalCenterOffset, windowTopOffset, expectedWindowTopOffset, taskbarHidden: mainWindowSkipsTaskbar, configuredShortcut, windowToggleSmoke, shortcutClipboardSearchSmoke, pluginFixedHeightSmoke, applicationLaunchHideSmoke, windowRecallAfterBlurSmoke, nativeDialogVisibilitySmoke, restoreVisibilitySmoke, trayReady: Boolean(tray), trayMenuLabels, shortcutRegistered, applicationCount: applications.length, applicationIconCount, qqApplicationCount, qqApplicationIconCount, qqApplicationPngIconCount, uninstallApplicationCount, rendererSmoke, localDataSmoke }
+  const status = { windowVisible: isMainWindowPresented(), windowBounds, windowVerticalCenterOffset, windowTopOffset, expectedWindowTopOffset, taskbarHidden: mainWindowSkipsTaskbar, configuredShortcut, windowToggleSmoke, shortcutClipboardSearchSmoke, pluginFixedHeightSmoke, applicationLaunchHideSmoke, windowRecallAfterBlurSmoke, nativeDialogVisibilitySmoke, restoreVisibilitySmoke, updateDialogVisibilitySmoke, updateVisibilityHandoffSmoke, trayReady: Boolean(tray), trayMenuLabels, shortcutRegistered, applicationCount: applications.length, applicationIconCount, qqApplicationCount, qqApplicationIconCount, qqApplicationPngIconCount, uninstallApplicationCount, rendererSmoke, localDataSmoke }
   // 桌面烟测状态。
   const serializedStatus = JSON.stringify(status)
   // 序列化后的烟测状态。
@@ -6365,6 +6411,7 @@ function registerIpc(): void {
   ipcMain.on('window:drag-end', () => endMainWindowDrag())
   ipcMain.handle('window:hold-visible', () => acquireMainWindowVisibilityLock())
   ipcMain.handle('window:release-visible', () => releaseMainWindowVisibilityLock())
+  ipcMain.handle('window:hold-update-visible', (_event, held: unknown) => setApplicationUpdateVisibilityHold(Boolean(held)))
   ipcMain.handle('window:minimize', () => hideMainWindow())
   ipcMain.handle('window:close', () => app.quit())
 }

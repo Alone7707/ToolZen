@@ -209,6 +209,8 @@ const applicationUpdateState = ref<AppUpdateState>({
 // 主进程维护的应用更新状态。
 const applicationUpdateConfirmOpen = ref(false)
 // 手动检查发现新版本后的确认框状态。
+const applicationUpdateManualCheckPending = ref(false)
+// 手动点「检查更新」后到结果回来这段时间；静默检查不置位，免得开机时把启动器顶上来。
 const isWebDavBusy = ref(false)
 // WebDAV 操作是否正在执行。
 const webDavBackups = ref<WebDavBackupFile[]>([])
@@ -385,6 +387,9 @@ const applicationUpdateDownloadedText = computed(() => formatApplicationUpdateSi
 // 已下载体积文案。
 const applicationUpdateTotalText = computed(() => applicationUpdateState.value.sizeBytes > 0 ? formatApplicationUpdateSize(applicationUpdateState.value.sizeBytes) : '')
 // 安装包总体积文案；服务端没给大小时留空，免得显示成「/ 未知」。
+const applicationUpdateHoldsWindow = computed(() => applicationUpdateManualCheckPending.value || applicationUpdateConfirmOpen.value)
+// 检查更新与确认框是否需要主窗体顶住失焦隐藏。下载阶段主进程自己占着锁，这里不管。
+// 不看 phase === 'checking'：静默检查也是那个阶段，占锁会顺手把隐藏着的启动器唤出来。
 const shouldShowSearchResults = computed(() => hasSearchKeyword.value || hasImageCandidate.value)
 // 是否应该显示搜索结果网格：输入了关键词或有图片候选。
 const searchResultsTitle = computed(() => hasSearchKeyword.value ? '搜索结果' : '剪贴板图片')
@@ -3769,6 +3774,7 @@ async function saveSettings(): Promise<void> {
 async function checkUpdate(): Promise<void> {
   if (isApplicationUpdateBusy.value) return
   setStatus('正在检查更新...')
+  applicationUpdateManualCheckPending.value = true
   try {
     const result = await window.atoolbox.checkUpdate()
     // 更新检查结果。
@@ -3782,6 +3788,9 @@ async function checkUpdate(): Promise<void> {
     if (result.updateAvailable) applicationUpdateConfirmOpen.value = true
   } catch (error) {
     setStatus(error instanceof Error ? error.message : '检查更新失败', 6000)
+  } finally {
+    // 确认框紧接着接手占锁，同一次刷新内交接完成，中间不会松开一帧。
+    applicationUpdateManualCheckPending.value = false
   }
 }
 
@@ -3994,6 +4003,14 @@ watch([keyword, hasImageCandidate, () => searchResults.value.length, () => recen
   else syncSelectedLauncherIndex()
 })
 watch(activeView, handleShortcutRecordingViewChange)
+// 检查更新那一下和确认框开着的整段时间，主窗体都不许被失焦收起：安装包动辄几百 MB，
+// 用户切去别处看一眼版本说明再回来，弹窗不该跟着窗口一起消失。
+// immediate 是为了渲染层重载后把上一条命留下的槽还回去（主进程侧幂等，值没变就不做事）。
+// 独立窗口不参与：那两头本来就常驻，而这条通道只认主窗体，从那边声明等于强行唤出启动器。
+watch(applicationUpdateHoldsWindow, (held) => {
+  if (isAccountWindow) return
+  void window.atoolbox.holdUpdateWindowVisible(held)
+}, { immediate: true })
 
 onMounted(async () => {
   themeMediaQuery = window.matchMedia?.('(prefers-color-scheme: light)') || null
