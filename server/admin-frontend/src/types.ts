@@ -544,10 +544,11 @@ export type AppRelease = {
   fileName: string
   sizeBytes: number
   sha256: string
-  /** 安装包在哪：local 存在服务器数据目录里，github 是私有仓库 Release 的直链。 */
+  /** 安装包的出身：local 是后台上传的，github 是从私有仓库 Release 下载来的。两种都存在服务器上。 */
   source: 'local' | 'github'
   status: 'draft' | 'published'
   isLatest: boolean
+  /** 安装包不在服务器上（历史版本被清理、或早先只登记过直链的老记录）时为 null。 */
   downloadUrl: string | null
   publishedAt: string | null
   createdAt: string
@@ -587,10 +588,12 @@ export type GithubReleaseSummary = {
   assets: GithubReleaseAsset[]
 }
 
-/** 导入完成后的发布记录，额外带上哈希来源与来源标签。 */
+/** 导入完成后的发布记录，额外带上校验与清理情况。 */
 export type ImportedAppRelease = AppRelease & {
-  /** github-digest 用的是 GitHub 给的摘要，stream 是服务器现拉一遍算的。 */
-  hashSource: 'github-digest' | 'stream'
+  /** 服务器算出的哈希是否与 GitHub 记录的摘要核对过（GitHub 没给摘要时为 false）。 */
+  digestMatched: boolean
+  /** 本次导入顺带清掉安装包的历史版本。 */
+  prunedReleases: { id: number; version: string }[]
   tag: string
   prerelease: boolean
 }

@@ -44,12 +44,11 @@ services:
       # 从私有仓库 Release 一键导入安装包（后台「应用版本 → 从 GitHub 导入」）。
       # 这两项更推荐直接在后台填：值落在挂载出来的 SQLite 里，改完立刻生效，不用重建容器。
       # 令牌能读私有仓库的全部源码，与 JWT_SECRET 同一量级，别提交进仓库。
+      # 导入时安装包会整个下载进挂载出来的数据卷（每个平台架构留最近 2 版，四个目标约 1.6GB）。
       GITHUB_RELEASE_REPO: ${GITHUB_RELEASE_REPO:-}
       GITHUB_RELEASE_TOKEN: ${GITHUB_RELEASE_TOKEN:-}
       # 服务器直连不了 GitHub 时指向自建反代。
       GITHUB_API_BASE_URL: ${GITHUB_API_BASE_URL:-https://api.github.com}
-      # redirect = 302 到 GitHub 签名 URL，不占服务器带宽；用户那头连不上 githubusercontent 时改 proxy。
-      RELEASE_DOWNLOAD_MODE: ${RELEASE_DOWNLOAD_MODE:-redirect}
       # 上面的 SMTP / 图床 / 限流 / CORS / 代理层数 / 应用发布都只是「基线」：后台「系统设置」页配过的项以库为准，
       # 改完立刻生效，不用重建容器。填 true 可整体停用后台那一套，用于配错到进不去后台时恢复。
       SYSTEM_SETTINGS_DISABLED: ${SYSTEM_SETTINGS_DISABLED:-}

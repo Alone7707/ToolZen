@@ -294,7 +294,7 @@ export const SETTING_DEFINITIONS: SettingDefinition[] = [
     envKeys: ['GITHUB_RELEASE_REPO'],
     fallback: '',
     placeholder: 'owner/repo',
-    hint: '填 owner/repo。配好这一项和访问令牌后，「应用版本」页就能直接从该仓库的 Release 导入安装包'
+    hint: '填 owner/repo。配好这一项和访问令牌后，「应用版本」页就能直接把该仓库 Release 上的安装包下载到本服务器'
   },
   {
     key: 'GITHUB_RELEASE_TOKEN',
@@ -316,20 +316,6 @@ export const SETTING_DEFINITIONS: SettingDefinition[] = [
     envKeys: ['GITHUB_API_BASE_URL'],
     fallback: 'https://api.github.com',
     hint: '服务器直连不了 GitHub 时改成自建反代地址，尾部斜杠会自动去掉'
-  },
-  {
-    key: 'RELEASE_DOWNLOAD_MODE',
-    group: 'release',
-    label: 'GitHub 安装包下载方式',
-    type: 'select',
-    envKeys: ['RELEASE_DOWNLOAD_MODE'],
-    // 默认 302：不占服务器带宽，字节从 GitHub CDN 直达用户。
-    fallback: 'redirect',
-    options: [
-      { value: 'redirect', label: '302 跳转到 GitHub（不占服务器带宽）' },
-      { value: 'proxy', label: '服务器转发（用户连不上 GitHub 时用）' }
-    ],
-    hint: '只影响从 GitHub 导入的记录。302 跳转要求用户本机能连上 objects.githubusercontent.com，连不上就改成服务器转发'
   },
 
   {

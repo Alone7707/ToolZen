@@ -26,7 +26,8 @@ data/
 ├── atoolbox.db-shm      # 共享内存索引，运行期存在
 ├── runtime-config.json  # 运行时配置覆盖（可选）
 ├── backups/             # 后台「系统设置 → 数据备份」生成的整库副本，只留最近 10 份
-└── store-packages/      # 商店插件包，按 <code>/<version>/ 分层
+├── store-packages/      # 商店插件包，按 <code>/<version>/ 分层
+└── app-releases/        # 桌面客户端安装包，按 <发布记录 id>/package<ext> 存放（见 §5.7，占盘最大的一项）
 ```
 
 备份时这一个目录就是全部状态。`-wal` / `-shm` 是 SQLite 的运行期文件，热备份需一并复制，或先停服再复制 `.db`。
@@ -236,7 +237,7 @@ sudo journalctl -u atoolbox -f
 
 | 能在后台改 | 只认环境变量 |
 | --- | --- |
-| 5.3 限流全部、5.4 邮件全部、5.5 图床全部、`CORS_ORIGINS`、`TRUST_PROXY_HOPS` | `JWT_SECRET`、`PORT`、`NODE_ENV`、`DATA_DIR`、`DB_SQLITE_FILE`、`ADMIN_*` |
+| 5.3 限流全部、5.4 邮件全部、5.5 图床全部、5.7 应用发布全部、`CORS_ORIGINS`、`TRUST_PROXY_HOPS` | `JWT_SECRET`、`PORT`、`NODE_ENV`、`DATA_DIR`、`DB_SQLITE_FILE`、`ADMIN_*` |
 
 后一列不是漏了，是刻意的：
 
@@ -360,6 +361,42 @@ docker compose exec server sh -c "sqlite3 /app/data/atoolbox.db \"UPDATE users S
 
 后台登录仅允许 `founder`、`admin`、`developer`。开发者进入后台后只有本人插件的上传与送审模块；管理菜单和管理接口仅对创始人、管理员开放。该规则不受 `NODE_ENV` 影响。
 
+### 5.7 应用发布：从私有仓库 Release 导入安装包（整节可在后台改）
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `GITHUB_RELEASE_REPO` | 空 | 放安装包的仓库，`owner/repo` 形式。留空则后台的导入入口提示未配置，本地上传那条路不受影响 |
+| `GITHUB_RELEASE_TOKEN` | 空 | 访问令牌。**仅服务端使用**，后台只写不读（页面只显示「已配置 / 未配置」，永不回显原值），且仅创始人可写 |
+| `GITHUB_API_BASE_URL` | `https://api.github.com` | 服务器直连不了 GitHub 时指向自建反代，尾部斜杠会自动去掉 |
+
+**字节走的是哪条路**
+
+导入时**服务器用令牌把安装包整个下载到自己磁盘上**（`data/app-releases/<id>/package<ext>`），客户端之后一律从本服务器取字节，全程不跟 GitHub 打交道。
+
+早先的做法是只登记资产元数据，客户端来要包时 302 到一条 GitHub 短期签名 URL。国内实测那条路只有 27–40 KB/s（199MB 要 86 分钟），而客户端主进程用的是 Node/undici 的 `fetch`、**不读系统代理**，所以浏览器里粘贴同一个链接飞快、软件内检测更新却几十 KB/s。改成服务器落盘后，慢的那一段只在服务器侧走一次，用户那边至少 392 KB/s 起步，也不再依赖终端用户有没有梯子。直链代码已删干净，`/download` 只发本地文件。
+
+**令牌怎么建**
+
+用 fine-grained PAT，只勾这一个仓库的 **Contents 只读**，别用 classic token 的 `repo` 全量权限。它能读私有仓库的全部源码，与 `JWT_SECRET` 同一量级——这也正是令牌由服务器代持、绝不进客户端的原因：asar 里的字符串可以直接 `grep` 出来。
+
+**服务器出网必须连得上 GitHub**
+
+`api.github.com` 和资产的签名下载域（`objects.githubusercontent.com` 等）都要通。连不上时导入会挂到 30 分钟超时才报错；客户端的更新链路不受影响，它只连本服务器。走不通就把 `GITHUB_API_BASE_URL` 指到可用的反代。
+
+**磁盘规划**
+
+每个「平台 + 架构」只保留**最近 2 个版本**的安装包（留一版做回滚余地），更早的在导入成功后自动删掉，记录仍留在库里、只是不再能下载（后台列表会打上「安装包已清理」标签）。按 win/mac/linux 四个目标、单包约 200MB 算，稳定占盘约 **1.6GB**，都在挂载出来的 `data/` 卷里，会一并进备份。
+
+**导入是手动一步，CI 不会自动推给用户**
+
+CI 只把安装包传到 GitHub Release。要让客户端看见新版本，得进后台「应用版本 → 从 GitHub 导入」，填标签、拉资产、逐个导入（每个包几十秒到几分钟，请求会一直挂到下载完，别关页面）。这一步刻意保留人工确认：Release 上还挂着自测构建和预发布，不该有一条路径能把它们直接推给全部用户。
+
+**Docker 部署的坑**
+
+镜像里没有 `server/.env`，容器只认 `docker-compose.yml` 的 `environment` 里逐行列出的变量（同 §8.2）。这三项已经列在编排文件里了，但**更推荐直接在后台「系统设置 → 应用发布」里填**：值落在挂载出来的 SQLite 里，改完立刻生效，不用重建容器。
+
+冒烟验证：`pnpm smoke:app-release-github`（本地起一个假 GitHub，断言字节真的落盘、下载是 200 而不是 302、旧版本按策略回收）。
+
 ---
 
 ## 6. 上线前检查清单
@@ -409,6 +446,8 @@ server {
         proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
         # 上传两百兆的安装包按分钟计，默认 60s 不够。
+        # 「从 GitHub 导入」也吃这一条：那个请求会一直挂到服务器把整个包下载完，期间一个字节都不回，
+        # 正好就是 proxy_read_timeout 管的情形（见 §5.7）。真要导超大包就把这两项再放宽。
         proxy_send_timeout 600s;
         proxy_read_timeout 600s;
     }

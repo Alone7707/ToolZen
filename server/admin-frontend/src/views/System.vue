@@ -156,8 +156,8 @@ type GithubAssetItem = {
   selected: boolean
   status: 'idle' | 'importing' | 'success' | 'error'
   error: string
-  /** 导入成功后服务端回的哈希来源，github-digest 是照抄摘要，stream 是服务器现拉一遍算的。 */
-  hashSource: '' | 'github-digest' | 'stream'
+  /** 服务器算出的哈希有没有跟 GitHub 记录的摘要核对过。只在 status 为 success 时有意义。 */
+  digestMatched: boolean
 }
 
 type AppReleaseArchitectureGroup = {
@@ -188,7 +188,9 @@ const githubImporting = ref(false)
 const githubError = ref('')
 // GitHub 导入区块的错误提示。与 appReleaseError 分开：拉取失败不该把发布记录那边的提示顶掉。
 const githubOverwriteConfirming = ref(false)
-// 是否正在显示「将改为直链并删除本地安装包」的确认框。
+// 是否正在显示「会覆盖服务器上现有安装包」的确认框。
+const githubPrunedNotice = ref('')
+// 本次导入顺带清掉的历史安装包说明。回收几百兆磁盘不能悄悄发生，得摆在页面上。
 const APP_RELEASE_PLATFORM_ORDER: AppRelease['platform'][] = ['win32', 'darwin', 'linux']
 // 发布记录中的系统展示顺序。
 const APP_RELEASE_ARCHITECTURE_ORDER: AppRelease['arch'][] = ['x64', 'arm64']
@@ -260,14 +262,18 @@ const githubSomeSelected = computed(() => githubAssets.value.some((item) => item
 // 是否至少勾了一个。用于表头那个复选框的半选态。
 
 /**
- * 本次导入会覆盖掉的本地记录。
+ * 本次导入会覆盖掉的本地上传记录。
  *
  * 只在已加载的发布记录里找，是尽力而为的提醒——真正的覆盖判定在服务端。
- * 但这一句提醒必须有：覆盖会把记录改成 GitHub 直链，并删掉服务器上那个几百兆的安装包。
+ * 但这一句提醒必须有：覆盖会把服务器上那个手动上传的安装包换成从 GitHub 下载的那一份，
+ * 而手动上传的包一旦被换掉，仓库 Release 上不一定还有对应的资产可以再传回来。
+ *
+ * 刻意只看 source === 'local'：覆盖一条早先从 GitHub 导入的记录只是把同一个资产重下一遍，
+ * 幂等且没有任何损失，为它弹确认框只会让人养成闭眼点「继续」的习惯。
  */
 const githubOverwriteTargets = computed(() => {
   const targets: AppRelease[] = []
-  // 会被改成直链的本地记录。
+  // 会被 GitHub 下载版本换掉的本地上传记录。
   for (const item of githubSelectedItems.value) {
     const existing = appReleases.value.find((release) => (
       release.source === 'local'
@@ -473,7 +479,7 @@ async function loadGithubAssets(): Promise<void> {
       selected: asset.importable,
       status: 'idle',
       error: '',
-      hashSource: ''
+      digestMatched: false
     }))
     // 回填实际取到的标签：留空取最新时，得让人看清导的到底是哪一版。
     githubTag.value = summary.tag
@@ -510,8 +516,9 @@ function startGithubImport(): void {
 /**
  * 按勾选顺序逐个调导入接口。
  *
- * 一个请求一个资产，与本地上传那条队列同一个节奏：每个请求都有界，能逐项显示状态，
- * 也不会让一个几分钟的大请求撞上反向代理的超时。
+ * 一个请求一个资产，与本地上传那条队列同一个节奏：能逐项显示状态，失败一个不牵连其余。
+ * 每个请求都会一直挂到服务器把那个包整个下载完（一个包几十秒），所以刻意串行——
+ * 并发只会让服务器的出网带宽被几个下载互相抢，总时长不会变短。
  */
 async function runGithubImport(): Promise<void> {
   const release = githubRelease.value
@@ -523,20 +530,27 @@ async function runGithubImport(): Promise<void> {
   githubOverwriteConfirming.value = false
   githubImporting.value = true
   githubError.value = ''
+  githubPrunedNotice.value = ''
   let successCount = 0
   // 本次导入成功的资产数量。
   let failureCount = 0
   // 本次导入失败的资产数量。
+  const pruned: string[] = []
+  // 本次顺带清掉安装包的历史版本描述。
 
   for (const item of targets) {
     item.status = 'importing'
     item.error = ''
-    item.hashSource = ''
+    item.digestMatched = false
     try {
       const imported = await importGithubRelease({ tag: release.tag, assetId: item.asset.id })
-      // 服务端登记好的发布记录。
+      // 服务端已下载到本机的发布记录。
       item.status = 'success'
-      item.hashSource = imported.hashSource
+      item.digestMatched = imported.digestMatched
+      for (const stale of imported.prunedReleases) {
+        // 被清理的必然与刚导入的这条同平台同架构，标签直接借用导入结果的。
+        pruned.push(`v${stale.version}（${formatAppReleasePlatform(imported.platform)} / ${imported.arch}）`)
+      }
       successCount += 1
     } catch (caught) {
       item.status = 'error'
@@ -546,13 +560,16 @@ async function runGithubImport(): Promise<void> {
   }
 
   githubImporting.value = false
+  if (pruned.length) {
+    githubPrunedNotice.value = `已顺带清理这些历史版本的安装包（记录仍在，只是不能再下载）：${pruned.join('、')}`
+  }
   if (successCount) await loadAppReleases()
   if (!failureCount) {
-    message.success(`已从 ${release.tag} 导入 ${successCount} 个安装包`)
+    message.success(`已把 ${release.tag} 的 ${successCount} 个安装包下载到服务器`)
     return
   }
   githubError.value = `${failureCount} 个资产导入失败，请查看下面每一项的错误信息`
-  if (successCount) message.warning(`已导入 ${successCount} 个安装包，${failureCount} 个失败`)
+  if (successCount) message.warning(`已下载 ${successCount} 个安装包，${failureCount} 个失败`)
 }
 
 /** 从安装包文件名识别版本号、运行平台与处理器架构。 */
@@ -1177,7 +1194,7 @@ onMounted(refreshAll)
           <a-tab-pane v-if="canManageReleases" key="release" tab="应用版本">
             <p class="pane-desc">
               发布桌面端安装包；客户端按运行平台和架构读取最高版本，并在下载后校验 SHA-256。
-              两条路都能用：从私有仓库的 Release 一键导入（服务器只存直链），或直接把安装包上传到服务器。
+              两条路都能用：从私有仓库的 Release 一键导入，或直接把安装包上传到服务器。安装包最终都存在本服务器上，客户端不会去连 GitHub。
             </p>
 
             <a-alert
@@ -1195,7 +1212,8 @@ onMounted(refreshAll)
                 <div class="block-title">
                   <h2>从 GitHub 导入</h2>
                   <p class="block-desc">
-                    登记私有仓库 Release 上的安装包，服务器只记一条直链，不下载、不占磁盘
+                    服务器用令牌把私有仓库 Release 上的安装包下载到本机，客户端之后从本服务器取字节；
+                    每个平台和架构只保留最近 2 个版本的安装包，更早的在导入成功后自动清理
                   </p>
                 </div>
               </div>
@@ -1218,6 +1236,16 @@ onMounted(refreshAll)
                 closable
                 class="alert"
                 @close="githubError = ''"
+              />
+
+              <a-alert
+                v-if="githubPrunedNotice"
+                type="warning"
+                :message="githubPrunedNotice"
+                show-icon
+                closable
+                class="alert"
+                @close="githubPrunedNotice = ''"
               />
 
               <div class="github-toolbar">
@@ -1308,9 +1336,9 @@ onMounted(refreshAll)
                       <span>版本 v{{ item.asset.version }}</span>
                       <span>{{ formatAppReleasePlatform(item.asset.platform) }}</span>
                       <span>{{ item.asset.arch }}</span>
-                      <!-- 哈希是照抄 GitHub 摘要还是服务器现拉一遍算的，得能看出来。 -->
-                      <span v-if="item.hashSource">
-                        {{ item.hashSource === 'github-digest' ? '校验值取自 GitHub 摘要' : '校验值由服务器现算' }}
+                      <!-- 哈希是服务器下载时现算的，GitHub 给了摘要就再核对一遍，得能看出来核没核。 -->
+                      <span v-if="item.status === 'success'">
+                        {{ item.digestMatched ? '已下载并校验' : '已下载（GitHub 未提供摘要）' }}
                       </span>
                     </div>
                     <div v-else-if="item.asset.reason" class="release-package-meta">
@@ -1322,6 +1350,9 @@ onMounted(refreshAll)
                 </div>
 
                 <div class="release-submit-row">
+                  <span class="release-submit-hint">
+                    {{ githubImporting ? '服务器正在下载，单个包约 200MB，请勿关闭页面' : '导入时由服务器去 GitHub 取字节，一个包通常要几十秒' }}
+                  </span>
                   <a-button
                     type="primary"
                     :loading="githubImporting"
@@ -1476,7 +1507,9 @@ onMounted(refreshAll)
                                   {{ release.status === 'published' ? '已发布' : '草稿' }}
                                 </a-tag>
                                 <a-tag v-if="release.isLatest" color="blue">最新版本</a-tag>
-                                <a-tag v-if="release.source === 'github'" color="purple">GitHub 直链</a-tag>
+                                <a-tag v-if="release.source === 'github'" color="purple">来自 GitHub</a-tag>
+                                <!-- 已发布却没有下载地址：安装包被保留策略清理掉了，或是早先只登记过直链的老记录。 -->
+                                <a-tag v-if="release.status === 'published' && !release.downloadUrl">安装包已清理</a-tag>
                               </div>
                               <span class="release-file mono break">{{ release.fileName }}</span>
                             </div>
@@ -1661,24 +1694,24 @@ onMounted(refreshAll)
     >
       <p class="confirm">
         将删除版本 <strong>v{{ appReleaseDeleteTarget?.version }}</strong>
-        （{{ appReleaseDeleteTarget?.platform }} / {{ appReleaseDeleteTarget?.arch }}）的发布记录{{ appReleaseDeleteTarget?.source === 'github' ? '' : '与安装包' }}。
+        （{{ appReleaseDeleteTarget?.platform }} / {{ appReleaseDeleteTarget?.arch }}）的发布记录与安装包。
       </p>
       <p v-if="appReleaseDeleteTarget?.source === 'github'" class="muted">
-        这条记录只是一条 GitHub 直链，删掉不影响仓库 Release 上的资产，随时可以再导入一次。
+        服务器上这份安装包是从仓库 Release 下载来的，删掉不影响 GitHub 上的资产，随时可以再导入一次。
       </p>
       <p v-else class="muted">此操作不可撤销。</p>
     </a-modal>
 
     <a-modal
       :open="githubOverwriteConfirming"
-      title="会覆盖已有的本地记录"
+      title="会覆盖手动上传的安装包"
       ok-text="继续导入"
       cancel-text="取消"
       :ok-button-props="{ danger: true }"
       @ok="runGithubImport"
       @cancel="githubOverwriteConfirming = false"
     >
-      <p class="confirm">以下记录会改成 GitHub 直链，服务器上那份安装包会被删除：</p>
+      <p class="confirm">以下记录会重新从 GitHub 下载并覆盖服务器上现有的安装包：</p>
       <ul class="confirm-list">
         <li v-for="target in githubOverwriteTargets" :key="target.id">
           <strong class="mono">v{{ target.version }}</strong>
@@ -1686,7 +1719,10 @@ onMounted(refreshAll)
           <span class="mono break">{{ target.fileName }}</span>
         </li>
       </ul>
-      <p class="muted">版本号、平台与架构都相同的记录只保留一条，所以重复导入同一版是安全的。</p>
+      <p class="muted">
+        这几份是后台手动上传的，覆盖后原文件不再保留；GitHub 上的资产未必与它们逐字节相同。
+        版本号、平台与架构都相同的记录只保留一条，所以重复导入同一版是安全的。
+      </p>
     </a-modal>
 
     <a-modal
@@ -2044,6 +2080,14 @@ h2 {
 
 .release-submit-row {
   justify-content: flex-end;
+}
+
+.release-submit-hint {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-dim);
 }
 
 .release-platform-tabs,

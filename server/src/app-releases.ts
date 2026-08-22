@@ -1,6 +1,6 @@
 import type { Express, NextFunction, Request, Response } from 'express'
 import { createHash, randomUUID } from 'node:crypto'
-import { createWriteStream, existsSync, mkdirSync, renameSync, rmSync } from 'node:fs'
+import { createWriteStream, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs'
 import { isAbsolute, join, relative, resolve } from 'node:path'
 import { Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
@@ -10,16 +10,15 @@ import { buildInsert } from './db/sql'
 import {
   GithubReleaseError,
   fetchGithubRelease,
-  getGithubReleaseConfig,
   openGithubAsset,
   parseAssetDigest,
   requireGithubReleaseConfig,
   type GithubRelease,
-  type GithubReleaseAsset
+  type GithubReleaseAsset,
+  type GithubReleaseConfig
 } from './github-releases'
-import { getSettingString } from './settings'
 
-/** 安装包来源：本地上传，或私有仓库 Release 直链。 */
+/** 安装包来源：本地上传，或从私有仓库 Release 导入。 */
 type AppReleaseSource = 'local' | 'github'
 
 /** 应用版本数据库记录。 */
@@ -107,6 +106,12 @@ const MAX_RELEASE_SIZE_BYTES = 2 * 1024 * 1024 * 1024
 // 单个安装包最大 2GB，流式计数避免绕过 Content-Length。
 const MAX_RELEASE_NOTES_LENGTH = 4000
 // 从 Release 正文抄过来的更新说明上限，客户端更新弹窗读的就是这一段。
+const RETAINED_RELEASE_PACKAGE_COUNT = 2
+// 每个平台与架构保留安装包的版本数。留两个而不是一个：新版出问题时上一版还能设回最新版让用户退回去。
+const IMPORT_TEMPORARY_PREFIX = '.import-'
+// 导入过程中临时文件的前缀，与 <id> 数字目录、.deleting- 隔离目录都不会撞。
+const IMPORT_TEMPORARY_MAX_AGE_MS = 6 * 60 * 60 * 1000
+// 临时文件被当成崩溃残留的年龄门槛，定得比任何一次正常下载都长，免得误删并发导入正在写的那个。
 
 /** 规范化并校验应用版本号。 */
 function normalizeVersion(raw: unknown): string {
@@ -238,14 +243,49 @@ function resolveReleasePath(relativePath: string): string {
   return target
 }
 
+/**
+ * 拼出一条发布记录在数据目录内的安装包相对路径。
+ *
+ * 一条记录的安装包固定住在自己的 `<id>/` 目录里：删除记录时是把整个目录隔离后删掉的
+ * （DELETE /api/admin/app-releases/:id），换个布局那边就找不着了。
+ */
+function buildReleasePackagePath(releaseId: number, extension: string): string {
+  return `${releaseId}/package${extension}`
+}
+
+/** 清掉之前崩溃留下的导入临时文件，避免根目录里的孤儿越积越多。 */
+function sweepStaleImportTemporaries(): void {
+  const root = getReleaseRoot()
+  // 安装包存储根目录。
+  if (!existsSync(root)) return
+  const now = Date.now()
+  // 判定残留年龄用的当前时间。
+  for (const entry of readdirSync(root)) {
+    if (!entry.startsWith(IMPORT_TEMPORARY_PREFIX)) continue
+    try {
+      const target = resolveReleasePath(entry)
+      // 临时文件绝对路径。
+      if (now - statSync(target).mtimeMs < IMPORT_TEMPORARY_MAX_AGE_MS) continue
+      rmSync(target, { force: true })
+    } catch (error) {
+      console.warn('[app-release] 导入临时文件清理失败：' + (error instanceof Error ? error.message : String(error)))
+    }
+  }
+}
+
 /** 取记录的安装包来源，老库补列前的记录按本地上传算。 */
 function getReleaseSource(row: AppReleaseRow): AppReleaseSource {
   return row.source === 'github' ? 'github' : 'local'
 }
 
-/** 该记录是否已经具备可下载的安装包。 */
+/**
+ * 该记录是否已经具备可下载的安装包。
+ *
+ * 只看盘上有没有东西。从 GitHub 导入的记录现在也是真下载到本地的，`github_asset_id` 退化成出身
+ * 标记，不再代表「可下载」——被清理过的历史版本和早先只登记直链的老记录都靠这一条判出来。
+ */
 function hasDownloadablePackage(row: AppReleaseRow): boolean {
-  return getReleaseSource(row) === 'github' ? Boolean(row.github_asset_id) : Boolean(row.file_path)
+  return Boolean(row.file_path)
 }
 
 /** 把数据库记录转换为稳定的接口字段命名。 */
@@ -262,7 +302,9 @@ function describeRelease(row: AppReleaseRow): AppReleaseDescriptor {
     source: getReleaseSource(row),
     status: row.status,
     isLatest: Boolean(row.is_latest),
-    downloadUrl: row.status === 'published' ? `/api/app/releases/${row.id}/download` : null,
+    // 盘上没有安装包就别对外宣称一个点下去必然 404 的地址：被清理掉的历史版本与只登记过直链的
+    // 老记录都属于这一类，后台列表照此把复制链接的按钮禁掉。
+    downloadUrl: row.status === 'published' && hasDownloadablePackage(row) ? `/api/app/releases/${row.id}/download` : null,
     publishedAt: row.published_at || null,
     createdAt: row.created_at,
     updatedAt: row.updated_at
@@ -431,101 +473,96 @@ function describeGithubRelease(release: GithubRelease, repo: string): {
 }
 
 /**
- * 取一个资产的真实字节数与 SHA-256。
+ * 把一个 GitHub 资产下载到服务器本地的临时文件，并算出真实字节数与 SHA-256。
  *
  * 客户端会硬校验这两个值（desktop-client/src/main/index.ts 的 performApplicationUpdate），
- * 记错一位就等于这条更新永远装不上，所以这里宁可多花一次带宽也不能猜。
+ * 记错一位就等于这条更新永远装不上，所以只认自己算出来的哈希。GitHub 元数据里的 `digest` 从
+ * 「哈希来源」降级成交叉校验：对得上说明这趟下载完整，对不上就是路上坏了，宁可报错让人重导。
  *
- * 快路：GitHub 自己给出了 `sha256:<hex>` 摘要就直接用——那是它对已存储 blob 算的，比服务器
- * 再拉一遍更可信，也省下几百兆的来回。但仍然打开一次资产确认令牌真能取到它，否则会登记出一条
- * 「客户端一点下载就 404」的记录。
- *
- * 兜底：没有摘要时流式拉一遍现算，字节收完即丢，不落盘。
+ * 先写临时文件而不是直接写 <id>/package<ext>：新记录的 ID 要等插库之后才知道。临时文件放在安装包
+ * 根目录下面而不是系统临时目录，因为最后那一步 renameSync 要求同一个文件系统。
  */
-async function measureGithubAsset(
+async function downloadGithubAsset(
   asset: GithubReleaseAsset,
-  config: { repo: string; token: string; apiBaseUrl: string }
-): Promise<{ sha256: string; sizeBytes: number; hashSource: 'github-digest' | 'stream' }> {
+  config: GithubReleaseConfig,
+  temporaryPath: string
+): Promise<{ sha256: string; sizeBytes: number; digestMatched: boolean }> {
+  // 元数据里的大小不足以采信，但先挡一道，免得几百兆下完了才发现超限。
+  if (asset.sizeBytes > MAX_RELEASE_SIZE_BYTES) throw new AppReleaseRequestError(413, '安装包不能超过 2GB')
   const declaredHash = parseAssetDigest(asset.digest)
-  // GitHub 元数据里已经算好的 SHA-256。
-  if (declaredHash) {
-    if (asset.sizeBytes <= 0) throw new AppReleaseRequestError(502, 'GitHub 给出的资产大小为 0，无法导入')
-    if (asset.sizeBytes > MAX_RELEASE_SIZE_BYTES) throw new AppReleaseRequestError(413, '安装包不能超过 2GB')
-    const handle = await openGithubAsset(asset.id, config)
-    // 仅用于验证令牌可达的一次探测。
-    if (handle.kind === 'body') handle.body.destroy()
-    return { sha256: declaredHash, sizeBytes: asset.sizeBytes, hashSource: 'github-digest' }
-  }
-
-  const handle = await openGithubAsset(asset.id, config, { follow: true })
+  // GitHub 元数据里给出的 SHA-256，字段缺失时为空串。
+  const handle = await openGithubAsset(asset.id, config)
   // 资产字节流。
-  if (handle.kind !== 'body') throw new AppReleaseRequestError(502, 'GitHub 没有返回安装包内容')
   const digest = createHash('sha256')
-  // 资产内容的 SHA-256 计算器。
+  // 下载内容的 SHA-256 计算器。
   let sizeBytes = 0
-  // 实际收到的字节数。
-  try {
-    for await (const chunk of handle.body) {
+  // 实际写入的字节数。
+  const verifier = new Transform({
+    transform: (chunk: Buffer, _encoding, callback) => {
       const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
       // 当前流数据块。
       sizeBytes += buffer.length
-      if (sizeBytes > MAX_RELEASE_SIZE_BYTES) throw new AppReleaseRequestError(413, '安装包不能超过 2GB')
+      if (sizeBytes > MAX_RELEASE_SIZE_BYTES) {
+        callback(new AppReleaseRequestError(413, '安装包不能超过 2GB'))
+        return
+      }
       digest.update(buffer)
+      callback(null, buffer)
     }
-  } finally {
-    handle.body.destroy()
-  }
-  if (!sizeBytes) throw new AppReleaseRequestError(502, 'GitHub 返回的安装包内容为空')
-  return { sha256: digest.digest('hex'), sizeBytes, hashSource: 'stream' }
-}
-
-/**
- * 把一条 GitHub 直链记录的安装包交给客户端。
- *
- * 默认 302 到 GitHub 的短期签名 URL：字节流从 GitHub CDN 直达用户，服务器既不占带宽也不占磁盘。
- * 客户端那侧不用改——resolveApplicationUpdateUrl 只在拼 URL 那一刻校验同源，重定向是 fetch
- * 之后的事，跨源时 fetch 还会自动把 Authorization 头摘掉，正合签名 URL 的要求。
- *
- * 用户那头连不上 objects.githubusercontent.com 时，把「下载方式」改成 proxy 走服务器转发。
- */
-async function serveGithubRelease(release: AppReleaseRow, response: Response): Promise<void> {
-  const assetId = Number(release.github_asset_id || 0)
-  // 记录里的 GitHub 资产 ID。
-  if (!assetId) throw new AppReleaseRequestError(404, '该版本缺少 GitHub 资产信息，请在后台重新导入')
-  const config = getGithubReleaseConfig()
-  // 当前 GitHub 访问配置。
-  // 仓库以记录里存的为准：后台后来改了发布仓库，老记录也不该被悄悄指到新仓库上去。
-  const repo = release.github_repo || config.repo
-  // 本次取资产要用的仓库。
-  if (!repo || !config.token) {
-    throw new AppReleaseRequestError(503, '服务器尚未配置 GitHub 访问令牌，暂时无法提供安装包下载')
-  }
-  const proxied = getSettingString('RELEASE_DOWNLOAD_MODE') === 'proxy'
-  // 是否改由服务器转发字节。
-  const handle = await openGithubAsset(assetId, { ...config, repo }, { follow: proxied })
-  // 资产入口。
-
-  // 签名 URL 只有几分钟有效期，绝不能被缓存住：本地文件那条路上的 immutable 头搬到这里，
-  // 等于给更新链路装了个定时炸弹——缓存命中时拿到的是一条早已过期的地址。
-  response.setHeader('Cache-Control', 'no-store')
-  if (handle.kind === 'url') {
-    response.redirect(302, handle.url)
-    return
-  }
-
-  response.setHeader('Content-Type', 'application/octet-stream')
-  // 文件名里的引号与控制字符在 detectReleaseMetadata 那关就被挡掉了，可以直接引起来。
-  response.setHeader('Content-Disposition', `attachment; filename="${release.file_name}"`)
-  if (handle.sizeBytes > 0) response.setHeader('Content-Length', String(handle.sizeBytes))
+  })
+  // 同步计数与计算哈希的透传流，与本地上传那条路用的是同一套写法。
   try {
-    await pipeline(handle.body, response)
+    await pipeline(handle.body, verifier, createWriteStream(temporaryPath, { flags: 'wx' }))
   } catch (error) {
     handle.body.destroy()
-    const code = (error as NodeJS.ErrnoException)?.code
-    // 用户在更新弹窗上点了取消就是这几种，属于正常操作，不当故障。
-    if (code === 'ERR_STREAM_PREMATURE_CLOSE' || code === 'ECONNRESET' || code === 'EPIPE') return
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOSPC') {
+      throw new AppReleaseRequestError(507, '服务器磁盘空间不足，无法保存安装包')
+    }
     throw error
   }
+  if (!sizeBytes) throw new AppReleaseRequestError(502, 'GitHub 返回的安装包内容为空')
+  const sha256 = digest.digest('hex')
+  // 下载到本地的安装包 SHA-256。
+  if (declaredHash && declaredHash !== sha256) {
+    throw new AppReleaseRequestError(502, '下载到的安装包与 GitHub 记录的摘要不一致，可能传输中损坏，请重新导入')
+  }
+  return { sha256, sizeBytes, digestMatched: Boolean(declaredHash) }
+}
+
+/** 一条被清理掉安装包的历史记录。 */
+type PrunedRelease = { id: number; version: string }
+
+/**
+ * 清掉同平台架构下过旧版本的安装包，只保留最近几个版本。
+ *
+ * 一个版本铺四个平台就是八百多兆，不清的话磁盘随版本线性长。记录本身留着（谁在什么时候发过哪一版
+ * 是有用的历史），只是 `file_path` 清空、盘上的字节删掉，对外表现为「这一版没有安装包可下」。
+ *
+ * 三条豁免：刚导入的这条（补导一个旧版本时它自己就排在保留窗口之外）、当前的最新版、本来就没有
+ * 安装包的。
+ *
+ * 顺序是先改库再删文件，跟导入时「提交事务之后再动磁盘」正好相反，这是故意的：那边怕事务回滚后把
+ * 还在用的包删了，这里事务已经提交、这些字节是主动退役的。删文件失败只是漏点磁盘，记录已经诚实地
+ * 说自己没有安装包了；反过来先删文件再改库，中途失败会留下一条点下载就 404 的记录。
+ */
+async function pruneOutdatedReleasePackages(db: DbClient, platform: string, arch: string, importedReleaseId: number): Promise<PrunedRelease[]> {
+  const rows = await db.query<AppReleaseRow>('SELECT * FROM app_releases WHERE platform = ? AND arch = ?', [platform, arch])
+  // 同平台与架构的全部发布记录。
+  const ordered = [...rows].sort((left, right) => compareSemanticVersions(right.version, left.version))
+  // 按版本号从新到旧排列，与删除记录时自动接任最新版用的是同一套比较。
+  const pruned: PrunedRelease[] = []
+  // 本次真正清掉安装包的记录。
+  for (const row of ordered.slice(RETAINED_RELEASE_PACKAGE_COUNT)) {
+    if (Number(row.id) === importedReleaseId || row.is_latest || !row.file_path) continue
+    await db.exec("UPDATE app_releases SET file_path = '' WHERE id = ?", [row.id])
+    try {
+      rmSync(resolveReleasePath(String(row.id)), { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
+    } catch (error) {
+      console.warn(`[app-release] 旧安装包目录清理失败（记录 ${row.id}）：` + (error instanceof Error ? error.message : String(error)))
+    }
+    pruned.push({ id: Number(row.id), version: row.version })
+  }
+  return pruned
 }
 
 /** 注册应用版本管理、查询与下载路由。 */
@@ -569,17 +606,23 @@ export function registerAppReleaseRoutes(app: Express, dependencies: AppReleaseR
   })
 
   /**
-   * 管理员把一个 GitHub Release 资产登记为发布记录。
+   * 管理员把一个 GitHub Release 资产导入成发布记录。
    *
-   * 一次只导一个资产：与后台现有的逐个上传队列同一个节奏，每个请求都有界，前端能逐项显示进度，
-   * 也不会让一个几分钟的大请求撞上反向代理的超时。
+   * 一次只导一个资产：与后台现有的逐个上传队列同一个节奏，前端能逐项显示进度，一个资产失败也不会
+   * 把整批拖下水。
    *
-   * 安装包本身不下载也不落盘，只记下 asset id；客户端来要的时候再现换签名 URL。
+   * 安装包会真的下载到服务器磁盘上（data/app-releases/<id>/package<ext>），客户端之后从本服务器取
+   * 字节。原先只登记 asset id、让客户端 302 去 GitHub 换签名 URL 的做法在国内实测只有几十 KB/s，
+   * 而服务器连 GitHub 是快的——把慢的那一段收归服务器走一次，用户那边就都是直连本机了。
+   *
+   * 代价是这个请求会一直挂到下载完（一个几百兆的包几十秒到几分钟），所以前端不能设超时。
    */
   app.post('/api/admin/app-releases/github/import', async (request, response, next: NextFunction) => {
     const admin = requireReleaseAdmin(request, response)
     // 当前具备应用版本发布权限的管理员。
     if (!admin) return
+    let temporaryPath = ''
+    // 下载中的临时文件路径，失败时清理。
     try {
       const body = request.body || {}
       // 导入请求体。
@@ -599,8 +642,13 @@ export function registerAppReleaseRoutes(app: Express, dependencies: AppReleaseR
       // 从资产文件名识别出的可信发布元数据。
       const notes = truncateReleaseNotes(release.body)
       // 从 Release 正文抄来的更新说明，客户端更新弹窗直接就有内容了。
-      const measured = await measureGithubAsset(asset, config)
-      // 资产的真实字节数与哈希。
+      const extension = getFileExtension(fileName)
+      // 安装包扩展名。
+      sweepStaleImportTemporaries()
+      mkdirSync(getReleaseRoot(), { recursive: true })
+      temporaryPath = resolveReleasePath(`${IMPORT_TEMPORARY_PREFIX}${randomUUID()}.download`)
+      const downloaded = await downloadGithubAsset(asset, config, temporaryPath)
+      // 下载到本地的安装包字节数与哈希。
 
       const db = getDb()
       // 当前数据库客户端。
@@ -611,10 +659,6 @@ export function registerAppReleaseRoutes(app: Express, dependencies: AppReleaseR
       // 相同版本与目标的既有记录。CI 的 --clobber 会原地换掉同名资产，重复导入必须是幂等的。
       const existing = existingRows[0] || null
       // 可复用的发布记录。
-      const staleLocalDirectory = existing && getReleaseSource(existing) === 'local' && existing.file_path
-        ? resolveReleasePath(String(existing.id))
-        : ''
-      // 原本是本地上传、这次改成 GitHub 直链后再没人指向的安装包目录。
       const publishedAt = new Date().toISOString()
       // 本次导入的发布时间。
 
@@ -625,8 +669,8 @@ export function registerAppReleaseRoutes(app: Express, dependencies: AppReleaseR
         )
         if (existing) {
           const updated = await connection.exec(
-            "UPDATE app_releases SET notes = ?, file_name = ?, file_path = '', size_bytes = ?, sha256 = ?, source = 'github', github_repo = ?, github_asset_id = ?, status = 'published', is_latest = 1, created_by = ?, published_at = ? WHERE id = ?",
-            [notes, fileName, measured.sizeBytes, measured.sha256, config.repo, asset.id, admin.id, publishedAt, existing.id]
+            "UPDATE app_releases SET notes = ?, file_name = ?, file_path = ?, size_bytes = ?, sha256 = ?, source = 'github', github_repo = ?, github_asset_id = ?, status = 'published', is_latest = 1, created_by = ?, published_at = ? WHERE id = ?",
+            [notes, fileName, buildReleasePackagePath(existing.id, extension), downloaded.sizeBytes, downloaded.sha256, config.repo, asset.id, admin.id, publishedAt, existing.id]
           )
           // 既有记录改写结果。
           if (updated.affectedRows !== 1) throw new AppReleaseRequestError(409, '应用版本记录已发生变化，请刷新后重试')
@@ -638,9 +682,10 @@ export function registerAppReleaseRoutes(app: Express, dependencies: AppReleaseR
           platform,
           arch,
           file_name: fileName,
+          // 落盘路径要等自增 ID 出来才拼得全，同事务里紧接着补一句 UPDATE。
           file_path: '',
-          size_bytes: measured.sizeBytes,
-          sha256: measured.sha256,
+          size_bytes: downloaded.sizeBytes,
+          sha256: downloaded.sha256,
           source: 'github',
           github_repo: config.repo,
           github_asset_id: asset.id,
@@ -652,38 +697,53 @@ export function registerAppReleaseRoutes(app: Express, dependencies: AppReleaseR
         // 新发布记录插入语句。
         const inserted = await connection.exec(statement.sql, statement.params)
         // 插入结果。
-        return inserted.insertId
+        const insertedId = Number(inserted.insertId)
+        // 新记录的自增 ID。
+        if (!Number.isInteger(insertedId) || insertedId <= 0) throw new Error('GitHub 版本导入后没有拿到记录 ID')
+        await connection.exec('UPDATE app_releases SET file_path = ? WHERE id = ?', [buildReleasePackagePath(insertedId, extension), insertedId])
+        return insertedId
       })
       // 本次导入落库的版本记录 ID。
 
-      // 事务提交之后再动磁盘：先删文件万一事务回滚，就把还在用的安装包删掉了。
-      if (staleLocalDirectory && existsSync(staleLocalDirectory)) {
-        try {
-          rmSync(staleLocalDirectory, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
-        } catch (cleanupError) {
-          console.warn('[app-release] 导入成功，但旧安装包目录清理失败：' + (cleanupError instanceof Error ? cleanupError.message : String(cleanupError)))
-        }
+      // 事务提交之后再动磁盘：先动文件万一事务回滚，就把还在用的安装包删掉了。
+      const releaseDirectory = resolveReleasePath(String(releaseId))
+      // 本条记录专属的安装包目录。
+      mkdirSync(releaseDirectory, { recursive: true })
+      // 目录里的旧内容整个清掉，而不是只删同名文件：扩展名换了（.exe 改 .msi）会留下一个再没人指向
+      // 的孤儿，而这个目录本来就只归这条记录用。
+      for (const entry of readdirSync(releaseDirectory)) {
+        rmSync(join(releaseDirectory, entry), { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
       }
+      renameSync(temporaryPath, resolveReleasePath(buildReleasePackagePath(releaseId, extension)))
+      temporaryPath = ''
+
+      const pruned = await pruneOutdatedReleasePackages(db, platform, arch, releaseId)
+      // 本次导入顺带清掉安装包的历史版本。
 
       const imported = await findRelease(db, releaseId)
       // 导入完成后的版本记录。
       if (!imported) throw new Error('GitHub 版本导入后无法读取')
+      const digestDetail = downloaded.digestMatched ? '摘要与 GitHub 记录一致' : 'GitHub 未提供摘要'
+      // 审计日志里的摘要校验说明。
+      const prunedDetail = pruned.length ? `，顺带清理了旧版本 ${pruned.map((item) => item.version).join('、')} 的安装包` : ''
+      // 审计日志里的旧安装包清理说明。
       try {
         await appendReleaseAudit(
           db,
           request,
           admin.id,
           `app_release:${imported.version}`,
-          `从 GitHub 导入应用版本 ${imported.version}（${imported.platform}/${imported.arch}，${imported.file_name}，${config.repo} 资产 ${asset.id}，哈希来源 ${measured.hashSource}）`
+          `从 GitHub 导入应用版本 ${imported.version}（${imported.platform}/${imported.arch}，${imported.file_name}，${config.repo} 资产 ${asset.id}，已下载到服务器 ${downloaded.sizeBytes} 字节，${digestDetail}）${prunedDetail}`
         )
       } catch (auditError) {
         console.warn('[app-release] 导入成功，但审计日志写入失败：' + (auditError instanceof Error ? auditError.message : String(auditError)))
       }
       response.json(ok(
-        { ...describeRelease(imported), hashSource: measured.hashSource, tag: release.tag, prerelease: release.prerelease },
-        `应用版本 ${imported.version} 已从 GitHub 导入`
+        { ...describeRelease(imported), digestMatched: downloaded.digestMatched, prunedReleases: pruned, tag: release.tag, prerelease: release.prerelease },
+        `应用版本 ${imported.version} 已下载到服务器`
       ))
     } catch (error) {
+      if (temporaryPath && existsSync(temporaryPath)) rmSync(temporaryPath, { force: true })
       if (!respondWithReleaseError(response, error)) next(error)
     }
   })
@@ -777,7 +837,7 @@ export function registerAppReleaseRoutes(app: Express, dependencies: AppReleaseR
 
       const extension = getFileExtension(release.file_name)
       // 安装包扩展名。
-      const relativePath = `${releaseId}/package${extension}`
+      const relativePath = buildReleasePackagePath(releaseId, extension)
       // 数据目录内稳定的安装包相对路径。
       const finalPath = resolveReleasePath(relativePath)
       // 安装包最终绝对路径。
@@ -854,7 +914,7 @@ export function registerAppReleaseRoutes(app: Express, dependencies: AppReleaseR
         // 待设置为最新版本的发布记录。
         if (!release) throw new AppReleaseRequestError(404, '应用版本记录不存在')
         if (release.status !== 'published' || !hasDownloadablePackage(release)) {
-          throw new AppReleaseRequestError(409, '只有已上传安装包或已从 GitHub 导入的发布记录可以设为最新版本')
+          throw new AppReleaseRequestError(409, '只有安装包已经在服务器上的发布记录可以设为最新版本')
         }
         await connection.exec(
           'UPDATE app_releases SET is_latest = 0 WHERE platform = ? AND arch = ? AND is_latest <> 0',
@@ -984,14 +1044,12 @@ export function registerAppReleaseRoutes(app: Express, dependencies: AppReleaseR
       if (!Number.isInteger(releaseId) || releaseId <= 0) throw new AppReleaseRequestError(400, '版本记录 ID 无效')
       const release = await findRelease(getDb(), releaseId)
       // 待下载的应用版本。
-      if (!release || release.status !== 'published' || !hasDownloadablePackage(release)) {
-        throw new AppReleaseRequestError(404, '应用版本不存在')
+      if (!release || release.status !== 'published') throw new AppReleaseRequestError(404, '应用版本不存在')
+      // 早先「只登记直链、不落盘」那批记录的兜底提示。它们的字节从来没到过服务器，只能重新导入一次。
+      if (!hasDownloadablePackage(release) && getReleaseSource(release) === 'github') {
+        throw new AppReleaseRequestError(409, '该版本是旧版直链记录，服务器上没有安装包，请在后台重新从 GitHub 导入后再下载')
       }
-
-      if (getReleaseSource(release) === 'github') {
-        await serveGithubRelease(release, response)
-        return
-      }
+      if (!hasDownloadablePackage(release)) throw new AppReleaseRequestError(404, '应用版本不存在')
 
       const filePath = resolveReleasePath(release.file_path)
       // 安装包绝对路径。

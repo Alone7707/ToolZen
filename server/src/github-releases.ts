@@ -8,8 +8,8 @@ import { getSettingString } from './settings'
  *
  * 存在的理由：私有仓库的 Release 资产必须带令牌才能下载（匿名访问 browser_download_url 直接
  * 404），而令牌绝不能塞进分发出去的客户端——asar 里的字符串是可以直接 grep 出来的，一枚能读
- * 私有仓库的令牌等于把源码一起公开了。所以令牌由服务器代持：服务器拿它换一个几分钟有效的
- * 签名 URL，再把客户端 302 过去。
+ * 私有仓库的令牌等于把源码一起公开了。所以令牌由服务器代持：导入时服务器拿它把安装包下载到
+ * 自己的磁盘上，客户端之后一律从本服务器取字节，不再跟 GitHub 打交道。
  */
 
 /** 带 HTTP 状态码的 GitHub 访问错误，消息可直接展示给管理员。 */
@@ -52,10 +52,8 @@ export type GithubReleaseConfig = {
   apiBaseUrl: string
 }
 
-/** 取到的资产入口：要么是一条可直接交给客户端的签名 URL，要么是一段字节流。 */
-export type GithubAssetHandle =
-  | { kind: 'url'; url: string }
-  | { kind: 'body'; body: Readable; sizeBytes: number; contentType: string }
+/** 打开的资产字节流。 */
+export type GithubAssetHandle = { body: Readable; sizeBytes: number; contentType: string }
 
 const METADATA_TIMEOUT_MS = 10000
 // 元数据请求超时。GitHub 正常几百毫秒返回，10 秒够宽松了。
@@ -218,42 +216,24 @@ export async function fetchGithubRelease(tag: string, config: GithubReleaseConfi
 }
 
 /**
- * 打开一个 Release 资产。
+ * 打开一个 Release 资产，跟完重定向直接拿字节流。
  *
- * `follow` 为假（默认）时手动处理重定向，把 302 的目标原样交出去——这既是「不落盘」的关键
- * （字节流由 GitHub CDN 直接发给客户端），也顺手验证了令牌确实能取到这个资产。
- *
- * 手动处理而不是让 fetch 自己跟：签名 URL 那头不需要也不接受 Authorization 头，让 fetch
- * 跟过去就等于把令牌多送去一个主机一次（虽然 fetch 规范会在跨源时把它摘掉，但既然目标就是
- * 那条 URL 本身，跟过去只是白下载一遍）。
- *
- * `follow` 为真时跟到底并返回字节流，用于服务器转发模式和导入时算哈希。
+ * GitHub 会把 `Accept: application/octet-stream` 的资产请求 302 到一条短期签名 URL，这里让 fetch
+ * 自己跟过去：签名 URL 那头不需要也不接受 Authorization 头，而 fetch 规范在跨源重定向时会把它
+ * 摘掉，正合要求。调用方拿到的就是一段可以直接接进 pipeline 的 Node 流。
  */
-export async function openGithubAsset(assetId: number, config: GithubReleaseConfig, options?: { follow?: boolean }): Promise<GithubAssetHandle> {
+export async function openGithubAsset(assetId: number, config: GithubReleaseConfig): Promise<GithubAssetHandle> {
   if (!Number.isInteger(assetId) || assetId <= 0) throw new GithubReleaseError(400, 'GitHub 资产 ID 无效')
-  const follow = Boolean(options?.follow)
-  // 是否直接跟到字节流。
   const response = await requestGithub(`${config.apiBaseUrl}/repos/${config.repo}/releases/assets/${assetId}`, config, {
     accept: 'application/octet-stream',
-    redirect: follow ? 'follow' : 'manual',
+    redirect: 'follow',
     timeoutMs: ASSET_TIMEOUT_MS
   })
   // 资产下载响应。
 
-  if (!follow && response.status >= 300 && response.status < 400) {
-    const location = response.headers.get('location') || ''
-    // GitHub 给出的短期签名下载地址。
-    await response.body?.cancel().catch(() => undefined)
-    if (!/^https?:\/\//i.test(location)) {
-      throw new GithubReleaseError(502, 'GitHub 没有返回可用的安装包下载地址')
-    }
-    return { kind: 'url', url: location }
-  }
-
   if (!response.ok) throw await translateFailureResponse(response, config, `资产 ${assetId}`)
   if (!response.body) throw new GithubReleaseError(502, 'GitHub 返回的安装包内容为空')
   return {
-    kind: 'body',
     // undici 的 web 流转成 Node 流，好接进 pipeline 与哈希计算。
     body: Readable.fromWeb(response.body as Parameters<typeof Readable.fromWeb>[0]),
     sizeBytes: Number(response.headers.get('content-length') || 0),
