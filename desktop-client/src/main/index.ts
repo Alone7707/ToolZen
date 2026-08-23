@@ -1960,9 +1960,16 @@ async function launchApplicationAndHideWindow(action: () => Promise<boolean>): P
 
 /**
  * 判断主窗口是否正在向用户呈现，以逻辑状态覆盖原生预显示阶段。
+ *
+ * 必须连 isDestroyed 一起判。mainWindow 只在 createWindow 里赋值，窗口销毁后这个变量仍然指着
+ * 那个废对象、依旧是真值，光判非空等于把「已经销毁」当成「正在呈现」。这条路真崩过：更新下载完
+ * 自动拉起安装包，安装器抢走焦点让主窗体失焦、武装最长 350ms 的失焦守卫，而安装器起来后 300ms
+ * 就 app.quit()——窗口先销毁，守卫定时器随后烧到废对象的 isFocused() 上，主进程抛
+ * Object has been destroyed，用户看到的就是那个 JavaScript 错误弹窗。
+ * 这里是十几个调用方的共同入口，堵在这儿比在每个定时器回调里各补一次判断可靠。
  */
 function isMainWindowPresented(): boolean {
-  return Boolean(mainWindow && mainWindowPresented)
+  return Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindowPresented)
 }
 
 /**
@@ -1981,6 +1988,26 @@ function clearMainWindowReveal(): void {
   if (!mainWindowRevealTimer) return
   clearTimeout(mainWindowRevealTimer)
   mainWindowRevealTimer = null
+}
+
+/**
+ * 主窗体销毁后的收尾：变量置空，还挂着的定时器一并取消。
+ *
+ * 退出路上没有别人做这件事。`window-all-closed` 里确实会调 hideMainWindow 顺带清掉这些定时器，
+ * 但 Electron 只在「关完窗还不打算退出」时才发那个事件——显式 app.quit() 是不发的，
+ * 于是所有挂着的定时器都活到了窗口之后。
+ *
+ * 不复用 hideMainWindow：它还要 hide() 并给渲染层发 window:hidden，而这会儿窗口已经没了。
+ */
+function handleMainWindowClosed(): void {
+  mainWindow = null
+  mainWindowPresented = false
+  windowVisibilityGuardUntil = 0
+  stopWindowHeightAnimation()
+  clearMainWindowFocusGuard()
+  clearMainWindowReveal()
+  clearShortcutClipboardImageInspection()
+  clearPendingShow()
 }
 
 /**
@@ -3436,6 +3463,9 @@ function createWindow(): void {
   syncMainWindowBackgroundColor()
   mainWindow.on('blur', handleMainWindowBlur)
   mainWindow.on('will-move', stopWindowHeightAnimation)
+  // 窗口销毁即收摊。挂在这里而不是 will-quit：走到 will-quit 时窗口早就销毁了，中间那段
+  // 正是定时器烧到废对象的窗口期；而窗口也不是只有退出才会销毁。
+  mainWindow.on('closed', handleMainWindowClosed)
   disableWindowReloadShortcuts(mainWindow)
   if (process.env.ELECTRON_RENDERER_URL) void mainWindow.loadURL(process.env.ELECTRON_RENDERER_URL)
   else void mainWindow.loadFile(join(__dirname, '../renderer/index.html'))
@@ -6577,6 +6607,42 @@ function registerIpc(): void {
   ipcMain.handle('window:close', () => app.quit())
 }
 
+/**
+ * 退出竞态冒烟：让失焦守卫定时器的到点时刻落在主窗体销毁之后。
+ *
+ * 这是「更新下载完自动拉起安装包」那条崩溃路径的最小复现。真实时序是两个常量撞在一起：
+ * releaseMainWindowVisibilityLock 把失焦保护延到 350ms 之后，而 launchApplicationInstaller
+ * 在安装器起来后 300ms 就 app.quit()。窗口先销毁、守卫定时器随后到点，一旦它还敢碰 mainWindow
+ * 就是 Object has been destroyed。
+ *
+ * 这里不去真装什么东西，只把同样的时序摆出来：占锁再释放（武装 350ms 的保护）、直接调
+ * armMainWindowFocusGuard 冒充安装器抢焦点那一下（冒烟环境里未必真有别的窗口来抢），
+ * 然后带着挂着的守卫定时器退出。
+ *
+ * 断言的是不变量而不是「有没有崩」。守卫到点的时刻能不能落在「窗口已销毁、进程还没走完」
+ * 那段缝里，取决于 Electron 收摊要花多少毫秒——那是台机器一个数，拿它当判据只会得到一个
+ * 时不时飘绿的测试。所以退出路上取样三位：定时器武装上了没有（防空过的自检，它为假则后两位
+ * 什么都不说明）、窗口变量清了没有、守卫拆了没有。后两位是那次崩溃的全部前提，
+ * 它们都成立，缝里就没有东西可烧。
+ *
+ * 取样点选 will-quit：Electron 到这一步已经把窗口销毁了，正是原先那段危险窗口期。
+ * 注意不能用 window-all-closed——显式 app.quit() 根本不发那个事件，这也正是当初没人收摊的原因。
+ */
+function runQuitRaceSmoke(): void {
+  showMainWindow()
+  setTimeout(() => {
+    acquireMainWindowVisibilityLock()
+    releaseMainWindowVisibilityLock()
+    armMainWindowFocusGuard()
+    const armedBeforeQuit = mainWindowFocusGuardTimer !== null
+    // 是否真把失焦守卫挂上了，必须在退出之前取样。
+    app.once('will-quit', () => {
+      console.log('ATOOLBOX_QUIT_RACE ' + JSON.stringify({ armedBeforeQuit, windowCleared: mainWindow === null, guardCleared: mainWindowFocusGuardTimer === null }))
+    })
+    app.quit()
+  }, 800)
+}
+
 app.whenReady().then(async () => {
   if (process.platform === 'win32') app.setAppUserModelId('AToolBox')
   // 图标缓存要在任何一次应用扫描之前就位，否则首屏会白白错过所有已落盘的图标。
@@ -6638,6 +6704,7 @@ app.whenReady().then(async () => {
       })
     }, 1500)
   }
+  if (process.env.ATOOLBOX_SMOKE_QUIT_RACE === '1') runQuitRaceSmoke()
 })
 app.on('window-all-closed', () => { hideMainWindow() })
 app.on('will-quit', () => { globalShortcut.unregisterAll(); disposeScreenPickOverlays(); stopWindowHeightAnimation(); stopApplicationUpdateScheduler(); stopFeedbackUnreadScheduler(); stopWatchingApplicationDirectories() })

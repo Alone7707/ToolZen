@@ -32,6 +32,7 @@
     "smoke:app-release-github": "pnpm --filter server build && node scripts/smoke-app-release-github.mjs",
     "smoke:update-cleanup": "pnpm --filter desktop-client build && node scripts/smoke-update-cleanup.mjs",
     "smoke:donation-cache": "pnpm --filter desktop-client build && node scripts/smoke-donation-cache.mjs",
+    "smoke:quit-race": "pnpm --filter desktop-client build && node scripts/smoke-quit-race.mjs",
     "smoke:app-update-download": "pnpm --filter desktop-client build && node scripts/smoke-app-update-download.mjs",
     "smoke:session-expired": "pnpm --filter desktop-client build && node scripts/smoke-session-expired.mjs",
     "smoke:app-rescan": "node scripts/smoke-app-rescan.mjs",
