@@ -8,10 +8,10 @@ import { HeartHandshake, Loader2, RefreshCw, TriangleAlert } from 'lucide-vue-ne
  * 内容全部来自后台「系统设置 - 打赏」：开关关掉时这一页连菜单都不会出现（由 App.vue 决定），
  * 所以这里只处理「开着但收款码可能没配齐」这几种情况——两张都没配、只配了一张、图片拉不下来。
  *
- * 收款码用的是图床外链，直接给 <img>，不走头像那套本地缓存：
- * 收款码是「打开时扫一下」的东西，为它维护一份磁盘缓存换不来什么，
- * 而离线时缓存里那张过期的收款码反而是有害的——钱要打到一个可能已经废弃的账户上。
- * 代价是没网时图片是空的，所以下面接了 @error 兜底，把「图挂了」和「后台没配」分开说。
+ * 收款码地址由主进程给：一般已经是本地缓存的 data URL（按远程地址缓存图片字节，落盘），
+ * 只有这次没缓存成才是图床外链。图床因此只在后台换了新码时被请求一次，不再是每挂载一次面板都去拉。
+ * 「打到废弃账户」这层顾虑靠缓存键兜着：换码就是换地址，缓存必然落空；等不及缓存过期就点「刷新」。
+ * 外链那条退路仍然可能加载失败，所以下面接了 @error 兜底，把「图挂了」和「后台没配」分开说。
  */
 
 const props = defineProps<{
@@ -28,7 +28,8 @@ const props = defineProps<{
 const emit = defineEmits<{ refresh: [] }>()
 
 const failed = reactive<Record<string, boolean>>({})
-// 加载失败的收款码，按地址记而不是按渠道记：换了地址就该重新试一次，否则刷新完还是那句「加载失败」。
+// 加载失败的收款码，按渠道记。地址变了由下面那个 watch 清空标记，等价于「换了地址就重新试一次」，
+// 而不能按地址记：现在地址通常是几十 KB 的 data URL，拿它当响应式对象的键纯属浪费。
 
 const codes = computed(() =>
   [
@@ -86,12 +87,12 @@ watch(
         <figure v-for="code in codes" :key="code.key" class="donation-code">
           <div class="donation-code-frame">
             <img
-              v-if="!failed[code.url]"
+              v-if="!failed[code.key]"
               :src="code.url"
               :alt="`${code.label}收款码`"
               draggable="false"
               decoding="async"
-              @error="failed[code.url] = true"
+              @error="failed[code.key] = true"
             />
             <span v-else class="donation-code-fallback">图片没加载出来，<br />检查网络后点上面的「刷新」</span>
           </div>

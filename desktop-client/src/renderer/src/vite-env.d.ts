@@ -520,8 +520,13 @@ type AToolBoxApi = {
   uploadFeedbackShot: (payload: { dataBase64: string; mimeType?: string; fileName?: string }) => Promise<{ url: string; src: string }>
   /** 监听主进程推送的未读条数（轮询与提交、追问后都会推一次）。 */
   onFeedbackUnreadChanged: (callback: (unread: number) => void) => () => void
-  /** 读取打赏配置：关闭时只回 enabled: false，连收款码地址一起是空的。连不上服务端时抛错。 */
-  getDonationConfig: () => Promise<DonationConfig>
+  /**
+   * 读取打赏配置：关闭时只回 enabled: false，连收款码地址一起是空的。连不上服务端时抛错。
+   *
+   * 收款码字段回来的一般是本地缓存的 data URL（主进程按地址缓存图片字节），只有这次没缓存成
+   * 才是图床外链。force 跳过 6 小时缓存直连服务端并重新下载，只给面板上的「刷新」按钮用。
+   */
+  getDonationConfig: (force?: boolean) => Promise<DonationConfig>
   /** 列出本地调试插件，并确保静态托管服务已启动。 */
   listDevPlugins: () => Promise<{ devPlugins: DevPluginStatus[]; plugins: PluginRecord[]; port: number }>
   /** 选择插件根目录并登记为调试插件；取消选择时 canceled 为 true。 */

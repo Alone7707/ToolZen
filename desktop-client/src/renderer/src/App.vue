@@ -3311,8 +3311,9 @@ const isDonationNavVisible = computed(() => donationEnabled.value || personalCen
 /**
  * 读取打赏配置。
  *
- * force 给面板上的「刷新」用：后台刚换了收款码，用户手上这份还是旧的。平时（打开个人中心、
- * 点进这一页）不强制，读到一次就够，不必每次切侧栏都发一遍请求。
+ * force 给面板上的「刷新」用：后台刚换了收款码，用户手上这份还是旧的——这一下会穿过主进程那层
+ * 6 小时缓存直连服务端并重新下载收款码。平时（打开个人中心、点进这一页）不强制，读到一次就够，
+ * 不必每次切侧栏都发一遍请求；主进程那边还落了盘，重开软件也不会再打扰图床。
  * 失败时不清掉已经读到的配置——一次网络抖动不该让整项菜单消失。
  */
 async function loadDonationConfig(force = false): Promise<void> {
@@ -3321,7 +3322,7 @@ async function loadDonationConfig(force = false): Promise<void> {
   isDonationLoading.value = true
   donationError.value = ''
   try {
-    donationConfig.value = await window.atoolbox.getDonationConfig()
+    donationConfig.value = await window.atoolbox.getDonationConfig(force)
     // 后台把开关关掉了：正停在这一页的人要退回账号页，不能留在一个菜单里已经没有的页面上。
     if (!donationConfig.value.enabled && personalCenterView.value === 'donation') personalCenterView.value = 'account'
   } catch (error) {

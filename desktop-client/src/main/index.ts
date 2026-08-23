@@ -454,6 +454,29 @@ function writeAvatarCache(cache: Record<string, string>): void {
 }
 
 /**
+ * 把远程图片下载成 data URL。
+ *
+ * 只认 image/*：图床挂掉或地址被改成一个 HTML 错误页时，宁可当作没拿到，也别把一坨文本塞进 <img>。
+ * 返回 null 表示这次没拿到，调用方各自决定是退回远程地址还是报错。
+ */
+async function downloadImageAsDataUrl(sourceUrl: string, fallbackMimeType: string, maximumBytes: number): Promise<string | null> {
+  try {
+    const response = await fetch(sourceUrl)
+    // 远程图片响应。
+    if (!response.ok) return null
+    const mimeType = (response.headers.get('content-type') || fallbackMimeType).split(';')[0].trim() || fallbackMimeType
+    // 图片 MIME。
+    if (!mimeType.startsWith('image/')) return null
+    const buffer = Buffer.from(await response.arrayBuffer())
+    // 图片二进制。
+    if (!buffer.length || buffer.length > maximumBytes) return null
+    return `data:${mimeType};base64,${buffer.toString('base64')}`
+  } catch {
+    return null
+  }
+}
+
+/**
  * 将远程头像下载为 data URL 并写入本地缓存。
  */
 async function cacheRemoteAvatar(remoteUrl: string): Promise<string | null> {
@@ -466,17 +489,9 @@ async function cacheRemoteAvatar(remoteUrl: string): Promise<string | null> {
   // 当前缓存表。
   if (cache[cacheKey]) return cache[cacheKey]
   try {
-    const response = await fetch(sourceUrl)
-    // 远程头像响应。
-    if (!response.ok) return null
-    const mimeType = (response.headers.get('content-type') || 'image/jpeg').split(';')[0].trim() || 'image/jpeg'
-    // 图片 MIME。
-    if (!mimeType.startsWith('image/')) return null
-    const buffer = Buffer.from(await response.arrayBuffer())
-    // 图片二进制。
-    if (!buffer.length || buffer.length > 8 * 1024 * 1024) return null
-    const dataUrl = `data:${mimeType};base64,${buffer.toString('base64')}`
+    const dataUrl = await downloadImageAsDataUrl(sourceUrl, 'image/jpeg', 8 * 1024 * 1024)
     // 本地 data URL。
+    if (!dataUrl) return null
     cache[cacheKey] = dataUrl
     // 仅保留最近 30 个，避免无限膨胀。
     const entries = Object.entries(cache)
@@ -515,6 +530,127 @@ function resolveAvatarForDisplay(avatar?: string | null, prefetch = true): strin
     })
   }
   return sourceUrl
+}
+
+/** 打赏配置与收款码图片的本地缓存文件路径。 */
+function getDonationCachePath(): string {
+  return join(app.getPath('userData'), 'donation-cache.json')
+}
+
+type DonationCacheFile = {
+  /** 上一次真正问过服务端的时间。 */
+  fetchedAt: number
+  /** 服务端下发的打赏开关。 */
+  enabled: boolean
+  /** 服务端下发的支付宝收款码远程地址，原样存——它就是图片缓存的键。 */
+  alipayQr: string
+  /** 服务端下发的微信收款码远程地址。 */
+  wechatQr: string
+  /** 远程地址 → 本地 data URL。只留当前这两张，换过图的旧条目下次写入时自然消失。 */
+  images: Record<string, string>
+}
+
+const donationConfigTtlMs = 6 * 60 * 60 * 1000
+// 这段时间内不再问服务端。面板上的「刷新」按钮会带 force 直连，等不及的人随时能拿到最新的。
+const donationConfigOfflineMaxAgeMs = 7 * 24 * 60 * 60 * 1000
+// 连不上服务端时允许拿多旧的缓存顶上。收款码换过而客户端一直离线的话，旧码指向的账户可能已经废弃，
+// 钱打错地方比看不到码严重得多，所以超过这个期限就老实报错，不拿陈年缓存糊弄。
+
+/** 读取打赏本地缓存；文件不存在或坏了都当作没有。 */
+function readDonationCache(): DonationCacheFile | null {
+  const cachePath = getDonationCachePath()
+  // 缓存文件路径。
+  if (!existsSync(cachePath)) return null
+  try {
+    const parsed = JSON.parse(readFileSync(cachePath, 'utf-8')) as Partial<DonationCacheFile> | null
+    // 缓存文件内容。
+    if (!parsed || typeof parsed.fetchedAt !== 'number') return null
+    return {
+      fetchedAt: parsed.fetchedAt,
+      enabled: Boolean(parsed.enabled),
+      alipayQr: String(parsed.alipayQr || ''),
+      wechatQr: String(parsed.wechatQr || ''),
+      images: parsed.images && typeof parsed.images === 'object' ? (parsed.images as Record<string, string>) : {}
+    }
+  } catch {
+    return null
+  }
+}
+
+/** 写入打赏本地缓存；写不进去只是下次还得重新下载，不该让这次读取失败。 */
+function writeDonationCache(cache: DonationCacheFile): void {
+  const cachePath = getDonationCachePath()
+  // 缓存文件路径。
+  try {
+    mkdirSync(dirname(cachePath), { recursive: true })
+    writeFileSync(cachePath, JSON.stringify(cache), 'utf-8')
+  } catch {
+    // 忽略：缓存是纯优化，写失败不影响本次显示。
+  }
+}
+
+/** 把缓存里的远程地址换成本地 data URL 交给渲染层；没缓存到的那张退回远程地址，由 <img> 自己去取。 */
+function toDisplayDonationConfig(cache: DonationCacheFile): DonationConfig {
+  return {
+    enabled: cache.enabled,
+    alipayQr: cache.images[cache.alipayQr] || cache.alipayQr,
+    wechatQr: cache.images[cache.wechatQr] || cache.wechatQr
+  }
+}
+
+/**
+ * 读取打赏配置，尽量不惊动服务端与图床。
+ *
+ * 为什么要缓存：这个接口有三个调用点（启动时判断要不要显示打赏入口、打开个人中心、切到打赏页），
+ * 而两张收款码是图床外链，面板每挂载一次 <img> 就重新请求一次。原先每次开软件、每次进页面都是
+ * 一串请求，而实际内容一年也变不了几次。
+ *
+ * 怎么保证不把钱打到废弃账户：图片按远程地址存，后台换了收款码就是换了地址（图床上传即新地址），
+ * 缓存必然落空、重新下载，不存在「地址没变而图变了」的情形。开关与地址本身由 TTL 兜着，
+ * 面板上的「刷新」按钮带 force 直连服务端。
+ */
+async function loadDonationConfigCached(force: boolean): Promise<DonationConfig> {
+  const cache = readDonationCache()
+  // 本地缓存。
+  const cacheAge = cache ? Date.now() - cache.fetchedAt : Number.POSITIVE_INFINITY
+  // 缓存年龄。系统时间被往前调过会得到负数，那种情况一律当作缓存不可信、重新问一次服务端。
+  if (!force && cache && cacheAge >= 0 && cacheAge < donationConfigTtlMs) return toDisplayDonationConfig(cache)
+  const data = readData()
+  // 当前应用数据。
+  let remote: DonationConfig
+  // 服务端下发的配置。
+  try {
+    remote = await requestServer<DonationConfig>(data.settings, '/api/app/donation')
+  } catch (error) {
+    if (cache && cacheAge >= 0 && cacheAge < donationConfigOfflineMaxAgeMs) return toDisplayDonationConfig(cache)
+    throw error
+  }
+  const alipayQr = normalizeAvatarSourceUrl(String(remote?.alipayQr || ''))
+  // 支付宝收款码地址；沿用头像那套地址规整，免得后台带上 ?t= 之类的参数就让缓存年年落空。
+  const wechatQr = normalizeAvatarSourceUrl(String(remote?.wechatQr || ''))
+  // 微信收款码地址。
+  const images: Record<string, string> = {}
+  // 本轮要留下的图片缓存。
+  for (const sourceUrl of [alipayQr, wechatQr]) {
+    if (!sourceUrl || images[sourceUrl]) continue
+    if (sourceUrl.startsWith('data:')) {
+      images[sourceUrl] = sourceUrl
+      continue
+    }
+    const cached = cache?.images[sourceUrl]
+    // 上一轮已经下载过的同一张图。
+    if (cached) {
+      images[sourceUrl] = cached
+      continue
+    }
+    const dataUrl = await downloadImageAsDataUrl(sourceUrl, 'image/png', 4 * 1024 * 1024)
+    // 新下载的收款码。
+    if (dataUrl) images[sourceUrl] = dataUrl
+  }
+  const fresh: DonationCacheFile = { fetchedAt: Date.now(), enabled: Boolean(remote?.enabled), alipayQr, wechatQr, images }
+  // 本轮结果。
+  writeDonationCache(fresh)
+  return toDisplayDonationConfig(fresh)
 }
 
 /** 收敛服务端下发的角色，未知值一律按普通用户处理。 */
@@ -5867,18 +6003,17 @@ function registerIpc(): void {
     return await uploadImageToImageBed({ ...payload, scene: 'feedback' })
   })
   /**
-   * 拉取打赏配置：开关加两张收款码地址，由后台「系统设置 - 打赏」下发。
+   * 拉取打赏配置：开关加两张收款码，由后台「系统设置 - 打赏」下发。
    *
    * 刻意不带令牌也不要求登录（requestServer 在 serverToken 为空时就是匿名请求）：
    * 打赏是纯付出的动作，拦在登录后面没有道理，服务端那条 /api/app/donation 也是公开的。
    *
-   * 不做进程内缓存：后台改完收款码，客户端下次打开个人中心就该看到新的，
-   * 而这个接口一次只回三个字段，省不下什么。连不上服务端时抛错由渲染层处理成「暂不可用」。
+   * 走本地缓存：收款码地址与图片字节都落盘（见 loadDonationConfigCached），
+   * 图床只在换了新码时才被请求一次，服务端最多每 6 小时问一次。force 由面板上的「刷新」按钮传进来，
+   * 直连服务端并重新下载。连不上服务端时退回尚未过期的缓存，实在太旧才抛错由渲染层显示「暂不可用」。
    */
-  ipcMain.handle('donation:config', async () => {
-    const data = readData()
-    // 当前应用数据。
-    return await requestServer<DonationConfig>(data.settings, '/api/app/donation')
+  ipcMain.handle('donation:config', async (_event, force: unknown = false) => {
+    return await loadDonationConfigCached(Boolean(force))
   })
   /**
    * 重新拉取当前账号资料。

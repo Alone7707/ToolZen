@@ -86,7 +86,7 @@ const api = {
     return () => ipcRenderer.removeListener('feedback:unread-changed', listener)
   },
   /** 读取打赏配置：开关与两张收款码地址，由后台系统设置下发，无需登录。 */
-  getDonationConfig: () => invoke('donation:config'),
+  getDonationConfig: (force = false) => invoke('donation:config', force),
   /** 列出本地调试插件，并确保静态托管服务已启动。 */
   listDevPlugins: () => invoke('dev-plugin:list'),
   /** 选择插件根目录并登记为调试插件。 */

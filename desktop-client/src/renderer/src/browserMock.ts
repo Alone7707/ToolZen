@@ -324,7 +324,7 @@ function createBrowserApi(): AToolBoxApi {
     },
     onFeedbackUnreadChanged: (_callback) => () => undefined,
     // 浏览器预览模式没有服务端可问，默认按「后台没开打赏」处理；样本见 readBrowserDonation。
-    getDonationConfig: async () => readBrowserDonation(),
+    getDonationConfig: async (_force) => readBrowserDonation(),
     listDevPlugins: async () => ({ devPlugins: [], plugins: readBrowserData().plugins, port: 0 }),
     addDevPlugin: async () => {
       throw new Error('浏览器预览模式无法读取本地目录，请在桌面客户端中操作')
