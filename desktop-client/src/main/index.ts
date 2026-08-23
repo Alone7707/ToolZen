@@ -264,6 +264,8 @@ const shortcutClipboardImageDelayMs = 180
 // 快捷键唤出稳定后再读取图片，快速反向隐藏时直接取消重型编码。
 const mainWindowFocusGuardMs = 160
 // Windows 显示窗口时完成焦点交接的保护时长。
+const trayClickBlurGraceMs = 250
+// 点击托盘图标先让主窗体失焦、blur 已把窗口收掉，这段时间内的托盘单击按「收起」处理，不再原地弹回来。
 const mainWindowRevealDelayMs = 16
 // Windows 为原生窗口表面完成首帧合成预留的单帧时长。
 const screenPickCaptureSettleDelayMs = 24
@@ -3389,6 +3391,25 @@ function toggleWindow(inspectClipboard = false): void {
 }
 
 /**
+ * 托盘图标单击：与快捷键、托盘菜单的「显示 / 隐藏」同一套开关语义。
+ *
+ * 中间垫一层而不是直接挂 toggleWindow，是因为主窗体失焦即隐藏，而点托盘的第一件事就是让它失焦：
+ * 点击到达之前 blur 已经把窗口收掉了，此时 toggleWindow 只会看到「当前是隐藏的」于是又弹回来，
+ * 结果是闪一下、并且永远没法用托盘收起窗口。所以刚被收掉的那一下按「收起」处理。
+ *
+ * 宽限只判在这儿，不能塞进 toggleWindow：失焦隐藏之后一次快捷键就得能呼出来，那条是另一条约束
+ * （runWindowRecallAfterBlurSmoke 盯着）。窗口从没显示过时 mainWindowHiddenAt 是 0，
+ * 相减必然远大于宽限，不必特判；显示成功时它会被重置回 0（applyMainWindowShow）。
+ *
+ * 只对 Windows 真正有效：macOS 设了上下文菜单后左键直接弹菜单、不发 click，Linux 则看桌面环境。
+ * 那两处退化成原来的行为，不额外做适配。
+ */
+function handleTrayClick(): void {
+  if (!isMainWindowPresented() && Date.now() - mainWindowHiddenAt < trayClickBlurGraceMs) return
+  toggleWindow()
+}
+
+/**
  * 吞掉 Windows 原生窗口系统菜单快捷键，录制期间将其回传给设置页。
  */
 function handleWindowSystemMenuShortcut(): void {
@@ -4358,6 +4379,46 @@ async function runWindowRecallAfterBlurSmoke(): Promise<boolean> {
 }
 
 /**
+ * 验证托盘图标单击的呼出、收起，以及失焦刚收窗那一下不会原地弹回来。
+ *
+ * 驱动的是 handleTrayClick 本身，不是真去点系统托盘（自动化点不到那一块）。所以这里兜住的是
+ * 处理器的判断逻辑，不含操作系统把 blur 与 click 派发到一起的那个先后——那一段只能手点。
+ * 好在两种先后都落到同一个结果：click 先到就由 toggleWindow 收起，blur 先到就由宽限吞掉这一下。
+ *
+ * blurClickIgnored 前面串了一个 hiddenByBlur 自检：失焦那一步要是压根没收窗，
+ * 「窗口仍然是隐藏的」就成了废话，这一位必须跟着假掉。
+ */
+async function runTrayClickToggleSmoke(): Promise<{ shown: boolean; hidden: boolean; hiddenByBlur: boolean; blurClickIgnored: boolean; passed: boolean }> {
+  const failed = { shown: false, hidden: false, hiddenByBlur: false, blurClickIgnored: false, passed: false }
+  // 主窗口缺失时的失败态。
+  if (!mainWindow) return failed
+  // 先收干净并等过宽限期，摆出「窗口早就藏着」的常态。
+  hideMainWindow()
+  await new Promise((resolve) => setTimeout(resolve, trayClickBlurGraceMs + 20))
+  handleTrayClick()
+  flushPendingShow()
+  const shown = isMainWindowPresented()
+  // 单击是否把窗口呼了出来。
+  await new Promise((resolve) => setTimeout(resolve, mainWindowFocusGuardMs + 20))
+  handleTrayClick()
+  const hidden = !isMainWindowPresented()
+  // 再单击一次是否收起。
+  showMainWindow()
+  flushPendingShow()
+  await new Promise((resolve) => setTimeout(resolve, mainWindowFocusGuardMs + 20))
+  handleMainWindowBlur()
+  const hiddenByBlur = !isMainWindowPresented()
+  // 自检：失焦这一步是否真收了窗。
+  handleTrayClick()
+  flushPendingShow()
+  const blurClickIgnored = hiddenByBlur && !isMainWindowPresented()
+  // 失焦刚收窗之后的那一下单击是否被当成「收起」而吞掉。
+  showMainWindow()
+  flushPendingShow()
+  return { shown, hidden, hiddenByBlur, blurClickIgnored, passed: shown && hidden && blurClickIgnored }
+}
+
+/**
  * 验证原生文件对话框打开期间失焦不会隐藏主窗口。
  */
 async function runNativeDialogVisibilitySmoke(): Promise<boolean> {
@@ -4571,6 +4632,8 @@ async function emitSmokeStatus(): Promise<void> {
   // 应用启动后隐藏窗口烟测结果。
   const windowRecallAfterBlurSmoke = await runWindowRecallAfterBlurSmoke()
   // 窗口失焦后单次快捷键重新呼出烟测结果。
+  const trayClickToggleSmoke = await runTrayClickToggleSmoke()
+  // 托盘图标单击呼出与收起烟测结果。
   const nativeDialogVisibilitySmoke = await runNativeDialogVisibilitySmoke()
   // 原生文件对话框打开期间主窗口可见性烟测结果。
   const restoreVisibilitySmoke = runRestoreVisibilitySmoke()
@@ -4598,7 +4661,7 @@ async function emitSmokeStatus(): Promise<void> {
   // 当前显示器尺寸下预期使用的固定顶部距离。
   const configuredShortcut = readData().settings.shortcut
   // 当前配置的全局快捷键。
-  const status = { windowVisible: isMainWindowPresented(), windowBounds, windowVerticalCenterOffset, windowTopOffset, expectedWindowTopOffset, taskbarHidden: mainWindowSkipsTaskbar, configuredShortcut, windowToggleSmoke, shortcutClipboardSearchSmoke, pluginFixedHeightSmoke, applicationLaunchHideSmoke, windowRecallAfterBlurSmoke, nativeDialogVisibilitySmoke, restoreVisibilitySmoke, updateDialogVisibilitySmoke, updateVisibilityHandoffSmoke, trayReady: Boolean(tray), trayMenuLabels, shortcutRegistered, applicationCount: applications.length, applicationIconCount, qqApplicationCount, qqApplicationIconCount, qqApplicationPngIconCount, uninstallApplicationCount, rendererSmoke, localDataSmoke }
+  const status = { windowVisible: isMainWindowPresented(), windowBounds, windowVerticalCenterOffset, windowTopOffset, expectedWindowTopOffset, taskbarHidden: mainWindowSkipsTaskbar, configuredShortcut, windowToggleSmoke, shortcutClipboardSearchSmoke, pluginFixedHeightSmoke, applicationLaunchHideSmoke, windowRecallAfterBlurSmoke, trayClickToggleSmoke, nativeDialogVisibilitySmoke, restoreVisibilitySmoke, updateDialogVisibilitySmoke, updateVisibilityHandoffSmoke, trayReady: Boolean(tray), trayMenuLabels, shortcutRegistered, applicationCount: applications.length, applicationIconCount, qqApplicationCount, qqApplicationIconCount, qqApplicationPngIconCount, uninstallApplicationCount, rendererSmoke, localDataSmoke }
   // 桌面烟测状态。
   const serializedStatus = JSON.stringify(status)
   // 序列化后的烟测状态。
@@ -5145,6 +5208,8 @@ function createTray(): void {
   tray = new Tray(trayIcon)
   tray.setToolTip('AToolBox')
   tray.setContextMenu(Menu.buildFromTemplate(menuTemplate))
+  // 右键菜单归 setContextMenu，左键单击走这里：呼出/收起主窗体。
+  tray.on('click', handleTrayClick)
 }
 /** 将应用版本拆成用于比较的核心数字与预发布标识。 */
 function parseApplicationVersion(version: string): { core: number[]; prerelease: string[] } {

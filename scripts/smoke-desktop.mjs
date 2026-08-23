@@ -101,6 +101,12 @@ async function run() {
           assert(status.pluginFixedHeightSmoke?.passed === true, 'plugin workspace did not keep its fixed window height: ' + JSON.stringify(status.pluginFixedHeightSmoke))
           assert(status.applicationLaunchHideSmoke === true, 'desktop window did not hide after an application launch')
           assert(status.windowRecallAfterBlurSmoke === true, 'window required more than one shortcut press after blur hiding')
+          // 托盘单击的三条：呼出、再点收起、以及失焦刚收窗那一下不原地弹回来。
+          // 中间那个 hiddenByBlur 是自检位——失焦没收窗的话，第三条只是句废话。
+          assert(status.trayClickToggleSmoke?.shown === true, 'tray icon single click did not summon the main window: ' + JSON.stringify(status.trayClickToggleSmoke))
+          assert(status.trayClickToggleSmoke?.hidden === true, 'tray icon single click did not hide the main window again: ' + JSON.stringify(status.trayClickToggleSmoke))
+          assert(status.trayClickToggleSmoke?.hiddenByBlur === true, 'blur did not hide the window, so the tray click debounce probe ran vacuously: ' + JSON.stringify(status.trayClickToggleSmoke))
+          assert(status.trayClickToggleSmoke?.blurClickIgnored === true, 'tray click right after a blur hide bounced the window straight back, so the tray can never dismiss it: ' + JSON.stringify(status.trayClickToggleSmoke))
           assert(status.nativeDialogVisibilitySmoke === true, 'native file dialog blur still hides the main window')
           assert(status.restoreVisibilitySmoke === true, 'data restore blur still hides the main window')
           assert(status.updateDialogVisibilitySmoke === true, 'update check and confirm dialog blur still hides the main window')
