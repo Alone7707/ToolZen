@@ -74,9 +74,9 @@ type FeedbackTicketDetail = FeedbackTicketRecord & { replies: FeedbackReplyRecor
 type FeedbackDetailPayload = { item: FeedbackTicketDetail; unread: number }
 type ServerResponse<T> = { code: number; message: string; data: T }
 type PluginManifest = { name: string; code: string; description?: string; keywords?: string[]; entry?: string; icon?: string; version?: string; author?: string; permissions?: string[]; config?: Record<string, string | number | boolean> }
-type RendererSmokeStatus = { applicationImageCount: number; applicationLetterIconCount: number; qqImageCount: number; qqLetterIconCount: number; iconTitleWhiteSpace: string; launcherTitleWhiteSpace: string; navigationControlCount: number; profileButtonCount: number; profileButtonIsCircular: boolean; profileOpensSettings: boolean; shortcutRerecordCtrlSpace: boolean; shortcutRecordingResetAfterViewChange: boolean; webDavUrlInputPresent: boolean; webDavRemotePathDefault: boolean; webDavTestButtonPresent: boolean; webDavBackupButtonPresent: boolean; webDavBackupSelectPresent: boolean; webDavRefreshButtonPresent: boolean; webDavRestoreButtonPresent: boolean; legacySyncButtonsAbsent: boolean; bodyFontSize: number; searchInputFontSize: number; searchBoxHeight: number; recentTileCount: number; recentTitles: string[]; recentToggleVisible: boolean; recentToggleText: string; recentInitiallyExpanded: boolean; recentCollapsedHeight: number; recentScrollHeight: number; recentFirstRowHeight: number; recentTileWidth: number; recentIconWidth: number; recentColumnGap: number; recentHeightTransitionSmooth: boolean; recentExpanded: boolean; recentExpandedHeight: number; recentExpandedScrollHeight: number; recentCollapseText: string; recentCollapsedAfterToggle: boolean } & PersonalCenterSmokeStatus
+type RendererSmokeStatus = { prefersReducedMotion: boolean; applicationImageCount: number; applicationLetterIconCount: number; qqImageCount: number; qqLetterIconCount: number; iconTitleWhiteSpace: string; launcherTitleWhiteSpace: string; navigationControlCount: number; profileButtonCount: number; profileButtonIsCircular: boolean; profileOpensSettings: boolean; shortcutRerecordCtrlSpace: boolean; shortcutRecordingResetAfterViewChange: boolean; webDavUrlInputPresent: boolean; webDavRemotePathDefault: boolean; webDavTestButtonPresent: boolean; webDavBackupButtonPresent: boolean; webDavBackupSelectPresent: boolean; webDavRefreshButtonPresent: boolean; webDavRestoreButtonPresent: boolean; legacySyncButtonsAbsent: boolean; bodyFontSize: number; searchInputFontSize: number; searchBoxHeight: number; recentTileCount: number; recentTitles: string[]; recentToggleVisible: boolean; recentToggleText: string; recentInitiallyExpanded: boolean; recentCollapsedHeight: number; recentScrollHeight: number; recentFirstRowHeight: number; recentTileWidth: number; recentIconWidth: number; recentColumnGap: number; recentHeightTransitionSmooth: boolean; recentExpanded: boolean; recentExpandedHeight: number; recentExpandedScrollHeight: number; recentCollapseText: string; recentCollapsedAfterToggle: boolean } & PersonalCenterSmokeStatus
 
-type PersonalCenterSmokeStatus = { personalCenterFillsWorkspace: boolean; personalCenterHasNoModalOverlay: boolean; personalCenterScrollable: boolean; personalCenterHeightTransitionSmooth: boolean; personalCenterOffsetLeft: number; personalCenterOffsetTop: number; personalCenterWidthDelta: number; personalCenterHeightDelta: number; settingsAccountDefaultVisible: boolean; accountPanelSingleColumn: boolean; accountSectionCount: number; accountSectionsDoNotOverlap: boolean; settingsSidebarNavigationWorks: boolean; settingsControlTypesGrouped: boolean; settingsToggleHeightsUniform: boolean; settingsSystemThemeFollowsOs: boolean; settingsUpdateEntryDotVisible: boolean; settingsUpdateCheckDotVisible: boolean; manualUpdateConfirmVisible: boolean; manualUpdateConfirmHasDetails: boolean; availableWindowHeight: number; settingsWindowHeight: number; adaptiveWindowHeight: number }
+type PersonalCenterSmokeStatus = { personalCenterFillsWorkspace: boolean; personalCenterHasNoModalOverlay: boolean; personalCenterScrollable: boolean; personalCenterHeightTransitionSmooth: boolean; personalCenterOffsetLeft: number; personalCenterOffsetTop: number; personalCenterWidthDelta: number; personalCenterHeightDelta: number; settingsAccountDefaultVisible: boolean; accountPanelSingleColumn: boolean; accountSectionCount: number; accountSectionsDoNotOverlap: boolean; settingsSidebarNavigationWorks: boolean; settingsControlTypesGrouped: boolean; settingsToggleHeightsUniform: boolean; settingsSystemThemeFollowsOs: boolean; settingsUpdateEntryDotVisible: boolean; settingsUpdateCheckDotVisible: boolean; manualUpdateConfirmVisible: boolean; manualUpdateConfirmHasDetails: boolean; updateConfirmOpenBeforeLeaving: boolean; updateConfirmClosedAfterLeaving: boolean; updateConfirmAbsentOnReopen: boolean; availableWindowHeight: number; settingsWindowHeight: number; adaptiveWindowHeight: number }
 type WindowHeightPayload = { height: number; minimumHeight?: number; animate?: boolean; durationMs?: number }
 type MainWindowShowOptions = { followCursorDisplay?: boolean; inspectClipboard?: boolean }
 type PluginWindowOpenPayload = { pluginCode?: unknown; title?: unknown; featureCode?: unknown; initialText?: unknown; initialOutput?: unknown; width?: unknown; height?: unknown }
@@ -4410,8 +4410,12 @@ async function emitSmokeStatus(): Promise<void> {
   const restoreVisibilitySmoke = runRestoreVisibilitySmoke()
   // 数据还原期间主窗口可见性烟测结果。
   const updateVisibilityHandoffSmoke = applicationUpdateVisibilityClaimed && !applicationUpdateVisibilityHeld
-  // 渲染层在设置页点「检查更新」时是否真的把占锁推给了主进程、按「稍后」关掉确认框后又还了回来。
-  // 必须在下面那个探针之前取样：探针自己也会声明占锁，取样晚了这一位就永远是真。
+  // 更新可见性槽位「占过而且已经还回来」。占用是渲染层发起的，取样点在渲染层探针之后、
+  // 下面那个主进程探针之前——取样晚了那个探针自己也会声明占锁，这一位就永远是真。
+  // 渲染层探针的最后一步是「带着更新确认框直接离开个人中心」，正是曾经漏锁的那条路，
+  // 所以这一位现在同时钉住两条：按「稍后」关掉确认框要还锁，直接离开页面也要还锁。
+  // 另一半保证在 App.vue 的 applicationUpdateHoldsWindow——它把 personalCenterOpen 一起算进去，
+  // 检查更新按钮和确认框都在那层 v-if 里，个人中心一关就不可能再占着。
   const updateDialogVisibilitySmoke = runUpdateDialogVisibilitySmoke()
   // 检查更新与确认框开着期间主窗口可见性烟测结果。
   const windowBounds = mainWindow?.getBounds()
@@ -4552,6 +4556,10 @@ async function getRendererSmokeStatus(applicationSearchTerm: string): Promise<Re
       // 个人中心是否不再使用模态遮罩层。
       const personalCenterScrollable = Boolean(personalCenterScrollArea && getComputedStyle(personalCenterScrollArea).overflowY === 'auto');
       // 个人中心内容是否可独立滚动。
+      const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      // 系统是否要求减少动画。App.vue 会据此整段跳过高度过渡（直接落到终点），
+      // 所以下面两条「过渡是否平滑」的观测在这台机器上必然为假——不是缺陷，是照做了。
+      // 冒烟脚本因此要按这个开关决定还要不要断言过渡，否则关掉动画的机器永远跑不完整套。
       const personalCenterHeightTransitionSmooth = Math.abs(window.innerHeight - launcherWindowHeight) <= 1 || new Set(personalCenterHeightSamples).size >= 2;
       // 打开个人中心时若高度需要变化则必须经过中间帧；目标同高时无需动画。
       const settingsAccountDefaultVisible = Boolean(document.querySelector('.settings-account-view') && document.querySelector('.settings-sidebar-settings'));
@@ -4687,6 +4695,24 @@ async function getRendererSmokeStatus(applicationSearchTerm: string): Promise<Re
       // 关闭后重新打开设置模态窗口的快捷键按钮。
       const shortcutRecordingResetAfterViewChange = Boolean(shortcutRecordingStarted && resetShortcutControl?.textContent?.trim() !== '请按下组合键...');
       // 关闭设置模态窗口后录制状态是否已重置。
+      // 回归探针：带着更新确认框直接离开个人中心，而不是按「稍后」把它关掉。
+      // 这条路曾经漏过一次——确认框整段挂在个人中心那层 v-if 里，个人中心一关它连卸载都不通知，
+      // applicationUpdateConfirmOpen 留在 true，于是两个症状同时出现：主窗体不再失焦隐藏、
+      // 快捷键按下去只是把它收起来（占锁没还），下次打开个人中心确认框还会莫名弹出来（ref 是脏的）。
+      // 这里只负责把渲染层这一侧的两个观测取出来；占锁有没有还回去由主进程在
+      // updateVisibilityHandoffSmoke 那里取样——它就排在渲染层探针之后，占锁若漏了那一位必然为假。
+      document.querySelector('.settings-update-check')?.click();
+      await wait(180);
+      const updateConfirmOpenBeforeLeaving = Boolean(document.querySelector('.application-update-confirm .confirm-dialog'));
+      // 离开个人中心之前确认框是否真的开着。它要是假的，这条回归探针就是空跑，必须当失败处理。
+      document.querySelector('.settings-modal-close')?.click();
+      await waitForPersonalCenterClosed(settingsWindowHeight);
+      const updateConfirmClosedAfterLeaving = !document.querySelector('.application-update-confirm .confirm-dialog');
+      // 离开之后确认框是否已经不在屏幕上。
+      profileButton?.click();
+      await wait(220);
+      const updateConfirmAbsentOnReopen = !document.querySelector('.application-update-confirm .confirm-dialog');
+      // 重新打开个人中心时确认框是否没有自己冒出来。脏 ref 的直接症状就是它又弹了一次。
       document.querySelector('.settings-modal-close')?.click();
       await waitForPersonalCenterClosed(settingsWindowHeight);
       const adaptiveWindowHeight = window.innerHeight;
@@ -4776,7 +4802,7 @@ async function getRendererSmokeStatus(applicationSearchTerm: string): Promise<Re
       // 最近使用启动项标题。
       const launcherTitleWhiteSpace = launcherTitle ? getComputedStyle(launcherTitle).whiteSpace : '';
       // 最近使用标题换行方式。
-      return { applicationImageCount, applicationLetterIconCount, qqImageCount, qqLetterIconCount, iconTitleWhiteSpace, launcherTitleWhiteSpace, navigationControlCount, profileButtonCount, profileButtonIsCircular, profileOpensSettings, personalCenterFillsWorkspace, personalCenterHasNoModalOverlay, personalCenterScrollable, personalCenterHeightTransitionSmooth, personalCenterOffsetLeft, personalCenterOffsetTop, personalCenterWidthDelta, personalCenterHeightDelta, settingsAccountDefaultVisible, accountPanelSingleColumn, accountSectionCount, accountSectionsDoNotOverlap, settingsSidebarNavigationWorks, settingsControlTypesGrouped, settingsToggleHeightsUniform, settingsSystemThemeFollowsOs, settingsUpdateEntryDotVisible, settingsUpdateCheckDotVisible, manualUpdateConfirmVisible, manualUpdateConfirmHasDetails, availableWindowHeight, settingsWindowHeight, adaptiveWindowHeight, shortcutRerecordCtrlSpace, shortcutRecordingResetAfterViewChange, webDavUrlInputPresent, webDavRemotePathDefault, webDavTestButtonPresent, webDavBackupButtonPresent, webDavBackupSelectPresent, webDavRefreshButtonPresent, webDavRestoreButtonPresent, legacySyncButtonsAbsent, bodyFontSize, searchInputFontSize, searchBoxHeight, recentTileCount, recentTitles, recentToggleVisible, recentToggleText, recentInitiallyExpanded, recentCollapsedHeight, recentScrollHeight, recentFirstRowHeight, recentTileWidth, recentIconWidth, recentColumnGap, recentHeightTransitionSmooth, recentExpanded, recentExpandedHeight, recentExpandedScrollHeight, recentCollapseText, recentCollapsedAfterToggle };
+      return { applicationImageCount, applicationLetterIconCount, qqImageCount, qqLetterIconCount, iconTitleWhiteSpace, launcherTitleWhiteSpace, navigationControlCount, profileButtonCount, profileButtonIsCircular, profileOpensSettings, prefersReducedMotion, personalCenterFillsWorkspace, personalCenterHasNoModalOverlay, personalCenterScrollable, personalCenterHeightTransitionSmooth, personalCenterOffsetLeft, personalCenterOffsetTop, personalCenterWidthDelta, personalCenterHeightDelta, settingsAccountDefaultVisible, accountPanelSingleColumn, accountSectionCount, accountSectionsDoNotOverlap, settingsSidebarNavigationWorks, settingsControlTypesGrouped, settingsToggleHeightsUniform, settingsSystemThemeFollowsOs, settingsUpdateEntryDotVisible, settingsUpdateCheckDotVisible, manualUpdateConfirmVisible, manualUpdateConfirmHasDetails, updateConfirmOpenBeforeLeaving, updateConfirmClosedAfterLeaving, updateConfirmAbsentOnReopen, availableWindowHeight, settingsWindowHeight, adaptiveWindowHeight, shortcutRerecordCtrlSpace, shortcutRecordingResetAfterViewChange, webDavUrlInputPresent, webDavRemotePathDefault, webDavTestButtonPresent, webDavBackupButtonPresent, webDavBackupSelectPresent, webDavRefreshButtonPresent, webDavRestoreButtonPresent, legacySyncButtonsAbsent, bodyFontSize, searchInputFontSize, searchBoxHeight, recentTileCount, recentTitles, recentToggleVisible, recentToggleText, recentInitiallyExpanded, recentCollapsedHeight, recentScrollHeight, recentFirstRowHeight, recentTileWidth, recentIconWidth, recentColumnGap, recentHeightTransitionSmooth, recentExpanded, recentExpandedHeight, recentExpandedScrollHeight, recentCollapseText, recentCollapsedAfterToggle };
     })()
   `) as Promise<RendererSmokeStatus>
 }

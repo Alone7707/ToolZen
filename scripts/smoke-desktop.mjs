@@ -104,7 +104,9 @@ async function run() {
           assert(status.nativeDialogVisibilitySmoke === true, 'native file dialog blur still hides the main window')
           assert(status.restoreVisibilitySmoke === true, 'data restore blur still hides the main window')
           assert(status.updateDialogVisibilitySmoke === true, 'update check and confirm dialog blur still hides the main window')
-          assert(status.updateVisibilityHandoffSmoke === true, 'renderer did not claim and release the update visibility hold around the confirm dialog')
+          // 渲染层探针最后一步是「带着确认框直接离开个人中心」，主进程紧接着取样这一位，
+          // 所以占锁漏了这里一定为假：失焦不再隐藏、快捷键呼不出来，都是从这一位开始的。
+          assert(status.updateVisibilityHandoffSmoke === true, 'update visibility hold was claimed but never returned')
           assert(status.trayReady, 'tray is not ready')
           assert(Array.isArray(status.trayMenuLabels), 'tray menu labels were not reported')
           assert(status.trayMenuLabels.includes('显示 / 隐藏'), 'tray menu is missing show/hide item')
@@ -123,6 +125,11 @@ async function run() {
           assert(Number.isFinite(status.uninstallApplicationCount), 'uninstall application filter check did not run')
           assert(status.uninstallApplicationCount === 0, 'uninstall entries are still included in local application results')
           assert(status.rendererSmoke && typeof status.rendererSmoke === 'object', 'renderer smoke did not run')
+          const reducedMotion = status.rendererSmoke.prefersReducedMotion === true
+          // 系统是否开着「减少动画」。App.vue 在这种系统设置下故意不播高度过渡，直接把高度落到终点，
+          // 所以两条「过渡是否平滑」的断言在这种机器上必然失败——那是照做，不是缺陷。
+          // 跳过时明确打一行，别让「少跑了两条」悄悄发生：真正的过渡回归只能在开着动画的机器上兜住。
+          if (reducedMotion) console.log('smoke-desktop: 系统开启了「减少动画」，跳过两条高度过渡断言')
           assert(status.rendererSmoke.navigationControlCount === 0, 'removed top toolbar controls are still rendered')
           assert(status.rendererSmoke.profileButtonCount === 1, 'search box does not contain exactly one account/settings avatar')
           assert(status.rendererSmoke.profileButtonIsCircular, 'account/settings avatar is not circular')
@@ -130,7 +137,7 @@ async function run() {
           assert(status.rendererSmoke.personalCenterFillsWorkspace, 'personal center does not fill the application workspace: ' + JSON.stringify(status.rendererSmoke))
           assert(status.rendererSmoke.personalCenterHasNoModalOverlay, 'personal center still uses a modal overlay')
           assert(status.rendererSmoke.personalCenterScrollable, 'personal center content does not have an independent scroll area')
-          assert(status.rendererSmoke.personalCenterHeightTransitionSmooth, 'personal center height changed without a smooth transition: ' + JSON.stringify(status.rendererSmoke))
+          assert(reducedMotion || status.rendererSmoke.personalCenterHeightTransitionSmooth, 'personal center height changed without a smooth transition: ' + JSON.stringify(status.rendererSmoke))
           assert(status.rendererSmoke.settingsAccountDefaultVisible, 'avatar did not open the account page by default')
           assert(status.rendererSmoke.accountPanelSingleColumn, 'logged-in account panel still uses the broken multi-column container')
           assert(status.rendererSmoke.accountSectionCount === 2, 'logged-in account page does not separate profile and security sections')
@@ -143,6 +150,10 @@ async function run() {
           assert(status.rendererSmoke.settingsUpdateCheckDotVisible, 'check-update button does not show the available-update dot')
           assert(status.rendererSmoke.manualUpdateConfirmVisible, 'manual update check did not open a confirmation dialog')
           assert(status.rendererSmoke.manualUpdateConfirmHasDetails, 'update confirmation dialog does not show version and release notes')
+          // 带着确认框直接离开个人中心的回归。第一条是探针自检：确认框没真开起来，后两条就是空过。
+          assert(status.rendererSmoke.updateConfirmOpenBeforeLeaving, 'update confirm dialog did not reopen, so the leave-page regression probe ran vacuously')
+          assert(status.rendererSmoke.updateConfirmClosedAfterLeaving, 'update confirm dialog is still on screen after leaving the personal center')
+          assert(status.rendererSmoke.updateConfirmAbsentOnReopen, 'stale update confirm dialog popped up again when the personal center was reopened')
           assert(status.rendererSmoke.settingsWindowHeight >= Math.min(580, status.rendererSmoke.availableWindowHeight), 'settings modal did not use the largest available height: ' + JSON.stringify({ settingsWindowHeight: status.rendererSmoke.settingsWindowHeight, availableWindowHeight: status.rendererSmoke.availableWindowHeight }))
           assert(status.rendererSmoke.adaptiveWindowHeight >= windowHeightRange.minimum && status.rendererSmoke.adaptiveWindowHeight < status.rendererSmoke.settingsWindowHeight, 'main window height did not adapt after closing settings')
           assert(status.rendererSmoke.shortcutRerecordCtrlSpace, 'shortcut could not be recorded back to Ctrl+Space')
@@ -176,7 +187,7 @@ async function run() {
           assert(Math.abs(status.rendererSmoke.recentColumnGap - 8) <= 1, 'launcher column spacing does not match the current grid reference')
           assert(status.rendererSmoke.recentCollapsedHeight <= status.rendererSmoke.recentFirstRowHeight + 1, 'recent list does not default to one row')
           assert(status.rendererSmoke.recentScrollHeight > status.rendererSmoke.recentCollapsedHeight, 'recent overflow content was not clipped')
-          assert(status.rendererSmoke.recentHeightTransitionSmooth, 'recent list does not use a smooth height transition')
+          assert(reducedMotion || status.rendererSmoke.recentHeightTransitionSmooth, 'recent list does not use a smooth height transition')
           assert(status.rendererSmoke.recentExpanded, 'recent list did not expand after clicking the toggle')
           assert(status.rendererSmoke.recentExpandedHeight > status.rendererSmoke.recentCollapsedHeight, 'expanded recent list height did not increase')
           // 展开高度封顶三行：内容不超过三行时应完整显示，超过时按整行裁剪并在网格内滚动。

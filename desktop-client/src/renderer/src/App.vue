@@ -387,9 +387,12 @@ const applicationUpdateDownloadedText = computed(() => formatApplicationUpdateSi
 // 已下载体积文案。
 const applicationUpdateTotalText = computed(() => applicationUpdateState.value.sizeBytes > 0 ? formatApplicationUpdateSize(applicationUpdateState.value.sizeBytes) : '')
 // 安装包总体积文案；服务端没给大小时留空，免得显示成「/ 未知」。
-const applicationUpdateHoldsWindow = computed(() => applicationUpdateManualCheckPending.value || applicationUpdateConfirmOpen.value)
+const applicationUpdateHoldsWindow = computed(() => personalCenterOpen.value && (applicationUpdateManualCheckPending.value || applicationUpdateConfirmOpen.value))
 // 检查更新与确认框是否需要主窗体顶住失焦隐藏。下载阶段主进程自己占着锁，这里不管。
 // 不看 phase === 'checking'：静默检查也是那个阶段，占锁会顺手把隐藏着的启动器唤出来。
+// 必须带上 personalCenterOpen：检查更新按钮和确认框整段都挂在个人中心那层 v-if 里，个人中心一关
+// 它们就不在屏幕上了，锁再占着就是纯漏。曾经漏过一次——从确认框直接点进插件商店，个人中心被关掉、
+// 确认框连卸载都不通知，ref 留在 true，主窗体从此不再失焦隐藏、快捷键按下去只是把它收起来。
 const shouldShowSearchResults = computed(() => hasSearchKeyword.value || hasImageCandidate.value)
 // 是否应该显示搜索结果网格：输入了关键词或有图片候选。
 const searchResultsTitle = computed(() => hasSearchKeyword.value ? '搜索结果' : '剪贴板图片')
@@ -4003,6 +4006,11 @@ watch([keyword, hasImageCandidate, () => searchResults.value.length, () => recen
   else syncSelectedLauncherIndex()
 })
 watch(activeView, handleShortcutRecordingViewChange)
+// 个人中心一关，更新确认框跟着作废：它整段模板都在个人中心那层 v-if 里，关掉时组件被卸载而 ref
+// 还是 true，下次打开会莫名弹出来（版本信息可能都过期了）。
+watch(personalCenterOpen, (open) => {
+  if (!open) applicationUpdateConfirmOpen.value = false
+})
 // 检查更新那一下和确认框开着的整段时间，主窗体都不许被失焦收起：安装包动辄几百 MB，
 // 用户切去别处看一眼版本说明再回来，弹窗不该跟着窗口一起消失。
 // immediate 是为了渲染层重载后把上一条命留下的槽还回去（主进程侧幂等，值没变就不做事）。
