@@ -1432,13 +1432,38 @@ async function registerDevPlugin(directory: string): Promise<{ devPlugins: DevPl
  * 递归扫描快捷方式文件。
  */
 function scanShortcutFiles(directory: string, files: string[] = []): string[] { if (!existsSync(directory)) return files; try { for (const entry of readdirSync(directory)) { const entryPath = join(directory, entry); const entryStat = statSync(entryPath); if (entryStat.isDirectory()) scanShortcutFiles(entryPath, files); if (entryStat.isFile() && isLaunchableApplicationFile(entry)) files.push(entryPath) } } catch { return files } return files }
+
+/**
+ * 递归扫描 macOS 应用包；应用包本身是目录，不能沿用 Windows 快捷方式扫描器。
+ */
+function scanMacApplicationBundles(directory: string, files: string[] = []): string[] {
+  if (!existsSync(directory)) return files
+  try {
+    for (const entry of readdirSync(directory)) {
+      const entryPath = join(directory, entry)
+      // 当前目录项的完整路径。
+      const entryStat = statSync(entryPath)
+      // 当前目录项状态。
+      if (!entryStat.isDirectory()) continue
+      if (entry.toLowerCase().endsWith('.app')) {
+        files.push(entryPath)
+        continue
+      }
+      scanMacApplicationBundles(entryPath, files)
+    }
+  } catch {
+    return files
+  }
+  return files
+}
+
 /**
  * 判断文件是否为可启动的应用入口。
  */
 function isLaunchableApplicationFile(fileName: string): boolean {
   const normalizedFileName = fileName.toLowerCase()
   // 标准化后的文件名。
-  return normalizedFileName.endsWith('.lnk') || normalizedFileName.endsWith('.appref-ms')
+  return normalizedFileName.endsWith('.lnk') || normalizedFileName.endsWith('.appref-ms') || normalizedFileName.endsWith('.app')
 }
 
 /**
@@ -1447,7 +1472,7 @@ function isLaunchableApplicationFile(fileName: string): boolean {
 function getApplicationDisplayName(filePath: string): string {
   const fileName = basename(filePath) || 'Unknown'
   // 文件名。
-  return fileName.replace(/\.(lnk|appref-ms)$/i, '')
+  return fileName.replace(/\.(lnk|appref-ms|app)$/i, '')
 }
 
 /**
@@ -1652,6 +1677,9 @@ function broadcastApplicationIcons(icons: Map<string, string>): void {
  * 本机应用入口目录。
  */
 function getApplicationScanDirectories(): string[] {
+  if (process.platform === 'darwin') {
+    return ['/Applications', '/System/Applications', join(app.getPath('home'), 'Applications')]
+  }
   return [
     join(app.getPath('appData'), 'Microsoft\\Windows\\Start Menu\\Programs'),
     join(process.env.ProgramData || 'C:\\ProgramData', 'Microsoft\\Windows\\Start Menu\\Programs'),
@@ -1676,13 +1704,13 @@ const applicationDirectoryDebounceMs = 800
  * 窗口唤出时还有一次兜底刷新，不至于退回「必须重启客户端」的老问题。
  */
 function watchApplicationDirectories(): void {
-  if (process.platform !== 'win32') return
+  if (process.platform !== 'win32' && process.platform !== 'darwin') return
   for (const directory of getApplicationScanDirectories()) {
     if (!existsSync(directory)) continue
     try {
       const watcher = watch(directory, { recursive: true, persistent: false }, (_event, fileName) => {
         // 只关心应用入口文件；安装过程中的临时文件不必触发重扫。
-        if (fileName && !isLaunchableApplicationFile(String(fileName))) return
+        if (process.platform === 'win32' && fileName && !isLaunchableApplicationFile(String(fileName))) return
         if (applicationDirectoryChangeTimer) clearTimeout(applicationDirectoryChangeTimer)
         applicationDirectoryChangeTimer = setTimeout(() => {
           applicationDirectoryChangeTimer = null
@@ -1786,7 +1814,11 @@ function buildWindowsSystemApplications(): Array<Omit<LocalApplication, 'id' | '
  * 不该被图标提取拖成秒级操作。
  */
 function scanLocalApplications(): ResolvedApplication[] {
-  const shortcutPaths = Array.from(new Set(getApplicationScanDirectories().flatMap((directory) => scanShortcutFiles(directory))))
+  const applicationDirectories = getApplicationScanDirectories()
+  // 本机应用入口目录。
+  const shortcutPaths = process.platform === 'darwin'
+    ? Array.from(new Set(applicationDirectories.flatMap((directory) => scanMacApplicationBundles(directory))))
+    : Array.from(new Set(applicationDirectories.flatMap((directory) => scanShortcutFiles(directory))))
   // 去重后的快捷方式路径。
   const applicationMap = new Map<string, ScannedApplication>()
   // 去重后的应用映射。
@@ -1794,7 +1826,9 @@ function scanLocalApplications(): ResolvedApplication[] {
   for (const filePath of shortcutPaths.filter((shortcutPath) => isLaunchableApplicationFile(shortcutPath))) {
     const name = getApplicationDisplayName(filePath)
     // 应用展示名称。
-    const shortcutDetails = getShortcutApplicationDetails(filePath)
+    const shortcutDetails = process.platform === 'darwin'
+      ? { targetPath: filePath, iconPath: '', iconIndex: 0, args: '', workingDirectory: '' }
+      : getShortcutApplicationDetails(filePath)
     // 快捷方式应用详情。
     const targetPath = shortcutDetails.targetPath
     // 应用目标路径。
@@ -3418,8 +3452,8 @@ function reclampFloatBallWindow(): void {
   // 当前窗口边界。
   const settled = clampFloatBallPosition({ x: bounds.x, y: bounds.y })
   // 夹回工作区后的落点。
-  if (settled.x === bounds.x && settled.y === bounds.y) return
-  floatBallWindow.setBounds({ x: settled.x, y: settled.y, width: bounds.width, height: bounds.height }, false)
+  if (settled.x === bounds.x && settled.y === bounds.y && bounds.width === FLOAT_BALL_SIZE && bounds.height === FLOAT_BALL_SIZE) return
+  floatBallWindow.setBounds({ x: settled.x, y: settled.y, width: FLOAT_BALL_SIZE, height: FLOAT_BALL_SIZE }, false)
   writeFloatBallPosition(floatBallWindow)
 }
 
@@ -3466,7 +3500,16 @@ function sendFloatBallUpdateState(): void {
 /** 记录一次悬浮球拖动的起点（窗口边界 + 光标位置）。 */
 function beginFloatBallDrag(contentsId: number): void {
   if (!isFloatBallContents(contentsId) || !floatBallWindow) return
-  floatBallDragSession = { startBounds: floatBallWindow.getBounds(), startCursor: screen.getCursorScreenPoint(), moved: false }
+  const currentBounds = floatBallWindow.getBounds()
+  // 拖动开始前先纠正历史版本或高 DPI 换算留下的非正方形边界。
+  if (currentBounds.width !== FLOAT_BALL_SIZE || currentBounds.height !== FLOAT_BALL_SIZE) {
+    floatBallWindow.setBounds({ x: currentBounds.x, y: currentBounds.y, width: FLOAT_BALL_SIZE, height: FLOAT_BALL_SIZE }, false)
+  }
+  const startBounds = { ...currentBounds, width: FLOAT_BALL_SIZE, height: FLOAT_BALL_SIZE }
+  // 固定尺寸后的拖动起点边界。
+  const startCursor = screen.getCursorScreenPoint()
+  // 按下瞬间的屏幕光标位置。
+  floatBallDragSession = { startBounds, startCursor, moved: false }
 }
 
 /**
@@ -3487,7 +3530,7 @@ function updateFloatBallDrag(contentsId: number): void {
   // 光标纵向位移。
   if (!session.moved && Math.abs(deltaX) < FLOAT_BALL_DRAG_THRESHOLD && Math.abs(deltaY) < FLOAT_BALL_DRAG_THRESHOLD) return
   session.moved = true
-  floatBallWindow.setBounds({ x: start.x + deltaX, y: start.y + deltaY, width: start.width, height: start.height }, false)
+  floatBallWindow.setBounds({ x: start.x + deltaX, y: start.y + deltaY, width: FLOAT_BALL_SIZE, height: FLOAT_BALL_SIZE }, false)
 }
 
 /**
@@ -3507,7 +3550,7 @@ function endFloatBallDrag(contentsId: number): void {
   // 松手瞬间的窗口边界。
   const settled = clampFloatBallPosition({ x: bounds.x, y: bounds.y })
   // 夹回工作区并吸边之后的落点。
-  floatBallWindow.setBounds({ x: settled.x, y: settled.y, width: bounds.width, height: bounds.height }, false)
+  floatBallWindow.setBounds({ x: settled.x, y: settled.y, width: FLOAT_BALL_SIZE, height: FLOAT_BALL_SIZE }, false)
   writeFloatBallPosition(floatBallWindow)
 }
 

@@ -3300,8 +3300,8 @@ const donationError = ref('')
 /**
  * 侧栏那一项要不要出现。
  *
- * 判据只有后台开关，与登录态无关——打赏不需要账号。配置还没读到（或读失败）时按「没开」算：
- * 宁可少一项，也不要给出一个点进去只有报错的入口。
+ * 判据只有后台开关，与登录态无关——打赏不需要账号。配置还没读到或临时读取失败时先保留入口，
+ * 让已安装客户端在服务端抖动时仍能进入页面并手动刷新，而不是把菜单静默隐藏。
  */
 const donationEnabled = computed(() => Boolean(donationConfig.value?.enabled))
 
@@ -3311,7 +3311,7 @@ const donationEnabled = computed(() => Boolean(donationConfig.value?.enabled))
  * 比 donationEnabled 多一种情况：已经停在打赏页上（独立窗口带着 ?view=donation 起来、
  * 或配置读取失败）时那一项也得在，否则右侧明明是打赏页、左侧却没有一项是选中的。
  */
-const isDonationNavVisible = computed(() => donationEnabled.value || personalCenterView.value === 'donation')
+const isDonationNavVisible = computed(() => donationConfig.value === null || donationEnabled.value || personalCenterView.value === 'donation')
 
 /**
  * 读取打赏配置。

@@ -1,0 +1,7 @@
+自动修复模式
+
+- macOS 本机应用搜索：原扫描器只接收 Windows 快捷方式，安装后的 .app 包不会进入结果。desktop-client/src/main/index.ts 增加 macOS 应用包扫描，覆盖系统应用、全局应用和用户 Applications 目录，并把 .app 作为可启动入口。
+- macOS 安装后刷新：应用目录监听原本仅在 Windows 注册，macOS 安装过程不会推送 application:changed。现对 macOS 注册目录监听，安装/删除后触发刷新。
+- 打赏菜单：打赏配置尚未读取或临时请求失败时，渲染层把 null 当作关闭并隐藏入口。现配置未知时保留入口，页面可显示错误并支持手动刷新；服务端明确返回关闭时仍按后台开关隐藏。
+- 悬浮球尺寸：拖动、吸边和显示器变化路径使用 getBounds() 返回的宽高回写，在 macOS 高 DPI 下会继承非正方形边界。现所有路径固定使用 FLOAT_BALL_SIZE，并在拖动开始时纠正历史异常尺寸。
+
