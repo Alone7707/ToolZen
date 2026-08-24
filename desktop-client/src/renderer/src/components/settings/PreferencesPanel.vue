@@ -201,6 +201,14 @@ function cancelOpacity(): void {
             <input v-model="settings.autoUpdate" type="checkbox" />
             <span>自动检查更新</span>
           </label>
+          <label class="settings-check toggle-setting" title="桌面上常驻一颗圆形悬浮球：单击呼出主窗体，右键有显示主窗体、设置、隐藏悬浮球、重新启动、退出">
+            <input v-model="settings.floatBallEnabled" type="checkbox" />
+            <span>显示悬浮球</span>
+          </label>
+          <label class="settings-check toggle-setting" title="下次启动 AToolBox 时是否自动打开悬浮球。关掉之后，启动时不显示悬浮球，需要时再从托盘图标右键打开">
+            <input v-model="settings.floatBallAutoStart" type="checkbox" />
+            <span>启动时打开悬浮球</span>
+          </label>
         </div>
       </section>
 

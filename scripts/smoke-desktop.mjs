@@ -7,12 +7,20 @@ const defaultExePath = resolve(process.cwd(), 'desktop-client', 'release', 'win-
 // Default packaged desktop executable path.
 const exePath = process.env.SMOKE_DESKTOP_EXE || defaultExePath
 // Packaged desktop executable path.
-const timeoutMs = Number(process.env.SMOKE_DESKTOP_TIMEOUT || 60000)
+const timeoutMs = Number(process.env.SMOKE_DESKTOP_TIMEOUT || 90000)
 // Desktop smoke timeout.
+// 90 秒而不是 60：userData 隔离之后图标缓存每趟都是空的，主进程会在建窗之前真提取一小批图标
+// （一趟 PowerShell，几秒），这段时间原本不在预算里。
 const smokeDataDir = mkdtempSync(join(tmpdir(), 'atoolbox-smoke-'))
 // Temporary desktop smoke data directory.
 const smokeDataPath = join(smokeDataDir, 'atoolbox-data.json')
 // Temporary desktop smoke data file path.
+const smokeUserDataDir = join(smokeDataDir, 'user-data')
+// 隔离的 userData 目录（跟着 smokeDataDir 一起删）。
+// 不隔离的话这一趟会跟本机上正在跑的开发实例共用一个 userData：GPU/HTTP 缓存被对方占着，
+// 启动时刷一串「Unable to move the cache: 拒绝访问」，运气差就直接崩在启动阶段。
+// 悬浮球的坐标也存在 userData 里，共用意味着探针量的是别人上次拖到的位置——
+// 那颗球被拖到副屏时，几条几何断言会莫名其妙地红。
 const smokeRecentCount = 12
 // Number of recent launch records used to force a multi-row layout.
 const smokeEncodingOperations = ['base64_decode', 'base64_encode', 'url_decode', 'url_encode', 'unicode_decode', 'unicode_encode', 'html_decode', 'html_encode', 'number_convert', 'date', 'uuid', 'md5']
@@ -67,7 +75,7 @@ async function run() {
   const windowHeightRange = readWindowHeightRange()
   // 与当前主进程及渲染层一致的合法窗口高度范围。
   writeFileSync(smokeDataPath, JSON.stringify({ users: [smokeInitialUser], currentUserId: smokeInitialUser.id, recentLaunchers: smokeRecentLaunchers, settings: smokeInitialSettings }, null, 2), 'utf8')
-  const child = spawn(exePath, [], {
+  const child = spawn(exePath, ['--user-data-dir=' + smokeUserDataDir], {
     cwd: process.cwd(),
     env: { ...process.env, ATOOLBOX_SMOKE: '1', ATOOLBOX_SMOKE_LOCAL_DATA: '1', ATOOLBOX_SMOKE_UPDATE_AVAILABLE: '1', ATOOLBOX_SMOKE_SHORTCUT: process.env.SMOKE_DESKTOP_SHORTCUT || 'CommandOrControl+Alt+Shift+F12', ATOOLBOX_DATA_PATH: smokeDataPath },
     stdio: ['ignore', 'pipe', 'pipe']
@@ -107,6 +115,28 @@ async function run() {
           assert(status.trayClickToggleSmoke?.hidden === true, 'tray icon single click did not hide the main window again: ' + JSON.stringify(status.trayClickToggleSmoke))
           assert(status.trayClickToggleSmoke?.hiddenByBlur === true, 'blur did not hide the window, so the tray click debounce probe ran vacuously: ' + JSON.stringify(status.trayClickToggleSmoke))
           assert(status.trayClickToggleSmoke?.blurClickIgnored === true, 'tray click right after a blur hide bounced the window straight back, so the tray can never dismiss it: ' + JSON.stringify(status.trayClickToggleSmoke))
+          // 悬浮球：圆的、图标真画上去了、单击呼出主窗体、拖不出屏幕、隐藏之后还能再开。
+          // iconLoaded 读的是页面里图片解出的宽度，不是主进程手里那个 data URL——
+          // 图标路径打包后错位的话主进程照样交得出 URL，页面上却是个空白圆。
+          // clickShownWindow 前面串着 hiddenBeforeClick 自检：点之前窗口本来就开着的话，第二条只是句废话。
+          // 末尾两条管另外两件事：托盘那条文案会不会跟着球的状态翻面、
+          // 「启动时打开悬浮球」这个新设置在 normalizeSettings 那张白名单里有没有登记上。
+          assert(status.floatBallSmoke?.visible === true, 'float ball window is not visible: ' + JSON.stringify(status.floatBallSmoke))
+          assert(status.floatBallSmoke?.round === true, 'float ball window is not a square, so it cannot render as a circle: ' + JSON.stringify(status.floatBallSmoke))
+          assert(status.floatBallSmoke?.iconLoaded === true, 'float ball did not paint the application logo: ' + JSON.stringify(status.floatBallSmoke))
+          assert(status.floatBallSmoke?.dotVisible === true, 'float ball did not light the update dot even though an update was seeded: ' + JSON.stringify(status.floatBallSmoke))
+          assert(status.floatBallSmoke?.hoverFits === true, 'float ball hover scale and shadow spill outside the window, so the circle gets clipped into an octagon: ' + JSON.stringify(status.floatBallSmoke))
+          assert(status.floatBallSmoke?.hiddenBeforeClick === true, 'main window was already visible, so the float ball click probe ran vacuously: ' + JSON.stringify(status.floatBallSmoke))
+          assert(status.floatBallSmoke?.clickShownWindow === true, 'float ball single click did not summon the main window: ' + JSON.stringify(status.floatBallSmoke))
+          assert(status.floatBallSmoke?.offscreenClamped === true, 'float ball can be dragged outside the work area, where it can never be clicked back: ' + JSON.stringify(status.floatBallSmoke))
+          assert(status.floatBallSmoke?.snappedToEdge === true, 'float ball did not snap to the screen edge: ' + JSON.stringify(status.floatBallSmoke))
+          assert(status.floatBallSmoke?.menuFocusHandoff === true, 'float ball did not borrow focus while its context menu was open, so clicking outside the app never dismisses the menu: ' + JSON.stringify(status.floatBallSmoke))
+          assert(status.floatBallSmoke?.menuOffersRestart === true, 'float ball or tray menu is missing the restart item: ' + JSON.stringify(status.floatBallSmoke))
+          assert(status.floatBallSmoke?.menuRestartRelaunches === true, 'restart menu item does not relaunch the process (it only reloads the renderer, which looks almost the same on screen): ' + JSON.stringify(status.floatBallSmoke))
+          assert(status.floatBallSmoke?.hiddenByMenu === true, 'float ball right-click hide did not close the ball: ' + JSON.stringify(status.floatBallSmoke))
+          assert(status.floatBallSmoke?.restoredByTray === true, 'float ball could not be brought back after hiding, so hiding it is a one-way door: ' + JSON.stringify(status.floatBallSmoke))
+          assert(status.floatBallSmoke?.trayLabelFollowsState === true, 'tray menu float ball label does not flip with the ball state, so it tells the user the opposite of what the click will do: ' + JSON.stringify(status.floatBallSmoke))
+          assert(status.floatBallSmoke?.autoStartPersisted === true, 'float ball auto start setting is dropped on read, so the checkbox silently resets on the next launch: ' + JSON.stringify(status.floatBallSmoke))
           assert(status.nativeDialogVisibilitySmoke === true, 'native file dialog blur still hides the main window')
           assert(status.restoreVisibilitySmoke === true, 'data restore blur still hides the main window')
           assert(status.updateDialogVisibilitySmoke === true, 'update check and confirm dialog blur still hides the main window')
@@ -116,11 +146,17 @@ async function run() {
           assert(status.trayReady, 'tray is not ready')
           assert(Array.isArray(status.trayMenuLabels), 'tray menu labels were not reported')
           assert(status.trayMenuLabels.includes('显示 / 隐藏'), 'tray menu is missing show/hide item')
+          // 默认是开着球的，所以托盘那条应当是「隐藏悬浮球」；两个状态各自的文案由
+          // floatBallSmoke.trayLabelFollowsState 钉住，这里只认默认状态这一面。
+          assert(status.trayMenuLabels.includes('隐藏悬浮球'), 'tray menu is missing the float ball toggle')
           assert(status.trayMenuLabels.includes('重新启动'), 'tray menu is missing restart item')
           assert(status.trayMenuLabels.includes('退出'), 'tray menu is missing quit item')
           assert(status.shortcutRegistered, 'global shortcut is not registered')
           assert(Number.isFinite(status.applicationCount), 'local application scan did not run')
           assert(Number.isFinite(status.applicationIconCount), 'local application icon scan did not run')
+          // 这三条现在量的是真提取：userData 是隔离的空目录，主进程在建窗之前只热了一小批图标
+          // （QQ 优先，见主进程 warmApplicationIconsForSmoke）。以前共用开发机那份用久了的缓存，
+          // 图标数天然大于 0，这几条其实一直是废话。
           assert(status.applicationCount === 0 || status.applicationIconCount > 0, 'local application icons were not extracted')
           assert(Number.isFinite(status.qqApplicationCount), 'QQ application duplicate check did not run')
           assert(status.qqApplicationCount <= 1, 'QQ appears more than once in local application results')

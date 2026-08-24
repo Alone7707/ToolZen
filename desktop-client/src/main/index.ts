@@ -51,7 +51,7 @@ type RecentLauncherRecord = { id: number; itemKey: string; itemType: RecentLaunc
 type RecentLauncherPayload = Omit<RecentLauncherRecord, 'id' | 'lastUsedAt'>
 type PinnedLauncherRecord = { id: number; userId: number; itemKey: string; itemType: LauncherItemType; title: string; description: string; icon?: string; keyword?: string; applicationPath?: string; targetPath?: string; applicationLaunchCommand?: string; applicationLaunchArgs?: string[]; createdAt: string }
 type PinnedLauncherPayload = Omit<PinnedLauncherRecord, 'id' | 'userId' | 'createdAt'>
-type Settings = { shortcut: string; theme: 'light' | 'dark' | 'system'; /** 独立窗口自绘标题栏的风格；缺失或非法时按本机平台补默认。 */ titleBarStyle: 'mac' | 'win'; searchHistoryEnabled: boolean; maxSearchHistory: number; opacity: number; sessionResetSeconds: number; autoLaunch: boolean; autoUpdate: boolean; apiBaseUrl: string; syncEnabled: boolean; serverToken: string; webdavUrl: string; webdavUsername: string; webdavPassword: string; webdavRemotePath: string }
+type Settings = { shortcut: string; theme: 'light' | 'dark' | 'system'; /** 独立窗口自绘标题栏的风格；缺失或非法时按本机平台补默认。 */ titleBarStyle: 'mac' | 'win'; searchHistoryEnabled: boolean; maxSearchHistory: number; opacity: number; sessionResetSeconds: number; autoLaunch: boolean; autoUpdate: boolean; /** 是否显示桌面悬浮球。 */ floatBallEnabled: boolean; /** 启动时是否自动打开悬浮球。 */ floatBallAutoStart: boolean; apiBaseUrl: string; syncEnabled: boolean; serverToken: string; webdavUrl: string; webdavUsername: string; webdavPassword: string; webdavRemotePath: string }
 type AppData = { users: UserRecord[]; currentUserId: number | null; plugins: PluginRecord[]; devPlugins: DevPluginRecord[]; logs: OperationLog[]; searchHistory: SearchHistoryRecord[]; recentLaunchers: RecentLauncherRecord[]; pinnedLaunchers: PinnedLauncherRecord[]; settings: Settings }
 /**
  * 本地调试插件的登记信息。
@@ -333,7 +333,7 @@ function getPlatformTitleBarStyle(): Settings['titleBarStyle'] {
   return process.platform === 'darwin' ? 'mac' : 'win'
 }
 
-const defaultSettings: Settings = { shortcut: 'CommandOrControl+Space', theme: 'system', titleBarStyle: getPlatformTitleBarStyle(), searchHistoryEnabled: true, maxSearchHistory: 100, opacity: 96, sessionResetSeconds: 30, autoLaunch: false, autoUpdate: true, apiBaseUrl: resolveDefaultApiBaseUrl(), syncEnabled: false, serverToken: '', webdavUrl: '', webdavUsername: '', webdavPassword: '', webdavRemotePath: '/AToolBox/backups' }
+const defaultSettings: Settings = { shortcut: 'CommandOrControl+Space', theme: 'system', titleBarStyle: getPlatformTitleBarStyle(), searchHistoryEnabled: true, maxSearchHistory: 100, opacity: 96, sessionResetSeconds: 30, autoLaunch: false, autoUpdate: true, floatBallEnabled: true, floatBallAutoStart: true, apiBaseUrl: resolveDefaultApiBaseUrl(), syncEnabled: false, serverToken: '', webdavUrl: '', webdavUsername: '', webdavPassword: '', webdavRemotePath: '/AToolBox/backups' }
 // 默认设置。
 const defaultData: AppData = { users: [], currentUserId: null, plugins: defaultPlugins, devPlugins: [], logs: [], searchHistory: [], recentLaunchers: [], pinnedLaunchers: [], settings: defaultSettings }
 // 默认应用数据。
@@ -397,6 +397,9 @@ function normalizeSettings(settings?: Partial<Settings> & Record<string, unknown
     sessionResetSeconds: merged.sessionResetSeconds,
     autoLaunch: merged.autoLaunch,
     autoUpdate: merged.autoUpdate,
+    // 老数据里没这个字段，缺失按「显示」补，与默认设置保持一致。
+    floatBallEnabled: merged.floatBallEnabled !== false,
+    floatBallAutoStart: merged.floatBallAutoStart !== false,
     apiBaseUrl: normalizeApiBaseUrl(merged.apiBaseUrl),
     syncEnabled: merged.syncEnabled,
     serverToken: merged.serverToken,
@@ -1603,6 +1606,37 @@ function scheduleApplicationIconBackfill(applications: ResolvedApplication[]): v
   })()
 }
 
+/** 冒烟预热的图标张数。一趟 PowerShell 就能跑完，够下面几条图标断言用。 */
+const smokeIconWarmupCount = 8
+
+/**
+ * 冒烟专用：先同步提取一小批图标，把空的图标缓存烧热。
+ *
+ * 图标平时是「扫描先出列表、后台再慢慢补」的，scanLocalApplications 只交出已经落盘的那些。
+ * 冒烟跑在隔离的 userData 里（见 scripts/smoke-desktop.mjs），icon-cache 是空的，
+ * 不先等一批出来，那几条图标断言量到的必然是 0。反过来说，它们过去是靠开发机上那份
+ * 用久了的缓存才绿的——「提取到底还灵不灵」其实一直没被测到。现在冷缓存上跑一遍，
+ * 那段 PowerShell 提取脚本才算真的进了冒烟。
+ *
+ * 只取一小批、并且必须在建窗之前调用：
+ * - 一小批是为了预算：整机几百张图标要跑好几趟 PowerShell，冒烟总共只有几十秒。
+ * - 建窗之前是为了不打架：提取用的是 icon-cache/.tmp 下固定几个文件名（脚本、输入、结果），
+ *   两趟同时跑会互相盖掉输入与结果。窗口一起来渲染层就拉应用列表、后台补齐随即启动，
+ *   那之后再插一趟就是抢。
+ * QQ 排在最前面：有三条断言专门盯着这一个应用，不能被别的应用挤出这一小批。
+ */
+async function warmApplicationIconsForSmoke(): Promise<void> {
+  if (process.platform !== 'win32') return
+  // 单独扫一次，不走 listLocalApplicationsDeduped：后者会顺手把后台补齐拉起来。
+  const missing = scanLocalApplications().filter((applicationItem) => !applicationItem.icon)
+  // 尚无缓存图标的应用。
+  const isQq = (name: string): boolean => name.trim().toLowerCase() === 'qq'
+  const prioritized = [...missing.filter((item) => isQq(item.name)), ...missing.filter((item) => !isQq(item.name))].slice(0, smokeIconWarmupCount)
+  // 本次预热的应用，QQ 优先。
+  if (prioritized.length === 0) return
+  await extractApplicationIcons(prioritized.map((applicationItem) => getApplicationIconSource(applicationItem)))
+}
+
 /**
  * 把新提取到的图标按缓存键推给渲染层。
  *
@@ -2251,12 +2285,39 @@ async function runWithVisibleNativeDialog<T>(action: (ownerWindow: BrowserWindow
 }
 
 /**
+ * 只按住「失焦不隐藏」，不顺手把主窗体拽上屏幕。
+ *
+ * 悬浮球弹右键菜单时要用：球本来是 focusable: false，菜单因此收不到焦点，
+ * 点应用外面也就没人来取消它（见 showFloatBallMenu）。为了让菜单能被点掉，
+ * 弹之前得临时把球变成可聚焦并 focus() 一下——而这一下会让开着的主窗体失焦、
+ * 按规矩自动隐藏。所以只借上面那个计数器的挡板，不借它的 showMainWindow：
+ * 用户是在球上点右键，不该顺带弹出主窗体。
+ */
+function holdMainWindowBlurHide(): void {
+  windowVisibilityLockCount += 1
+}
+
+/**
+ * 归还上面那把挡板，并补查一次真实焦点。
+ *
+ * 挡板按住的那段时间里主窗体的失焦事件被吃掉了，Windows 不会为同一次失焦再补发一遍，
+ * 光减计数会让一个已经没焦点的主窗体一直留在屏幕上。armMainWindowFocusGuard 正好是
+ * 「等一会儿再看真实焦点，还是没焦点就收掉」，菜单关掉之后焦点落在哪儿都能自圆其说：
+ * 用户点回主窗体就留着，点到别处就照常隐藏。
+ */
+function releaseMainWindowBlurHide(): void {
+  windowVisibilityLockCount = Math.max(0, windowVisibilityLockCount - 1)
+  if (windowVisibilityLockCount === 0) armMainWindowFocusGuard()
+}
+
+/**
  * 按渲染层声明的状态占住「检查更新 / 更新确认框」这一把可见性锁。
  *
  * 不复用 window:hold-visible 那对计数锁：确认框要跨多次 IPC 往返一直开着，没有哪个
- * try/finally 兜得住它，而渲染层一旦重载（托盘「重新启动」）计数就永久漏掉一把，失焦隐藏
- * 从此彻底失效。所以这里只有一个槽位且幂等——渲染层挂载时会再声明一次，上一条命留下的
- * 槽随即归还。声明值没变时直接返回，免得启动那一声 false 把隐藏着的启动器拽上屏幕。
+ * try/finally 兜得住它，而渲染层一旦重载（本地数据烟测恢复快照之后那次，或开发时手动刷新）
+ * 计数就永久漏掉一把，失焦隐藏从此彻底失效。所以这里只有一个槽位且幂等——渲染层挂载时会再
+ * 声明一次，上一条命留下的槽随即归还。声明值没变时直接返回，免得启动那一声 false 把隐藏着
+ * 的启动器拽上屏幕。
  */
 function setApplicationUpdateVisibilityHold(held: boolean): boolean {
   if (held) applicationUpdateVisibilityClaimed = true
@@ -3088,6 +3149,420 @@ function updateFloatImageDrag(contentsId: number): void {
  */
 function endFloatImageDrag(contentsId: number): void {
   floatImageResizeSessions.delete(contentsId)
+}
+
+let floatBallWindow: BrowserWindow | null = null
+// 桌面悬浮球窗口（圆形、置顶、不进任务栏）。
+let floatBallDragSession: FloatBallDragSession | null = null
+// 悬浮球从按下到抬起之间的拖动会话。
+let floatBallIconDataUrl = ''
+// 应用图标的 PNG data URL 缓存（每次开窗都重新编码一遍没必要）。
+
+const FLOAT_BALL_DIAMETER = 44
+// 可见圆的直径。
+const FLOAT_BALL_PADDING = 8
+// 窗口比可见圆多留的一圈透明边。悬停放大与投影都得画在这一圈里：
+// 窗口边缘就是硬裁剪线，窗口贴着圆做的话，一放大四条边先被切平，圆看起来就成了八边形。
+// 这一圈是 pointer-events:none 的，鼠标穿透过去，不会挡住下面的东西。
+const FLOAT_BALL_SIZE = FLOAT_BALL_DIAMETER + FLOAT_BALL_PADDING * 2
+// 悬浮球窗口边长（正方形，圆角由页面画）。
+const FLOAT_BALL_HOVER_SCALE = 1.06
+// 悬停时的放大倍数，放大出来的部分必须落在 FLOAT_BALL_PADDING 之内。
+const FLOAT_BALL_SHADOW_OFFSET_Y = 1
+// 投影向下偏移。
+const FLOAT_BALL_SHADOW_BLUR = 4
+// 投影模糊半径。放大量加上「偏移 + 模糊」要塞得进 FLOAT_BALL_PADDING，冒烟里有一条量的就是这个。
+const FLOAT_BALL_SNAP_DISTANCE = 32
+// 松手时离左右边缘多近就吸附过去。
+const FLOAT_BALL_DRAG_THRESHOLD = 4
+// 光标位移超过这个像素数才算拖动，没超过就算一次单击。
+
+interface FloatBallDragSession {
+  /** 按下时的窗口边界。 */
+  startBounds: Electron.Rectangle
+  /** 按下时的屏幕光标位置。 */
+  startCursor: Electron.Point
+  /** 光标是否已越过拖动阈值（越过之后这一下就不再算单击）。 */
+  moved: boolean
+}
+
+/** 悬浮球位置的本机记录文件：只在这台机器上有意义，不进 settings、不参与云同步。 */
+function getFloatBallStatePath(): string {
+  return join(app.getPath('userData'), 'float-ball-state.json')
+}
+
+/** 读取上次记住的悬浮球左上角坐标；没有或读坏了都返回 null。 */
+function readFloatBallPosition(): Electron.Point | null {
+  try {
+    const parsed = JSON.parse(readFileSync(getFloatBallStatePath(), 'utf-8')) as { x?: unknown; y?: unknown }
+    // 上次落点。
+    if (typeof parsed.x !== 'number' || typeof parsed.y !== 'number') return null
+    if (!Number.isFinite(parsed.x) || !Number.isFinite(parsed.y)) return null
+    return { x: Math.round(parsed.x), y: Math.round(parsed.y) }
+  } catch {
+    return null
+  }
+}
+
+/** 记下悬浮球当前位置，下次启动回到原处。写失败只是记不住位置，不该影响使用。 */
+function writeFloatBallPosition(ballWindow: BrowserWindow): void {
+  if (ballWindow.isDestroyed()) return
+  const bounds = ballWindow.getBounds()
+  // 当前窗口边界。
+  try {
+    writeFileSync(getFloatBallStatePath(), JSON.stringify({ x: bounds.x, y: bounds.y }), 'utf-8')
+  } catch {
+    // 位置记不住不影响悬浮球本身可用。
+  }
+}
+
+/**
+ * 把悬浮球摆回可见范围：先夹进它所在显示器的工作区，再决定要不要吸边。
+ * 夹这一步是硬性的——拖到屏幕外面的球点不着也拖不回来，只能去删配置文件；
+ * 换了显示器、拔掉副屏之后，上次记住的坐标同样可能落在不存在的地方。
+ * 吸边是顺手的：离左右边缘足够近就贴过去，省得球歪歪扭扭停在屏幕中间挡东西。
+ */
+function clampFloatBallPosition(point: Electron.Point): Electron.Point {
+  const center = { x: point.x + FLOAT_BALL_SIZE / 2, y: point.y + FLOAT_BALL_SIZE / 2 }
+  // 球心，用来判定它落在哪块屏幕上。
+  const workArea = screen.getDisplayNearestPoint(center).workArea
+  // 球心所在显示器的工作区。
+  const minX = workArea.x
+  // 左边界。
+  const maxX = Math.max(minX, workArea.x + workArea.width - FLOAT_BALL_SIZE)
+  // 右边界（工作区比球还窄时退回左边界）。
+  const minY = workArea.y
+  // 上边界。
+  const maxY = Math.max(minY, workArea.y + workArea.height - FLOAT_BALL_SIZE)
+  // 下边界。
+  let x = Math.min(Math.max(point.x, minX), maxX)
+  // 夹进横向范围后的坐标。
+  const y = Math.min(Math.max(point.y, minY), maxY)
+  // 夹进纵向范围后的坐标。
+  if (x - minX <= FLOAT_BALL_SNAP_DISTANCE) x = minX
+  else if (maxX - x <= FLOAT_BALL_SNAP_DISTANCE) x = maxX
+  // 吸到工作区边缘就行，可见圆自己还隔着 FLOAT_BALL_PADDING 那一圈透明边，不会真贴到屏幕上。
+  return { x: Math.round(x), y: Math.round(y) }
+}
+
+/** 首次显示时的落点：主显示器右侧、垂直略偏下，避开常驻在中间的窗口。 */
+function getDefaultFloatBallPosition(): Electron.Point {
+  const workArea = screen.getPrimaryDisplay().workArea
+  // 主显示器工作区。
+  return clampFloatBallPosition({
+    x: workArea.x + workArea.width - FLOAT_BALL_SIZE,
+    y: Math.round(workArea.y + workArea.height * 0.62)
+  })
+}
+
+/** 悬浮球上显示的应用图标（PNG data URL）：缩到 128 见方，够清晰又不至于把内联页面撑大。 */
+function getFloatBallIconDataUrl(): string {
+  if (floatBallIconDataUrl) return floatBallIconDataUrl
+  try {
+    const icon = nativeImage.createFromPath(applicationIconPath)
+    // 由正式应用图标读出的原图。
+    if (icon.isEmpty()) return ''
+    floatBallIconDataUrl = icon.resize({ width: 128, height: 128, quality: 'best' }).toDataURL()
+  } catch {
+    floatBallIconDataUrl = ''
+  }
+  return floatBallIconDataUrl
+}
+
+/** 判断消息是否来自悬浮球窗口：preload 对所有窗口都开着，别让别的页面借道搬悬浮球。 */
+function isFloatBallContents(contentsId: number): boolean {
+  return Boolean(floatBallWindow && !floatBallWindow.isDestroyed() && floatBallWindow.webContents.id === contentsId)
+}
+
+/**
+ * 生成悬浮球页面：一个贴着应用图标的圆、整球可拖动、右键弹原生菜单、有新版本时右上角点一颗红点。
+ * 与悬浮图片窗口同一套路数——移动交给主进程按屏幕光标算，不使用 -webkit-app-region：
+ * 拖动区在 Windows 上会被系统当作标题栏，右键会被系统菜单截走。
+ * 单击与拖动的区分也在主进程做：抬手时光标没走出阈值就算一次单击。
+ * 事件只挂在圆上，不挂 body：窗口是方的、球是圆的，四个角落点下去什么都不该发生。
+ */
+function buildFloatBallHtml(): string {
+  const script = [
+    "const ball=document.getElementById('ball');",
+    "const logo=document.getElementById('logo');",
+    "const dot=document.getElementById('dot');",
+    'function paintDot(available){',
+    "dot.style.display=available?'block':'none';",
+    '}',
+    // 先拉一次当前状态再挂监听：只挂监听的话，主进程在页面脚本跑起来之前推的那一次就丢了。
+    'window.atoolbox.getFloatBallState().then((state)=>{',
+    "if(state&&state.icon)logo.src=state.icon;else ball.classList.add('fallback');",
+    'paintDot(Boolean(state&&state.updateAvailable));',
+    '});',
+    'window.atoolbox.onFloatBallUpdateState(paintDot);',
+    'let dragPointer=null;',
+    'function endDrag(event){',
+    'if(dragPointer!==event.pointerId)return;',
+    'dragPointer=null;',
+    'if(ball.hasPointerCapture(event.pointerId))ball.releasePointerCapture(event.pointerId);',
+    'window.atoolbox.endFloatBallDrag();',
+    '}',
+    "ball.addEventListener('pointerdown',(event)=>{",
+    'if(event.button!==0)return;',
+    'event.preventDefault();',
+    'dragPointer=event.pointerId;',
+    'ball.setPointerCapture(event.pointerId);',
+    'window.atoolbox.beginFloatBallDrag();',
+    '});',
+    "ball.addEventListener('pointermove',(event)=>{if(dragPointer===event.pointerId)window.atoolbox.updateFloatBallDrag();});",
+    "ball.addEventListener('pointerup',endDrag);",
+    "ball.addEventListener('pointercancel',endDrag);",
+    "ball.addEventListener('lostpointercapture',endDrag);",
+    "ball.addEventListener('contextmenu',(event)=>{event.preventDefault();window.atoolbox.showFloatBallMenu();});",
+    "document.addEventListener('contextmenu',(event)=>event.preventDefault());",
+    "document.addEventListener('dragstart',(event)=>event.preventDefault());"
+  ].join('')
+  // 悬浮球窗口内联脚本。
+  return [
+    '<!DOCTYPE html><html><head><meta charset="utf-8"><style>',
+    'html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:transparent;}',
+    // 圆外的窗口区域不接事件，点角落既不呼窗口也不开始拖动。
+    'body{pointer-events:none;-webkit-user-select:none;user-select:none;}',
+    // 圆缩在窗口里面、四周留出 FLOAT_BALL_PADDING 的空当：窗口边缘会硬裁剪，
+    // 圆贴着窗口的话，悬停放大和投影都会被切平，圆就变成了八边形。
+    `#ball{position:fixed;inset:${FLOAT_BALL_PADDING}px;pointer-events:auto;border-radius:50%;cursor:pointer;`,
+    'display:flex;align-items:center;justify-content:center;',
+    `background:rgba(255,255,255,0.92);box-shadow:0 ${FLOAT_BALL_SHADOW_OFFSET_Y}px ${FLOAT_BALL_SHADOW_BLUR}px rgba(0,0,0,0.28);`,
+    'opacity:0.82;transition:opacity 120ms ease,transform 120ms ease;}',
+    // 不悬停时压一点透明度，别一直抢眼；悬停放大一点，给个能点的反馈。
+    `#ball:hover{opacity:1;transform:scale(${FLOAT_BALL_HOVER_SCALE});}`,
+    '#ball:active{transform:scale(0.96);}',
+    '#ball.fallback{background:#2f6bff;}',
+    '#logo{width:72%;height:72%;border-radius:50%;object-fit:contain;-webkit-user-drag:none;pointer-events:none;}',
+    // 角标压在圆的右上，尺寸跟着 44px 的圆收过：再大一点就把 logo 盖掉了。
+    '#dot{position:absolute;top:4px;right:4px;width:9px;height:9px;border-radius:50%;',
+    'background:#ff4d4f;border:2px solid rgba(255,255,255,0.95);display:none;pointer-events:none;}',
+    '</style></head><body>',
+    '<div id="ball" title="AToolBox：单击呼出主窗体，右键更多操作"><img id="logo" alt="" /><span id="dot"></span></div>',
+    `<script>${script}</script></body></html>`
+  ].join('')
+}
+
+/**
+ * 创建悬浮球窗口。圆形靠 transparent + border-radius 实现（Windows 没有真正的异形窗口）。
+ * focusable 关掉是要紧的一条：悬浮球一旦能拿焦点，点它、拖它都会让主窗体失焦，
+ * 而主窗体失焦即隐藏——「点球呼出窗口」会变成先收掉再弹出来闪一下，拖球更会顺手把窗口关了。
+ */
+function createFloatBallWindow(): void {
+  if (floatBallWindow && !floatBallWindow.isDestroyed()) return
+  const position = clampFloatBallPosition(readFloatBallPosition() || getDefaultFloatBallPosition())
+  // 上次记住的落点，没有就用默认位置；两种都要夹一遍，显示器可能已经换了。
+  floatBallWindow = new BrowserWindow({
+    x: position.x,
+    y: position.y,
+    width: FLOAT_BALL_SIZE,
+    height: FLOAT_BALL_SIZE,
+    frame: false,
+    show: false,
+    transparent: true,
+    resizable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    focusable: false,
+    skipTaskbar: true,
+    hasShadow: false,
+    roundedCorners: false,
+    title: 'AToolBox 悬浮球',
+    icon: applicationIconPath,
+    backgroundColor: '#00000000',
+    webPreferences: { preload: join(__dirname, '../preload/index.js'), contextIsolation: true, nodeIntegration: false }
+  })
+  // 悬浮球窗口。
+  const ballWindow = floatBallWindow
+  // 供回调闭包使用的引用（floatBallWindow 随时可能被置空）。
+  ballWindow.setAlwaysOnTop(true, 'screen-saver')
+  ballWindow.on('closed', () => {
+    if (floatBallWindow === ballWindow) floatBallWindow = null
+    floatBallDragSession = null
+  })
+  ballWindow.once('ready-to-show', () => {
+    if (ballWindow.isDestroyed()) return
+    // showInactive 而不是 show：显示但不抢焦点，别把用户正在用的窗口顶到后面去。
+    ballWindow.showInactive()
+  })
+  void ballWindow.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(buildFloatBallHtml()))
+}
+
+/** 关掉悬浮球窗口（先把位置记下来，下次打开还在原处）。 */
+function destroyFloatBallWindow(): void {
+  const ballWindow = floatBallWindow
+  // 待关闭的悬浮球窗口。
+  floatBallWindow = null
+  floatBallDragSession = null
+  if (!ballWindow || ballWindow.isDestroyed()) return
+  writeFloatBallPosition(ballWindow)
+  ballWindow.close()
+}
+
+/** 悬浮球窗口此刻是不是真的开着。托盘菜单的文案跟着它翻面，所以以窗口为准、不看设置项。 */
+function isFloatBallVisible(): boolean {
+  return Boolean(floatBallWindow && !floatBallWindow.isDestroyed())
+}
+
+/** 让悬浮球窗口与设置保持一致。 */
+function syncFloatBallWindow(enabled: boolean): void {
+  if (enabled) createFloatBallWindow()
+  else destroyFloatBallWindow()
+}
+
+/** 显示器变动后把悬浮球夹回可见范围：副屏拔掉之后它可能正停在一块不存在的屏幕上。 */
+function reclampFloatBallWindow(): void {
+  if (!floatBallWindow || floatBallWindow.isDestroyed()) return
+  const bounds = floatBallWindow.getBounds()
+  // 当前窗口边界。
+  const settled = clampFloatBallPosition({ x: bounds.x, y: bounds.y })
+  // 夹回工作区后的落点。
+  if (settled.x === bounds.x && settled.y === bounds.y) return
+  floatBallWindow.setBounds({ x: settled.x, y: settled.y, width: bounds.width, height: bounds.height }, false)
+  writeFloatBallPosition(floatBallWindow)
+}
+
+/**
+ * 改「显示悬浮球」这个设置：落盘、开关窗口、刷新托盘勾选、通知渲染层。
+ * 悬浮球右键的「隐藏悬浮球」与托盘菜单里的勾选都走这里，三处状态才不会各说各话——
+ * 尤其是「隐藏悬浮球」必须留一条回头路，否则那一下就是个单向门，只能重装或者改配置文件。
+ */
+function setFloatBallEnabled(enabled: boolean): void {
+  const data = readData()
+  // 当前应用数据。
+  if (data.settings.floatBallEnabled !== enabled) {
+    data.settings = { ...data.settings, floatBallEnabled: enabled }
+    writeData(data)
+    broadcastAppDataChanged('settings')
+  }
+  syncFloatBallWindow(enabled)
+  refreshTrayMenu()
+}
+
+/**
+ * 启动时按「启动时打开悬浮球」决定开不开，并把「显示悬浮球」对齐到真实状态。
+ * 两个开关分工不同：floatBallAutoStart 是启动策略，floatBallEnabled 是此刻显不显示。
+ * 所以上次退出前手动收掉的球，只要启动策略是开，下次启动还是会回来——「启动时打开」就是这个意思。
+ */
+function initializeFloatBall(): void {
+  setFloatBallEnabled(readData().settings.floatBallAutoStart)
+}
+
+/**
+ * 悬浮球单击：呼出并聚焦主窗体，跟着悬浮球所在那块屏幕走。
+ * 只呼出、不切换——悬浮球是「叫出来」的入口，收起交给快捷键、托盘或失焦自动隐藏。
+ */
+function activateMainWindowFromFloatBall(): void {
+  showMainWindow({ followCursorDisplay: true })
+}
+
+/** 把「有没有新版本」推给悬浮球，用来点亮右上角那颗红点。 */
+function sendFloatBallUpdateState(): void {
+  if (!floatBallWindow || floatBallWindow.isDestroyed()) return
+  floatBallWindow.webContents.send('float-ball:update-state', Boolean(applicationUpdateState.updateAvailable))
+}
+
+/** 记录一次悬浮球拖动的起点（窗口边界 + 光标位置）。 */
+function beginFloatBallDrag(contentsId: number): void {
+  if (!isFloatBallContents(contentsId) || !floatBallWindow) return
+  floatBallDragSession = { startBounds: floatBallWindow.getBounds(), startCursor: screen.getCursorScreenPoint(), moved: false }
+}
+
+/**
+ * 跟着光标搬悬浮球。位移越过阈值之前一动不动：
+ * 单击时手抖那一两个像素既不该让球挪窝，也不该把这一下变成拖动。
+ */
+function updateFloatBallDrag(contentsId: number): void {
+  const session = floatBallDragSession
+  // 当前拖动会话。
+  if (!session || !isFloatBallContents(contentsId) || !floatBallWindow) return
+  const cursor = screen.getCursorScreenPoint()
+  // 当前光标屏幕坐标。
+  const start = session.startBounds
+  // 按下瞬间的窗口边界。
+  const deltaX = cursor.x - session.startCursor.x
+  // 光标横向位移。
+  const deltaY = cursor.y - session.startCursor.y
+  // 光标纵向位移。
+  if (!session.moved && Math.abs(deltaX) < FLOAT_BALL_DRAG_THRESHOLD && Math.abs(deltaY) < FLOAT_BALL_DRAG_THRESHOLD) return
+  session.moved = true
+  floatBallWindow.setBounds({ x: start.x + deltaX, y: start.y + deltaY, width: start.width, height: start.height }, false)
+}
+
+/**
+ * 松手：走出阈值的算拖动——落点夹回屏幕内、顺手吸边并记住位置；
+ * 没走出阈值的算一次单击，呼出主窗体。
+ */
+function endFloatBallDrag(contentsId: number): void {
+  const session = floatBallDragSession
+  // 本次拖动会话。
+  floatBallDragSession = null
+  if (!session || !isFloatBallContents(contentsId) || !floatBallWindow) return
+  if (!session.moved) {
+    activateMainWindowFromFloatBall()
+    return
+  }
+  const bounds = floatBallWindow.getBounds()
+  // 松手瞬间的窗口边界。
+  const settled = clampFloatBallPosition({ x: bounds.x, y: bounds.y })
+  // 夹回工作区并吸边之后的落点。
+  floatBallWindow.setBounds({ x: settled.x, y: settled.y, width: bounds.width, height: bounds.height }, false)
+  writeFloatBallPosition(floatBallWindow)
+}
+
+/**
+ * 悬浮球右键菜单模板：显示主窗体 / 设置（独立窗口）/ 隐藏悬浮球 / 重新启动 / 退出，
+ * 有新版本时最上面多一条直达更新的入口。
+ * 点击回调触发时窗口可能已经关了，所以回调里不捕获窗口引用。
+ */
+function buildFloatBallMenuTemplate(): Electron.MenuItemConstructorOptions[] {
+  const menuTemplate: Electron.MenuItemConstructorOptions[] = []
+  // 悬浮球右键菜单项。
+  if (applicationUpdateState.updateAvailable) {
+    menuTemplate.push(
+      { label: '发现新版本 ' + (applicationUpdateState.latestVersion || ''), click: () => void openAccountWindow('settings') },
+      { type: 'separator' }
+    )
+  }
+  menuTemplate.push(
+    { label: '显示主窗体', click: () => activateMainWindowFromFloatBall() },
+    { label: '设置', click: () => void openAccountWindow('settings') },
+    { type: 'separator' },
+    { label: '隐藏悬浮球', click: () => setFloatBallEnabled(false) },
+    { type: 'separator' },
+    // 跟托盘那条是同一个动作：真的退出进程再拉起来。
+    { label: '重新启动', click: () => restartApplication() },
+    { label: '退出', click: () => app.quit() }
+  )
+  return menuTemplate
+}
+
+/**
+ * 弹出悬浮球右键菜单。返回菜单对象，供冒烟把它关掉。
+ *
+ * 弹之前把球临时改成可聚焦并 focus()：原生菜单是靠「拥有它的窗口失焦」来取消的，
+ * 而悬浮球常态是 focusable: false（否则单击球就会让主窗体失焦自动隐藏，球也就没法呼出窗口了）。
+ * 不给它焦点的话，菜单弹出来之后点应用外面的任何地方都不算数，菜单一直挂在屏幕上。
+ * 焦点这一让会让开着的主窗体失焦，所以同时按住「失焦不隐藏」，两样都在 callback 里还回去。
+ */
+function showFloatBallMenu(contentsId: number): Menu | null {
+  if (!isFloatBallContents(contentsId) || !floatBallWindow) return null
+  const ballWindow = floatBallWindow
+  // 本次弹菜单的悬浮球窗口。callback 触发时球可能已经被收掉了，所以下面还要再验一次没销毁。
+  const menu = Menu.buildFromTemplate(buildFloatBallMenuTemplate())
+  // 右键菜单。
+  holdMainWindowBlurHide()
+  ballWindow.setFocusable(true)
+  ballWindow.focus()
+  menu.popup({
+    window: ballWindow,
+    callback: () => {
+      if (!ballWindow.isDestroyed()) ballWindow.setFocusable(false)
+      releaseMainWindowBlurHide()
+    }
+  })
+  return menu
 }
 
 /**
@@ -4363,13 +4838,22 @@ async function runApplicationLaunchHideSmoke(): Promise<boolean> {
 }
 
 /**
+ * 等到主窗口的焦点保护彻底过期再去驱动失焦：显示窗口时会先武装一次保护，
+ * 紧接着 mainWindowRevealDelayMs 那个补显定时器里又武装一次，
+ * 所以真正的到期时间是「补显延迟 + 保护时长」，只等一个保护时长只剩 4ms 余量。
+ * 机器一忙、多开一个窗口，那点余量就没了，handleMainWindowBlur 被保护挡掉，
+ * 探针于是随机报「失焦压根没收窗」——余量必须留够。
+ */
+const smokeFocusGuardSettleMs = mainWindowRevealDelayMs + mainWindowFocusGuardMs + 40
+
+/**
  * 验证窗口失焦隐藏后一次快捷键即可重新呼出。
  */
 async function runWindowRecallAfterBlurSmoke(): Promise<boolean> {
   if (!mainWindow) return false
   showMainWindow()
   flushPendingShow()
-  await new Promise((resolve) => setTimeout(resolve, mainWindowFocusGuardMs + 20))
+  await new Promise((resolve) => setTimeout(resolve, smokeFocusGuardSettleMs))
   handleMainWindowBlur()
   const hiddenAfterBlur = !isMainWindowPresented()
   // 主窗口失焦后是否隐藏。
@@ -4399,13 +4883,13 @@ async function runTrayClickToggleSmoke(): Promise<{ shown: boolean; hidden: bool
   flushPendingShow()
   const shown = isMainWindowPresented()
   // 单击是否把窗口呼了出来。
-  await new Promise((resolve) => setTimeout(resolve, mainWindowFocusGuardMs + 20))
+  await new Promise((resolve) => setTimeout(resolve, smokeFocusGuardSettleMs))
   handleTrayClick()
   const hidden = !isMainWindowPresented()
   // 再单击一次是否收起。
   showMainWindow()
   flushPendingShow()
-  await new Promise((resolve) => setTimeout(resolve, mainWindowFocusGuardMs + 20))
+  await new Promise((resolve) => setTimeout(resolve, smokeFocusGuardSettleMs))
   handleMainWindowBlur()
   const hiddenByBlur = !isMainWindowPresented()
   // 自检：失焦这一步是否真收了窗。
@@ -4416,6 +4900,218 @@ async function runTrayClickToggleSmoke(): Promise<{ shown: boolean; hidden: bool
   showMainWindow()
   flushPendingShow()
   return { shown, hidden, hiddenByBlur, blurClickIgnored, passed: shown && hidden && blurClickIgnored }
+}
+
+/**
+ * 验证悬浮球：圆的、图标真画上去了、单击呼出主窗体、拖不到屏幕外面去、隐藏之后还能再打开。
+ *
+ * 驱动的是 begin/endFloatBallDrag 这对处理器，不是真去点那颗球（自动化点不到）。
+ * 自动化跑的时候光标压根不动，所以 endFloatBallDrag 里的位移必然为零、这一下必然被判成单击——
+ * 正好把「单击」这条路测了；真拖动那条只能手拖，落位逻辑另由 clampFloatBallPosition 单独钉住。
+ *
+ * iconLoaded / dotVisible 读的是页面里的实际渲染结果（图片解出了宽度、红点真的 display:block），
+ * 不是主进程手里那个 data URL：图标路径打包后错位、内联页面被 CSP 拦掉这类问题，
+ * 只看主进程那一侧是永远发现不了的，页面上就是一个空白圆。
+ * 红点算进 passed 是因为冒烟环境在模块加载时就固定播了一个可用版本
+ * （seedSmokeApplicationUpdate，早于建窗），页面拉状态时那面必然已经是 true。
+ *
+ * hoverFits 量的是「悬停放大之后连投影一起还留在窗口里」。窗口边缘就是硬裁剪线，
+ * 圆一旦贴着窗口画，放大时四条边先被切平，用户看到的就是个八边形——这一位专门钉住这件事。
+ *
+ * clickShownWindow 前面串了 hiddenBeforeClick 自检：单击之前窗口要是本来就开着，
+ * 「单击之后窗口是开着的」就成了废话，这一位必须跟着假掉。
+ *
+ * trayLabelFollowsState 查的是托盘那条文案两面都会翻：球开着显示「隐藏悬浮球」、收起来显示「显示悬浮球」。
+ * 两面一起查是必须的——只查一面，把文案写死成那一个字符串也能过。
+ *
+ * autoStartPersisted 走的是数据文件的写读往返，钉住 normalizeSettings 那张白名单：
+ * 新设置漏登记的话读回来就没了，界面上勾了、当场还生效，重启之后静悄悄弹回默认值。
+ */
+async function runFloatBallSmoke(): Promise<{
+  visible: boolean
+  round: boolean
+  iconLoaded: boolean
+  dotVisible: boolean
+  hoverFits: boolean
+  hiddenBeforeClick: boolean
+  clickShownWindow: boolean
+  offscreenClamped: boolean
+  snappedToEdge: boolean
+  menuFocusHandoff: boolean
+  menuOffersRestart: boolean
+  menuRestartRelaunches: boolean
+  hiddenByMenu: boolean
+  restoredByTray: boolean
+  trayLabelFollowsState: boolean
+  autoStartPersisted: boolean
+  passed: boolean
+}> {
+  const failed = { visible: false, round: false, iconLoaded: false, dotVisible: false, hoverFits: false, hiddenBeforeClick: false, clickShownWindow: false, offscreenClamped: false, snappedToEdge: false, menuFocusHandoff: false, menuOffersRestart: false, menuRestartRelaunches: false, hiddenByMenu: false, restoredByTray: false, trayLabelFollowsState: false, autoStartPersisted: false, passed: false }
+  // 悬浮球或主窗口缺失时的失败态。
+  if (!floatBallWindow || floatBallWindow.isDestroyed() || !mainWindow) return failed
+  const ballWindow = floatBallWindow
+  // 本轮受测的悬浮球窗口。
+  const bounds = ballWindow.getBounds()
+  // 悬浮球窗口边界。
+  const visible = ballWindow.isVisible()
+  // 悬浮球是否真的显示出来了。
+  const round = bounds.width === bounds.height && bounds.width === FLOAT_BALL_SIZE
+  // 宽高相等才可能是个圆（圆角是页面画的，窗口本身必须是正方形）。
+  const shadowReach = FLOAT_BALL_SHADOW_OFFSET_Y + FLOAT_BALL_SHADOW_BLUR
+  // 投影向下画出去的最远距离（向上少偏移那一点，两侧就是模糊半径）。
+  const measureScript = `(() => {
+    const ball = document.getElementById('ball');
+    ball.style.transform = 'scale(${FLOAT_BALL_HOVER_SCALE})';
+    const box = ball.getBoundingClientRect();
+    const fits = box.left >= ${FLOAT_BALL_SHADOW_BLUR}
+      && box.top >= ${FLOAT_BALL_SHADOW_BLUR - FLOAT_BALL_SHADOW_OFFSET_Y}
+      && window.innerWidth - box.right >= ${FLOAT_BALL_SHADOW_BLUR}
+      && window.innerHeight - box.bottom >= ${shadowReach};
+    ball.style.transform = '';
+    return {
+      icon: document.getElementById('logo').naturalWidth > 0,
+      dot: getComputedStyle(document.getElementById('dot')).display === 'block',
+      fits
+    };
+  })()`
+  // 页面里量一遍：悬停放大之后的圆连投影一起，必须还留在窗口里面。
+  const painted = await ballWindow.webContents.executeJavaScript(measureScript)
+    .catch(() => ({ icon: false, dot: false, fits: false })) as { icon: boolean; dot: boolean; fits: boolean }
+  // 页面里的实际渲染结果。
+  const contentsId = ballWindow.webContents.id
+  // 悬浮球 webContents 标识（IPC 处理器按它认人）。
+
+  hideMainWindow()
+  await new Promise((resolve) => setTimeout(resolve, smokeFocusGuardSettleMs))
+  const hiddenBeforeClick = !isMainWindowPresented()
+  // 自检：单击之前主窗体确实是藏着的。
+  beginFloatBallDrag(contentsId)
+  endFloatBallDrag(contentsId)
+  flushPendingShow()
+  const clickShownWindow = hiddenBeforeClick && isMainWindowPresented()
+  // 单击悬浮球是否把主窗体呼了出来。
+
+  const workArea = screen.getDisplayNearestPoint({ x: bounds.x + FLOAT_BALL_SIZE / 2, y: bounds.y + FLOAT_BALL_SIZE / 2 }).workArea
+  // 悬浮球所在显示器的工作区。
+  const rescued = clampFloatBallPosition({ x: workArea.x - 5000, y: workArea.y - 5000 })
+  // 把一个远在屏幕外的坐标夹回来之后的落点。
+  const rescuedArea = screen.getDisplayNearestPoint({ x: rescued.x + FLOAT_BALL_SIZE / 2, y: rescued.y + FLOAT_BALL_SIZE / 2 }).workArea
+  // 落点最后归属的那块屏幕的工作区。得按落点重新问一次，不能拿球原来那块屏幕来比：
+  // clampFloatBallPosition 是按「离哪块屏最近」收人的，球停在副屏时，往左上偏 5000 像素的那个点
+  // 离主屏更近，于是被夹进主屏——用副屏的工作区去量主屏里的坐标，量出来必然不合格。
+  const movedIntoView = rescued.x > workArea.x - 5000 && rescued.y > workArea.y - 5000
+  // 自检：这一夹确实把点挪动了，而不是原样放行。
+  const offscreenClamped = movedIntoView
+    && rescued.x >= rescuedArea.x && rescued.y >= rescuedArea.y
+    && rescued.x + FLOAT_BALL_SIZE <= rescuedArea.x + rescuedArea.width
+    && rescued.y + FLOAT_BALL_SIZE <= rescuedArea.y + rescuedArea.height
+  // 拖到屏幕外面的球必须被拉回某块屏幕的工作区，否则就点不着也拖不回来了。
+  const snappedToEdge = clampFloatBallPosition({ x: workArea.x + 5, y: workArea.y + 200 }).x === workArea.x
+  // 松手时离左边缘足够近是否吸了过去（可见圆自己还隔着那圈透明边，不会真贴上屏幕）。
+
+  // 右键菜单弹着的时候，球必须临时变成可聚焦的：原生菜单是靠「拥有它的窗口失焦」来取消的，
+  // 而球平时是 focusable: false，于是菜单弹出来之后点应用外面任何地方都不算数，一直挂在屏幕上
+  // （用户报的就是这个）。这里量的是那一让一还——让出去时球可聚焦、同时按住了「失焦不隐藏」；
+  // 菜单关掉之后两样都归位。
+  showMainWindow()
+  await new Promise((resolve) => setTimeout(resolve, smokeFocusGuardSettleMs))
+  // 等过焦点保护窗口再往下走：保护期内 handleMainWindowBlur 直接返回，
+  // 不等的话下面那条「失焦了也没藏」是保护挡的，跟锁没关系，等于什么都没量。
+  const lockBaseline = windowVisibilityLockCount
+  // 弹菜单之前的活动锁数量。
+  const focusableBeforeMenu = ballWindow.isFocusable()
+  const menu = showFloatBallMenu(contentsId)
+  // 本轮弹出的右键菜单（拿回来是为了能在这儿把它关掉，不留一个挂在屏幕上的菜单）。
+  const focusableDuringMenu = Boolean(menu) && !focusableBeforeMenu && ballWindow.isFocusable()
+  // 菜单弹着时球是可聚焦的——这一条成立，点应用外面才取消得掉菜单。
+  const heldDuringMenu = windowVisibilityLockCount === lockBaseline + 1
+  // 借焦点的同时按住了「失焦不隐藏」那把挡板。
+  handleMainWindowBlur()
+  const mainStayedDuringMenu = isMainWindowPresented()
+  // 借焦点这一下会让开着的主窗体失焦，但不该因此把主窗体自动藏起来：
+  // 用户是在球上点了右键，不是要收起窗口。
+  menu?.closePopup(ballWindow)
+  await new Promise((resolve) => setTimeout(resolve, smokeFocusGuardSettleMs))
+  const menuFocusHandoff = focusableDuringMenu && heldDuringMenu && mainStayedDuringMenu
+    && !ballWindow.isFocusable() && windowVisibilityLockCount === lockBaseline
+  // 关掉之后两样都得还回去：球重新变成不可聚焦（否则单击球就会让主窗体失焦自动隐藏，
+  // 球从此呼不出窗口），锁也得回到弹之前的数量（漏一把等于失焦隐藏彻底失效）。
+
+  const floatBallMenuLabels = buildFloatBallMenuTemplate()
+    .map((item) => item.label || '')
+    .filter((label): label is string => Boolean(label))
+  // 悬浮球右键菜单文案。
+  const menuOffersRestart = floatBallMenuLabels.includes('重新启动') && trayMenuLabels.includes('重新启动')
+  // 球和托盘两处都得有「重新启动」这一条。
+
+  // 「重新启动」得是真的重启进程，不是把渲染层刷一遍——两者在界面上几乎看不出区别，
+  // 曾经就是后者。真按下去这个进程当场就没了，所以把 relaunch/quit 换成记账的桩，
+  // 只看它到底喊了什么、顺序对不对：relaunch 只是登记「等我退了再启动」，
+  // 后面必须紧跟 quit，反过来或者少一半都不是重启。刷渲染层则一声都不会喊。
+  const restartCalls: string[] = []
+  // 菜单里那条「重新启动」实际喊出来的调用顺序。
+  const originalRelaunch = app.relaunch
+  const originalQuit = app.quit
+  app.relaunch = () => {
+    restartCalls.push('relaunch')
+  }
+  app.quit = () => {
+    restartCalls.push('quit')
+  }
+  try {
+    for (const template of [buildFloatBallMenuTemplate(), buildTrayMenuTemplate()]) {
+      const restartItem = template.find((item) => item.label === '重新启动')
+      // 这一条的 click。回调本身不看参数（菜单项与窗口引用都不用），所以直接当无参函数调。
+      ;(restartItem?.click as unknown as (() => void) | undefined)?.()
+    }
+  } finally {
+    app.relaunch = originalRelaunch
+    app.quit = originalQuit
+  }
+  const menuRestartRelaunches = restartCalls.join(',') === 'relaunch,quit,relaunch,quit'
+  // 两处各喊一遍 relaunch + quit。
+
+  setFloatBallEnabled(false)
+  const hiddenByMenu = floatBallWindow === null
+  // 右键「隐藏悬浮球」是否真把球收掉了。
+  const trayLabelWhenHidden = trayMenuLabels.includes('显示悬浮球') && !trayMenuLabels.includes('隐藏悬浮球')
+  // 球收起来之后，托盘那条得变成「显示悬浮球」。
+  setFloatBallEnabled(true)
+  const restoredByTray = Boolean(floatBallWindow && !floatBallWindow.isDestroyed())
+  // 托盘菜单那条是否还能把球找回来（否则「隐藏悬浮球」就是个单向门）。
+  const trayLabelWhenShown = trayMenuLabels.includes('隐藏悬浮球') && !trayMenuLabels.includes('显示悬浮球')
+  // 球开着的时候反过来，得是「隐藏悬浮球」。
+  const trayLabelFollowsState = trayLabelWhenHidden && trayLabelWhenShown
+  // 两面都对上才算翻面：只查一面的话，文案写死成任意一个都能骗过去。
+
+  const stored = readData()
+  // 当前应用数据（冒烟跑在隔离的数据文件上，改了不影响真实配置）。
+  const flippedAutoStart = !stored.settings.floatBallAutoStart
+  writeData({ ...stored, settings: { ...stored.settings, floatBallAutoStart: flippedAutoStart } })
+  const autoStartPersisted = readData().settings.floatBallAutoStart === flippedAutoStart
+  // 「启动时打开悬浮球」能不能存下来。normalizeSettings 是一张白名单，
+  // 漏登记的字段读回来就被悄悄丢掉：界面上勾了、当场也生效，重启之后却弹回默认值。
+  writeData(stored)
+
+  return {
+    visible,
+    round,
+    iconLoaded: Boolean(painted?.icon),
+    dotVisible: Boolean(painted?.dot),
+    hoverFits: Boolean(painted?.fits),
+    hiddenBeforeClick,
+    clickShownWindow,
+    offscreenClamped,
+    snappedToEdge,
+    menuFocusHandoff,
+    menuOffersRestart,
+    menuRestartRelaunches,
+    hiddenByMenu,
+    restoredByTray,
+    trayLabelFollowsState,
+    autoStartPersisted,
+    passed: visible && round && Boolean(painted?.icon) && Boolean(painted?.dot) && Boolean(painted?.fits) && clickShownWindow && offscreenClamped && snappedToEdge && menuFocusHandoff && menuOffersRestart && menuRestartRelaunches && hiddenByMenu && restoredByTray && trayLabelFollowsState && autoStartPersisted
+  }
 }
 
 /**
@@ -4634,6 +5330,8 @@ async function emitSmokeStatus(): Promise<void> {
   // 窗口失焦后单次快捷键重新呼出烟测结果。
   const trayClickToggleSmoke = await runTrayClickToggleSmoke()
   // 托盘图标单击呼出与收起烟测结果。
+  const floatBallSmoke = await runFloatBallSmoke()
+  // 悬浮球烟测结果。
   const nativeDialogVisibilitySmoke = await runNativeDialogVisibilitySmoke()
   // 原生文件对话框打开期间主窗口可见性烟测结果。
   const restoreVisibilitySmoke = runRestoreVisibilitySmoke()
@@ -4661,7 +5359,7 @@ async function emitSmokeStatus(): Promise<void> {
   // 当前显示器尺寸下预期使用的固定顶部距离。
   const configuredShortcut = readData().settings.shortcut
   // 当前配置的全局快捷键。
-  const status = { windowVisible: isMainWindowPresented(), windowBounds, windowVerticalCenterOffset, windowTopOffset, expectedWindowTopOffset, taskbarHidden: mainWindowSkipsTaskbar, configuredShortcut, windowToggleSmoke, shortcutClipboardSearchSmoke, pluginFixedHeightSmoke, applicationLaunchHideSmoke, windowRecallAfterBlurSmoke, trayClickToggleSmoke, nativeDialogVisibilitySmoke, restoreVisibilitySmoke, updateDialogVisibilitySmoke, updateVisibilityHandoffSmoke, trayReady: Boolean(tray), trayMenuLabels, shortcutRegistered, applicationCount: applications.length, applicationIconCount, qqApplicationCount, qqApplicationIconCount, qqApplicationPngIconCount, uninstallApplicationCount, rendererSmoke, localDataSmoke }
+  const status = { windowVisible: isMainWindowPresented(), windowBounds, windowVerticalCenterOffset, windowTopOffset, expectedWindowTopOffset, taskbarHidden: mainWindowSkipsTaskbar, configuredShortcut, windowToggleSmoke, shortcutClipboardSearchSmoke, pluginFixedHeightSmoke, applicationLaunchHideSmoke, windowRecallAfterBlurSmoke, trayClickToggleSmoke, floatBallSmoke, nativeDialogVisibilitySmoke, restoreVisibilitySmoke, updateDialogVisibilitySmoke, updateVisibilityHandoffSmoke, trayReady: Boolean(tray), trayMenuLabels, shortcutRegistered, applicationCount: applications.length, applicationIconCount, qqApplicationCount, qqApplicationIconCount, qqApplicationPngIconCount, uninstallApplicationCount, rendererSmoke, localDataSmoke }
   // 桌面烟测状态。
   const serializedStatus = JSON.stringify(status)
   // 序列化后的烟测状态。
@@ -5170,13 +5868,57 @@ function applyAutoLaunch(enabled: boolean): { requested: boolean; openAtLogin: b
   }
 }
 /**
- * 重新加载应用资源（托盘菜单）。
- * 仅刷新渲染页与缓存，不退出进程、不 relaunch。
+ * 真正重启应用：先登记重启、再退出，由 Electron 的 relauncher 等本进程退干净之后拉起新实例。
+ *
+ * relaunch 只是登记「等我退了再启动」，它自己不结束进程，所以后面必须紧跟一个 quit。
+ * 不传 args：默认照抄 process.argv.slice(1)，命令行开关（例如冒烟用的 --user-data-dir）不会丢。
+ * 设置与本地数据都是同步写文件的，走到这里已经在盘上，不用在这儿再刷一遍。
+ *
+ * 开发模式下 execPath 是 electron.exe，新实例不再是 electron-vite 的子进程，
+ * 它那套热重启因此管不到这一个；自测时把新窗口关掉重新 pnpm dev 即可。
  */
-function reloadApplicationResources(): void {
-  if (!mainWindow || mainWindow.isDestroyed()) return
-  // 忽略 HTTP 缓存，确保拿到最新前端资源。
-  mainWindow.webContents.reloadIgnoringCache()
+function restartApplication(): void {
+  app.relaunch()
+  app.quit()
+}
+
+/**
+ * 托盘右键菜单模板。悬浮球那条的文案跟着当前状态翻面：开着就是「隐藏悬浮球」，收起来就是「显示悬浮球」。
+ * 菜单是 setContextMenu 时的快照，所以每次状态变化都要 refreshTrayMenu() 重建，否则文案会停在上一轮。
+ * click 里再读一次真实状态，不用重建那一刻捕获的值：万一快照真的过期了，也是文案旧、动作对，而不是反着来。
+ */
+function buildTrayMenuTemplate(): Electron.MenuItemConstructorOptions[] {
+  return [
+    {
+      label: '显示 / 隐藏',
+      click: () => toggleWindow()
+    },
+    {
+      label: isFloatBallVisible() ? '隐藏悬浮球' : '显示悬浮球',
+      click: () => setFloatBallEnabled(!isFloatBallVisible())
+    },
+    {
+      label: '重新启动',
+      click: () => restartApplication()
+    },
+    { type: 'separator' },
+    {
+      label: '退出',
+      click: () => app.quit()
+    }
+  ]
+}
+
+/** 重建托盘菜单，让悬浮球那条的文案跟着当前状态翻面（setContextMenu 存的是快照，不重建就不会变）。 */
+function refreshTrayMenu(): void {
+  if (!tray || tray.isDestroyed()) return
+  const menuTemplate = buildTrayMenuTemplate()
+  // 托盘右键菜单项。
+  trayMenuLabels = menuTemplate
+    .map((item) => item.label || '')
+    .filter((label): label is string => Boolean(label))
+  // 供 smoke 状态上报的菜单文案。
+  tray.setContextMenu(Menu.buildFromTemplate(menuTemplate))
 }
 
 /**
@@ -5185,29 +5927,9 @@ function reloadApplicationResources(): void {
 function createTray(): void {
   const trayIcon = nativeImage.createFromPath(applicationIconPath)
   // 由正式应用图标生成的系统托盘图标。
-  const menuTemplate = [
-    {
-      label: '显示 / 隐藏',
-      click: () => toggleWindow()
-    },
-    {
-      label: '重新启动',
-      click: () => reloadApplicationResources()
-    },
-    { type: 'separator' as const },
-    {
-      label: '退出',
-      click: () => app.quit()
-    }
-  ]
-  // 托盘右键菜单项。
-  trayMenuLabels = menuTemplate
-    .map((item) => ('label' in item ? item.label : ''))
-    .filter((label): label is string => Boolean(label))
-  // 供 smoke 状态上报的菜单文案。
   tray = new Tray(trayIcon)
   tray.setToolTip('AToolBox')
-  tray.setContextMenu(Menu.buildFromTemplate(menuTemplate))
+  refreshTrayMenu()
   // 右键菜单归 setContextMenu，左键单击走这里：呼出/收起主窗体。
   tray.on('click', handleTrayClick)
 }
@@ -5261,6 +5983,8 @@ function compareApplicationVersions(left: string, right: string): number {
 
 /** 向渲染层广播当前应用更新状态。 */
 function emitApplicationUpdateState(): void {
+  // 悬浮球那颗红点不跟主窗体共命运，先推它：主窗体没建好或已销毁不该连红点一起吞掉。
+  sendFloatBallUpdateState()
   if (!mainWindow || mainWindow.isDestroyed()) return
   mainWindow.webContents.send('settings:update-state-changed', applicationUpdateState)
 }
@@ -6513,6 +7237,10 @@ function registerIpc(): void {
       registerShortcut()
       throw new Error('快捷键已被系统或其他应用占用')
     }
+    // 悬浮球放在开机自启之前生效：那一步失败会抛错，但它只回滚 autoLaunch，
+    // 悬浮球开关已经落盘了，不该等到下次启动才看见。
+    syncFloatBallWindow(data.settings.floatBallEnabled)
+    refreshTrayMenu()
     try {
       applyAutoLaunch(data.settings.autoLaunch)
     } catch (error) {
@@ -6658,6 +7386,15 @@ function registerIpc(): void {
   ipcMain.on('float-image:drag-end', (event) => endFloatImageDrag(event.sender.id))
   ipcMain.on('float-image:menu', (event) => showFloatImageMenu(event.sender.id))
   ipcMain.on('float-image:close', (event) => findFloatImageWindow(event.sender.id)?.close())
+  ipcMain.handle('float-ball:state', (event) => (isFloatBallContents(event.sender.id)
+    ? { icon: getFloatBallIconDataUrl(), updateAvailable: Boolean(applicationUpdateState.updateAvailable) }
+    : { icon: '', updateAvailable: false }))
+  ipcMain.on('float-ball:drag-begin', (event) => beginFloatBallDrag(event.sender.id))
+  ipcMain.on('float-ball:drag-update', (event) => updateFloatBallDrag(event.sender.id))
+  ipcMain.on('float-ball:drag-end', (event) => endFloatBallDrag(event.sender.id))
+  ipcMain.on('float-ball:menu', (event) => {
+    showFloatBallMenu(event.sender.id)
+  })
   ipcMain.handle('notification:show', (_event, payload: { title?: unknown; body?: unknown }) => {
     return showSystemNotification(String(payload?.title || 'AToolBox'), String(payload?.body || ''))
   })
@@ -6712,6 +7449,8 @@ app.whenReady().then(async () => {
   if (process.platform === 'win32') app.setAppUserModelId('AToolBox')
   // 图标缓存要在任何一次应用扫描之前就位，否则首屏会白白错过所有已落盘的图标。
   initializeApplicationIconCache(app.getPath('userData'))
+  // 冒烟的 userData 是隔离的空目录，先热一小批图标再建窗（为什么必须在建窗之前，见函数注释）。
+  if (process.env.ATOOLBOX_SMOKE === '1') await warmApplicationIconsForSmoke()
   // 移除默认应用菜单，避免 View > Reload / Ctrl+R 触发刷新。
   Menu.setApplicationMenu(null)
   app.on('browser-window-created', (_event, window) => disableWindowSystemMenu(window))
@@ -6725,11 +7464,17 @@ app.whenReady().then(async () => {
   createWindow()
   createTray()
   registerIpc()
+  // 悬浮球放在 registerIpc 之后：它的页面一上来就要 float-ball:state 取图标，通道得先在。
+  initializeFloatBall()
   warmScreenPickOverlays()
   warmScreenPickCapture()
   screen.on('display-added', warmScreenPickOverlays)
   screen.on('display-removed', warmScreenPickOverlays)
   screen.on('display-metrics-changed', warmScreenPickOverlays)
+  // 副屏被拔掉、分辨率改小之后，悬浮球可能正停在已经不存在的坐标上，重新夹一次。
+  screen.on('display-added', reclampFloatBallWindow)
+  screen.on('display-removed', reclampFloatBallWindow)
+  screen.on('display-metrics-changed', reclampFloatBallWindow)
   registerShortcut()
   // 上一次更新用完的安装包、以及崩溃留下的 .download 半成品，这时候基本没人再用了，顺手清掉。
   // Windows 上安装器有可能还没退出、锁着 exe，那次删不掉也无所谓，下次启动再删。

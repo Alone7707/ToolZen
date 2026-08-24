@@ -251,6 +251,23 @@ const api = {
   showFloatImageMenu: () => { ipcRenderer.send('float-image:menu') },
   /** 悬浮图片窗口请求关闭自身。 */
   closeFloatImage: () => { ipcRenderer.send('float-image:close') },
+  /** 悬浮球窗口读取应用图标与新版本状态（一次拉齐，避免漏掉建窗时那一次推送）。 */
+  getFloatBallState: () => invoke('float-ball:state'),
+  /** 悬浮球按下：记录拖动起点。单击与拖动由主进程按光标位移区分。 */
+  beginFloatBallDrag: () => { ipcRenderer.send('float-ball:drag-begin') },
+  /** 悬浮球拖动中跟随光标移动。 */
+  updateFloatBallDrag: () => { ipcRenderer.send('float-ball:drag-update') },
+  /** 悬浮球抬手：走出阈值算拖动并吸边，没走出算单击呼出主窗体。 */
+  endFloatBallDrag: () => { ipcRenderer.send('float-ball:drag-end') },
+  /** 悬浮球弹出右键菜单（显示主窗体 / 设置 / 隐藏悬浮球 / 退出）。 */
+  showFloatBallMenu: () => { ipcRenderer.send('float-ball:menu') },
+  /** 悬浮球监听「有没有新版本」，用来点亮右上角红点。 */
+  onFloatBallUpdateState: (callback: (available: boolean) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, available: boolean) => callback(available)
+    // 悬浮球新版本提示监听器。
+    ipcRenderer.on('float-ball:update-state', listener)
+    return () => ipcRenderer.removeListener('float-ball:update-state', listener)
+  },
   onShortcutClipboardImageCandidate: (callback: (dataUrl: string) => void) => {
     const listener = (_event: Electron.IpcRendererEvent, dataUrl: string) => callback(dataUrl)
     // 快捷键唤出时剪贴板图片候选监听器。

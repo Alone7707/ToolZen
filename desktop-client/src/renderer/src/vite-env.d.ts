@@ -409,6 +409,10 @@ type Settings = {
   sessionResetSeconds: number
   autoLaunch: boolean
   autoUpdate: boolean
+  /** 是否显示桌面悬浮球。 */
+  floatBallEnabled: boolean
+  /** 启动时是否自动打开悬浮球。 */
+  floatBallAutoStart: boolean
   apiBaseUrl: string
   syncEnabled: boolean
   serverToken: string
@@ -649,6 +653,18 @@ type AToolBoxApi = {
   showFloatImageMenu: () => void
   /** 悬浮图片窗口请求关闭自身（仅悬浮窗使用）。 */
   closeFloatImage: () => void
+  /** 悬浮球窗口读取应用图标与新版本状态（仅悬浮球使用）。 */
+  getFloatBallState: () => Promise<{ icon: string; updateAvailable: boolean }>
+  /** 悬浮球按下，记录拖动起点（仅悬浮球使用）。 */
+  beginFloatBallDrag: () => void
+  /** 悬浮球拖动中跟随光标更新（仅悬浮球使用）。 */
+  updateFloatBallDrag: () => void
+  /** 悬浮球抬手：拖动落位或按单击处理（仅悬浮球使用）。 */
+  endFloatBallDrag: () => void
+  /** 悬浮球弹出右键菜单（仅悬浮球使用）。 */
+  showFloatBallMenu: () => void
+  /** 悬浮球监听有无新版本，用于红点提示（仅悬浮球使用）。 */
+  onFloatBallUpdateState: (callback: (available: boolean) => void) => () => void
   /** 快捷键唤出时剪贴板图片候选。 */
   onShortcutClipboardImageCandidate: (callback: (dataUrl: string) => void) => () => void
   saveSettings: (settings: Settings) => Promise<Settings>

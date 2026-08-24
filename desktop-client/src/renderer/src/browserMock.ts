@@ -33,6 +33,8 @@ const initialData: AppData = {
     sessionResetSeconds: 30,
     autoLaunch: false,
     autoUpdate: true,
+    floatBallEnabled: true,
+    floatBallAutoStart: true,
     apiBaseUrl: 'http://localhost:3000',
     syncEnabled: false,
     serverToken: '',
@@ -667,6 +669,13 @@ function createBrowserApi(): AToolBoxApi {
     endFloatImageDrag: () => undefined,
     showFloatImageMenu: () => undefined,
     closeFloatImage: () => undefined,
+    /** The float ball is a desktop-only window, so the browser mock keeps every hook inert. */
+    getFloatBallState: async () => ({ icon: '', updateAvailable: false }),
+    beginFloatBallDrag: () => undefined,
+    updateFloatBallDrag: () => undefined,
+    endFloatBallDrag: () => undefined,
+    showFloatBallMenu: () => undefined,
+    onFloatBallUpdateState: () => () => undefined,
     onShortcutClipboardImageCandidate: () => () => undefined,
     saveSettings: async (settings) => {
       const data = readBrowserData()
