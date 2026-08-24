@@ -1,0 +1,6 @@
+自动修复模式
+
+- Linux 本机应用搜索：原逻辑仅扫描 Windows .lnk/.appref-ms 与 macOS .app，Linux 安装的标准 .desktop 应用入口完全不会出现。现扫描 XDG 用户目录、/usr/local/share/applications、/usr/share/applications 和桌面目录。
+- Linux 应用启动：新增 Desktop Entry 的 Name、Exec、Hidden、NoDisplay、Path 解析，过滤隐藏入口并按 Exec 命令直接启动，支持常见引号、转义和桌面字段码。
+- Linux 应用刷新：Linux 目录监听改为非递归 fs.watch，并在入口目录变化后触发应用列表刷新。
+

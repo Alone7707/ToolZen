@@ -37,7 +37,7 @@ type PluginRecord = { id: number; name: string; code: string; description: strin
 type LocalApplication = { id: string; name: string; path: string; keywords: string; icon?: string; targetPath?: string; iconPath?: string; /** 快捷方式登记的启动参数；同一个 exe 的不同入口（如 OneNote 与便笺）只能靠它区分。 */ shortcutArgs?: string; launchCommand?: string; launchArgs?: string[] }
 type ApplicationLaunchPayload = { path: string; launchCommand?: string; launchArgs?: string[] }
 type WindowsSystemToolDefinition = { name: string; command: string; args?: string[]; keywords: string[] }
-type ShortcutApplicationDetails = { targetPath: string; iconPath: string; /** 图标序号；负值是「按资源 ID 取」的 Windows 约定，不能当成普通下标丢掉。 */ iconIndex: number; /** 快捷方式的启动参数；同一个 exe 靠它区分出不同的应用入口。 */ args: string; /** 快捷方式的工作目录，用于把相对图标路径还原成绝对路径。 */ workingDirectory: string }
+type ShortcutApplicationDetails = { targetPath: string; iconPath: string; /** 图标序号；负值是「按资源 ID 取」的 Windows 约定，不能当成普通下标丢掉。 */ iconIndex: number; /** 快捷方式的启动参数；同一个 exe 靠它区分出不同的应用入口。 */ args: string; /** 快捷方式的工作目录，用于把相对图标路径还原成绝对路径。 */ workingDirectory: string; /** Linux .desktop 展示名称。 */ displayName?: string; /** Linux .desktop 的实际启动命令。 */ launchCommand?: string; /** Linux .desktop 的启动参数。 */ launchArgs?: string[] }
 /** 扫描阶段的应用；iconIndex 只在主进程内部用于定位图标，不必发给渲染层。 */
 type ScannedApplication = Omit<LocalApplication, 'id' | 'icon'> & { iconIndex: number }
 /** 完成图标解析后的应用。iconIndex 一路保留到后台补齐：补齐时若退回 0，
@@ -1458,12 +1458,32 @@ function scanMacApplicationBundles(directory: string, files: string[] = []): str
 }
 
 /**
+ * 递归扫描 Linux 的 .desktop 应用入口文件。
+ */
+function scanLinuxDesktopEntries(directory: string, files: string[] = []): string[] {
+  if (!existsSync(directory)) return files
+  try {
+    for (const entry of readdirSync(directory)) {
+      const entryPath = join(directory, entry)
+      // 当前目录项的完整路径。
+      const entryStat = statSync(entryPath)
+      // 当前目录项状态。
+      if (entryStat.isDirectory()) scanLinuxDesktopEntries(entryPath, files)
+      else if (entryStat.isFile() && entry.toLowerCase().endsWith('.desktop')) files.push(entryPath)
+    }
+  } catch {
+    return files
+  }
+  return files
+}
+
+/**
  * 判断文件是否为可启动的应用入口。
  */
 function isLaunchableApplicationFile(fileName: string): boolean {
   const normalizedFileName = fileName.toLowerCase()
   // 标准化后的文件名。
-  return normalizedFileName.endsWith('.lnk') || normalizedFileName.endsWith('.appref-ms') || normalizedFileName.endsWith('.app')
+  return normalizedFileName.endsWith('.lnk') || normalizedFileName.endsWith('.appref-ms') || normalizedFileName.endsWith('.app') || normalizedFileName.endsWith('.desktop')
 }
 
 /**
@@ -1472,7 +1492,7 @@ function isLaunchableApplicationFile(fileName: string): boolean {
 function getApplicationDisplayName(filePath: string): string {
   const fileName = basename(filePath) || 'Unknown'
   // 文件名。
-  return fileName.replace(/\.(lnk|appref-ms|app)$/i, '')
+  return fileName.replace(/\.(lnk|appref-ms|app|desktop)$/i, '')
 }
 
 /**
@@ -1510,6 +1530,134 @@ function resolveShortcutIconPath(iconPath: string, workingDirectory: string, tar
     if (existsSync(resolvedPath)) return resolvedPath
   }
   return iconPath
+}
+
+/**
+ * 解析 .desktop 的 Exec 命令行，移除桌面环境专用字段码并保留可执行参数。
+ */
+function parseDesktopExec(value: string): string[] {
+  const args: string[] = []
+  // 解析后的命令参数。
+  let current = ''
+  // 当前正在构建的参数。
+  let quote = ''
+  // 当前引号类型。
+  let escaped = false
+  // 下一个字符是否按字面处理。
+  const pushCurrent = (): void => {
+    if (current) args.push(current)
+    current = ''
+  }
+  // 收束一个完整的参数。
+  for (let index = 0; index < value.length; index += 1) {
+    const character = value[index]
+    // 当前字符。
+    if (escaped) {
+      current += character
+      escaped = false
+      continue
+    }
+    if (character === '\\' && quote !== "'") {
+      escaped = true
+      continue
+    }
+    if (quote) {
+      if (character === quote) quote = ''
+      else current += character
+      continue
+    }
+    if (character === '"' || character === "'") {
+      quote = character
+      continue
+    }
+    if (/\s/.test(character)) {
+      pushCurrent()
+      continue
+    }
+    if (character === '%' && index + 1 < value.length) {
+      const fieldCode = value[index + 1]
+      // Desktop Entry 字段码，例如 %U、%f、%i；这些值由桌面环境注入，不能原样传给程序。
+      index += 1
+      if (fieldCode === '%') current += '%'
+      continue
+    }
+    current += character
+  }
+  if (escaped) current += '\\'
+  pushCurrent()
+  return args
+}
+
+/**
+ * 读取 Linux .desktop 文件并转换为统一的应用启动信息。
+ */
+function getLinuxDesktopApplicationDetails(filePath: string): ShortcutApplicationDetails | null {
+  try {
+    const lines = readFileSync(filePath, 'utf-8').split(/\r?\n/)
+    // .desktop 文件行。
+    let inDesktopEntry = false
+    // 是否正在读取 Desktop Entry 段。
+    let type = ''
+    // 桌面入口类型。
+    let name = ''
+    // 应用名称。
+    let localizedName = ''
+    // 本地化名称兜底。
+    let exec = ''
+    // 应用启动命令。
+    let icon = ''
+    // 应用图标路径或名称。
+    let workingDirectory = ''
+    // 应用工作目录。
+    let hidden = false
+    // 是否隐藏入口。
+    let noDisplay = false
+    // 是否不在应用菜单显示。
+    for (const line of lines) {
+      const trimmed = line.trim()
+      // 去掉空白后的配置行。
+      if (trimmed === '[Desktop Entry]') {
+        inDesktopEntry = true
+        continue
+      }
+      if (trimmed.startsWith('[')) {
+        inDesktopEntry = false
+        continue
+      }
+      if (!inDesktopEntry || !trimmed || trimmed.startsWith('#')) continue
+      const separator = trimmed.indexOf('=')
+      // 配置键和值之间的分隔位置。
+      if (separator <= 0) continue
+      const key = trimmed.slice(0, separator)
+      // 配置键。
+      const value = trimmed.slice(separator + 1).trim()
+      // 配置值。
+      if (key === 'Type') type = value
+      else if (key === 'Name') name = value
+      else if (key.startsWith('Name[')) localizedName = localizedName || value
+      else if (key === 'Exec') exec = value
+      else if (key === 'Icon') icon = value
+      else if (key === 'Path') workingDirectory = value
+      else if (key === 'Hidden') hidden = value.toLowerCase() === 'true'
+      else if (key === 'NoDisplay') noDisplay = value.toLowerCase() === 'true'
+    }
+    if ((type && type !== 'Application') || hidden || noDisplay) return null
+    const commandParts = parseDesktopExec(exec)
+    // 拆分后的可执行命令与参数。
+    if (!commandParts.length) return null
+    return {
+      targetPath: filePath,
+      iconPath: isAbsolute(icon) ? icon : '',
+      iconIndex: 0,
+      args: commandParts.slice(1).join(' '),
+      workingDirectory,
+      displayName: localizedName || name,
+      launchCommand: commandParts[0],
+      launchArgs: commandParts.slice(1)
+    }
+  } catch {
+    return null
+  }
 }
 
 /**
@@ -1587,6 +1735,7 @@ function getApplicationIconSource(application: ScannedApplication): ApplicationI
   const iconPath = application.iconPath || ''
   // 快捷方式登记的图标路径。
   if (iconPath && existsSync(iconPath)) return { path: iconPath, index: application.iconIndex }
+  if (process.platform === 'linux' && application.path.toLowerCase().endsWith('.desktop')) return { path: '', index: 0 }
   const targetPath = application.targetPath || ''
   // 应用目标路径。
   if (targetPath && existsSync(targetPath)) return { path: targetPath, index: 0 }
@@ -1680,6 +1829,16 @@ function getApplicationScanDirectories(): string[] {
   if (process.platform === 'darwin') {
     return ['/Applications', '/System/Applications', join(app.getPath('home'), 'Applications')]
   }
+  if (process.platform === 'linux') {
+    const dataHome = process.env.XDG_DATA_HOME || join(app.getPath('home'), '.local', 'share')
+    // XDG 用户数据目录，通常包含用户安装的 .desktop 文件。
+    return [
+      join(dataHome, 'applications'),
+      '/usr/local/share/applications',
+      '/usr/share/applications',
+      app.getPath('desktop')
+    ]
+  }
   return [
     join(app.getPath('appData'), 'Microsoft\\Windows\\Start Menu\\Programs'),
     join(process.env.ProgramData || 'C:\\ProgramData', 'Microsoft\\Windows\\Start Menu\\Programs'),
@@ -1704,11 +1863,11 @@ const applicationDirectoryDebounceMs = 800
  * 窗口唤出时还有一次兜底刷新，不至于退回「必须重启客户端」的老问题。
  */
 function watchApplicationDirectories(): void {
-  if (process.platform !== 'win32' && process.platform !== 'darwin') return
+  if (process.platform !== 'win32' && process.platform !== 'darwin' && process.platform !== 'linux') return
   for (const directory of getApplicationScanDirectories()) {
     if (!existsSync(directory)) continue
     try {
-      const watcher = watch(directory, { recursive: true, persistent: false }, (_event, fileName) => {
+      const watcher = watch(directory, { recursive: process.platform !== 'linux', persistent: false }, (_event, fileName) => {
         // 只关心应用入口文件；安装过程中的临时文件不必触发重扫。
         if (process.platform === 'win32' && fileName && !isLaunchableApplicationFile(String(fileName))) return
         if (applicationDirectoryChangeTimer) clearTimeout(applicationDirectoryChangeTimer)
@@ -1818,18 +1977,25 @@ function scanLocalApplications(): ResolvedApplication[] {
   // 本机应用入口目录。
   const shortcutPaths = process.platform === 'darwin'
     ? Array.from(new Set(applicationDirectories.flatMap((directory) => scanMacApplicationBundles(directory))))
+    : process.platform === 'linux'
+      ? Array.from(new Set(applicationDirectories.flatMap((directory) => scanLinuxDesktopEntries(directory))))
     : Array.from(new Set(applicationDirectories.flatMap((directory) => scanShortcutFiles(directory))))
   // 去重后的快捷方式路径。
   const applicationMap = new Map<string, ScannedApplication>()
   // 去重后的应用映射。
   // 不截断路径：截断会让新装软件因遍历顺序被静默丢弃，导致「搜不到」。
   for (const filePath of shortcutPaths.filter((shortcutPath) => isLaunchableApplicationFile(shortcutPath))) {
-    const name = getApplicationDisplayName(filePath)
-    // 应用展示名称。
     const shortcutDetails = process.platform === 'darwin'
-      ? { targetPath: filePath, iconPath: '', iconIndex: 0, args: '', workingDirectory: '' }
+      ? { targetPath: filePath, iconPath: '', iconIndex: 0, args: '', workingDirectory: '', displayName: undefined }
+      : process.platform === 'linux'
+        ? getLinuxDesktopApplicationDetails(filePath)
       : getShortcutApplicationDetails(filePath)
     // 快捷方式应用详情。
+    if (!shortcutDetails) continue
+    const name = process.platform === 'linux'
+      ? (shortcutDetails.displayName || getApplicationDisplayName(filePath))
+      : getApplicationDisplayName(filePath)
+    // 应用展示名称。
     const targetPath = shortcutDetails.targetPath
     // 应用目标路径。
     if (isNonLaunchShortcut(filePath, name, targetPath)) continue
@@ -1843,6 +2009,8 @@ function scanLocalApplications(): ResolvedApplication[] {
         iconPath: shortcutDetails.iconPath,
         iconIndex: shortcutDetails.iconIndex,
         shortcutArgs: shortcutDetails.args,
+        launchCommand: shortcutDetails.launchCommand,
+        launchArgs: shortcutDetails.launchArgs,
         keywords: [name, filePath, targetPath, shortcutDetails.args].filter(Boolean).join(',').toLowerCase()
       })
     }
@@ -1936,9 +2104,9 @@ async function openLocalApplication(payload: unknown): Promise<boolean> {
   if (!launch.path) throw new Error('应用路径为空')
   const commandPath = launch.launchCommand || launch.path
   // 实际启动命令路径。
-  if (launch.launchArgs?.length) {
-    if (!existsSync(commandPath)) throw new Error('应用路径不存在')
-    const child = spawn(commandPath, launch.launchArgs, { detached: true, stdio: 'ignore', windowsHide: true })
+  if (launch.launchArgs?.length || (process.platform === 'linux' && launch.launchCommand)) {
+    if (process.platform !== 'linux' && !existsSync(commandPath)) throw new Error('应用路径不存在')
+    const child = spawn(commandPath, launch.launchArgs || [], { detached: true, stdio: 'ignore', windowsHide: true })
     // 带参数的系统工具进程。
     child.unref()
     return true
