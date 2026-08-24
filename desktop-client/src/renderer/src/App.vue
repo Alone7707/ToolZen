@@ -2351,6 +2351,11 @@ function requestClosePersonalCenter(): void {
 
 /**
  * 侧栏左下角那颗返回键：启动器里是关掉个人中心，独立窗口里是收回启动器。
+ *
+ * 独立窗口里那颗按钮已经撤掉（见模板里的注释），所以下面 isAccountWindow 那条分支眼下没有
+ * UI 入口。整条收回链路仍然接着不动——渲染层这个函数、preload 的 reattachAccountWindow、
+ * 主进程的 account-window:reattach（关掉独立窗口并让启动器打开同一子页），烟测直接调那条
+ * API 覆盖它。要把收回重新摆到界面上（换个位置、进右键菜单）时不必重新接一遍线。
  */
 function handlePersonalCenterBack(): void {
   if (!isAccountWindow) {
@@ -4446,8 +4451,12 @@ onUnmounted(() => {
                 <HeartHandshake :size='18' /><span>打赏</span>
               </button>
             </nav>
-            <button type='button' class='settings-sidebar-back' @click='handlePersonalCenterBack'>
-              <ArrowLeft :size='16' /><span>{{ isAccountWindow ? '收回启动器' : '返回启动器' }}</span>
+            <!-- 跟上面那颗 ✕ 同一个道理，这颗键也只在启动器里出现：那里它是「退出个人中心、回到搜索」。
+                 独立窗口里它的含义是「收回启动器」——把这一页搬回启动器内嵌，可从托盘或悬浮球直接打开
+                 设置窗口的人从没「分离」过什么，冒出来一个让窗口消失、启动器里却多出一份个人中心的按钮
+                 只会让人以为自己点错了。收回那条链路本身没动（见 handlePersonalCenterBack），只是不再有按钮。 -->
+            <button v-if='!isAccountWindow' type='button' class='settings-sidebar-back' @click='handlePersonalCenterBack'>
+              <ArrowLeft :size='16' /><span>返回启动器</span>
             </button>
           </aside>
 
@@ -4465,7 +4474,11 @@ onUnmounted(() => {
                 <strong>{{ personalCenterTitle }}</strong>
                 <span>{{ personalCenterSubtitle }}</span>
               </div>
-              <button type='button' class='settings-modal-close personal-center-close' title='关闭'
+              <!-- 这颗 ✕ 只在启动器里出现：那里它是唯一的关闭入口（除了 Esc 和左下角那颗返回键）。
+                   独立窗口的自绘标题栏已经有一颗 ✕，而且点下去走的就是同一个 requestClosePersonalCenter，
+                   两颗完全同义的 ✕ 上下叠在右上角，还得让人猜它们是不是一回事。开发者专区那个独立窗口
+                   同源的顶栏里本来就没有这颗（见 DeveloperWindowApp.vue），这里跟它对齐。 -->
+              <button v-if='!isAccountWindow' type='button' class='settings-modal-close personal-center-close' title='关闭'
                 @click='requestClosePersonalCenter' @dblclick.stop>
                 <X :size='18' />
               </button>

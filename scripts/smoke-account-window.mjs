@@ -14,7 +14,8 @@ import { join, resolve } from 'node:path'
  *
  * 覆盖：双击顶栏分离、独立窗口的外壳几何与标题栏、主窗体的内嵌那份已关、
  * 独立窗口不改主窗体高度、点头像聚焦而不是再开一份、两个方向的实时同步、
- * 最大化时圆角归零、收回启动器、关掉之后还能再分离、✕ 等于关窗（不是收回）。
+ * 最大化时圆角归零、收回启动器、关掉之后还能再分离、标题栏的 ✕ 等于关窗（不是收回）、
+ * 顶栏那颗 ✕ 与侧栏那颗返回键只在启动器里有。
  */
 
 const desktopDir = resolve(process.cwd(), 'desktop-client')
@@ -369,8 +370,10 @@ function readAccountShell(session) {
       pageShadow: pageStyle.boxShadow,
       headerRegion: getComputedStyle(document.querySelector('.personal-center-header')).getPropertyValue('-webkit-app-region').trim(),
       headerIsDragSurface: document.querySelector('.personal-center-header').classList.contains('personal-center-drag-surface'),
+      inPageClose: document.querySelector('.personal-center-close') !== null,
+      titlebarClose: document.querySelector('.plugin-window-titlebar .plugin-window-control-close') !== null,
+      sidebarBack: document.querySelector('.settings-sidebar-back') !== null,
       activeNav,
-      backLabel: ((document.querySelector('.settings-sidebar-back') || {}).textContent || '').trim(),
       launcherTitlebar: document.querySelector('header.titlebar') !== null,
       launcherSearch: document.querySelector('.search-panel') !== null,
       loggedIn: document.querySelector('.account-panel') !== null,
@@ -462,7 +465,9 @@ async function run() {
         header: header !== null,
         region: header ? getComputedStyle(header).getPropertyValue('-webkit-app-region').trim() : '(无元素)',
         dragSurface: header ? header.classList.contains('personal-center-drag-surface') : false,
-        hint: header ? (header.getAttribute('title') || '') : ''
+        hint: header ? (header.getAttribute('title') || '') : '',
+        inPageClose: document.querySelector('.personal-center-close') !== null,
+        sidebarBack: ((document.querySelector('.settings-sidebar-back') || {}).textContent || '').trim()
       }
     })()`, '主窗体打开内嵌个人中心')
     /*
@@ -475,6 +480,11 @@ async function run() {
     assert(embedded.region === 'no-drag', '个人中心顶栏被声明成了原生拖动区，双击手势会被系统吞掉：' + JSON.stringify(embedded))
     assert(embedded.dragSurface, '个人中心顶栏没有挂上自绘拖动面：' + JSON.stringify(embedded))
     assert(embedded.hint.includes('双击'), '个人中心顶栏没有提示可以双击分离：' + JSON.stringify(embedded))
+    // 启动器里这颗 ✕ 是唯一的关闭入口（另外两条是 Esc 和侧栏左下角那颗返回键），必须在。
+    // 它同时是下面「独立窗口里没有它」那条的对照：选择器写错或按钮改名的话这里先炸，
+    // 不会让那条断言凭空为真。左下角那颗返回键同理，两颗都只在启动器里出现。
+    assert(embedded.inPageClose, '启动器里的个人中心顶栏没有那颗 ✕：' + JSON.stringify(embedded))
+    assert(embedded.sidebarBack === '返回启动器', '启动器里侧栏左下角那颗键不是「返回启动器」：' + JSON.stringify(embedded))
     log('主窗体内嵌个人中心已打开，顶栏同时是拖动面与双击手势区')
 
     // 双击顶栏分离。
@@ -510,11 +520,27 @@ async function run() {
     // 独立窗口里的顶栏就是一条普通标题条：拖窗口交给上面那条自绘标题栏，它自己不能再去拖主窗体。
     assert(shell.headerRegion === 'no-drag', '独立窗口里的个人中心顶栏被算进了原生拖动区：' + JSON.stringify(shell))
     assert(!shell.headerIsDragSurface, '独立窗口里的个人中心顶栏还挂着拖主窗体的拖动面：' + JSON.stringify(shell))
+    /*
+     * 顶栏里那颗 ✕ 在独立窗口里必须没有。
+     *
+     * 标题栏上已经有一颗，两颗点下去还是同一个 requestClosePersonalCenter；量出来一颗在
+     * top 0、一颗在 top 70，右边缘只差 20px，就是上下叠在右上角的两个同义按钮。开发者专区
+     * 那个独立窗口用的是同源顶栏，那边本来就没有这颗（DeveloperWindowApp.vue），两边对齐。
+     */
+    assert(shell.titlebarClose, '独立窗口的自绘标题栏里没有关闭按钮：' + JSON.stringify(shell))
+    assert(!shell.inPageClose, '独立窗口的个人中心顶栏里还留着那颗 ✕，右上角变成两颗同义的关闭按钮：' + JSON.stringify(shell))
+    /*
+     * 侧栏左下角那颗键同样不该在。
+     *
+     * 它在独立窗口里的含义是「收回启动器」，而从托盘或悬浮球直接打开设置窗口的人从没分离过什么，
+     * 一颗让窗口消失、启动器里却多出一份个人中心的按钮只会让人以为点错了。收回那条链路没删，
+     * 下面那一步直接调 preload 的 reattachAccountWindow 覆盖它。
+     */
+    assert(!shell.sidebarBack, '独立窗口的侧栏左下角还留着那颗返回键：' + JSON.stringify(shell))
     assert(!shell.launcherTitlebar, '个人中心独立窗口里还留着启动器的标题栏：' + JSON.stringify(shell))
     assert(!shell.launcherSearch, '个人中心独立窗口里还留着启动器的搜索面板：' + JSON.stringify(shell))
     assert(shell.loggedIn && !shell.loginPanel, '个人中心独立窗口没有读到登录态：' + JSON.stringify(shell))
     assert(shell.activeNav.join(' / ') === '我的账号', '个人中心独立窗口没有停在分离时的子页：' + JSON.stringify(shell.activeNav))
-    assert(shell.backLabel.includes('收回启动器'), '独立窗口里侧栏那颗返回键没有改成「收回启动器」：' + JSON.stringify(shell.backLabel))
     log('个人中心独立窗口的外壳与内容都已落地')
 
     await assertTitlebarDraggable(accountSession, '个人中心窗口')
@@ -645,11 +671,16 @@ async function run() {
       const labels = active.map((button) => (button.textContent || '').trim())
       return { ok: labels.some((label) => label.includes('设置')), labels }
     })()`, '独立窗口切到设置页')
-    // 点下去窗口就没了，等这次求值的返回值会等到超时，所以让它下一拍再点。
+    /*
+     * 收回改成直接调那条 preload API，不再点按钮——独立窗口里那颗返回键已经撤了（上面单独断过）。
+     * 覆盖的仍是原来那件事：主进程收到 account-window:reattach 之后要关掉独立窗口、并让启动器
+     * 按同一子页把内嵌那份打开。渲染层的按钮撤了不代表这条链路可以坏掉：它还整条接着，
+     * 将来把「收回」摆回界面上（换个位置、进右键菜单）时这一段就是它的现成回归。
+     * 一调窗口就没了，等这次求值的返回值会等到超时，所以让它下一拍再走。
+     */
     await evaluate(accountSession, `(() => {
-      const back = document.querySelector('.settings-sidebar-back')
-      if (!back) throw new Error('独立窗口侧栏里没有那颗返回键')
-      setTimeout(() => back.click(), 0)
+      if (typeof window.atoolbox.reattachAccountWindow !== 'function') throw new Error('preload 没有暴露 reattachAccountWindow')
+      setTimeout(() => window.atoolbox.reattachAccountWindow('settings'), 0)
       return true
     })()`)
     await waitForTargetGone((item) => item.url.includes('window=account'), '收回启动器后的个人中心独立窗口')
@@ -683,9 +714,10 @@ async function run() {
     log('收回之后可以再次双击分离，子页照旧带过去')
 
     // 独立窗口里的 ✕ 等于关窗，不是收回：关掉之后主窗体不该冒出一份内嵌的个人中心。
+    // 点的是标题栏那颗——顶栏里那颗已经撤了，独立窗口只留这一个关闭入口。
     await evaluate(accountSession, `(() => {
-      const close = document.querySelector('.personal-center-close')
-      if (!close) throw new Error('独立窗口里没有那颗关闭按钮')
+      const close = document.querySelector('.plugin-window-titlebar .plugin-window-control-close')
+      if (!close) throw new Error('独立窗口的标题栏里没有那颗关闭按钮')
       setTimeout(() => close.click(), 0)
       return true
     })()`)

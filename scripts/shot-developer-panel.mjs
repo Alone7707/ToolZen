@@ -286,7 +286,10 @@ async function reportAccountWindow(window) {
       title: ((document.querySelector('.plugin-window-title') || {}).textContent || '(无)').trim(),
       shell: shell ? Array.from(shell.classList).join(' ') : '(无)',
       activeNav: ((document.querySelector('.settings-sidebar-button.active') || {}).textContent || '(无)').trim(),
-      back: ((document.querySelector('.settings-sidebar-back') || {}).textContent || '(无)').trim(),
+      // 独立窗口里这两颗按钮都该是 false：顶栏的 ✕ 和侧栏左下角那颗返回键只在启动器里出现，
+      // 这里打印出来是为了截图取证时一眼看得出「不是渲染晚了」而是本来就没有。
+      inPageClose: document.querySelector('.personal-center-close') !== null,
+      sidebarBack: document.querySelector('.settings-sidebar-back') !== null,
       // 工作区要严丝合缝填满标题栏下面那一行：.workspace 本体写的是 100vh，多出一条标题栏就会被裁掉。
       workspaceFillsRow: Boolean(bar && workspace)
         && Math.abs(workspace.getBoundingClientRect().height - (window.innerHeight - bar.getBoundingClientRect().height)) <= 1,
