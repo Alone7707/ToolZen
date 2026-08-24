@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, reactive, watch } from 'vue'
-import { HeartHandshake, Loader2, RefreshCw, TriangleAlert } from 'lucide-vue-next'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { HeartHandshake, Loader2, RefreshCw, TriangleAlert, X } from 'lucide-vue-next'
 
 /**
  * 打赏。
@@ -12,6 +12,8 @@ import { HeartHandshake, Loader2, RefreshCw, TriangleAlert } from 'lucide-vue-ne
  * 只有这次没缓存成才是图床外链。图床因此只在后台换了新码时被请求一次，不再是每挂载一次面板都去拉。
  * 「打到废弃账户」这层顾虑靠缓存键兜着：换码就是换地址，缓存必然落空；等不及缓存过期就点「刷新」。
  * 外链那条退路仍然可能加载失败，所以下面接了 @error 兜底，把「图挂了」和「后台没配」分开说。
+ *
+ * 两张码在卡片里只有一百多像素宽，手机贴近屏幕反而对不上焦，所以点一下能放大到全窗口再扫。
  */
 
 const props = defineProps<{
@@ -59,6 +61,43 @@ watch(
     for (const key of Object.keys(failed)) delete failed[key]
   }
 )
+
+const previewKey = ref('')
+// 正在放大查看的渠道。卡片里那张只有 176-200px 宽，手机镜头离屏幕近一点就对不上焦，
+// 点开一张大的才扫得动。
+
+/**
+ * 放大查看的那张码。存渠道键、由 codes 现算，而不是把地址拷一份出来：
+ * 放大着的时候点了「刷新」、后台又换了新码，这里会跟着换成新地址，
+ * 而不是让人对着一张已经作废的码扫下去。渠道整个没了（后台清空了配置）就自动收起。
+ */
+const preview = computed(() => codes.value.find((item) => item.key === previewKey.value) || null)
+
+/** 关闭放大查看。 */
+function closePreview(): void {
+  previewKey.value = ''
+}
+
+/**
+ * Esc 收起放大查看。
+ *
+ * 挂在捕获阶段并且吃掉事件：这一页在独立的账户窗口里，Esc 本来是关窗口的，
+ * 不拦住的话「按 Esc 退出放大」会顺手把整个窗口关掉。
+ */
+function handlePreviewEscape(event: KeyboardEvent): void {
+  if (!previewKey.value || event.key !== 'Escape') return
+  event.preventDefault()
+  event.stopPropagation()
+  closePreview()
+}
+
+onMounted(() => {
+  window.addEventListener('keydown', handlePreviewEscape, true)
+})
+
+onUnmounted(() => {
+  window.removeEventListener('keydown', handlePreviewEscape, true)
+})
 </script>
 
 <template>
@@ -86,22 +125,45 @@ watch(
       <div v-else class="donation-codes">
         <figure v-for="code in codes" :key="code.key" class="donation-code">
           <div class="donation-code-frame">
-            <img
+            <button
               v-if="!failed[code.key]"
-              :src="code.url"
-              :alt="`${code.label}收款码`"
-              draggable="false"
-              decoding="async"
-              @error="failed[code.key] = true"
-            />
+              type="button"
+              class="donation-code-zoom"
+              :title="`点击放大${code.label}收款码`"
+              @click="previewKey = code.key"
+            >
+              <img
+                :src="code.url"
+                :alt="`${code.label}收款码`"
+                draggable="false"
+                decoding="async"
+                @error="failed[code.key] = true"
+              />
+            </button>
             <span v-else class="donation-code-fallback">图片没加载出来，<br />检查网络后点上面的「刷新」</span>
           </div>
           <figcaption class="donation-code-caption">
             <strong :class="`is-${code.key}`">{{ code.label }}</strong>
-            <small>打开{{ code.app }}扫一扫</small>
+            <small>点击放大，打开{{ code.app }}扫一扫</small>
           </figcaption>
         </figure>
       </div>
     </section>
+
+    <!-- 放大查看。点任意处或按 Esc 收起，不做遮罩内的滚动与缩放：一张码放大到能扫就够了。 -->
+    <div v-if="preview" class="donation-preview-overlay" role="presentation" @click="closePreview()">
+      <button type="button" class="donation-preview-close" title="关闭（Esc）" @click="closePreview()">
+        <X :size="18" />
+      </button>
+      <figure class="donation-preview">
+        <div class="donation-preview-frame">
+          <img :src="preview.url" :alt="`${preview.label}收款码`" draggable="false" />
+        </div>
+        <figcaption class="donation-code-caption donation-preview-caption">
+          <strong :class="`is-${preview.key}`">{{ preview.label }}</strong>
+          <small>打开{{ preview.app }}扫一扫，点任意处关闭</small>
+        </figcaption>
+      </figure>
+    </div>
   </div>
 </template>

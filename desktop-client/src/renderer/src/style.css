@@ -11678,6 +11678,11 @@ body,
   box-shadow: var(--ps-shadow-sm);
 }
 
+/* 码能点的时候把留白让给按钮，整张卡片都成为点击区；图挂了显示文案时留白还归方框自己。 */
+.donation-code-frame:has(.donation-code-zoom) {
+  padding: 0;
+}
+
 .donation-code-frame img {
   width: 100%;
   height: 100%;
@@ -11726,5 +11731,128 @@ body,
 
 .personal-center-page.dark .donation-code-caption strong.is-wechat {
   color: #5ddfa0;
+}
+
+/*
+ * 卡片里那张码本身就是按钮，去掉浏览器给按钮的默认底色边框，只留一个「能点」的光标。
+ *
+ * 这几条得挂 !important，跟上面圆形头像那处（.avatar-circle-button 一节）是同一个原因：
+ * 打赏面板挂在 .settings-modal 里，那边有一整族「button 默认即主按钮」的兜底规则——
+ * .settings-modal button、.settings-modal button:hover:not(:disabled)，还有启动器里那层
+ * .settings-modal-overlay.light/.dark .settings-modal button(:hover)。带上伪类之后它们的
+ * 权重比任何还算体面的类选择器都高，靠堆祖先类名压不住。压不住的样子是：收款码被刷成一块
+ * 蓝底主按钮、左右被 14px 内边距挤窄、鼠标移上去整块还会变成 hover 的蓝，光标是普通 pointer，
+ * 看上去根本不像一张能点开放大的图。
+ *
+ * 内边距从外面那层方框挪到按钮上（见 .donation-code-frame:has），这样方框留白也在按钮里，
+ * 整张白卡片都点得动，而不是只有正中间那张图能点。
+ */
+.donation-code-frame .donation-code-zoom {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  padding: 10px !important;
+  background: none !important;
+  border: 0 !important;
+  border-radius: 12px !important;
+  cursor: zoom-in !important;
+}
+
+.donation-code-frame .donation-code-zoom:focus-visible {
+  outline: 2px solid var(--ps-primary);
+  outline-offset: 3px;
+  border-radius: 6px;
+}
+
+/*
+ * 放大查看的遮罩。这里用 fixed 而不是像 .confirm-dialog-overlay 那样用 absolute：
+ * 打赏面板嵌在会滚动的内容区里，absolute 会跟着内容一起滚，码滚出视野就没法扫了。
+ *
+ * 压暗那一层的颜色写死，不走 --ps-on-surface：那个令牌是「表面上的字色」，深色主题下它是
+ * 接近白的 #f5f5f7，拿来当遮罩等于在深色界面上糊了一层灰白，底下的说明文字和关闭圈
+ * （都按「遮罩是暗的」定死成白色）当场糊成一片。两种主题下都用同一层暗色最省事。
+ */
+.donation-preview-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(29, 29, 31, 0.62);
+  backdrop-filter: blur(6px);
+  cursor: zoom-out;
+}
+
+.donation-preview {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+  justify-items: center;
+}
+
+/* 底色仍旧固定为白，理由同上面的 .donation-code-frame。 */
+.donation-preview-frame {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: min(340px, 72vw, 60vh);
+  height: min(340px, 72vw, 60vh);
+  padding: 16px;
+  background: #fff;
+  border-radius: 16px;
+  box-shadow: var(--ps-shadow-xl);
+}
+
+.donation-preview-frame img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  -webkit-user-drag: none;
+}
+
+/* 遮罩压暗了背景，说明文字得自己定死颜色，不能跟着 --ps-on-surface-variant 走。 */
+.donation-preview-caption strong {
+  font-size: 15px;
+}
+
+/* 渠道色也一律走浅色那一档：遮罩两种主题下都是暗的，浅色主题那个深蓝压在上面看不清。 */
+.donation-preview-caption strong.is-alipay {
+  color: #69b1ff;
+}
+
+.donation-preview-caption strong.is-wechat {
+  color: #5ddfa0;
+}
+
+.donation-preview-caption small {
+  color: rgba(255, 255, 255, 0.82);
+  font-size: 12px;
+}
+
+/* 同上，也得靠 !important 压住那一族 .settings-modal button，否则这个关闭圈会变成一枚蓝色方按钮。 */
+.donation-preview-overlay .donation-preview-close {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0 !important;
+  color: #fff;
+  background: rgba(255, 255, 255, 0.16) !important;
+  border: 1px solid rgba(255, 255, 255, 0.28) !important;
+  border-radius: 50% !important;
+  cursor: pointer;
+  transition: background 120ms ease;
+}
+
+.donation-preview-overlay .donation-preview-close:hover {
+  background: rgba(255, 255, 255, 0.28) !important;
 }
 

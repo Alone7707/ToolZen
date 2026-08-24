@@ -36,6 +36,22 @@ function assert(condition, message) {
 }
 
 /**
+ * 把 getComputedStyle 给的颜色解析成 0-1 的三个通道加 alpha。
+ *
+ * 两种写法都要吃：rgba() 给 0-255，color(srgb ...) 给 0-1——同一条 background 声明，
+ * 写成 color-mix() 时算出来就是后一种，直接比字符串会看走眼。
+ */
+function parseColor(text) {
+  const numbers = String(text).match(/-?\d*\.?\d+/g)
+  if (!numbers || numbers.length < 3) return null
+  const scale = String(text).includes('srgb') ? 1 : 255
+  return {
+    channels: numbers.slice(0, 3).map((value) => Number(value) / scale),
+    alpha: numbers.length > 3 ? Number(numbers[3]) : 1
+  }
+}
+
+/**
  * 画一张「看起来像收款码」的内联 SVG 二维码。
  *
  * 用 data URL 而不是真的图床地址：取证脚本不该依赖网络，一次 DNS 失败就会把组件的
@@ -274,8 +290,239 @@ async function reportDonationState(window, label, expectedCodes) {
   return state
 }
 
-/** 关掉开关那一轮的取证：侧栏没有这一项，页面也被打回「我的账号」。 */
-async function reportDisabledState(window) {
+/**
+ * 量一遍收款码按钮此刻算出来的皮肤。
+ *
+ * 静态态和 hover 态都要用，所以单拎出来。
+ */
+const zoomSkinScript = `(() => {
+  const zoom = document.querySelector('.donation-code-zoom')
+  if (!zoom) return { found: false }
+  const style = getComputedStyle(zoom)
+  return {
+    found: true,
+    cursor: style.cursor,
+    background: style.backgroundColor,
+    padding: style.padding,
+    pointerEvents: style.pointerEvents
+  }
+})()`
+
+/**
+ * 量 hover 态下收款码按钮的皮肤。
+ *
+ * 走 CDP 的 CSS.forcePseudoState——devtools 里那个 :hov 勾选框就是这条，跟真实光标在哪无关。
+ * 不用注入鼠标事件是量出来的结论：sendInputEvent 发 mouseMove（乃至先 mouseEnter、
+ * 或者分两步挪出位移）在这套环境里一律不会让元素进入 :hover，document.querySelectorAll(':hover')
+ * 始终是空的；只有完整的按下抬起序列会把光标「留」在元素上——那正是之前那次 flake 的成因
+ * （上一轮主题点完，光标停在码上，下一轮一进来就是 hover 态）。
+ *
+ * 附带两点脾气：forcePseudoState 只改样式级联，不改 Element.matches(':hover')，所以别拿
+ * matches 当自检位；而它到底生效没有，用一条自己注入的 hover 规则来验——只依赖这个机制本身，
+ * 不依赖界面上任何别的样式，将来谁改 CSS 都不会把这个自检位弄坏。
+ */
+async function measureZoomHover(window) {
+  const { debugger: cdp } = window.webContents
+  cdp.attach('1.3')
+  try {
+    await cdp.sendCommand('DOM.enable')
+    await cdp.sendCommand('CSS.enable')
+    const { root } = await cdp.sendCommand('DOM.getDocument', { depth: 0 })
+    const { nodeId } = await cdp.sendCommand('DOM.querySelector', { nodeId: root.nodeId, selector: '.donation-code-zoom' })
+    if (!nodeId) return { found: false, forceWorks: false }
+
+    // 自检位：这条规则只在 hover 时才该生效，字距也不会跟界面上任何东西撞。
+    await window.webContents.executeJavaScript(`(() => {
+      const style = document.createElement('style')
+      style.id = '__hover-probe'
+      style.textContent = '.donation-code-zoom:hover { letter-spacing: 7px; }'
+      document.head.appendChild(style)
+      return true
+    })()`)
+    await cdp.sendCommand('CSS.forcePseudoState', { nodeId, forcedPseudoClasses: ['hover'] })
+    await settle(200)
+    const forceWorks = await window.webContents.executeJavaScript(
+      `getComputedStyle(document.querySelector('.donation-code-zoom')).letterSpacing === '7px'`
+    )
+    await window.webContents.executeJavaScript(`(() => {
+      document.getElementById('__hover-probe').remove()
+      return true
+    })()`)
+    await settle(200)
+
+    const skin = await window.webContents.executeJavaScript(zoomSkinScript)
+    await cdp.sendCommand('CSS.forcePseudoState', { nodeId, forcedPseudoClasses: [] })
+    return Object.assign(skin, { forceWorks })
+  } finally {
+    cdp.detach()
+  }
+}
+
+/**
+ * 点收款码放大那一路的取证。
+ *
+ * 这里刻意走输入层（sendInputEvent）而不是 element.click()：这一条曾经骗过我一次——
+ * 合成的 click 会直接派发到元素上，只要监听器还在就一定「通过」，而真实鼠标要先过一遍
+ * 命中测试，被别的东西盖住、或者点在按钮之外都会静静地什么都不发生。两者的差别就是
+ * 「代码看着对」和「用户点得动」的差别。
+ *
+ * 另外：窗口必须先 show + focus，没焦点的窗口收不到注入的鼠标事件（同样是量出来的，
+ * 不是猜的——这个脚本平时是 show: false 跑的）。
+ *
+ * 真正盯的是四件事：
+ * 一是那几条样式没被 .settings-modal button 抢走——打赏面板挂在 .settings-modal 里，
+ *   那条「button 默认即主按钮」按类 + 标签算两级权重，压得住单个类名，被抢走时收款码会
+ *   变成一块蓝底、左右被 14px 内边距挤窄、光标还是普通 pointer 的主按钮，
+ *   看上去根本不像能点；
+ * 二是 hover 态下也没被抢走（见下面 forcePseudoState 那段）；
+ * 三是整张白卡片都在点击区里，而不是只有正中间那张图；
+ * 四是遮罩真的铺满窗口、而且是一层够暗的底——遮罩上的说明文字和关闭圈都按「底是暗的」
+ *   定死成白色，底色要是跟着主题翻成浅色（深色主题下那套令牌里的字色就是接近白的），
+ *   那几行字当场糊没；铺不满窗口则说明被某个祖先的 overflow 裁掉了。
+ */
+async function reportZoomState(window, theme) {
+  window.show()
+  window.focus()
+  await settle(400)
+
+  const before = await window.webContents.executeJavaScript(`(() => {
+    const zoom = document.querySelector('.donation-code-zoom')
+    const frame = document.querySelector('.donation-code-frame')
+    if (!zoom || !frame) return { found: false }
+    const box = zoom.getBoundingClientRect()
+    const frameBox = frame.getBoundingClientRect()
+    const center = { x: box.left + box.width / 2, y: box.top + box.height / 2 }
+    // 贴着方框上沿往里 5px：这一圈原来是方框自己的 padding，现在归按钮，应当也点得动。
+    const edge = { x: frameBox.left + frameBox.width / 2, y: frameBox.top + 5 }
+    const at = (point) => {
+      const node = document.elementFromPoint(point.x, point.y)
+      return node ? { tag: node.tagName, insideZoom: zoom.contains(node) || node === zoom } : null
+    }
+    return Object.assign(${zoomSkinScript}, {
+      point: { x: Math.round(center.x), y: Math.round(center.y) },
+      frameWidth: Math.round(frameBox.width),
+      zoomWidth: Math.round(box.width),
+      hitCenter: at(center),
+      hitEdge: at(edge),
+      overlay: Boolean(document.querySelector('.donation-preview-overlay'))
+    })
+  })()`)
+  console.log(`打赏（点击放大 / ${theme}）点击前：`, JSON.stringify(before))
+
+  const hover = await measureZoomHover(window)
+  console.log(`打赏（点击放大 / ${theme}）hover 态：`, JSON.stringify(hover))
+
+  assert(before.found, '找不到 .donation-code-zoom：收款码没被包成可点的按钮')
+  // 自检位：遮罩必须一开始就不在，否则后面「点完出现了」这条等于什么都没量。
+  assert(!before.overlay, '还没点就已经有放大遮罩了，这一轮量不出东西')
+  // 自检位：hover 是真的强制上了，下面那条 hover 皮肤才算真的量过。
+  assert(hover.found && hover.forceWorks, 'CSS.forcePseudoState 没把 hover 强制上（探针规则没生效），hover 那一轮等于没量')
+
+  // 样式没被 .settings-modal button 那一族抢走。静态态和 hover 态各量一遍：那一族里
+  // 带 :hover 的那条权重更高，「静态下干净、鼠标一移上去整块变蓝」是真出现过的样子。
+  for (const [label, skin] of [['静态', before], ['hover', hover]]) {
+    assert(skin.cursor === 'zoom-in', label + '态收款码的光标应当是 zoom-in（唯一在提示「这里能放大」的东西），实际 ' + skin.cursor)
+    assert(
+      skin.background === 'rgba(0, 0, 0, 0)' || skin.background === 'transparent',
+      label + '态收款码按钮不该有自己的底色，实际 ' + skin.background + '——被 .settings-modal button 那一族的主按钮底色抢走了'
+    )
+    assert(skin.padding === '10px', label + '态收款码按钮的内边距应当是四边各 10px，实际 ' + skin.padding)
+    assert(skin.pointerEvents === 'auto', label + '态收款码按钮的 pointer-events 被关掉了：' + skin.pointerEvents)
+  }
+
+  // 整张卡片都能点：按钮把方框的留白接过来了，宽度因此跟方框一致（差的是 1px 边框）。
+  assert(
+    before.frameWidth - before.zoomWidth <= 2,
+    '按钮没铺满方框（方框 ' + before.frameWidth + 'px / 按钮 ' + before.zoomWidth + 'px）：卡片留白那一圈点不动'
+  )
+  assert(before.hitCenter && before.hitCenter.insideZoom, '点收款码正中间没命中按钮，命中的是 ' + JSON.stringify(before.hitCenter))
+  assert(before.hitEdge && before.hitEdge.insideZoom, '点卡片留白那一圈没命中按钮，命中的是 ' + JSON.stringify(before.hitEdge))
+
+  // 真实鼠标点下去。
+  window.webContents.sendInputEvent({ type: 'mouseMove', x: before.point.x, y: before.point.y })
+  await settle(120)
+  window.webContents.sendInputEvent({ type: 'mouseDown', x: before.point.x, y: before.point.y, button: 'left', clickCount: 1 })
+  await settle(80)
+  window.webContents.sendInputEvent({ type: 'mouseUp', x: before.point.x, y: before.point.y, button: 'left', clickCount: 1 })
+  await settle(400)
+
+  const opened = await window.webContents.executeJavaScript(`(() => {
+    const overlay = document.querySelector('.donation-preview-overlay')
+    if (!overlay) return { overlay: false }
+    const box = overlay.getBoundingClientRect()
+    const style = getComputedStyle(overlay)
+    const image = overlay.querySelector('.donation-preview-frame img')
+    const close = overlay.querySelector('.donation-preview-close')
+    const closeStyle = close ? getComputedStyle(close) : null
+    return {
+      overlay: true,
+      box: { x: Math.round(box.x), y: Math.round(box.y), w: Math.round(box.width), h: Math.round(box.height) },
+      background: style.backgroundColor,
+      visibility: style.visibility,
+      opacity: style.opacity,
+      imageNaturalWidth: image ? image.naturalWidth : 0,
+      imageWidth: image ? Math.round(image.getBoundingClientRect().width) : 0,
+      closeRadius: closeStyle ? closeStyle.borderRadius : null,
+      closeBackground: closeStyle ? closeStyle.backgroundColor : null
+    }
+  })()`)
+  console.log(`打赏（点击放大 / ${theme}）点击后：`, JSON.stringify(opened))
+
+  assert(opened.overlay, '真实鼠标点在收款码上没弹出放大遮罩——用户点了「没反应」就是这一条')
+  assert(opened.visibility === 'visible' && opened.opacity === '1', '放大遮罩在但看不见：visibility ' + opened.visibility + ' / opacity ' + opened.opacity)
+  // 底色不能是全透明：遮罩没有底的话，点开了跟没点一样。
+  assert(
+    opened.background !== 'rgba(0, 0, 0, 0)' && opened.background !== 'transparent',
+    '放大遮罩没有底色（' + opened.background + '）：压暗背景那一层失效了'
+  )
+  // 而且必须真的是「压暗」：遮罩上的说明文字和关闭圈都按暗底定死成白色，底色一旦跟着
+  // 主题翻成浅色（深色主题的 --ps-on-surface 就是接近白的），那些字当场看不见。
+  const dim = parseColor(opened.background)
+  assert(dim, '解析不出放大遮罩的底色：' + opened.background)
+  const dimAverage = (dim.channels[0] + dim.channels[1] + dim.channels[2]) / 3
+  assert(
+    dimAverage < 0.35 && dim.alpha >= 0.5,
+    '放大遮罩必须是一层够暗的底（实际通道均值 ' + dimAverage.toFixed(3) + ' / alpha ' + dim.alpha + '）：' +
+      '上面的白字和白色关闭圈是按暗底定死的，浅色遮罩会把它们糊没'
+  )
+  const bounds = window.getContentBounds()
+  assert(
+    opened.box.x === 0 && opened.box.y === 0 && Math.abs(opened.box.w - bounds.width) <= 2 && Math.abs(opened.box.h - bounds.height) <= 2,
+    '放大遮罩应当铺满整个窗口（' + bounds.width + '×' + bounds.height + '），实际 ' + JSON.stringify(opened.box) + '：被某个祖先的 overflow 裁掉了'
+  )
+  assert(opened.imageNaturalWidth > 0, '放大后的码没解码出来，naturalWidth 是 0')
+  // 放大的意义就在于比卡片里那张大，不然点开也白点。
+  assert(
+    opened.imageWidth > before.zoomWidth,
+    '放大后的码（' + opened.imageWidth + 'px）不比卡片里那张（' + before.zoomWidth + 'px）大'
+  )
+  assert(opened.closeRadius === '50%', '关闭按钮应当是个圆，实际 border-radius ' + opened.closeRadius + '——被 .settings-modal button 的 8px 圆角抢走了')
+  assert(
+    opened.closeBackground !== 'rgb(10, 132, 255)',
+    '关闭按钮变成了蓝色主按钮：底色被 .settings-modal button 抢走了'
+  )
+
+  await shoot(window, 'donation-zoom-' + theme)
+
+  // Esc 收起。这一条同时管着那个捕获阶段的按键监听：不拦住的话，独立账号窗口里按 Esc
+  // 是连整个窗口一起关掉的。
+  window.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' })
+  window.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' })
+  await settle(400)
+  const closed = await window.webContents.executeJavaScript(`(() => ({
+    overlay: Boolean(document.querySelector('.donation-preview-overlay')),
+    stillOnPanel: Boolean(document.querySelector('.donation-panel'))
+  }))()`)
+  console.log(`打赏（点击放大 / ${theme}）按 Esc 之后：`, JSON.stringify(closed))
+  assert(!closed.overlay, '按 Esc 之后放大遮罩还在')
+  assert(closed.stillOnPanel, '按 Esc 收起放大时把整页也带走了：那个捕获阶段的监听没拦住 Esc')
+
+  // 这里不 hide()：窗口一旦显示过再隐藏，capturePage 就会报「没有可捕获的显示表面」，
+  // 后面几轮的截图会全部失败。整个脚本本来是 show: false 跑的，走到这一步之后它就一直亮着。
+  return opened
+}
+
+/** 关掉开关那一轮的取证：侧栏没有这一项，页面也被打回「我的账号」。 */async function reportDisabledState(window) {
   const state = await window.webContents.executeJavaScript(measureScript())
   console.log('打赏（开关关掉）：', JSON.stringify(state, null, 2))
 
@@ -315,6 +562,11 @@ async function run() {
       await reload(window, theme, { enabled: true, alipayQr, wechatQr })
       await reportDonationState(window, `打赏（两张码 / ${theme}）`, 2)
       await shoot(window, 'donation-two-' + theme)
+
+      // 点击放大也两种主题各走一遍：遮罩的底色是 color-mix(--ps-on-surface)，浅色主题下
+      // 那一层要够暗、深色主题下不能反过来把码衬没了，只看一种主题量不出这件事。
+      console.log(`\n===== 点击放大 / ${theme} =====`)
+      await reportZoomState(window, theme)
 
       console.log(`\n===== 只配一张 / ${theme} =====`)
       await reload(window, theme, { enabled: true, alipayQr: '', wechatQr })
