@@ -1869,7 +1869,7 @@ async function extractNativeApplicationIcons(sources: ApplicationIconSource[]): 
       let icon = nativeImage.createFromPath(source.path)
       // 直接读取图片文件得到的图标；.app 与 .desktop 会在下一步交给系统解析。
       if (icon.isEmpty()) icon = await app.getFileIcon(source.path, { size: 'large' })
-      if (icon.isEmpty()) return
+      if (icon.isEmpty()) continue
       const dataUrl = cacheApplicationIcon(source, icon.toPNG())
       // 写入统一缓存后得到的图标地址。
       if (dataUrl) extracted.set(cacheKey, dataUrl)
