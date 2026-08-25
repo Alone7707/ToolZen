@@ -1830,6 +1830,72 @@ function isNonLaunchShortcut(filePath: string, name: string, targetPath: string)
 }
 
 /**
+ * 解码 Info.plist XML 字符串中的基础实体。
+ */
+function decodePlistXmlValue(value: string): string {
+  return value
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+}
+
+/**
+ * 从 macOS 应用包的 XML Info.plist 中读取主图标名称。
+ * 二进制 plist 无法直接解析时返回空值，由资源目录枚举兜底。
+ */
+function readMacBundleIconName(applicationPath: string): string {
+  const infoPlistPath = join(applicationPath, 'Contents', 'Info.plist')
+  // 应用包元数据文件。
+  try {
+    const content = readFileSync(infoPlistPath, 'utf-8')
+    // Info.plist 文本内容。
+    const iconMatch = content.match(/<key>\s*CFBundleIcon(?:File|Name)\s*<\/key>\s*<string>\s*([^<]+?)\s*<\/string>/i)
+    // 主图标字段匹配结果。
+    return iconMatch ? decodePlistXmlValue(iconMatch[1].trim()) : ''
+  } catch {
+    return ''
+  }
+}
+
+/**
+ * 直接定位 macOS 应用包中的 ICNS 图标，避开可能触发原生崩溃的 app.getFileIcon。
+ */
+function resolveMacApplicationIconPath(applicationPath: string): string {
+  if (!applicationPath.toLowerCase().endsWith('.app')) return ''
+  const resourcesDirectory = join(applicationPath, 'Contents', 'Resources')
+  // 应用包资源目录。
+  if (!existsSync(resourcesDirectory)) return ''
+  const configuredIconName = readMacBundleIconName(applicationPath)
+  // Info.plist 登记的主图标名称。
+  if (configuredIconName) {
+    const normalizedIconName = configuredIconName.toLowerCase().endsWith('.icns') ? configuredIconName : configuredIconName + '.icns'
+    // 补齐扩展名后的主图标文件名。
+    const configuredIconPath = join(resourcesDirectory, normalizedIconName)
+    // Info.plist 指向的主图标路径。
+    if (existsSync(configuredIconPath)) return configuredIconPath
+  }
+  try {
+    const iconCandidates = readdirSync(resourcesDirectory, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && entry.name.toLowerCase().endsWith('.icns'))
+      .map((entry) => {
+        const path = join(resourcesDirectory, entry.name)
+        // 当前 ICNS 图标路径。
+        let size = 0
+        // 图标文件大小，用于优先选择包含更多清晰度层级的主图标。
+        try { size = statSync(path).size } catch { size = 0 }
+        return { path, size }
+      })
+      .sort((left, right) => right.size - left.size)
+    // 资源目录内按文件大小降序排列的 ICNS 图标。
+    return iconCandidates[0]?.path || ''
+  } catch {
+    return ''
+  }
+}
+
+/**
  * 计算应用图标的来源文件与序号。
  *
  * 快捷方式登记的图标优先，其次是目标程序本身。图标序号只对前者有意义，
@@ -1839,6 +1905,11 @@ function getApplicationIconSource(application: ScannedApplication): ApplicationI
   const iconPath = application.iconPath || ''
   // 快捷方式登记的图标路径。
   if (iconPath && existsSync(iconPath)) return { path: iconPath, index: application.iconIndex }
+  if (process.platform === 'darwin') {
+    const macIconPath = resolveMacApplicationIconPath(application.path)
+    // macOS 应用包内的真实 ICNS 图标路径。
+    if (macIconPath) return { path: macIconPath, index: 0 }
+  }
   const targetPath = application.targetPath || ''
   // 应用目标路径。
   if (targetPath && existsSync(targetPath)) return { path: targetPath, index: 0 }
@@ -1849,12 +1920,64 @@ let applicationIconBackfillRunning = false
 // 后台图标补齐是否正在进行，避免多次扫描叠加出并行的提取任务。
 const nativeIconExtractionBatchSize = 8
 // macOS/Linux 每批推送的图标数量；系统图标接口串行读取，避免 macOS ARM 线程池崩溃。
+const macIconConversionTimeoutMs = 10000
+// 单个 ICNS 转 PNG 的最长等待时间。
 
 /**
- * 串行通过 Electron 的系统图标接口提取 macOS 与 Linux 应用图标并写入缓存。
+ * 使用 macOS 系统自带 sips 将 ICNS 转成 PNG，避免调用 Electron 的 macOS 图标接口。
+ */
+async function convertMacIcnsToPng(iconPath: string, cacheKey: string): Promise<Buffer | undefined> {
+  if (process.platform !== 'darwin' || !iconPath.toLowerCase().endsWith('.icns')) return undefined
+  const temporaryDirectory = join(app.getPath('temp'), 'atoolbox-mac-icon-cache')
+  // macOS 图标转换临时目录。
+  const outputPath = join(temporaryDirectory, cacheKey + '.png')
+  // 当前图标的临时 PNG 路径。
+  try {
+    mkdirSync(temporaryDirectory, { recursive: true })
+    unlinkSync(outputPath)
+  } catch {
+    // 输出文件不存在时无需清理，目录创建失败会在启动子进程时处理。
+  }
+  const converted = await new Promise<boolean>((resolve) => {
+    const child = spawn('sips', ['-s', 'format', 'png', iconPath, '--out', outputPath], { stdio: 'ignore' })
+    // 当前 ICNS 转换子进程。
+    let settled = false
+    // 转换结果是否已经完成。
+    const timeoutTimer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      child.kill()
+      resolve(false)
+    }, macIconConversionTimeoutMs)
+    // 转换超时定时器。
+    child.on('error', () => {
+      if (settled) return
+      settled = true
+      clearTimeout(timeoutTimer)
+      resolve(false)
+    })
+    child.on('close', (code) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timeoutTimer)
+      resolve(code === 0 && existsSync(outputPath))
+    })
+  })
+  if (!converted) return undefined
+  try {
+    return readFileSync(outputPath)
+  } catch {
+    return undefined
+  } finally {
+    try { unlinkSync(outputPath) } catch { /* 临时文件清理失败不影响图标缓存。 */ }
+  }
+}
+
+/**
+ * 串行提取 macOS 与 Linux 应用图标并写入缓存。
  *
- * macOS ARM 上并发调用 app.getFileIcon 会同时占满 Chromium 前台线程池，
- * 在 macOS 26 / Electron 33 中会触发原生 SIGTRAP，因此这里只允许一个任务在途。
+ * macOS 只直接读取应用包内的 ICNS，完全避开 app.getFileIcon；该接口即使串行调用，
+ * 在 macOS 26 ARM 上仍可能令 Electron 原生线程触发 SIGTRAP。Linux 保留系统接口兜底。
  */
 async function extractNativeApplicationIcons(sources: ApplicationIconSource[]): Promise<Map<string, string>> {
   const extracted = new Map<string, string>()
@@ -1866,11 +1989,18 @@ async function extractNativeApplicationIcons(sources: ApplicationIconSource[]): 
   }
   for (const [cacheKey, source] of uniqueSources) {
     try {
-      let icon = nativeImage.createFromPath(source.path)
-      // 直接读取图片文件得到的图标；.app 与 .desktop 会在下一步交给系统解析。
-      if (icon.isEmpty()) icon = await app.getFileIcon(source.path, { size: 'large' })
-      if (icon.isEmpty()) continue
-      const dataUrl = cacheApplicationIcon(source, icon.toPNG())
+      let dataUrl: string | undefined
+      // 当前应用的缓存图标地址。
+      if (process.platform === 'darwin') {
+        const pngBuffer = await convertMacIcnsToPng(source.path, cacheKey)
+        // sips 转换后的 PNG 数据。
+        if (pngBuffer) dataUrl = cacheApplicationIcon(source, pngBuffer)
+      } else {
+        let icon = nativeImage.createFromPath(source.path)
+        // 直接读取图片文件得到的图标。
+        if (icon.isEmpty()) icon = await app.getFileIcon(source.path, { size: 'large' })
+        if (!icon.isEmpty()) dataUrl = cacheApplicationIcon(source, icon.toPNG())
+      }
       // 写入统一缓存后得到的图标地址。
       if (dataUrl) extracted.set(cacheKey, dataUrl)
     } catch {
