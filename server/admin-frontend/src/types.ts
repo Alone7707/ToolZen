@@ -560,6 +560,12 @@ export type AppReleaseDraft = AppRelease & {
   uploadUrl: string
 }
 
+/** 清除非最新版本安装包后的结果。 */
+export type PruneAppReleasesResult = {
+  count: number
+  releases: Array<{ id: number; version: string; platform: string; arch: string }>
+}
+
 /** GitHub Release 上的一个资产及其可导入判定。 */
 export type GithubReleaseAsset = {
   id: number

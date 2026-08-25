@@ -25,6 +25,7 @@ import {
   fetchGithubReleaseAssets,
   fetchSystemInfo,
   importGithubRelease,
+  pruneAppReleases,
   saveBlobAsFile,
   saveSystemSettings,
   sendTestEmail,
@@ -129,6 +130,10 @@ const appReleaseDeletingId = ref(0)
 // 正在删除的应用版本记录 ID。
 const appReleaseSettingLatestId = ref(0)
 // 正在设置为最新版本的发布记录 ID。
+const appReleasePruneConfirming = ref(false)
+// 是否正在确认清除非最新版本安装包。
+const appReleasePruning = ref(false)
+// 是否正在清除非最新版本安装包。
 const appReleaseError = ref('')
 // 应用版本页签错误提示。
 const appReleasePublishing = ref(false)
@@ -813,6 +818,22 @@ async function markAppReleaseLatest(target: AppRelease): Promise<void> {
   }
 }
 
+/** 删除所有平台与架构下非最新版本的发布记录及服务器安装包。 */
+async function pruneAppReleasePackages(): Promise<void> {
+  appReleasePruning.value = true
+  appReleaseError.value = ''
+  try {
+    const result = await pruneAppReleases()
+    appReleasePruneConfirming.value = false
+    await loadAppReleases()
+    message.success(result.count ? `已清除 ${result.count} 个非最新版本` : '没有需要清除的非最新版本')
+  } catch (caught) {
+    appReleaseError.value = caught instanceof Error ? caught.message : '清除非最新版本失败'
+  } finally {
+    appReleasePruning.value = false
+  }
+}
+
 /** 将文本写入系统剪贴板，并兼容非安全 HTTP 地址下不可用的 Clipboard API。 */
 async function writeClipboardText(value: string): Promise<void> {
   if (navigator.clipboard?.writeText) {
@@ -1473,6 +1494,14 @@ onMounted(refreshAll)
                 </div>
                 <div class="block-actions">
                   <a-button :size="actionSize" :loading="appReleasesLoading" @click="loadAppReleases">刷新</a-button>
+                  <a-button
+                    :size="actionSize"
+                    danger
+                    :disabled="Boolean(appReleaseDeletingId || appReleaseSettingLatestId || appReleasePruning)"
+                    @click="appReleasePruneConfirming = true"
+                  >
+                    清除非最新版本
+                  </a-button>
                 </div>
               </div>
 
@@ -1700,6 +1729,20 @@ onMounted(refreshAll)
         服务器上这份安装包是从仓库 Release 下载来的，删掉不影响 GitHub 上的资产，随时可以再导入一次。
       </p>
       <p v-else class="muted">此操作不可撤销。</p>
+    </a-modal>
+
+    <a-modal
+      :open="appReleasePruneConfirming"
+      title="清除非最新版本"
+      ok-text="确认清除"
+      cancel-text="取消"
+      :ok-button-props="{ danger: true }"
+      :confirm-loading="appReleasePruning"
+      @ok="pruneAppReleasePackages"
+      @cancel="appReleasePruneConfirming = false"
+    >
+      <p class="confirm">将删除所有非最新版本的发布记录及服务器安装包，只保留各平台与架构当前标记的最新版本。</p>
+      <p class="muted">此操作不可撤销；GitHub 仓库中的原始资产不受影响，需要时可重新导入。</p>
     </a-modal>
 
     <a-modal

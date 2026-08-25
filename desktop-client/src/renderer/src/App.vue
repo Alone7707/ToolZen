@@ -61,6 +61,28 @@ const windowQuery = new URLSearchParams(window.location.search)
 // 本窗口的启动参数。
 
 /**
+ * 判断当前渲染窗口所属的桌面平台。
+ */
+function getRendererPlatform(): 'mac' | 'linux' | 'windows' {
+  const platformIdentity = `${navigator.platform} ${navigator.userAgent}`.toLowerCase()
+  // 浏览器暴露的平台标识。
+  if (platformIdentity.includes('mac')) return 'mac'
+  if (platformIdentity.includes('linux')) return 'linux'
+  return 'windows'
+}
+
+/**
+ * 返回当前平台的默认全局快捷键。
+ */
+function getPlatformDefaultShortcut(): string {
+  const platform = getRendererPlatform()
+  // 当前渲染窗口平台。
+  if (platform === 'mac') return 'Alt+Space'
+  if (platform === 'linux') return 'Control+Alt+Space'
+  return 'CommandOrControl+Space'
+}
+
+/**
  * 本次渲染是不是「个人中心独立窗口」形态（?window=account）。
  *
  * 同一份 App.vue 兼两种形态：启动器形态照旧，独立窗口形态只留个人中心那一块。
@@ -219,7 +241,7 @@ const selectedWebDavBackupPath = ref('')
 // 当前选择的 WebDAV 备份文件路径。
 const isRecordingShortcut = ref(false)
 // 快捷键录制状态。
-const settings = reactive<Settings>({ shortcut: 'CommandOrControl+Space', theme: 'system', titleBarStyle: 'win', searchHistoryEnabled: true, maxSearchHistory: 100, opacity: 96, sessionResetSeconds: 30, autoLaunch: false, autoUpdate: true, floatBallEnabled: true, floatBallAutoStart: true, apiBaseUrl: import.meta.env.DEV ? 'http://127.0.0.1:3000' : 'http://192.3.90.246:3000', syncEnabled: false, serverToken: '', webdavUrl: '', webdavUsername: '', webdavPassword: '', webdavRemotePath: '/AToolBox/backups' })
+const settings = reactive<Settings>({ shortcut: getPlatformDefaultShortcut(), theme: 'system', titleBarStyle: 'win', searchHistoryEnabled: true, maxSearchHistory: 100, opacity: 96, sessionResetSeconds: 30, autoLaunch: false, autoUpdate: true, floatBallEnabled: true, floatBallAutoStart: true, apiBaseUrl: import.meta.env.DEV ? 'http://127.0.0.1:3000' : 'http://192.3.90.246:3000', syncEnabled: false, serverToken: '', webdavUrl: '', webdavUsername: '', webdavPassword: '', webdavRemotePath: '/AToolBox/backups' })
 // 应用设置。首屏占位值，主进程 loadData 后会被真实设置覆盖，这里也按环境区分免得闪一下错地址。
 const defaultTitleBarStyle = ref<'mac' | 'win'>('win')
 // 本机平台默认的标题栏风格。标题栏风格没有「跟随系统」这一档，恢复默认与选项标注都得靠它。
@@ -952,7 +974,7 @@ async function startShortcutRecording(): Promise<void> {
   try {
     const suspended = await window.atoolbox.suspendGlobalShortcut()
     // 全局快捷键是否已暂停。
-    if (!suspended) throw new Error('Ctrl+Space 已被系统或其他应用占用')
+    if (!suspended) throw new Error('默认快捷键已被系统或其他应用占用')
     setStatus('请按下快捷键组合，Esc 取消')
   } catch (error) {
     isRecordingShortcut.value = false
@@ -997,7 +1019,13 @@ function normalizeShortcutKey(event: KeyboardEvent): string {
  * 将 Electron 快捷键格式转换为当前界面的显示文本。
  */
 function formatShortcutLabel(shortcut: string): string {
-  return shortcut.replace('CommandOrControl', 'Ctrl')
+  const isMac = getRendererPlatform() === 'mac'
+  // 是否使用 macOS 键盘符号显示。
+  const labels: Record<string, string> = isMac
+    ? { CommandOrControl: '⌘', Command: '⌘', Control: '⌃', Alt: '⌥', Shift: '⇧', Super: '⌘' }
+    : { CommandOrControl: 'Ctrl', Command: 'Meta', Control: 'Ctrl', Alt: 'Alt', Shift: 'Shift', Super: 'Win' }
+  // Electron 修饰键到界面文案的映射。
+  return shortcut.split('+').map((part) => labels[part] || part).join('+')
 }
 
 /**
@@ -1006,7 +1034,10 @@ function formatShortcutLabel(shortcut: string): string {
 function buildShortcutFromEvent(event: KeyboardEvent): string {
   const modifiers: string[] = []
   // 快捷键修饰键列表。
-  if (event.ctrlKey || event.metaKey) modifiers.push('CommandOrControl')
+  const isMac = getRendererPlatform() === 'mac'
+  // 是否按 macOS 修饰键语义记录。
+  if (event.ctrlKey) modifiers.push('Control')
+  if (event.metaKey) modifiers.push(isMac ? 'Command' : 'Super')
   if (event.altKey) modifiers.push('Alt')
   if (event.shiftKey) modifiers.push('Shift')
   const mainKey = normalizeShortcutKey(event)
@@ -1033,7 +1064,9 @@ async function recordShortcutFromEvent(event: KeyboardEvent): Promise<void> {
   const isFunctionKey = /^F([1-9]|1\d|2[0-4])$/.test(normalizeShortcutKey(event))
   // 是否为功能键。
   if (!hasModifier && !isFunctionKey) {
-    setStatus('请使用 Ctrl、Alt、Shift 或功能键组合')
+    const modifierHint = getRendererPlatform() === 'mac' ? 'Command、Control、Option、Shift' : 'Ctrl、Alt、Shift'
+    // 当前平台的修饰键提示。
+    setStatus(`请使用 ${modifierHint} 或功能键组合`)
     return
   }
   await saveRecordedShortcut(shortcut)
@@ -2627,11 +2660,19 @@ async function handleAppDataChanged(): Promise<void> {
  */
 async function loadAuxiliaryData(): Promise<void> {
   try {
-    applications.value = await window.atoolbox.listApplications()
-    logs.value = await window.atoolbox.listLogs()
-    searchHistory.value = await window.atoolbox.listSearchHistory()
-    recentLaunchers.value = await window.atoolbox.listRecentLaunchers()
-    pinnedLaunchers.value = await window.atoolbox.listPinnedLaunchers()
+    const [nextApplications, nextLogs, nextSearchHistory, nextRecentLaunchers, nextPinnedLaunchers] = await Promise.all([
+      window.atoolbox.listApplications(),
+      window.atoolbox.listLogs(),
+      window.atoolbox.listSearchHistory(),
+      window.atoolbox.listRecentLaunchers(),
+      window.atoolbox.listPinnedLaunchers()
+    ])
+    // 并行读取后的启动器辅助数据。
+    applications.value = nextApplications
+    logs.value = nextLogs
+    searchHistory.value = nextSearchHistory
+    recentLaunchers.value = nextRecentLaunchers
+    pinnedLaunchers.value = nextPinnedLaunchers
   } catch (error) {
     setStatus(error instanceof Error ? error.message : '辅助数据加载失败')
   }
@@ -3717,7 +3758,7 @@ async function applyWindowOpacity(): Promise<void> {
 
 /** 偏好设置的出厂默认值，恢复默认时只覆盖这几项，WebDAV 与账号配置保持不动。 */
 const defaultPreferences = {
-  shortcut: 'CommandOrControl+Space',
+  shortcut: getPlatformDefaultShortcut(),
   theme: 'system' as const,
   opacity: 96,
   sessionResetSeconds: 30,
@@ -4084,7 +4125,7 @@ onMounted(async () => {
   }
   applicationUpdateState.value = await window.atoolbox.getUpdateState()
   await loadData()
-  if (!isAccountWindow) await loadAuxiliaryData()
+  if (!isAccountWindow) void loadAuxiliaryData()
   // 已登录时静默对齐一次开发者身份：侧栏那一项的文案取决于它，不能等用户点进去才知道。
   // 不 await——服务端不可达时不该拖慢启动，失败只影响那一项的文案。
   void loadDeveloperState(true)

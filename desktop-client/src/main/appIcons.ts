@@ -169,6 +169,35 @@ export function readCachedApplicationIcon(source: ApplicationIconSource): string
 }
 
 /**
+ * 把主进程通过系统接口取得的应用图标写入统一缓存。
+ *
+ * macOS 的 .app 与 Linux 的 .desktop 不走 Windows 资源提取脚本，
+ * 但仍复用同一套缓存键、源文件指纹和增量推送机制。
+ */
+export function cacheApplicationIcon(source: ApplicationIconSource, pngBuffer: Buffer): string | undefined {
+  if (!source.path || pngBuffer.length === 0) return undefined
+  const fingerprint = readIconSourceFingerprint(source.path)
+  // 图标源文件当前指纹。
+  if (!fingerprint) return undefined
+  const cacheKey = getApplicationIconCacheKey(source)
+  // 当前图标缓存键。
+  const dataUrl = 'data:image/png;base64,' + pngBuffer.toString('base64')
+  // 供渲染层直接显示的图标地址。
+  iconDataUrlCache.set(cacheKey, dataUrl)
+  iconCacheIndex.set(cacheKey, fingerprint)
+  iconCacheIndexDirty = true
+  if (iconCacheDirectory) {
+    try {
+      writeFileSync(getIconCacheFilePath(cacheKey), pngBuffer)
+    } catch {
+      // 磁盘缓存不可写时保留内存结果，本次启动仍可正常显示真实图标。
+    }
+  }
+  persistIconCacheIndex()
+  return dataUrl
+}
+
+/**
  * 生成 Windows 图标提取脚本。
  *
  * 提取分层：.ico 直接按目标尺寸取帧 → PrivateExtractIcons（唯一尊重图标序号

@@ -4,7 +4,8 @@ import { screen } from 'electron'
 import { nativeTheme } from 'electron'
 import { spawn } from 'node:child_process'
 import { chmodSync, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, watch, writeFileSync, type FSWatcher, type Stats } from 'node:fs'
-import { basename, dirname, extname, isAbsolute, join } from 'node:path'
+import { readdir } from 'node:fs/promises'
+import { basename, delimiter, dirname, extname, isAbsolute, join } from 'node:path'
 import { Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import {
@@ -17,6 +18,7 @@ import {
 import { createWebDavBackupArchive, downloadWebDavBackup, listWebDavBackups, readWebDavBackupArchive, testWebDavConnection, uploadWebDavBackup, type WebDavConnectionSettings } from './webdavBackup'
 import {
   chunkIconSources,
+  cacheApplicationIcon,
   extractApplicationIcons,
   getApplicationIconCacheKey,
   iconExtractionBatchSize,
@@ -149,7 +151,7 @@ let shortcutRegistered = false
 let shortcutSuspendedForRecording = false
 // 录制期间是否暂停全局快捷键。
 let shortcutRecordingCaptureRegistered = false
-// 录制期间 Ctrl+Space 捕获快捷键是否注册成功。
+// 录制期间平台默认快捷键捕获是否注册成功。
 let activeRegisteredShortcut = ''
 // 当前已注册的全局快捷键。
 const windowSystemMenuShortcut = 'Alt+Space'
@@ -333,7 +335,16 @@ function getPlatformTitleBarStyle(): Settings['titleBarStyle'] {
   return process.platform === 'darwin' ? 'mac' : 'win'
 }
 
-const defaultSettings: Settings = { shortcut: 'CommandOrControl+Space', theme: 'system', titleBarStyle: getPlatformTitleBarStyle(), searchHistoryEnabled: true, maxSearchHistory: 100, opacity: 96, sessionResetSeconds: 30, autoLaunch: false, autoUpdate: true, floatBallEnabled: true, floatBallAutoStart: true, apiBaseUrl: resolveDefaultApiBaseUrl(), syncEnabled: false, serverToken: '', webdavUrl: '', webdavUsername: '', webdavPassword: '', webdavRemotePath: '/AToolBox/backups' }
+/**
+ * 返回当前操作系统不易与系统功能冲突的默认快捷键。
+ */
+function getPlatformDefaultShortcut(): string {
+  if (process.platform === 'darwin') return 'Alt+Space'
+  if (process.platform === 'linux') return 'Control+Alt+Space'
+  return 'CommandOrControl+Space'
+}
+
+const defaultSettings: Settings = { shortcut: getPlatformDefaultShortcut(), theme: 'system', titleBarStyle: getPlatformTitleBarStyle(), searchHistoryEnabled: true, maxSearchHistory: 100, opacity: 96, sessionResetSeconds: 30, autoLaunch: false, autoUpdate: true, floatBallEnabled: true, floatBallAutoStart: true, apiBaseUrl: resolveDefaultApiBaseUrl(), syncEnabled: false, serverToken: '', webdavUrl: '', webdavUsername: '', webdavPassword: '', webdavRemotePath: '/AToolBox/backups' }
 // 默认设置。
 const defaultData: AppData = { users: [], currentUserId: null, plugins: defaultPlugins, devPlugins: [], logs: [], searchHistory: [], recentLaunchers: [], pinnedLaunchers: [], settings: defaultSettings }
 // 默认应用数据。
@@ -342,7 +353,9 @@ const defaultData: AppData = { users: [], currentUserId: null, plugins: defaultP
  * 规范化全局快捷键，空值回落到默认配置。
  */
 function normalizeShortcut(shortcut?: string): string {
-  return shortcut || defaultSettings.shortcut
+  if (!shortcut) return defaultSettings.shortcut
+  if (shortcut === 'CommandOrControl+Space' && defaultSettings.shortcut !== 'CommandOrControl+Space') return defaultSettings.shortcut
+  return shortcut
 }
 
 /**
@@ -1436,25 +1449,41 @@ function scanShortcutFiles(directory: string, files: string[] = []): string[] { 
 /**
  * 递归扫描 macOS 应用包；应用包本身是目录，不能沿用 Windows 快捷方式扫描器。
  */
-function scanMacApplicationBundles(directory: string, files: string[] = []): string[] {
+async function scanMacApplicationBundles(directory: string, files: string[] = []): Promise<string[]> {
   if (!existsSync(directory)) return files
+  let entries
+  // 当前目录下的目录项。
   try {
-    for (const entry of readdirSync(directory)) {
-      const entryPath = join(directory, entry)
-      // 当前目录项的完整路径。
-      const entryStat = statSync(entryPath)
-      // 当前目录项状态。
-      if (!entryStat.isDirectory()) continue
-      if (entry.toLowerCase().endsWith('.app')) {
-        files.push(entryPath)
-        continue
-      }
-      scanMacApplicationBundles(entryPath, files)
-    }
+    entries = await readdir(directory, { withFileTypes: true })
   } catch {
     return files
   }
+  for (const entry of entries) {
+    const entryPath = join(directory, entry.name)
+    // 当前目录项的完整路径。
+    if (entry.name.toLowerCase().endsWith('.app') && (entry.isDirectory() || entry.isSymbolicLink())) {
+      files.push(entryPath)
+      continue
+    }
+    if (!entry.isDirectory()) continue
+    await scanMacApplicationBundles(entryPath, files)
+  }
   return files
+}
+
+/**
+ * 收集当前平台的应用入口路径。
+ */
+async function collectApplicationEntryPaths(applicationDirectories: string[]): Promise<string[]> {
+  if (process.platform === 'darwin') {
+    const directoryResults = await Promise.all(applicationDirectories.map((directory) => scanMacApplicationBundles(directory)))
+    // 各 macOS 应用目录的异步扫描结果。
+    return Array.from(new Set(directoryResults.flat()))
+  }
+  if (process.platform === 'linux') {
+    return Array.from(new Set(applicationDirectories.flatMap((directory) => scanLinuxDesktopEntries(directory))))
+  }
+  return Array.from(new Set(applicationDirectories.flatMap((directory) => scanShortcutFiles(directory))))
 }
 
 /**
@@ -1530,6 +1559,81 @@ function resolveShortcutIconPath(iconPath: string, workingDirectory: string, tar
     if (existsSync(resolvedPath)) return resolvedPath
   }
   return iconPath
+}
+
+let linuxIconSearchDirectories: { themes: string[]; pixmaps: string[] } | null = null
+// Linux 图标搜索目录缓存，避免为每个 .desktop 重复枚举主题。
+
+/**
+ * 收集 Linux 图标主题与 pixmaps 目录。
+ */
+function getLinuxIconSearchDirectories(): { themes: string[]; pixmaps: string[] } {
+  if (linuxIconSearchDirectories) return linuxIconSearchDirectories
+  const dataHome = process.env.XDG_DATA_HOME || join(app.getPath('home'), '.local', 'share')
+  // XDG 用户数据目录。
+  const dataDirectories = (process.env.XDG_DATA_DIRS || '/usr/local/share:/usr/share').split(delimiter).filter(Boolean)
+  // XDG 系统数据目录。
+  const iconRoots = [join(app.getPath('home'), '.icons'), join(dataHome, 'icons'), ...dataDirectories.map((directory) => join(directory, 'icons'))]
+  // 图标主题根目录。
+  const themeDirectories: string[] = []
+  // 实际存在的图标主题目录。
+  for (const iconRoot of iconRoots) {
+    try {
+      for (const entry of readdirSync(iconRoot, { withFileTypes: true })) {
+        if (entry.isDirectory()) themeDirectories.push(join(iconRoot, entry.name))
+      }
+    } catch {
+      continue
+    }
+  }
+  const pixmaps = [join(dataHome, 'pixmaps'), ...dataDirectories.map((directory) => join(directory, 'pixmaps'))].filter(existsSync)
+  // 传统 pixmaps 图标目录。
+  linuxIconSearchDirectories = { themes: themeDirectories, pixmaps }
+  return linuxIconSearchDirectories
+}
+
+/**
+ * 把 Linux .desktop 的 Icon 字段解析成可直接读取的图标文件。
+ */
+function resolveLinuxDesktopIconPath(iconValue: string, desktopFilePath: string): string {
+  const icon = iconValue.trim()
+  // .desktop 中登记的图标值。
+  if (!icon) return ''
+  if (isAbsolute(icon) && existsSync(icon)) return icon
+  if (icon.includes('/')) {
+    const relativePath = join(dirname(desktopFilePath), icon)
+    // 相对 .desktop 文件还原出的图标路径。
+    if (existsSync(relativePath)) return relativePath
+  }
+  const iconExtension = extname(icon)
+  // 图标值自带的扩展名。
+  const fileNames = iconExtension ? [icon] : [icon + '.png', icon + '.svg', icon + '.xpm']
+  // 可能的图标文件名。
+  const sizes = ['512x512', '256x256', '128x128', '96x96', '64x64', '48x48', '32x32', 'scalable', 'symbolic', '']
+  // 按清晰度排序的主题尺寸目录。
+  const contexts = ['apps', 'applications', 'legacy', 'categories', 'actions', 'devices', 'mimetypes', 'places', 'status']
+  // 桌面入口可能使用的图标分类目录。
+  const searchDirectories = getLinuxIconSearchDirectories()
+  // Linux 图标搜索目录。
+  for (const pixmapDirectory of searchDirectories.pixmaps) {
+    for (const fileName of fileNames) {
+      const candidate = join(pixmapDirectory, fileName)
+      // pixmaps 下的候选图标。
+      if (existsSync(candidate)) return candidate
+    }
+  }
+  for (const themeDirectory of searchDirectories.themes) {
+    for (const size of sizes) {
+      for (const context of contexts) {
+        for (const fileName of fileNames) {
+          const candidate = join(themeDirectory, size, context, fileName)
+          // 图标主题下的候选图标。
+          if (existsSync(candidate)) return candidate
+        }
+      }
+    }
+  }
+  return ''
 }
 
 /**
@@ -1647,7 +1751,7 @@ function getLinuxDesktopApplicationDetails(filePath: string): ShortcutApplicatio
     if (!commandParts.length) return null
     return {
       targetPath: filePath,
-      iconPath: isAbsolute(icon) ? icon : '',
+      iconPath: resolveLinuxDesktopIconPath(icon, filePath),
       iconIndex: 0,
       args: commandParts.slice(1).join(' '),
       workingDirectory,
@@ -1735,7 +1839,6 @@ function getApplicationIconSource(application: ScannedApplication): ApplicationI
   const iconPath = application.iconPath || ''
   // 快捷方式登记的图标路径。
   if (iconPath && existsSync(iconPath)) return { path: iconPath, index: application.iconIndex }
-  if (process.platform === 'linux' && application.path.toLowerCase().endsWith('.desktop')) return { path: '', index: 0 }
   const targetPath = application.targetPath || ''
   // 应用目标路径。
   if (targetPath && existsSync(targetPath)) return { path: targetPath, index: 0 }
@@ -1746,6 +1849,33 @@ let applicationIconBackfillRunning = false
 // 后台图标补齐是否正在进行，避免多次扫描叠加出并行的提取任务。
 
 /**
+ * 通过 Electron 的系统图标接口提取 macOS 与 Linux 应用图标并写入缓存。
+ */
+async function extractNativeApplicationIcons(sources: ApplicationIconSource[]): Promise<Map<string, string>> {
+  const extracted = new Map<string, string>()
+  // 本批成功取得的图标。
+  const uniqueSources = new Map<string, ApplicationIconSource>()
+  // 按缓存键去重后的图标来源。
+  for (const source of sources) {
+    if (source.path) uniqueSources.set(getApplicationIconCacheKey(source), source)
+  }
+  await Promise.all(Array.from(uniqueSources.entries()).map(async ([cacheKey, source]) => {
+    try {
+      let icon = nativeImage.createFromPath(source.path)
+      // 直接读取图片文件得到的图标；.app 与 .desktop 会在下一步交给系统解析。
+      if (icon.isEmpty()) icon = await app.getFileIcon(source.path, { size: 'large' })
+      if (icon.isEmpty()) return
+      const dataUrl = cacheApplicationIcon(source, icon.toPNG())
+      // 写入统一缓存后得到的图标地址。
+      if (dataUrl) extracted.set(cacheKey, dataUrl)
+    } catch {
+      // 单个应用取图标失败时保留首字母兜底，不影响同批其他应用。
+    }
+  }))
+  return extracted
+}
+
+/**
  * 后台补齐尚未缓存的应用图标，每完成一批就推给界面。
  *
  * 不做数量限制：历史上单次只提取 60 张，应用多于这个数的机器上，剩下的会一直
@@ -1753,7 +1883,7 @@ let applicationIconBackfillRunning = false
  * 现在全部提取并落盘，只用分批来保证界面尽早看到图标。
  */
 function scheduleApplicationIconBackfill(applications: ResolvedApplication[]): void {
-  if (process.platform !== 'win32' || applicationIconBackfillRunning) return
+  if (applicationIconBackfillRunning) return
   const missingSources = new Map<string, ApplicationIconSource>()
   // 尚无图标的应用图标来源，按缓存键去重。
   for (const applicationItem of applications) {
@@ -1769,7 +1899,9 @@ function scheduleApplicationIconBackfill(applications: ResolvedApplication[]): v
   void (async () => {
     try {
       for (const batch of chunkIconSources(Array.from(missingSources.values()), iconExtractionBatchSize)) {
-        const extracted = await extractApplicationIcons(batch)
+        const extracted = process.platform === 'win32'
+          ? await extractApplicationIcons(batch)
+          : await extractNativeApplicationIcons(batch)
         // 本批提取到的图标。
         if (extracted.size === 0) continue
         broadcastApplicationIcons(extracted)
@@ -1802,7 +1934,7 @@ const smokeIconWarmupCount = 8
 async function warmApplicationIconsForSmoke(): Promise<void> {
   if (process.platform !== 'win32') return
   // 单独扫一次，不走 listLocalApplicationsDeduped：后者会顺手把后台补齐拉起来。
-  const missing = scanLocalApplications().filter((applicationItem) => !applicationItem.icon)
+  const missing = (await scanLocalApplications()).filter((applicationItem) => !applicationItem.icon)
   // 尚无缓存图标的应用。
   const isQq = (name: string): boolean => name.trim().toLowerCase() === 'qq'
   const prioritized = [...missing.filter((item) => isQq(item.name)), ...missing.filter((item) => !isQq(item.name))].slice(0, smokeIconWarmupCount)
@@ -1873,10 +2005,11 @@ function watchApplicationDirectories(): void {
         if (applicationDirectoryChangeTimer) clearTimeout(applicationDirectoryChangeTimer)
         applicationDirectoryChangeTimer = setTimeout(() => {
           applicationDirectoryChangeTimer = null
-          const applications = listLocalApplicationsDeduped(true)
-          // 目录变更后的最新应用列表。
-          if (!mainWindow || mainWindow.isDestroyed()) return
-          mainWindow.webContents.send('application:changed', applications)
+          void listLocalApplicationsDeduped(true).then((applications) => {
+            // 目录变更后的最新应用列表。
+            if (!mainWindow || mainWindow.isDestroyed()) return
+            mainWindow.webContents.send('application:changed', applications)
+          }).catch(() => undefined)
         }, applicationDirectoryDebounceMs)
       })
       watcher.on('error', () => undefined)
@@ -1972,14 +2105,10 @@ function buildWindowsSystemApplications(): Array<Omit<LocalApplication, 'id' | '
  * scheduleApplicationIconBackfill 在后台补齐后推给界面。扫描本身很快，
  * 不该被图标提取拖成秒级操作。
  */
-function scanLocalApplications(): ResolvedApplication[] {
+async function scanLocalApplications(): Promise<ResolvedApplication[]> {
   const applicationDirectories = getApplicationScanDirectories()
   // 本机应用入口目录。
-  const shortcutPaths = process.platform === 'darwin'
-    ? Array.from(new Set(applicationDirectories.flatMap((directory) => scanMacApplicationBundles(directory))))
-    : process.platform === 'linux'
-      ? Array.from(new Set(applicationDirectories.flatMap((directory) => scanLinuxDesktopEntries(directory))))
-    : Array.from(new Set(applicationDirectories.flatMap((directory) => scanShortcutFiles(directory))))
+  const shortcutPaths = await collectApplicationEntryPaths(applicationDirectories)
   // 去重后的快捷方式路径。
   const applicationMap = new Map<string, ScannedApplication>()
   // 去重后的应用映射。
@@ -2057,8 +2186,10 @@ function getApplicationStableId(application: ScannedApplication): string {
   return 'app-' + createHash('sha1').update(identity).digest('hex').slice(0, 16)
 }
 
-let pendingApplicationScan: ResolvedApplication[] | null = null
-// 最近一次扫描结果，用于合并短时间内的重复请求。
+let cachedApplicationScan: ResolvedApplication[] | null = null
+// 最近一次完成的扫描结果，用于短时间内直接复用。
+let pendingApplicationScan: Promise<ResolvedApplication[]> | null = null
+// 正在执行的扫描任务，用于合并并发请求。
 let lastApplicationScanAt = 0
 // 最近一次扫描完成的时间戳。
 
@@ -2069,14 +2200,24 @@ const applicationScanReuseWindowMs = 1500
 /**
  * 列出本地应用；短时间内的重复请求共用同一次扫描，避免窗口频繁唤出时重复扫盘。
  */
-function listLocalApplicationsDeduped(forceRescan = false): ResolvedApplication[] {
+async function listLocalApplicationsDeduped(forceRescan = false): Promise<ResolvedApplication[]> {
   const now = Date.now()
   // 当前时间戳。
-  if (!forceRescan && pendingApplicationScan && now - lastApplicationScanAt < applicationScanReuseWindowMs) return pendingApplicationScan
-  pendingApplicationScan = scanLocalApplications()
-  lastApplicationScanAt = now
-  scheduleApplicationIconBackfill(pendingApplicationScan)
-  return pendingApplicationScan
+  if (!forceRescan && cachedApplicationScan && now - lastApplicationScanAt < applicationScanReuseWindowMs) return cachedApplicationScan
+  if (pendingApplicationScan) return pendingApplicationScan
+  const scanTask = scanLocalApplications().then((applications) => {
+    cachedApplicationScan = applications
+    lastApplicationScanAt = Date.now()
+    scheduleApplicationIconBackfill(applications)
+    return applications
+  })
+  // 本轮唯一的应用扫描任务。
+  pendingApplicationScan = scanTask
+  try {
+    return await scanTask
+  } finally {
+    if (pendingApplicationScan === scanTask) pendingApplicationScan = null
+  }
 }
 
 /**
@@ -2558,6 +2699,10 @@ let screenPickCapturePrimed = false
 // 系统屏幕捕获后端是否已经完成首次轻量初始化。
 let screenPickStarting = false
 // 覆盖窗口或屏幕截图仍在准备时阻止重复启动取色。
+let startupWarmupTimer: NodeJS.Timeout | null = null
+// macOS 启动后延迟创建取色覆盖窗口的定时器。
+const macStartupWarmupDelayMs = 2500
+// 给 macOS 首次启动的系统校验与主界面初始化预留时间，避免同时争抢磁盘和图形资源。
 
 type ScreenPickSource = {
   /** 当前显示器截图来源。 */
@@ -2788,6 +2933,31 @@ function warmScreenPickCapture(): void {
   void ensureScreenPickCaptureWarm().catch((error) => {
     console.warn('[AToolBox] Failed to warm screen capture backend:', error)
   })
+}
+
+/**
+ * 调度非关键启动预热；macOS 延迟覆盖窗口，并把屏幕捕获留到首次真正取色时初始化。
+ */
+function scheduleStartupWarmups(): void {
+  if (process.platform !== 'darwin') {
+    warmScreenPickOverlays()
+    warmScreenPickCapture()
+    return
+  }
+  if (startupWarmupTimer) clearTimeout(startupWarmupTimer)
+  startupWarmupTimer = setTimeout(() => {
+    startupWarmupTimer = null
+    warmScreenPickOverlays()
+  }, macStartupWarmupDelayMs)
+}
+
+/**
+ * 取消尚未执行的启动预热任务。
+ */
+function stopStartupWarmups(): void {
+  if (!startupWarmupTimer) return
+  clearTimeout(startupWarmupTimer)
+  startupWarmupTimer = null
 }
 
 /**
@@ -3752,10 +3922,10 @@ function buildFloatBallMenuTemplate(): Electron.MenuItemConstructorOptions[] {
 /**
  * 弹出悬浮球右键菜单。返回菜单对象，供冒烟把它关掉。
  *
- * 弹之前把球临时改成可聚焦并 focus()：原生菜单是靠「拥有它的窗口失焦」来取消的，
+ * Windows 弹出前把球临时改成可聚焦并 focus()：原生菜单是靠「拥有它的窗口失焦」来取消的，
  * 而悬浮球常态是 focusable: false（否则单击球就会让主窗体失焦自动隐藏，球也就没法呼出窗口了）。
  * 不给它焦点的话，菜单弹出来之后点应用外面的任何地方都不算数，菜单一直挂在屏幕上。
- * 焦点这一让会让开着的主窗体失焦，所以同时按住「失焦不隐藏」，两样都在 callback 里还回去。
+ * macOS 与 Linux 不需要这层处理，强制聚焦反而会让透明窗口被系统重新绘制成白底。
  */
 function showFloatBallMenu(contentsId: number): Menu | null {
   if (!isFloatBallContents(contentsId) || !floatBallWindow) return null
@@ -3763,12 +3933,17 @@ function showFloatBallMenu(contentsId: number): Menu | null {
   // 本次弹菜单的悬浮球窗口。callback 触发时球可能已经被收掉了，所以下面还要再验一次没销毁。
   const menu = Menu.buildFromTemplate(buildFloatBallMenuTemplate())
   // 右键菜单。
-  holdMainWindowBlurHide()
-  ballWindow.setFocusable(true)
-  ballWindow.focus()
+  const needsFocusWorkaround = process.platform === 'win32'
+  // Windows 原生菜单取消行为所需的焦点兼容开关。
+  if (needsFocusWorkaround) {
+    holdMainWindowBlurHide()
+    ballWindow.setFocusable(true)
+    ballWindow.focus()
+  }
   menu.popup({
     window: ballWindow,
     callback: () => {
+      if (!needsFocusWorkaround) return
       if (!ballWindow.isDestroyed()) ballWindow.setFocusable(false)
       releaseMainWindowBlurHide()
     }
@@ -4912,10 +5087,10 @@ function handleRegisteredGlobalShortcut(): void {
 }
 
 /**
- * 将录制期间捕获的 Ctrl+Space 转发给渲染层。
+ * 将录制期间捕获的平台默认快捷键转发给渲染层。
  */
-function emitCapturedCtrlSpace(): void {
-  mainWindow?.webContents.send('shortcut:recording-captured', 'CommandOrControl+Space')
+function emitCapturedDefaultShortcut(): void {
+  mainWindow?.webContents.send('shortcut:recording-captured', getPlatformDefaultShortcut())
 }
 
 /**
@@ -4923,12 +5098,14 @@ function emitCapturedCtrlSpace(): void {
  */
 function suspendShortcutForRecording(): boolean {
   shortcutSuspendedForRecording = true
-  if (activeRegisteredShortcut === 'CommandOrControl+Space' && shortcutRegistered) {
+  const captureShortcut = getPlatformDefaultShortcut()
+  // 录制期间额外兜底捕获的平台默认快捷键。
+  if (activeRegisteredShortcut === captureShortcut && shortcutRegistered) {
     shortcutRecordingCaptureRegistered = true
     return true
   }
   try {
-    shortcutRecordingCaptureRegistered = globalShortcut.register('CommandOrControl+Space', emitCapturedCtrlSpace)
+    shortcutRecordingCaptureRegistered = globalShortcut.register(captureShortcut, emitCapturedDefaultShortcut)
   } catch {
     shortcutRecordingCaptureRegistered = false
   }
@@ -7677,8 +7854,7 @@ app.whenReady().then(async () => {
   registerIpc()
   // 悬浮球放在 registerIpc 之后：它的页面一上来就要 float-ball:state 取图标，通道得先在。
   initializeFloatBall()
-  warmScreenPickOverlays()
-  warmScreenPickCapture()
+  scheduleStartupWarmups()
   screen.on('display-added', warmScreenPickOverlays)
   screen.on('display-removed', warmScreenPickOverlays)
   screen.on('display-metrics-changed', warmScreenPickOverlays)
@@ -7728,4 +7904,4 @@ app.whenReady().then(async () => {
   if (process.env.ATOOLBOX_SMOKE_QUIT_RACE === '1') runQuitRaceSmoke()
 })
 app.on('window-all-closed', () => { hideMainWindow() })
-app.on('will-quit', () => { globalShortcut.unregisterAll(); disposeScreenPickOverlays(); stopWindowHeightAnimation(); stopApplicationUpdateScheduler(); stopFeedbackUnreadScheduler(); stopWatchingApplicationDirectories() })
+app.on('will-quit', () => { globalShortcut.unregisterAll(); stopStartupWarmups(); disposeScreenPickOverlays(); stopWindowHeightAnimation(); stopApplicationUpdateScheduler(); stopFeedbackUnreadScheduler(); stopWatchingApplicationDirectories() })

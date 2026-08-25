@@ -20,6 +20,7 @@ import type {
   LogsResponse,
   PermissionAdministrator,
   PermissionsConfig,
+  PruneAppReleasesResult,
   SaveSettingsResult,
   SqliteAdminRow,
   SqliteAdminRows,
@@ -690,6 +691,11 @@ export async function deleteAppRelease(id: number): Promise<AppRelease> {
 /** 将指定发布记录设为对应平台与架构的最新版本。 */
 export async function setLatestAppRelease(id: number): Promise<AppRelease> {
   return request('PUT', `/api/admin/app-releases/${id}/latest`)
+}
+
+/** 删除所有非最新版本的发布记录及服务器安装包。 */
+export async function pruneAppReleases(): Promise<PruneAppReleasesResult> {
+  return request('POST', '/api/admin/app-releases/prune')
 }
 
 /** 创建一个等待安装包上传的应用版本草稿。 */

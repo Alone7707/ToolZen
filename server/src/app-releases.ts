@@ -584,6 +584,50 @@ export function registerAppReleaseRoutes(app: Express, dependencies: AppReleaseR
     }
   })
 
+  /** 管理员批量删除所有非最新版本的发布记录及服务器安装包。 */
+  app.post('/api/admin/app-releases/prune', async (request, response, next: NextFunction) => {
+    const admin = requireReleaseAdmin(request, response)
+    // 当前具备应用版本发布权限的管理员。
+    if (!admin) return
+    try {
+      const db = getDb()
+      // 当前数据库客户端。
+      const pruned = await db.transaction(async (connection) => {
+        const rows = await connection.query<AppReleaseRow>('SELECT * FROM app_releases WHERE is_latest = 0')
+        // 所有未被标记为对应平台架构最新版本的发布记录与草稿。
+        const removed = await connection.exec('DELETE FROM app_releases WHERE is_latest = 0')
+        // 批量删除结果。
+        if (removed.affectedRows !== rows.length) {
+          throw new AppReleaseRequestError(409, '应用版本记录已发生变化，请刷新后重试')
+        }
+        if (rows.length) {
+          await appendReleaseAudit(
+            connection,
+            request,
+            admin.id,
+            'app_release:prune',
+            `清除非最新应用版本 ${rows.length} 个：${rows.map((row) => `${row.version}（${row.platform}/${row.arch}）`).join('、')}`
+          )
+        }
+        return rows
+      })
+      // 数据库提交后再清理磁盘，避免事务失败时误删仍有效的安装包。
+      for (const row of pruned) {
+        try {
+          rmSync(resolveReleasePath(String(row.id)), { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
+        } catch (error) {
+          console.warn(`[app-release] 非最新版本安装包清理失败（记录 ${row.id}）：` + (error instanceof Error ? error.message : String(error)))
+        }
+      }
+      response.json(ok({
+        count: pruned.length,
+        releases: pruned.map((row) => ({ id: Number(row.id), version: row.version, platform: row.platform, arch: row.arch }))
+      }, pruned.length ? `已清除 ${pruned.length} 个非最新版本` : '没有需要清除的非最新版本'))
+    } catch (error) {
+      if (!respondWithReleaseError(response, error)) next(error)
+    }
+  })
+
   /**
    * 管理员列出某个 GitHub Release 上的资产。
    *

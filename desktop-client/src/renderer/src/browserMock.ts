@@ -9,6 +9,28 @@ const removedBrowserBuiltinPluginCodes = new Set(['json_formatter', 'base64_tool
 // Removed legacy builtin plugin codes.
 const browserBuiltinPluginCodes = new Set(['encoding_assistant', 'json_toolbox', 'color_picker', 'float_image'])
 // Official builtin plugin codes available in browser preview.
+
+/**
+ * 返回浏览器预览所在平台的默认快捷键。
+ */
+function getBrowserPlatformDefaultShortcut(): string {
+  const platformIdentity = `${navigator.platform} ${navigator.userAgent}`.toLowerCase()
+  // 浏览器暴露的平台标识。
+  if (platformIdentity.includes('mac')) return 'Alt+Space'
+  if (platformIdentity.includes('linux')) return 'Control+Alt+Space'
+  return 'CommandOrControl+Space'
+}
+
+/**
+ * 迁移浏览器预览中保存的旧版统一默认快捷键。
+ */
+function normalizeBrowserShortcut(shortcut?: string): string {
+  const platformDefault = getBrowserPlatformDefaultShortcut()
+  // 当前平台默认快捷键。
+  if (!shortcut || (shortcut === 'CommandOrControl+Space' && platformDefault !== 'CommandOrControl+Space')) return platformDefault
+  return shortcut
+}
+
 const initialData: AppData = {
   users: [],
   currentUserId: null,
@@ -24,7 +46,7 @@ const initialData: AppData = {
   recentLaunchers: [],
   pinnedLaunchers: [],
   settings: {
-    shortcut: 'CommandOrControl+Space',
+    shortcut: getBrowserPlatformDefaultShortcut(),
     theme: 'system',
     titleBarStyle: 'win',
     searchHistoryEnabled: true,
@@ -184,7 +206,7 @@ function readBrowserData(): AppData {
     searchHistory,
     recentLaunchers,
     pinnedLaunchers: normalizeBrowserPinnedLaunchers(parsedData.pinnedLaunchers || []),
-    settings: { ...initialData.settings, ...(parsedData.settings || {}), shortcut: parsedData.settings?.shortcut || initialData.settings.shortcut }
+    settings: { ...initialData.settings, ...(parsedData.settings || {}), shortcut: normalizeBrowserShortcut(parsedData.settings?.shortcut) }
   }
   if (
     JSON.stringify(recentLaunchers) !== JSON.stringify(parsedData.recentLaunchers || [])
