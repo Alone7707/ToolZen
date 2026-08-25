@@ -68,7 +68,15 @@ jobs:
       - name: Use tag as application version
         if: startsWith(github.ref, 'refs/tags/v')
         working-directory: desktop-client
-        run: npm version "${{ github.ref_name }}" --no-git-tag-version --allow-same-version
+        shell: bash
+        run: |
+          raw_tag="${{ github.ref_name }}"
+          # Git 标签原值，用于兼容 v0.0.7 与 v.0.0.7 两种命名。
+          version="${raw_tag#v}"
+          # 去掉标签开头的 v。
+          version="${version#.}"
+          # 去掉 v 后可选的点，得到 npm 接受的标准 SemVer。
+          npm version "$version" --no-git-tag-version --allow-same-version
 
       - name: Build installers
         run: pnpm package:${{ matrix.platform == 'windows' && 'win' || matrix.platform == 'macos' && 'mac' || 'linux' }}${{ github.event_name == 'workflow_dispatch' && inputs.architecture != 'all' && format(':{0}', inputs.architecture) || '' }}
