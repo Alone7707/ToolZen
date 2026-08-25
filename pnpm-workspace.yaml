@@ -7,5 +7,7 @@ allowBuilds:
   # core-js 的 postinstall 只是打赞助横幅，不产出构建物，关掉省一次安装噪音。
   core-js: false
   electron: true
+  # electron-winstaller 由 electron-builder 26 的 squirrel-windows 对等依赖带进来，只服务 Squirrel.Windows 目标；本项目 Windows 出 nsis，不需要它的构建脚本。
+  electron-winstaller: false
   esbuild: true
   vue-demi: true
