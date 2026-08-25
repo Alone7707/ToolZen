@@ -23,9 +23,6 @@
     "package:linux:arm64": "npm run build && electron-builder --linux --arm64"
   },
   "dependencies": {
-    "@vitejs/plugin-vue": "^5.2.4",
-    "app-builder-bin": "^5.0.0-alpha.10",
-    "app-builder-lib": "^25.1.8",
     "dayjs": "^1.11.13",
     "electron-store": "^8.2.0",
     "jszip": "^3.10.1",
@@ -36,8 +33,9 @@
     "webdav": "^5.10.0"
   },
   "devDependencies": {
-    "electron": "33.4.11",
-    "electron-builder": "^25.1.8",
+    "@vitejs/plugin-vue": "^5.2.4",
+    "electron": "43.4.1",
+    "electron-builder": "^26.15.7",
     "electron-vite": "^2.3.0",
     "typescript": "^5.7.3",
     "vite": "^5.4.11",
@@ -46,7 +44,7 @@
   "build": {
     "appId": "com.alone.atoolbox",
     "productName": "AToolBox",
-    "electronVersion": "33.4.11",
+    "electronVersion": "43.4.1",
     "npmRebuild": false,
     "directories": {
       "output": "release"
@@ -55,7 +53,8 @@
       "out/**/*",
       "build/icon.png",
       "build/icon.ico",
-      "build/icon.icns"
+      "build/icon.icns",
+      "!node_modules/**"
     ],
     "win": {
       "icon": "build/icon.ico",

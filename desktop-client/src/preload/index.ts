@@ -7,7 +7,7 @@ const ERROR_WRAPPER_PREFIXES = [
   /^[A-Za-z_$][\w$]*Error:\s*/,
   /^Error:\s*/
 ]
-// IPC 错误可能出现的包装前缀。Electron 33 渲染层实际收到的是 "Error invoking remote method '<通道>': Error: <正文>"。
+// IPC 错误可能出现的包装前缀。渲染层实际收到的是 "Error invoking remote method '<通道>': Error: <正文>"。
 
 /**
  * 剥掉 Electron 对主进程错误的包装，只留最后那句可读信息。
