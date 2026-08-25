@@ -6447,11 +6447,34 @@ function refreshTrayMenu(): void {
 }
 
 /**
+ * 生成符合当前平台状态栏尺寸约定的托盘图标。
+ *
+ * macOS 菜单栏图标必须主动收敛到 18pt；直接传入应用的 1024px PNG 时，
+ * 部分外接屏缩放组合会把位图按原始逻辑尺寸绘制，形成遮挡菜单栏的巨大图标。
+ * 显式提供 18px 的 1x 与 36px 的 2x 表示，由 Electron 始终按 18pt 显示。
+ */
+function createTrayIcon(): Electron.NativeImage {
+  const sourceIcon = nativeImage.createFromPath(applicationIconPath)
+  // 正式应用图标原图。
+  if (sourceIcon.isEmpty() || process.platform !== 'darwin') return sourceIcon
+  const trayIcon = nativeImage.createEmpty()
+  // 使用显式缩放表示的 macOS 菜单栏图标。
+  const standardIcon = sourceIcon.resize({ width: 18, height: 18, quality: 'best' })
+  // 1x 菜单栏图标。
+  const retinaIcon = sourceIcon.resize({ width: 36, height: 36, quality: 'best' })
+  // 2x Retina 菜单栏图标。
+  trayIcon.addRepresentation({ scaleFactor: 1, dataURL: standardIcon.toDataURL() })
+  trayIcon.addRepresentation({ scaleFactor: 2, dataURL: retinaIcon.toDataURL() })
+  trayIcon.setTemplateImage(true)
+  return trayIcon
+}
+
+/**
  * 创建系统托盘（中文右键菜单）。
  */
 function createTray(): void {
-  const trayIcon = nativeImage.createFromPath(applicationIconPath)
-  // 由正式应用图标生成的系统托盘图标。
+  const trayIcon = createTrayIcon()
+  // 符合当前平台状态栏尺寸的托盘图标。
   tray = new Tray(trayIcon)
   tray.setToolTip('AToolBox')
   refreshTrayMenu()
