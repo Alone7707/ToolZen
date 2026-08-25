@@ -76,7 +76,22 @@ jobs:
           # 去掉标签开头的 v。
           version="${version#.}"
           # 去掉 v 后可选的点，得到 npm 接受的标准 SemVer。
-          npm version "$version" --no-git-tag-version --allow-same-version
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-.+].*)?$ ]]; then
+            echo "::error::Git 标签不是合法 SemVer：$version"
+            exit 1
+          fi
+          node - "$version" <<'NODE'
+          const fs = require('node:fs')
+          // 工作流中待写入的应用版本号。
+          const version = process.argv[2]
+          // 应用版本号参数。
+          const packagePath = 'desktop-client/package.json'
+          // 桌面端 package.json 路径。
+          const packageJson = JSON.parse(fs.readFileSync(packagePath, 'utf8'))
+          // 读取后的桌面端清单。
+          packageJson.version = version
+          fs.writeFileSync(packagePath, JSON.stringify(packageJson, null, 2) + '\n', 'utf8')
+          NODE
 
       - name: Build installers
         run: pnpm package:${{ matrix.platform == 'windows' && 'win' || matrix.platform == 'macos' && 'mac' || 'linux' }}${{ github.event_name == 'workflow_dispatch' && inputs.architecture != 'all' && format(':{0}', inputs.architecture) || '' }}
