@@ -1847,9 +1847,14 @@ function getApplicationIconSource(application: ScannedApplication): ApplicationI
 
 let applicationIconBackfillRunning = false
 // 后台图标补齐是否正在进行，避免多次扫描叠加出并行的提取任务。
+const nativeIconExtractionBatchSize = 8
+// macOS/Linux 每批推送的图标数量；系统图标接口串行读取，避免 macOS ARM 线程池崩溃。
 
 /**
- * 通过 Electron 的系统图标接口提取 macOS 与 Linux 应用图标并写入缓存。
+ * 串行通过 Electron 的系统图标接口提取 macOS 与 Linux 应用图标并写入缓存。
+ *
+ * macOS ARM 上并发调用 app.getFileIcon 会同时占满 Chromium 前台线程池，
+ * 在 macOS 26 / Electron 33 中会触发原生 SIGTRAP，因此这里只允许一个任务在途。
  */
 async function extractNativeApplicationIcons(sources: ApplicationIconSource[]): Promise<Map<string, string>> {
   const extracted = new Map<string, string>()
@@ -1859,7 +1864,7 @@ async function extractNativeApplicationIcons(sources: ApplicationIconSource[]): 
   for (const source of sources) {
     if (source.path) uniqueSources.set(getApplicationIconCacheKey(source), source)
   }
-  await Promise.all(Array.from(uniqueSources.entries()).map(async ([cacheKey, source]) => {
+  for (const [cacheKey, source] of uniqueSources) {
     try {
       let icon = nativeImage.createFromPath(source.path)
       // 直接读取图片文件得到的图标；.app 与 .desktop 会在下一步交给系统解析。
@@ -1871,7 +1876,7 @@ async function extractNativeApplicationIcons(sources: ApplicationIconSource[]): 
     } catch {
       // 单个应用取图标失败时保留首字母兜底，不影响同批其他应用。
     }
-  }))
+  }
   return extracted
 }
 
@@ -1898,7 +1903,9 @@ function scheduleApplicationIconBackfill(applications: ResolvedApplication[]): v
   applicationIconBackfillRunning = true
   void (async () => {
     try {
-      for (const batch of chunkIconSources(Array.from(missingSources.values()), iconExtractionBatchSize)) {
+      const batchSize = process.platform === 'win32' ? iconExtractionBatchSize : nativeIconExtractionBatchSize
+      // 当前平台的图标回填批次大小。
+      for (const batch of chunkIconSources(Array.from(missingSources.values()), batchSize)) {
         const extracted = process.platform === 'win32'
           ? await extractApplicationIcons(batch)
           : await extractNativeApplicationIcons(batch)
