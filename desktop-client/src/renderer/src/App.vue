@@ -397,9 +397,26 @@ const applicationUpdateDescription = computed(() => {
   // 当前待确认的更新状态。
   const packageText = state.sizeBytes > 0 ? formatApplicationUpdateSize(state.sizeBytes) : '未知大小'
   // 安装包大小文案。
-  return `当前版本：${state.currentVersion || '未知'}\n目标版本：${state.latestVersion || '未知'}\n安装包：${packageText}`
+  const releaseNotes = state.notes.trim() || '暂无更新说明'
+  // 当前目标版本的更新内容。
+  return `当前版本：${state.currentVersion || '未知'}\n目标版本：${state.latestVersion || '未知'}\n安装包：${packageText}\n\n更新内容：\n${releaseNotes}`
 })
-// 新版本确认框的当前版本、目标版本与安装包大小。
+// 新版本确认框的版本信息、安装包大小与更新内容。
+const applicationUpdateBrowserDownloadUrl = computed(() => {
+  const downloadPath = applicationUpdateState.value.downloadUrl
+  // 服务端返回的安装包相对或绝对地址。
+  if (!downloadPath) return ''
+  try {
+    const baseUrl = new URL((settings.apiBaseUrl || 'https://tools.770733914.xyz').replace(/\/+$/, '') + '/')
+    // 当前客户端使用的业务服务地址。
+    const downloadUrl = new URL(downloadPath, baseUrl)
+    // 可交给系统浏览器的完整安装包地址。
+    return downloadUrl.protocol === 'http:' || downloadUrl.protocol === 'https:' ? downloadUrl.toString() : ''
+  } catch {
+    return ''
+  }
+})
+// 下载弹窗中的浏览器备用下载地址。
 const isApplicationUpdateDownloading = computed(() => applicationUpdateState.value.phase === 'downloading')
 // 是否还处在可中断的下载阶段；校验与拉起安装器那一步撤不回来。
 const applicationUpdateDownloadOpen = computed(() => isApplicationUpdateDownloading.value || applicationUpdateState.value.phase === 'ready')
@@ -3876,6 +3893,24 @@ async function cancelApplicationUpdateDownload(): Promise<void> {
   if (cancelled) setStatus('已取消下载', 4000)
 }
 
+/** 转到系统浏览器下载安装包，并停止客户端内置下载。 */
+async function openApplicationUpdateInBrowser(): Promise<void> {
+  const downloadUrl = applicationUpdateBrowserDownloadUrl.value
+  // 当前版本的浏览器下载地址。
+  if (!downloadUrl) return
+  try {
+    const opened = await window.atoolbox.shellOpenExternal(downloadUrl)
+    // 系统浏览器是否成功接收下载地址。
+    if (!opened) {
+      setStatus('无法打开浏览器下载地址', 5000)
+      return
+    }
+    if (isApplicationUpdateDownloading.value) await window.atoolbox.cancelUpdate()
+  } catch (error) {
+    setStatus(error instanceof Error ? error.message : '无法打开浏览器下载地址', 5000)
+  }
+}
+
 /** 确认更新后交给主进程下载安装包、校验并启动安装器。 */
 async function confirmApplicationUpdate(): Promise<void> {
   applicationUpdateConfirmOpen.value = false
@@ -4754,9 +4789,11 @@ onUnmounted(() => {
         :downloaded-text='applicationUpdateDownloadedText'
         :total-text='applicationUpdateTotalText'
         :message='applicationUpdateState.message'
+        :browser-download-url='applicationUpdateBrowserDownloadUrl'
         :cancellable='isApplicationUpdateDownloading'
         :theme-class='themeClass'
         @cancel='cancelApplicationUpdateDownload'
+        @open-browser='openApplicationUpdateInBrowser'
       />
     </section>
   </main>

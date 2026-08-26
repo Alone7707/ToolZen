@@ -13,6 +13,8 @@ defineProps<{
   totalText: string
   /** 主进程当前阶段文案。 */
   message: string
+  /** 可交给系统浏览器下载的安装包地址。 */
+  browserDownloadUrl: string
   /** 是否还处在可中断的下载阶段；进到校验与拉起安装器就不能取消了。 */
   cancellable: boolean
   themeClass: string
@@ -20,6 +22,7 @@ defineProps<{
 
 const emit = defineEmits<{
   cancel: []
+  openBrowser: []
 }>()
 </script>
 
@@ -51,6 +54,14 @@ const emit = defineEmits<{
         {{ downloadedText }}<template v-if="totalText"> / {{ totalText }}</template>
       </p>
       <footer class="app-update-progress-actions">
+        <a
+          v-if="browserDownloadUrl && cancellable"
+          class="app-update-progress-browser-link"
+          :href="browserDownloadUrl"
+          target="_blank"
+          rel="noopener noreferrer"
+          @click.prevent="emit('openBrowser')"
+        >更新太慢？去浏览器下载</a>
         <button
           type="button"
           class="app-update-progress-cancel"
@@ -63,3 +74,23 @@ const emit = defineEmits<{
     </div>
   </div>
 </template>
+
+<style scoped>
+.app-update-progress-actions {
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.app-update-progress-browser-link {
+  color: var(--ps-primary);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 18px;
+  text-decoration: none;
+}
+
+.app-update-progress-browser-link:hover {
+  text-decoration: underline;
+}
+</style>
