@@ -223,6 +223,30 @@ type PluginEnterAction = {
   payload: string
 }
 
+/** 插件文件对话框过滤项。 */
+type PluginDialogFilter = { name: string; extensions: string[] }
+
+/** 插件文件选择对话框参数。 */
+type PluginOpenDialogOptions = {
+  title?: string
+  defaultPath?: string
+  buttonLabel?: string
+  filters?: PluginDialogFilter[]
+  properties?: Array<'openFile' | 'openDirectory' | 'multiSelections' | 'showHiddenFiles' | 'createDirectory' | 'promptToCreate' | 'noResolveAliases' | 'treatPackageAsDirectory'>
+}
+
+/** 插件文件保存对话框参数。 */
+type PluginSaveDialogOptions = { title?: string; defaultPath?: string; buttonLabel?: string; filters?: PluginDialogFilter[] }
+
+/** 插件屏幕坐标点。 */
+type PluginScreenPoint = { x: number; y: number }
+
+/** 插件屏幕坐标矩形。 */
+type PluginScreenRect = { x: number; y: number; width: number; height: number }
+
+/** 插件可读取的显示器信息。 */
+type PluginDisplayInfo = { id: number; bounds: PluginScreenRect; workArea: PluginScreenRect; workAreaSize: { width: number; height: number }; scaleFactor: number; rotation: number; touchSupport: string }
+
 /** 插件请求分离为独立窗口时允许传入的受控参数。 */
 type PluginWindowOpenPayload = {
   pluginCode: string
@@ -242,6 +266,8 @@ type PluginWindowContext = {
   entry?: string
   version?: string
   config: Record<string, string | number | boolean>
+  /** 当前插件声明的宿主权限。 */
+  permissions: string[]
   featureCode: string
   initialText: string
   initialOutput: string
@@ -506,6 +532,14 @@ type AToolBoxApi = {
   resolveAvatar: (remoteUrl: string) => Promise<string>
   onAvatarCacheReady: (callback: (payload: { sourceUrl: string; dataUrl: string }) => void) => () => void
   copyClipboard: (text: string) => Promise<boolean>
+  /** 读取系统剪贴板中的纯文本。 */
+  readClipboardText: () => Promise<string>
+  /** 读取系统剪贴板中的图片 Data URL。 */
+  readClipboardImage: () => Promise<string>
+  /** 清空系统剪贴板。 */
+  clearClipboard: () => Promise<boolean>
+  /** 将图片 Data URL 写入系统剪贴板。 */
+  copyClipboardImage: (dataUrl: string) => Promise<boolean>
   /** 读取当前账号的插件开发者申请与最新角色。 */
   getDeveloperApplication: () => Promise<DeveloperApplicationState>
   /** 提交插件开发者申请。 */
@@ -629,6 +663,24 @@ type AToolBoxApi = {
   onAppDataChanged: (callback: (reason: string) => void) => () => void
   /** 全屏取色（Electron 内替代原生 EyeDropper；null 表示取消）。 */
   pickScreenColor: () => Promise<{ sRGBHex: string } | null>
+  /** 读取主屏幕信息。 */
+  getPrimaryDisplay: () => Promise<PluginDisplayInfo>
+  /** 读取全部屏幕信息。 */
+  getAllDisplays: () => Promise<PluginDisplayInfo[]>
+  /** 读取当前鼠标的屏幕坐标。 */
+  getCursorScreenPoint: () => Promise<PluginScreenPoint>
+  /** 读取距离指定点最近的屏幕信息。 */
+  getDisplayNearestPoint: (point: PluginScreenPoint) => Promise<PluginDisplayInfo>
+  /** 读取与指定矩形相交最多的屏幕信息。 */
+  getDisplayMatching: (rect: PluginScreenRect) => Promise<PluginDisplayInfo>
+  /** 将屏幕像素坐标转换为 DIP 坐标。 */
+  screenToDipPoint: (point: PluginScreenPoint) => Promise<PluginScreenPoint>
+  /** 将 DIP 坐标转换为屏幕像素坐标。 */
+  dipToScreenPoint: (point: PluginScreenPoint) => Promise<PluginScreenPoint>
+  /** 将屏幕像素矩形转换为 DIP 矩形。 */
+  screenToDipRect: (rect: PluginScreenRect) => Promise<PluginScreenRect>
+  /** 将 DIP 矩形转换为屏幕像素矩形。 */
+  dipToScreenRect: (rect: PluginScreenRect) => Promise<PluginScreenRect>
   /** 读取取色覆盖窗当前光标附近的小块像素（仅覆盖窗使用）。 */
   sampleScreenPick: (payload: { x: number; y: number }) => Promise<{ width: number; height: number; rgba: Uint8Array; hex: string } | null>
   /** 接收取色截图就绪、清理状态与首帧光标位置（仅覆盖窗使用）。 */
@@ -637,6 +689,14 @@ type AToolBoxApi = {
   completeScreenPick: (hex: string | null) => void
   /** 发送系统通知。 */
   showNotification: (payload: { title: string; body?: string }) => Promise<boolean>
+  /** 显示文件选择对话框。 */
+  showOpenDialog: (options?: PluginOpenDialogOptions) => Promise<string[]>
+  /** 显示文件保存对话框。 */
+  showSaveDialog: (options?: PluginSaveDialogOptions) => Promise<string>
+  /** 播放系统提示音。 */
+  shellBeep: () => Promise<boolean>
+  /** 使用系统默认浏览器打开 HTTP(S) 链接。 */
+  shellOpenExternal: (url: string) => Promise<boolean>
   /** 悬浮图片：创建置顶图片窗口。 */
   showFloatImage: (dataUrl: string) => Promise<boolean>
   /** 悬浮图片窗口读取自身图片内容（仅悬浮窗使用）。 */
@@ -705,6 +765,14 @@ type AToolBoxApi = {
   showApplicationInFolder: (applicationPath: string) => Promise<boolean>
   openApplicationAsAdmin: (payload: string | ApplicationLaunchPayload) => Promise<boolean>
   openExternalUrl: (url: string) => Promise<boolean>
+  /** 显示并聚焦主窗口。 */
+  showMainWindow: () => Promise<boolean>
+  /** 读取应用名称。 */
+  getAppName: () => Promise<string>
+  /** 读取应用版本。 */
+  getAppVersion: () => Promise<string>
+  /** 读取运行平台。 */
+  getPlatform: () => string
   listRecentLaunchers: () => Promise<RecentLauncher[]>
   addRecentLauncher: (payload: RecentLauncherPayload) => Promise<RecentLauncher[]>
   deleteRecentLauncher: (id: number) => Promise<RecentLauncher[]>

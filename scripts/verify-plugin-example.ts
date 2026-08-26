@@ -32,7 +32,7 @@ async function run(): Promise<void> {
   assert(/^\d+\.\d+\.\d+$/.test(manifest.version), `version 必须是 semver 三段式：${manifest.version}`)
   assert(['开发工具', '效率办公', '媒体处理', '系统工具'].includes(manifest.category), `category 必须四选一：${manifest.category}`)
   assert(manifest.runtime === 'vue', 'runtime 必须是 vue')
-  const allowedPermissions = ['clipboard:read', 'clipboard:write', 'network:fetch']
+  const allowedPermissions = ['clipboard:read', 'clipboard:write', 'network:fetch', 'file:dialog']
   for (const p of manifest.permissions || []) assert(allowedPermissions.includes(p), `权限不在白名单内：${p}`)
   assert((manifest.keywords || []).length <= 10, 'keywords 最多 10 项')
   for (const [k, v] of Object.entries(manifest.config || {})) {

@@ -76,7 +76,7 @@ const DEFAULT_DEVELOPER_GUIDE = [
   '| `version` | 三段式版本号，例如 `1.0.0` |',
   '| `entry` | 包内 `.js` 或 `.mjs` 相对路径，默认 `index.js` |',
   '| `runtime` | 当前固定为 `vue` |',
-  '| `permissions` | 可选 `clipboard:read`、`clipboard:write`、`network:fetch` |',
+  '| `permissions` | 可选 `clipboard:read`、`clipboard:write`、`network:fetch`、`file:dialog` |',
   '',
   '## 入口组件',
   '',

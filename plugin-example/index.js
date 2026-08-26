@@ -247,6 +247,8 @@ export default defineComponent({
     // 宿主当前是否深色主题。进入时读一次即可，宿主换主题会重建插件实例。
     let stopEnterListener = null
     // onPluginEnter 的取消函数。
+    let stopThemeListener = null
+    // onThemeChange 的取消函数。
 
     const characterCount = computed(() => Array.from(text.value).length)
     // 字符数。用 Array.from 而不是 .length，否则 emoji 和生僻字会被算成两个。
@@ -358,6 +360,11 @@ export default defineComponent({
       if (props.api && props.api.onPluginEnter) {
         stopEnterListener = props.api.onPluginEnter(handlePluginEnter)
       }
+      if (props.api && props.api.onThemeChange) {
+        stopThemeListener = props.api.onThemeChange((theme) => {
+          isDark.value = theme === 'dark'
+        })
+      }
       // 顶栏是宿主的，插件只往里塞两样东西。
       // 1. 副标题：显示在插件名后面那个「·」的右边，一般就写当前功能名。
       if (props.api && props.api.setSubtitle) props.api.setSubtitle('文本工作台')
@@ -374,6 +381,9 @@ export default defineComponent({
       // 否则热重载反复挂载会攒下一堆失效闭包。
       if (stopEnterListener) stopEnterListener()
       stopEnterListener = null
+      if (stopThemeListener) stopThemeListener()
+      stopThemeListener = null
+      if (props.api && props.api.setDetachPayload) props.api.setDetachPayload(null)
     })
 
     return () => h('main', { class: ['plugin-example', { 'is-dark': isDark.value }] }, [

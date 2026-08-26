@@ -63,6 +63,14 @@ const api = {
     return () => ipcRenderer.removeListener('avatar:cache-ready', listener)
   },
   copyClipboard: (text: string) => invoke('clipboard:copy', text),
+  /** 读取系统剪贴板中的纯文本。 */
+  readClipboardText: () => invoke('clipboard:read-text'),
+  /** 读取系统剪贴板中的图片 Data URL；没有图片时返回空串。 */
+  readClipboardImage: () => invoke('clipboard:read-image'),
+  /** 清空系统剪贴板。 */
+  clearClipboard: () => invoke('clipboard:clear'),
+  /** 将图片 Data URL 写入系统剪贴板。 */
+  copyClipboardImage: (dataUrl: string) => invoke('clipboard:copy-image', dataUrl),
   /** 读取当前账号的插件开发者申请与最新角色。 */
   getDeveloperApplication: () => invoke('developer:application'),
   /** 提交插件开发者申请。 */
@@ -222,6 +230,24 @@ const api = {
   },
   /** 全屏取色（主进程 desktopCapturer 抓屏 + 覆盖窗点选）。 */
   pickScreenColor: () => invoke('screen:pick-color'),
+  /** 读取主屏幕信息，供插件布局与多屏适配使用。 */
+  getPrimaryDisplay: () => invoke('screen:primary-display'),
+  /** 读取全部屏幕信息，供插件布局与多屏适配使用。 */
+  getAllDisplays: () => invoke('screen:all-displays'),
+  /** 读取当前鼠标的屏幕坐标。 */
+  getCursorScreenPoint: () => invoke('screen:cursor-point'),
+  /** 读取距离指定点最近的屏幕信息。 */
+  getDisplayNearestPoint: (point: { x: number; y: number }) => invoke('screen:display-nearest-point', point),
+  /** 读取与指定矩形相交最多的屏幕信息。 */
+  getDisplayMatching: (rect: { x: number; y: number; width: number; height: number }) => invoke('screen:display-matching', rect),
+  /** 将屏幕像素坐标转换为 DIP 坐标。 */
+  screenToDipPoint: (point: { x: number; y: number }) => invoke('screen:screen-to-dip-point', point),
+  /** 将 DIP 坐标转换为屏幕像素坐标。 */
+  dipToScreenPoint: (point: { x: number; y: number }) => invoke('screen:dip-to-screen-point', point),
+  /** 将屏幕像素矩形转换为 DIP 矩形。 */
+  screenToDipRect: (rect: { x: number; y: number; width: number; height: number }) => invoke('screen:screen-to-dip-rect', rect),
+  /** 将 DIP 矩形转换为屏幕像素矩形。 */
+  dipToScreenRect: (rect: { x: number; y: number; width: number; height: number }) => invoke('screen:dip-to-screen-rect', rect),
   /** 读取取色覆盖窗当前光标附近的小块像素。 */
   sampleScreenPick: (payload: { x: number; y: number }) => invoke('screen-pick:sample', payload),
   /** 接收取色截图就绪、清理状态与首帧光标位置。 */
@@ -235,6 +261,14 @@ const api = {
   completeScreenPick: (hex: string | null) => { ipcRenderer.send('screen-pick:complete', hex) },
   /** 发送系统通知。 */
   showNotification: (payload: { title: string; body?: string }) => invoke('notification:show', payload),
+  /** 显示插件文件选择对话框。 */
+  showOpenDialog: (options?: unknown) => invoke('plugin:show-open-dialog', options || {}),
+  /** 显示插件文件保存对话框。 */
+  showSaveDialog: (options?: unknown) => invoke('plugin:show-save-dialog', options || {}),
+  /** 播放系统提示音。 */
+  shellBeep: () => invoke('system:beep'),
+  /** 使用系统默认浏览器打开 HTTP(S) 链接。 */
+  shellOpenExternal: (url: string) => invoke('system:open-external', url),
   /** 悬浮图片：创建置顶图片窗口。 */
   showFloatImage: (dataUrl: string) => invoke('float-image:show', dataUrl),
   /** 悬浮图片窗口读取自身图片内容。 */
@@ -322,6 +356,14 @@ const api = {
   showApplicationInFolder: (applicationPath: string) => invoke('application:show-item-in-folder', applicationPath),
   openApplicationAsAdmin: (payload: unknown) => invoke('application:open-as-admin', payload),
   openExternalUrl: (url: string) => invoke('web:open-external', url),
+  /** 显示并聚焦 AToolBox 主窗口。 */
+  showMainWindow: () => invoke('window:show'),
+  /** 读取应用名称。 */
+  getAppName: () => invoke('app:name'),
+  /** 读取应用版本。 */
+  getAppVersion: () => invoke('app:version'),
+  /** 读取当前运行平台。 */
+  getPlatform: () => process.platform,
   listRecentLaunchers: () => invoke('recent-launcher:list'),
   addRecentLauncher: (payload: unknown) => invoke('recent-launcher:add', payload),
   deleteRecentLauncher: (id: number) => invoke('recent-launcher:delete', id),

@@ -328,7 +328,8 @@ function handleUninstall(item: StorePluginItem): void {
 const permissionDescriptions: Record<string, string> = {
   'clipboard:read': '读取系统剪贴板内容',
   'clipboard:write': '写入系统剪贴板（复制结果）',
-  'network:fetch': '访问网络接口（fetch 请求）'
+  'network:fetch': '访问网络接口（fetch 请求）',
+  'file:dialog': '打开系统文件选择或保存对话框'
 }
 
 /**

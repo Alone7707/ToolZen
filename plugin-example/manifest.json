@@ -10,7 +10,7 @@
   "icon": "🧩",
   "keywords": ["example", "示例", "模板", "插件开发"],
   "tags": ["模板", "本地调试"],
-  "permissions": ["clipboard:write"],
+  "permissions": ["clipboard:read", "clipboard:write"],
   "features": [
     {
       "name": "文本工作台",

@@ -10,7 +10,11 @@ const props = defineProps<{
   pluginCode?: string
   /** 插件版本（作为远程模块缓存指纹）。 */
   version?: string
+  /** 插件运行类型。 */
+  pluginType?: 'builtin' | 'local' | 'remote'
   config?: Record<string, string | number | boolean>
+  /** 插件声明的宿主权限。 */
+  permissions?: string[]
   /** 打开插件时带入的初始文本（剪贴板识别 / 搜索）。 */
   initialText?: string
   /** 打开插件时的进入动作（feature cmds 命中信息）。 */
@@ -51,8 +55,14 @@ const apiContext = computed<PluginApiContext | null>(() => {
   return createPluginApiContext({
     pluginCode: code,
     pluginName: props.pluginName,
+    pluginVersion: props.version,
+    pluginType: props.pluginType,
+    pluginConfig: props.config,
+    permissions: props.permissions,
     getEnterAction: () => resolvedEnterAction.value,
     isDarkColors: () => Boolean(props.dark),
+    getPlatform: () => window.atoolbox?.getPlatform?.() || navigator.platform,
+    isDev: props.pluginType === 'local',
     closeCurrentPlugin: props.detached ? () => { void window.atoolbox.closePluginWindow() } : undefined,
     // 插件写的副标题要落到主窗体那条顶栏上；独立窗口里没人接这个事件，自然是空操作。
     onSubtitleChange: (text) => emit('subtitle', text)
@@ -88,6 +98,13 @@ watch(
     context?.emitEnter(action)
   },
   { flush: 'post' }
+)
+
+/** 宿主最终主题变化时向插件派发明暗主题。 */
+watch(
+  () => Boolean(props.dark),
+  (dark) => apiContext.value?.emitTheme(dark ? 'dark' : 'light'),
+  { flush: 'post', immediate: true }
 )
 
 onUnmounted(() => {

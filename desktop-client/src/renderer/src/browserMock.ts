@@ -223,6 +223,17 @@ function writeBrowserData(data: AppData): void {
   localStorage.setItem(storageKey, JSON.stringify(data))
 }
 
+/** 构造浏览器预览使用的单显示器信息。 */
+function getBrowserPreviewDisplay(): PluginDisplayInfo {
+  const width = window.innerWidth
+  // 预览视口宽度。
+  const height = window.innerHeight
+  // 预览视口高度。
+  const scaleFactor = window.devicePixelRatio || 1
+  // 预览视口缩放比例。
+  return { id: 1, bounds: { x: 0, y: 0, width: window.screen.width, height: window.screen.height }, workArea: { x: 0, y: 0, width, height }, workAreaSize: { width, height }, scaleFactor, rotation: 0, touchSupport: 'unknown' }
+}
+
 /**
  * Generate next numeric id.
  */
@@ -321,6 +332,17 @@ function createBrowserApi(): AToolBoxApi {
       await navigator.clipboard?.writeText(text)
       return true
     },
+    /** Browser preview reads clipboard text through the standard API. */
+    readClipboardText: async () => navigator.clipboard?.readText?.() || '',
+    /** Browser preview cannot reliably read image clipboard payloads. */
+    readClipboardImage: async () => '',
+    /** Browser preview clears text clipboard content when permitted. */
+    clearClipboard: async () => {
+      await navigator.clipboard?.writeText?.('')
+      return true
+    },
+    /** Browser preview keeps image clipboard writes as an unsupported no-op. */
+    copyClipboardImage: async (_dataUrl) => false,
     // 预览模式没有服务端也没有主进程：开发者相关能力一律返回空态，
     // 让个人中心那一栏可以走通，但不假装申请真的提交出去了。
     getDeveloperApplication: async () => {
@@ -673,6 +695,24 @@ function createBrowserApi(): AToolBoxApi {
         return null
       }
     },
+    /** Browser preview returns the current browser viewport as a single display. */
+    getPrimaryDisplay: async () => getBrowserPreviewDisplay(),
+    /** Browser preview exposes a single synthetic display. */
+    getAllDisplays: async () => [getBrowserPreviewDisplay()],
+    /** Browser preview exposes the page cursor in viewport coordinates. */
+    getCursorScreenPoint: async () => ({ x: 0, y: 0 }),
+    /** Browser preview maps every point to the single synthetic display. */
+    getDisplayNearestPoint: async () => getBrowserPreviewDisplay(),
+    /** Browser preview maps every rectangle to the single synthetic display. */
+    getDisplayMatching: async () => getBrowserPreviewDisplay(),
+    /** Browser preview uses CSS pixels as DIP coordinates. */
+    screenToDipPoint: async (point) => ({ x: Number(point.x), y: Number(point.y) }),
+    /** Browser preview uses CSS pixels as screen coordinates. */
+    dipToScreenPoint: async (point) => ({ x: Number(point.x), y: Number(point.y) }),
+    /** Browser preview keeps rectangle coordinates unchanged. */
+    screenToDipRect: async (rect) => ({ ...rect }),
+    /** Browser preview keeps rectangle coordinates unchanged. */
+    dipToScreenRect: async (rect) => ({ ...rect }),
     sampleScreenPick: async () => null,
     onScreenPickState: (_callback) => () => undefined,
     completeScreenPick: () => undefined,
@@ -772,6 +812,32 @@ function createBrowserApi(): AToolBoxApi {
       window.open(url, '_blank', 'noopener')
       return true
     },
+    /** Browser preview uses the browser file picker when available. */
+    showOpenDialog: async () => [],
+    /** Browser preview cannot write to a native save dialog. */
+    showSaveDialog: async () => '',
+    /** Browser preview has no native system beep. */
+    shellBeep: async () => false,
+    /** Browser preview opens external HTTP(S) links in a new tab. */
+    shellOpenExternal: async (url) => {
+      try {
+        const target = new URL(String(url || ''))
+        // 经过浏览器解析的外部链接。
+        if (target.protocol !== 'http:' && target.protocol !== 'https:') return false
+        window.open(target.toString(), '_blank', 'noopener')
+        return true
+      } catch {
+        return false
+      }
+    },
+    /** Browser preview has no native main window to show. */
+    showMainWindow: async () => true,
+    /** Browser preview application name. */
+    getAppName: async () => 'AToolBox',
+    /** Browser preview application version. */
+    getAppVersion: async () => '1.0.0',
+    /** Browser preview platform identifier. */
+    getPlatform: () => navigator.platform,
     listRecentLaunchers: async () => readBrowserData().recentLaunchers,
     addRecentLauncher: async (payload) => {
       const data = readBrowserData()

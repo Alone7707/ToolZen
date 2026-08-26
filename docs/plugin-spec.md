@@ -253,6 +253,7 @@ manifest 中声明、商店详情页向用户展示；未声明的能力后续�
 | `clipboard:read` | 读取系统剪贴板 |
 | `clipboard:write` | 写入系统剪贴板（复制结果） |
 | `network:fetch` | 访问网络接口（fetch 请求） |
+| `file:dialog` | 打开系统文件选择或保存对话框 |
 
 声明白名单外的权限会被 400 拒绝。
 

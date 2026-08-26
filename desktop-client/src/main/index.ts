@@ -82,7 +82,12 @@ type PersonalCenterSmokeStatus = { personalCenterFillsWorkspace: boolean; person
 type WindowHeightPayload = { height: number; minimumHeight?: number; animate?: boolean; durationMs?: number }
 type MainWindowShowOptions = { followCursorDisplay?: boolean; inspectClipboard?: boolean }
 type PluginWindowOpenPayload = { pluginCode?: unknown; title?: unknown; featureCode?: unknown; initialText?: unknown; initialOutput?: unknown; width?: unknown; height?: unknown }
-type PluginWindowContext = { pluginCode: string; pluginName: string; pluginType: 'builtin' | 'local' | 'remote'; entry?: string; version?: string; config: Record<string, string | number | boolean>; featureCode: string; initialText: string; initialOutput: string; title: string; theme: 'light' | 'dark' | 'system' }
+type PluginWindowContext = { pluginCode: string; pluginName: string; pluginType: 'builtin' | 'local' | 'remote'; entry?: string; version?: string; config: Record<string, string | number | boolean>; permissions: string[]; featureCode: string; initialText: string; initialOutput: string; title: string; theme: 'light' | 'dark' | 'system' }
+type PluginDialogFilter = { name?: unknown; extensions?: unknown }
+type PluginOpenDialogOptions = { title?: unknown; defaultPath?: unknown; buttonLabel?: unknown; filters?: unknown; properties?: unknown }
+type PluginSaveDialogOptions = { title?: unknown; defaultPath?: unknown; buttonLabel?: unknown; filters?: unknown }
+type PluginScreenPoint = { x: number; y: number }
+type PluginScreenRect = { x: number; y: number; width: number; height: number }
 type ResolvedPluginWindowRequest = { context: PluginWindowContext; width: number; height: number }
 type PluginWindowState = { maximized: boolean }
 type AccountWindowView = 'account' | 'developer' | 'feedback' | 'donation' | 'settings'
@@ -2416,6 +2421,111 @@ async function openExternalWebUrl(url: string): Promise<boolean> {
   return true
 }
 
+/** 将 Electron 显示器对象收窄为插件可读取的稳定结构。 */
+function serializePluginDisplay(display: Display): Record<string, unknown> {
+  return {
+    id: display.id,
+    bounds: { ...display.bounds },
+    workArea: { ...display.workArea },
+    workAreaSize: { ...display.workAreaSize },
+    scaleFactor: display.scaleFactor,
+    rotation: display.rotation,
+    touchSupport: display.touchSupport
+  }
+}
+
+/** 将插件提交的坐标点收窄为有限数值。 */
+function normalizePluginScreenPoint(value: unknown): PluginScreenPoint {
+  const source = value && typeof value === 'object' ? value as Record<string, unknown> : {}
+  // 插件提交的坐标对象。
+  const x = Number(source.x)
+  // 横向屏幕坐标。
+  const y = Number(source.y)
+  // 纵向屏幕坐标。
+  if (!Number.isFinite(x) || !Number.isFinite(y)) throw new Error('坐标必须是有限数字')
+  return { x, y }
+}
+
+/** 将插件提交的矩形收窄为有限数值。 */
+function normalizePluginScreenRect(value: unknown): PluginScreenRect {
+  const source = value && typeof value === 'object' ? value as Record<string, unknown> : {}
+  // 插件提交的矩形对象。
+  const x = Number(source.x)
+  // 矩形左上角横坐标。
+  const y = Number(source.y)
+  // 矩形左上角纵坐标。
+  const width = Number(source.width)
+  // 矩形宽度。
+  const height = Number(source.height)
+  // 矩形高度。
+  if (![x, y, width, height].every(Number.isFinite)) throw new Error('矩形必须使用有限数字')
+  return { x, y, width, height }
+}
+
+/** 按当前平台换算插件屏幕坐标点；非 Windows 保持原值。 */
+function convertPluginScreenPoint(value: unknown, direction: 'toDip' | 'toScreen'): PluginScreenPoint {
+  const point = normalizePluginScreenPoint(value)
+  // 已收窄的屏幕坐标点。
+  if (process.platform !== 'win32') return point
+  return direction === 'toDip' ? screen.screenToDipPoint(point) : screen.dipToScreenPoint(point)
+}
+
+/** 按当前平台换算插件屏幕矩形；非 Windows 保持原值。 */
+function convertPluginScreenRect(value: unknown, direction: 'toDip' | 'toScreen'): PluginScreenRect {
+  const rect = normalizePluginScreenRect(value)
+  // 已收窄的屏幕矩形。
+  if (process.platform !== 'win32') return rect
+  return direction === 'toDip' ? screen.screenToDipRect(null, rect) : screen.dipToScreenRect(null, rect)
+}
+
+/** 收窄插件文件对话框过滤项，避免把任意对象直接传入 Electron。 */
+function normalizePluginDialogFilters(value: unknown): Array<{ name: string; extensions: string[] }> {
+  if (!Array.isArray(value)) return []
+  return value.flatMap((item) => {
+    if (!item || typeof item !== 'object') return []
+    const source = item as PluginDialogFilter
+    // 当前过滤项。
+    const name = String(source.name || '').trim()
+    // 过滤项显示名称。
+    const extensions = Array.isArray(source.extensions)
+      ? source.extensions.map(String).map((extension) => extension.trim().replace(/^\.+/, '')).filter(Boolean).slice(0, 20)
+      : []
+    // 过滤项允许的扩展名。
+    return name && extensions.length ? [{ name: name.slice(0, 80), extensions }] : []
+  }).slice(0, 20)
+}
+
+/** 收窄插件文件打开对话框参数。 */
+function normalizePluginOpenDialogOptions(value: unknown): Electron.OpenDialogOptions {
+  const source = value && typeof value === 'object' ? value as PluginOpenDialogOptions : {}
+  // 插件提交的打开对话框参数。
+  const allowedProperties = new Set(['openFile', 'openDirectory', 'multiSelections', 'showHiddenFiles', 'createDirectory', 'promptToCreate', 'noResolveAliases', 'treatPackageAsDirectory'])
+  // 允许传给 Electron 的文件选择特性。
+  const properties = Array.isArray(source.properties)
+    ? source.properties.map(String).filter((property): property is NonNullable<Electron.OpenDialogOptions['properties']>[number] => allowedProperties.has(property)).slice(0, 9)
+    : ['openFile' as const]
+  // 收窄后的文件选择特性。
+  return {
+    title: String(source.title || '').slice(0, 120) || undefined,
+    defaultPath: String(source.defaultPath || '').slice(0, 1024) || undefined,
+    buttonLabel: String(source.buttonLabel || '').slice(0, 40) || undefined,
+    filters: normalizePluginDialogFilters(source.filters),
+    properties
+  }
+}
+
+/** 收窄插件文件保存对话框参数。 */
+function normalizePluginSaveDialogOptions(value: unknown): Electron.SaveDialogOptions {
+  const source = value && typeof value === 'object' ? value as PluginSaveDialogOptions : {}
+  // 插件提交的保存对话框参数。
+  return {
+    title: String(source.title || '').slice(0, 120) || undefined,
+    defaultPath: String(source.defaultPath || '').slice(0, 1024) || undefined,
+    buttonLabel: String(source.buttonLabel || '').slice(0, 40) || undefined,
+    filters: normalizePluginDialogFilters(source.filters)
+  }
+}
+
 /**
  * 解析本地应用可操作路径。
  */
@@ -2817,12 +2927,13 @@ function setApplicationUpdateVisibilityHold(held: boolean): boolean {
 /**
  * 按 IPC 发送者挑一个能挂系统对话框的宿主窗口。
  *
- * 个人中心分离成独立窗口后，「导出/导入本地数据」可能是从那个窗口点的。它自己就是常驻窗口，
- * 对话框直接挂在它身上；反过来走可见锁只会把隐藏着的启动器硬拽到用户面前（理由同
- * pickPluginDirectory 的注释）。
+ * 个人中心、开发者专区和插件独立窗口都可能发起原生对话框。常驻独立窗口直接作为 owner，
+ * 主窗口则走可见性锁，避免启动器在对话框打开期间因失焦隐藏。
  */
 async function runWithNativeDialogOwner<T>(senderId: number, action: (ownerWindow: BrowserWindow | null) => Promise<T>): Promise<T> {
-  if (isAccountWindowSender(senderId) && accountWindow && !accountWindow.isDestroyed()) return action(accountWindow)
+  const senderWindow = BrowserWindow.getAllWindows().find((candidate) => candidate.webContents.id === senderId)
+  // IPC 发送者所属窗口。
+  if (senderWindow && senderWindow !== mainWindow && !senderWindow.isDestroyed()) return action(senderWindow)
   return runWithVisibleNativeDialog(action)
 }
 
@@ -4558,6 +4669,7 @@ function resolvePluginWindowRequest(senderId: number, payload: PluginWindowOpenP
     entry: plugin.entry,
     version: plugin.version,
     config: { ...(plugin.config || {}) },
+    permissions: [...(plugin.permissions || [])],
     featureCode,
     initialText,
     initialOutput,
@@ -4776,7 +4888,7 @@ function refreshPluginWindowsByCode(pluginCode: string, plugins: PluginRecord[])
   for (const [contentsId, context] of pluginWindowContexts) {
     // 当前独立插件窗口标识与上下文。
     if (context.pluginCode !== pluginCode) continue
-    pluginWindowContexts.set(contentsId, { ...context, entry: plugin.entry, version: plugin.version, config: plugin.config || context.config })
+    pluginWindowContexts.set(contentsId, { ...context, entry: plugin.entry, version: plugin.version, config: plugin.config || context.config, permissions: [...(plugin.permissions || context.permissions)] })
     const pluginWindow = BrowserWindow.getAllWindows().find((candidate) => candidate.webContents.id === contentsId)
     // 需要换代码的独立插件窗口。
     if (!pluginWindow || pluginWindow.isDestroyed()) continue
@@ -7439,6 +7551,43 @@ function registerIpc(): void {
     return true
   })
   ipcMain.handle('clipboard:copy', (_event, text: string) => { clipboard.writeText(text); return true })
+  /** 读取系统剪贴板中的纯文本。 */
+  ipcMain.handle('clipboard:read-text', () => clipboard.readText())
+  /** 读取系统剪贴板中的图片 Data URL。 */
+  ipcMain.handle('clipboard:read-image', () => {
+    const image = clipboard.readImage()
+    // 系统剪贴板中的图片对象。
+    return image.isEmpty() ? '' : image.toDataURL()
+  })
+  /** 清空系统剪贴板。 */
+  ipcMain.handle('clipboard:clear', () => { clipboard.clear(); return true })
+  /** 将受控图片 Data URL 写入系统剪贴板。 */
+  ipcMain.handle('clipboard:copy-image', (_event, dataUrl: unknown) => {
+    const source = String(dataUrl || '').trim()
+    // 插件提交的图片 Data URL。
+    if (!/^data:image\/[\w.+-]+;base64,/i.test(source)) throw new Error('仅支持图片 Data URL')
+    const image = nativeImage.createFromDataURL(source)
+    // Electron 解码后的图片对象。
+    if (image.isEmpty()) throw new Error('图片数据无效')
+    clipboard.writeImage(image)
+    return true
+  })
+  /** 打开受控文件选择对话框；插件侧由 file:dialog 权限拦截。 */
+  ipcMain.handle('plugin:show-open-dialog', async (event, payload: unknown) => runWithNativeDialogOwner(event.sender.id, async (ownerWindow) => {
+    const options = normalizePluginOpenDialogOptions(payload)
+    const result = ownerWindow ? await dialog.showOpenDialog(ownerWindow, options) : await dialog.showOpenDialog(options)
+    return result.canceled ? [] : result.filePaths
+  }))
+  /** 打开受控文件保存对话框；插件侧由 file:dialog 权限拦截。 */
+  ipcMain.handle('plugin:show-save-dialog', async (event, payload: unknown) => runWithNativeDialogOwner(event.sender.id, async (ownerWindow) => {
+    const options = normalizePluginSaveDialogOptions(payload)
+    const result = ownerWindow ? await dialog.showSaveDialog(ownerWindow, options) : await dialog.showSaveDialog(options)
+    return result.canceled ? '' : (result.filePath || '')
+  }))
+  /** 播放系统提示音，不携带插件输入。 */
+  ipcMain.handle('system:beep', () => { shell.beep(); return true })
+  /** 使用系统默认浏览器打开受控 HTTP(S) 链接。 */
+  ipcMain.handle('system:open-external', (_event, url: string) => openExternalWebUrl(url))
   ipcMain.handle('plugin:toggle', (_event, code: string) => {
     const data = readData()
     // 当前应用数据。
@@ -7884,6 +8033,9 @@ function registerIpc(): void {
   ipcMain.handle('application:show-item-in-folder', (_event, applicationPath: string) => showLocalApplicationInFolder(applicationPath))
   ipcMain.handle('application:open-as-admin', async (_event, payload: unknown) => launchApplicationAndHideWindow(() => openLocalApplicationAsAdmin(payload)))
   ipcMain.handle('web:open-external', async (_event, url: string) => launchApplicationAndHideWindow(() => openExternalWebUrl(url)))
+  ipcMain.handle('window:show', () => { showMainWindow(); return true })
+  ipcMain.handle('app:name', () => app.getName())
+  ipcMain.handle('app:version', () => app.getVersion())
   ipcMain.handle('recent-launcher:list', () => readData().recentLaunchers)
   ipcMain.handle('recent-launcher:add', (_event, payload: RecentLauncherPayload) => {
     const data = readData()
@@ -7930,6 +8082,15 @@ function registerIpc(): void {
   // 标题栏风格没有「跟随系统」这一档，渲染层要标注「当前系统」、以及恢复默认时都得知道本机默认是哪个。
   ipcMain.handle('settings:default-titlebar-style', () => getPlatformTitleBarStyle())
   ipcMain.handle('screen:pick-color', () => pickScreenColorFromScreen())
+  ipcMain.handle('screen:primary-display', () => serializePluginDisplay(screen.getPrimaryDisplay()))
+  ipcMain.handle('screen:all-displays', () => screen.getAllDisplays().map(serializePluginDisplay))
+  ipcMain.handle('screen:cursor-point', () => screen.getCursorScreenPoint())
+  ipcMain.handle('screen:display-nearest-point', (_event, point: unknown) => serializePluginDisplay(screen.getDisplayNearestPoint(normalizePluginScreenPoint(point))))
+  ipcMain.handle('screen:display-matching', (_event, rect: unknown) => serializePluginDisplay(screen.getDisplayMatching(normalizePluginScreenRect(rect))))
+  ipcMain.handle('screen:screen-to-dip-point', (_event, point: unknown) => convertPluginScreenPoint(point, 'toDip'))
+  ipcMain.handle('screen:dip-to-screen-point', (_event, point: unknown) => convertPluginScreenPoint(point, 'toScreen'))
+  ipcMain.handle('screen:screen-to-dip-rect', (_event, rect: unknown) => convertPluginScreenRect(rect, 'toDip'))
+  ipcMain.handle('screen:dip-to-screen-rect', (_event, rect: unknown) => convertPluginScreenRect(rect, 'toScreen'))
   ipcMain.handle('screen-pick:sample', (event, payload: { x?: unknown; y?: unknown }) => sampleScreenPick(event.sender.id, payload))
   ipcMain.on('screen-pick:complete', (_event, hex: unknown) => finishScreenPick(typeof hex === 'string' && /^#[0-9A-Fa-f]{6}$/.test(hex) ? hex.toUpperCase() : null))
   ipcMain.handle('float-image:show', (_event, dataUrl: string) => showFloatImageWindow(dataUrl))

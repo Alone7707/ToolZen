@@ -137,7 +137,7 @@ entryUrl: /store-packages/<code>/<version>/<entry>
   "tags": ["文本", "社区"],
   // ≤8 字符的字符/emoji，或 ≤300 字符的 http(s) 图片 URL
   "icon": "🔢",
-  // 权限声明制，白名单：clipboard:read / clipboard:write / network:fetch
+  // 权限声明制，白名单：clipboard:read / clipboard:write / network:fetch / file:dialog
   "permissions": ["clipboard:write"],
   // 商店详情页功能点列表，≤12 项；cmds 让功能可被主搜索直接触发（见 §8）
   "features": [
@@ -261,6 +261,11 @@ setup(props) {
 | `api.dbStorage.getItem/setItem/removeItem` | `utools.dbStorage` | 按插件隔离的字符串存储 |
 | `api.screenColorPick()` | `utools.screenColorPick` | 全屏取色，`{ hex }` 或 null |
 | `api.shellOpenExternal(url)` | `utools.shellOpenExternal` | 系统浏览器打开链接 |
+| `api.showOpenDialog(options?)` / `api.showSaveDialog(options?)` | `utools.showOpenDialog` / `utools.showSaveDialog` | 系统文件对话框；需 `file:dialog` |
+| `api.shellBeep()` | `utools.shellBeep` | 播放系统提示音 |
+| `api.getPrimaryDisplay()` / `api.getAllDisplays()` | `utools.getPrimaryDisplay` / `utools.getAllDisplays` | 读取显示器布局 |
+| `api.getCursorScreenPoint()` / `api.getDisplayNearestPoint()` / `api.getDisplayMatching()` | 对应 uTools 屏幕 API | 读取鼠标坐标与目标显示器 |
+| `api.screenToDipPoint()` / `api.dipToScreenPoint()` / `api.screenToDipRect()` / `api.dipToScreenRect()` | 对应 uTools 屏幕 API | 屏幕像素与 DIP 坐标换算 |
 | `api.isDarkColors()` | `utools.isDarkColors` | 是否深色主题 |
 
 ### 7.2 浏览器标准能力

@@ -126,7 +126,7 @@ export type StoreModuleOptions = {
 export const STORE_CATEGORIES = ['开发工具', '效率办公', '媒体处理', '系统工具'] as const
 
 /** 允许声明的权限。 */
-export const STORE_PERMISSIONS = ['clipboard:read', 'clipboard:write', 'network:fetch'] as const
+export const STORE_PERMISSIONS = ['clipboard:read', 'clipboard:write', 'network:fetch', 'file:dialog'] as const
 
 /** 商店排序方式。 */
 export const STORE_SORTS = ['recommended', 'newest', 'hottest'] as const

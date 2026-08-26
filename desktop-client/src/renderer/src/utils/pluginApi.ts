@@ -15,9 +15,14 @@
  *   db / dbStorage      ← utools.db / utools.dbStorage（localStorage 按插件隔离）
  *   screenColorPick     ← utools.screenColorPick
  *   shellOpenExternal   ← utools.shellOpenExternal
+ *   showOpenDialog / showSaveDialog / shellBeep ← uTools 文件对话框与系统提示音
+ *   getPrimaryDisplay / getAllDisplays / 坐标换算 ← uTools 屏幕 API
  *   isDarkColors        ← utools.isDarkColors
  *   setSubtitle         ← AToolBox 宿主标题栏副标题
  *   setDetachPayload    ← AToolBox 双击标题栏分离时带走的内容
+ *   readClipboardText/Image、copyClipboardImage ← utools.getCopyedFiles / copyImage 的受控子集
+ *   onThemeChange、onWindowShow/Hide、onPluginDetach ← uTools 事件与主题监听
+ *   getPluginInfo、getPluginConfig、getWindowType、getAppVersion、isWindows/isMacOS/isLinux
  *
  * 插件在主窗体里跑的时候，标题栏（图标 / 插件名 / 返回启动器 / 拖动 / 双击分离）由宿主画，
  * 插件不用也不该自绘（见 components/plugins/PluginFrameBar.vue）。插件能往那条顶栏里塞的
@@ -45,6 +50,14 @@ export type PluginDetachWindowOptions = {
 /** 插件注册的分离载荷提供者：宿主要分离时问它一次「现在的内容是什么」。 */
 export type PluginDetachPayloadProvider = () => PluginDetachWindowOptions | null | void
 
+/** 插件运行环境信息。 */
+export type PluginInfo = {
+  code: string
+  name: string
+  version: string
+  type: 'builtin' | 'local' | 'remote'
+}
+
 /** 顶栏副标题的长度上限；再长顶栏放不下，也会把插件名挤走。 */
 const PLUGIN_SUBTITLE_MAX_LENGTH = 40
 
@@ -57,14 +70,32 @@ export type AToolBoxPluginApi = {
   pluginCode: string
   /** 复制文本（走主进程，窗口失焦也可用）。 */
   copyText: (text: string) => Promise<boolean>
+  /** 读取系统剪贴板纯文本；没有内容时返回空串。 */
+  readClipboardText: () => Promise<string>
+  /** 读取系统剪贴板图片 Data URL；没有图片时返回空串。 */
+  readClipboardImage: () => Promise<string>
+  /** 清空系统剪贴板。 */
+  clearClipboard: () => Promise<boolean>
+  /** 将图片 Data URL 写入系统剪贴板。 */
+  copyClipboardImage: (dataUrl: string) => Promise<boolean>
   /** 系统通知。 */
   showNotification: (body: string, title?: string) => Promise<boolean>
+  /** 显示文件选择对话框；需要 file:dialog。 */
+  showOpenDialog: (options?: PluginOpenDialogOptions) => Promise<string[]>
+  /** 显示文件保存对话框；需要 file:dialog。 */
+  showSaveDialog: (options?: PluginSaveDialogOptions) => Promise<string>
+  /** 播放系统提示音。 */
+  shellBeep: () => Promise<boolean>
   /** 最小化主窗口。 */
   hideMainWindow: () => void
+  /** 显示并聚焦主窗口。 */
+  showMainWindow: () => Promise<boolean>
   /** 退出当前插件（返回搜索首页）。 */
   outPlugin: () => void
   /** 将当前插件分离为可调整尺寸且不随主窗体失焦隐藏的独立窗口。 */
   detachWindow: (options?: PluginDetachWindowOptions) => Promise<boolean>
+  /** 调整主窗口内容高度；独立窗口中返回 0。 */
+  setExpendHeight: (height: number, options?: { minimumHeight?: number; animate?: boolean; durationMs?: number }) => Promise<number>
   /** 当前插件实例是否已经运行在独立窗口中。 */
   isDetachedWindow: () => boolean
   /** 跳转到另一个已安装插件，payload 作为其 initialText。 */
@@ -75,6 +106,14 @@ export type AToolBoxPluginApi = {
   onPluginEnter: (callback: (action: PluginApiEnterAction) => void) => () => void
   /** 注册退出回调（组件卸载触发）；返回取消函数。 */
   onPluginOut: (callback: () => void) => () => void
+  /** 注册插件分离事件；返回取消函数。 */
+  onPluginDetach: (callback: () => void) => () => void
+  /** 注册主题变化事件；返回取消函数。 */
+  onThemeChange: (callback: (theme: 'light' | 'dark') => void) => () => void
+  /** 注册主窗口显示事件；返回取消函数。 */
+  onWindowShow: (callback: () => void) => () => void
+  /** 注册主窗口隐藏事件；返回取消函数。 */
+  onWindowHide: (callback: () => void) => () => void
   /** 键值文档存储（JSON 序列化，按插件隔离）。 */
   db: {
     get: <T = unknown>(key: string) => T | null
@@ -89,14 +128,52 @@ export type AToolBoxPluginApi = {
   }
   /** 全屏取色；取消返回 null。 */
   screenColorPick: () => Promise<{ hex: string } | null>
+  /** 读取主屏幕信息。 */
+  getPrimaryDisplay: () => Promise<PluginDisplayInfo>
+  /** 读取全部屏幕信息。 */
+  getAllDisplays: () => Promise<PluginDisplayInfo[]>
+  /** 读取当前鼠标的屏幕坐标。 */
+  getCursorScreenPoint: () => Promise<PluginScreenPoint>
+  /** 读取距离指定点最近的屏幕信息。 */
+  getDisplayNearestPoint: (point: PluginScreenPoint) => Promise<PluginDisplayInfo>
+  /** 读取与指定矩形相交最多的屏幕信息。 */
+  getDisplayMatching: (rect: PluginScreenRect) => Promise<PluginDisplayInfo>
+  /** 将屏幕像素坐标转换为 DIP 坐标。 */
+  screenToDipPoint: (point: PluginScreenPoint) => Promise<PluginScreenPoint>
+  /** 将 DIP 坐标转换为屏幕像素坐标。 */
+  dipToScreenPoint: (point: PluginScreenPoint) => Promise<PluginScreenPoint>
+  /** 将屏幕像素矩形转换为 DIP 矩形。 */
+  screenToDipRect: (rect: PluginScreenRect) => Promise<PluginScreenRect>
+  /** 将 DIP 矩形转换为屏幕像素矩形。 */
+  dipToScreenRect: (rect: PluginScreenRect) => Promise<PluginScreenRect>
   /** 用系统默认方式打开外部链接。 */
-  shellOpenExternal: (url: string) => void
+  shellOpenExternal: (url: string) => Promise<boolean>
   /** 当前是否深色主题。 */
   isDarkColors: () => boolean
   /** 写宿主标题栏上的副标题（当前功能名）；传空串即清掉。独立窗口里是无害的空操作。 */
   setSubtitle: (text: string) => void
   /** 注册「双击标题栏分离时带走什么」；传 null 取消注册，此时落回本次进入动作的默认值。 */
   setDetachPayload: (provider: PluginDetachPayloadProvider | null) => void
+  /** 读取当前插件的身份和运行类型。 */
+  getPluginInfo: () => PluginInfo
+  /** 读取安装时保存的插件配置副本。 */
+  getPluginConfig: <T extends Record<string, unknown> = Record<string, unknown>>() => T
+  /** 读取当前插件窗口类型。 */
+  getWindowType: () => 'main' | 'detach'
+  /** 读取应用名称。 */
+  getAppName: () => Promise<string>
+  /** 读取应用版本。 */
+  getAppVersion: () => Promise<string>
+  /** 读取运行平台。 */
+  getPlatform: () => string
+  /** 是否在本地调试插件环境中运行。 */
+  isDev: () => boolean
+  /** 当前系统是否为 macOS。 */
+  isMacOS: () => boolean
+  /** 当前系统是否为 Windows。 */
+  isWindows: () => boolean
+  /** 当前系统是否为 Linux。 */
+  isLinux: () => boolean
 }
 
 /** 宿主侧持有的插件 API 上下文（含触发入口）。 */
@@ -106,6 +183,10 @@ export type PluginApiContext = {
   emitEnter: (action: PluginApiEnterAction) => void
   /** 宿主触发退出回调并清空监听。 */
   emitOut: () => void
+  /** 宿主触发插件分离回调。 */
+  emitDetach: () => void
+  /** 宿主触发主题变化回调。 */
+  emitTheme: (theme: 'light' | 'dark') => void
   /** 取插件注册的分离载荷；没注册或取的时候抛异常都返回 null（宿主随即落回默认值）。 */
   getDetachPayload: () => PluginDetachWindowOptions | null
 }
@@ -143,8 +224,14 @@ function scopedStorageKey(pluginCode: string, key: string): string {
 export function createPluginApiContext(options: {
   pluginCode: string
   pluginName?: string
+  pluginVersion?: string
+  pluginType?: 'builtin' | 'local' | 'remote'
+  pluginConfig?: Record<string, string | number | boolean>
+  permissions?: string[]
   getEnterAction: () => PluginApiEnterAction
   isDarkColors?: () => boolean
+  getPlatform?: () => string
+  isDev?: boolean
   closeCurrentPlugin?: () => void
   onSubtitleChange?: (text: string) => void
 }): PluginApiContext {
@@ -154,24 +241,79 @@ export function createPluginApiContext(options: {
   // 进入回调集合。
   const outCallbacks = new Set<() => void>()
   // 退出回调集合。
+  const detachCallbacks = new Set<() => void>()
+  // 分离回调集合。
+  const themeCallbacks = new Set<(theme: 'light' | 'dark') => void>()
+  // 主题回调集合。
+  const showCallbacks = new Set<() => void>()
+  // 主窗口显示回调集合。
+  const hideCallbacks = new Set<() => void>()
+  // 主窗口隐藏回调集合。
+  const bridgeCleanupCallbacks = new Set<() => void>()
+  // 底层 bridge 事件清理函数集合。
+  let currentTheme: 'light' | 'dark' = window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+  // 插件当前主题。
   let detachPayloadProvider: PluginDetachPayloadProvider | null = null
   // 插件注册的分离载荷提供者。
+
+  /** 判断插件是否声明了指定权限。 */
+  function hasPermission(permission: string): boolean {
+    return options.permissions?.includes(permission) ?? false
+  }
 
   const api: AToolBoxPluginApi = {
     pluginCode,
     copyText: async (text) => {
       const value = String(text ?? '')
       // 待复制文本。
-      if (!value) return false
+      if (!value || !hasPermission('clipboard:write')) return false
       if (window.atoolbox?.copyClipboard) return window.atoolbox.copyClipboard(value)
       await navigator.clipboard.writeText(value)
       return true
     },
+    readClipboardText: async () => {
+      if (!hasPermission('clipboard:read')) return ''
+      if (!window.atoolbox?.readClipboardText) return navigator.clipboard?.readText?.() || ''
+      return String(await window.atoolbox.readClipboardText() || '')
+    },
+    readClipboardImage: async () => {
+      if (!hasPermission('clipboard:read')) return ''
+      if (!window.atoolbox?.readClipboardImage) return ''
+      return String(await window.atoolbox.readClipboardImage() || '')
+    },
+    clearClipboard: async () => {
+      if (!hasPermission('clipboard:write') || !window.atoolbox?.clearClipboard) return false
+      return Boolean(await window.atoolbox.clearClipboard())
+    },
+    copyClipboardImage: async (dataUrl) => {
+      const value = String(dataUrl || '').trim()
+      // 待复制的图片 Data URL。
+      if (!hasPermission('clipboard:write') || !/^data:image\/[\w.+-]+;base64,/i.test(value) || !window.atoolbox?.copyClipboardImage) return false
+      return Boolean(await window.atoolbox.copyClipboardImage(value))
+    },
     showNotification: async (body, title) => {
       return window.atoolbox.showNotification({ title: title || options.pluginName || pluginCode, body: String(body ?? '') })
     },
+    showOpenDialog: async (dialogOptions = {}) => {
+      if (!hasPermission('file:dialog') || !window.atoolbox?.showOpenDialog) return []
+      const result = await window.atoolbox.showOpenDialog(dialogOptions)
+      // 用户选择的文件或目录路径。
+      return Array.isArray(result) ? result.map(String) : []
+    },
+    showSaveDialog: async (dialogOptions = {}) => {
+      if (!hasPermission('file:dialog') || !window.atoolbox?.showSaveDialog) return ''
+      return String(await window.atoolbox.showSaveDialog(dialogOptions) || '')
+    },
+    shellBeep: async () => {
+      if (!window.atoolbox?.shellBeep) return false
+      return Boolean(await window.atoolbox.shellBeep())
+    },
     hideMainWindow: () => {
       void window.atoolbox.minimizeWindow()
+    },
+    showMainWindow: async () => {
+      if (!window.atoolbox?.showMainWindow) return false
+      return Boolean(await window.atoolbox.showMainWindow())
     },
     outPlugin: () => {
       if (options.closeCurrentPlugin) {
@@ -182,6 +324,7 @@ export function createPluginApiContext(options: {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
     },
     detachWindow: async (windowOptions = {}) => {
+      if (options.closeCurrentPlugin) return false
       const action = options.getEnterAction()
       // 当前插件进入动作，用于补齐独立窗口上下文。
       const request: PluginWindowOpenPayload = {
@@ -195,10 +338,19 @@ export function createPluginApiContext(options: {
       // 仅包含当前插件身份与受控窗口参数的分离请求。
       const opened = await window.atoolbox.openPluginWindow(request)
       // 独立窗口是否已创建或聚焦。
-      if (opened && !options.closeCurrentPlugin) {
+      if (opened) {
+        emitCallbacks(detachCallbacks)
+        // 独立窗口创建成功后通知插件。
         window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
       }
       return opened
+    },
+    setExpendHeight: async (height, resizeOptions = {}) => {
+      if (options.closeCurrentPlugin || !window.atoolbox?.resizeWindowHeight) return 0
+      const numericHeight = Number(height)
+      // 插件请求的主窗口高度。
+      if (!Number.isFinite(numericHeight)) return 0
+      return Number(await window.atoolbox.resizeWindowHeight({ ...resizeOptions, height: numericHeight }) || 0)
     },
     isDetachedWindow: () => Boolean(options.closeCurrentPlugin),
     redirect: (code, payload) => {
@@ -215,6 +367,27 @@ export function createPluginApiContext(options: {
     onPluginOut: (callback) => {
       outCallbacks.add(callback)
       return () => outCallbacks.delete(callback)
+    },
+    onPluginDetach: (callback) => {
+      detachCallbacks.add(callback)
+      return () => detachCallbacks.delete(callback)
+    },
+    onThemeChange: (callback) => {
+      themeCallbacks.add(callback)
+      try {
+        callback(currentTheme)
+      } catch (error) {
+        console.error('[plugin:' + pluginCode + '] onThemeChange 回调异常', error)
+      }
+      return () => themeCallbacks.delete(callback)
+    },
+    onWindowShow: (callback) => {
+      showCallbacks.add(callback)
+      return () => showCallbacks.delete(callback)
+    },
+    onWindowHide: (callback) => {
+      hideCallbacks.add(callback)
+      return () => hideCallbacks.delete(callback)
     },
     db: {
       get: <T = unknown>(key: string): T | null => {
@@ -249,10 +422,24 @@ export function createPluginApiContext(options: {
       // 主进程取色结果。
       return result?.sRGBHex ? { hex: result.sRGBHex } : null
     },
-    shellOpenExternal: (url) => {
+    getPrimaryDisplay: async () => window.atoolbox.getPrimaryDisplay(),
+    getAllDisplays: async () => window.atoolbox.getAllDisplays(),
+    getCursorScreenPoint: async () => window.atoolbox.getCursorScreenPoint(),
+    getDisplayNearestPoint: async (point) => window.atoolbox.getDisplayNearestPoint(point),
+    getDisplayMatching: async (rect) => window.atoolbox.getDisplayMatching(rect),
+    screenToDipPoint: async (point) => window.atoolbox.screenToDipPoint(point),
+    dipToScreenPoint: async (point) => window.atoolbox.dipToScreenPoint(point),
+    screenToDipRect: async (rect) => window.atoolbox.screenToDipRect(rect),
+    dipToScreenRect: async (rect) => window.atoolbox.dipToScreenRect(rect),
+    shellOpenExternal: async (url) => {
       const target = String(url || '').trim()
       // 外链地址。
-      if (/^https?:\/\//i.test(target)) window.open(target, '_blank', 'noopener,noreferrer')
+      if (!/^https?:\/\//i.test(target)) return false
+      try {
+        return Boolean(await window.atoolbox.shellOpenExternal(target))
+      } catch {
+        return false
+      }
     },
     isDarkColors: () => (options.isDarkColors ? options.isDarkColors() : window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false),
     setSubtitle: (text) => {
@@ -262,11 +449,54 @@ export function createPluginApiContext(options: {
     },
     setDetachPayload: (provider) => {
       detachPayloadProvider = typeof provider === 'function' ? provider : null
+    },
+    getPluginInfo: () => ({
+      code: pluginCode,
+      name: options.pluginName || pluginCode,
+      version: options.pluginVersion || '1.0.0',
+      type: options.pluginType || 'remote'
+    }),
+    getPluginConfig: <T extends Record<string, unknown> = Record<string, unknown>>() => ({ ...(options.pluginConfig || {}) } as T),
+    getWindowType: () => options.closeCurrentPlugin ? 'detach' : 'main',
+    getAppName: async () => String(await window.atoolbox?.getAppName?.() || 'AToolBox'),
+    getAppVersion: async () => String(await window.atoolbox?.getAppVersion?.() || ''),
+    getPlatform: () => options.getPlatform?.() || window.atoolbox?.getPlatform?.() || navigator.platform,
+    isDev: () => Boolean(options.isDev),
+    isMacOS: () => /mac/i.test(options.getPlatform?.() || window.atoolbox?.getPlatform?.() || navigator.platform),
+    isWindows: () => /win/i.test(options.getPlatform?.() || window.atoolbox?.getPlatform?.() || navigator.platform),
+    isLinux: () => /linux/i.test(options.getPlatform?.() || window.atoolbox?.getPlatform?.() || navigator.platform)
+  }
+
+  /** 触发一组插件回调并隔离异常。 */
+  function emitCallbacks<T extends (...args: never[]) => void>(callbacks: Set<T>, ...args: Parameters<T>): void {
+    for (const callback of callbacks) {
+      try {
+        callback(...args)
+      } catch (error) {
+        console.error('[plugin:' + pluginCode + '] 插件事件回调异常', error)
+      }
     }
   }
 
+  /** 订阅宿主 bridge 的窗口显示和隐藏事件。 */
+  function bindBridgeEvents(): void {
+    const removeShown = window.atoolbox?.onWindowShown?.(() => emitCallbacks(showCallbacks))
+    // 主窗口显示事件清理函数。
+    const removeHidden = window.atoolbox?.onWindowHidden?.(() => emitCallbacks(hideCallbacks))
+    // 主窗口隐藏事件清理函数。
+    if (removeShown) bridgeCleanupCallbacks.add(removeShown)
+    if (removeHidden) bridgeCleanupCallbacks.add(removeHidden)
+  }
+
+  bindBridgeEvents()
+
   return {
     api,
+    emitDetach: () => emitCallbacks(detachCallbacks),
+    emitTheme: (theme) => {
+      currentTheme = theme
+      emitCallbacks(themeCallbacks, theme)
+    },
     getDetachPayload: () => {
       if (!detachPayloadProvider) return null
       try {
@@ -295,6 +525,12 @@ export function createPluginApiContext(options: {
       }
       enterCallbacks.clear()
       outCallbacks.clear()
+      detachCallbacks.clear()
+      themeCallbacks.clear()
+      showCallbacks.clear()
+      hideCallbacks.clear()
+      for (const cleanup of bridgeCleanupCallbacks) cleanup()
+      bridgeCleanupCallbacks.clear()
       detachPayloadProvider = null
     }
   }

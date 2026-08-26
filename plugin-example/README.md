@@ -44,7 +44,7 @@ plugin-example/
 | `description` | ✅ | 参与主搜索匹配 |
 | `keywords` | ✅ | **本地调试唯一的搜索触发方式**，缺省为 `[code]` |
 | `icon` | ✅ | ≤ 8 字符的字符/emoji，或 http(s) 图片地址 |
-| `permissions` | ✅ | 登记后可在面板查看；运行时暂不强制拦截 |
+| `permissions` | ✅ | 登记后可在面板查看；剪贴板 API 会按权限拦截 |
 | `config` | ⚠️ | 只在**首次登记**时写入，见下方「调试期的已知行为」 |
 | `author` | ❌ | 本地调试一律显示为 `Local Debug` |
 | `features[].cmds` | ❌ | 本地调试不读 features，`cmds` 指令触发**不生效** |
@@ -65,24 +65,34 @@ plugin-example/
 | `enterAction` | `{ code, type, payload }` | 本次进入动作。本地调试下 `code` 只会是 `main`，`type` 为 `open` 或 `text` |
 | `api` | object \| null | 宿主 API，**可能为 null**，每次用都要判空 |
 
-`api` 常用方法（完整列表见 [插件开发规格](../docs/plugin-spec.md) §3）：
+`api` 常用方法：
 
 | 方法 | 说明 |
 |------|------|
 | `copyText(text)` | 走主进程复制，主窗体失焦也能用；需声明 `clipboard:write` |
+| `readClipboardText()` / `readClipboardImage()` | 读取文本或图片 Data URL；需声明 `clipboard:read` |
+| `copyClipboardImage(dataUrl)` / `clearClipboard()` | 写入图片或清空剪贴板；需声明 `clipboard:write` |
 | `db.put/get/remove(key)` | JSON 文档存储，按插件 code 隔离在 `atoolbox-plugin-db:<code>:` 下 |
 | `dbStorage.*` | 同上，localStorage 语义 |
 | `showNotification(body, title?)` | 系统通知 |
 | `onPluginEnter(cb)` / `onPluginOut(cb)` | 进入 / 退出回调，返回取消函数 |
+| `onThemeChange(cb)` / `onWindowShow(cb)` / `onWindowHide(cb)` / `onPluginDetach(cb)` | 主题、主窗口状态和分离事件，返回取消函数 |
 | `setSubtitle(text)` | 写宿主标题栏上的副标题（当前功能名），≤ 40 字；传 `''` 清掉 |
 | `setDetachPayload(fn)` | 注册「双击标题栏分离时带走什么」，返回 `{ title?, featureCode?, initialText?, width?, height? }`；传 `null` 取消 |
 | `detachWindow(options?)` | 主动分离为独立窗口（顶栏双击已经能做这件事，一般不用自己调） |
+| `setExpendHeight(height, options?)` | 调整主窗口高度；独立窗口返回 `0` |
 | `isDetachedWindow()` | 当前是否已在独立窗口中 |
 | `outPlugin()` | 主窗体内返回搜索页，独立窗口内关闭窗口 |
 | `isDarkColors()` | 宿主当前是否深色主题 |
 | `screenColorPick()` | 全屏取色，取消返回 `null` |
+| `getPrimaryDisplay()` / `getAllDisplays()` / `getCursorScreenPoint()` | 读取显示器布局与当前鼠标屏幕坐标 |
+| `getDisplayNearestPoint()` / `getDisplayMatching()` / 坐标转换方法 | 进行多屏定位和物理像素 / DIP 换算 |
+| `showOpenDialog()` / `showSaveDialog()` | 打开系统文件选择或保存对话框；需声明 `file:dialog` |
 | `redirect(code, payload?)` | 跳到另一个已安装插件 |
-| `shellOpenExternal(url)` | 系统浏览器打开 http(s) 链接 |
+| `shellOpenExternal(url)` | 系统浏览器打开 http(s) 链接，返回是否成功 |
+| `shellBeep()` | 播放系统提示音 |
+| `getPluginInfo()` / `getPluginConfig()` | 读取插件身份和配置副本 |
+| `getAppVersion()` / `getPlatform()` / `isDev()` | 读取宿主版本、平台和调试环境 |
 
 ### 标题栏归宿主，插件别自绘
 
@@ -135,5 +145,4 @@ if (props.api && props.api.setDetachPayload) {
 本地调试通过后，打包上传到插件开发者后台送审。上传包的硬性限制（文件数、体积、路径深度）
 和完整的清单校验规则见：
 
-- [插件开发规格](../docs/plugin-spec.md) —— manifest 字段校验、运行时契约、权限白名单
-- [插件开发指南](../docs/plugin-dev-guide.md) —— 从零开发到上架的完整流程
+- [AToolBox 插件开发文档](https://tools-plugin-docs-ign4.vercel.app/) —— API、Manifest、权限与发布流程
