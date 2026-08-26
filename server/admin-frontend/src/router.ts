@@ -100,6 +100,12 @@ const routes: RouteRecordRaw[] = [
         meta: { requiresAuth: true, title: '系统设置', icon: 'system', keepAlive: false, permission: 'system.view', roles: ['founder', 'admin'] }
       },
       {
+        path: 'application-releases',
+        name: 'ApplicationReleases',
+        component: () => import('./views/ApplicationReleases.vue'),
+        meta: { requiresAuth: true, title: '应用版本', icon: 'releases', keepAlive: false, permission: 'releases.manage', roles: ['founder', 'admin'] }
+      },
+      {
         path: 'permissions',
         name: 'Permissions',
         component: () => import('./views/Permissions.vue'),
