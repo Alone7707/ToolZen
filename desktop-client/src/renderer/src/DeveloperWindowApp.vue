@@ -211,6 +211,15 @@ async function openDeveloperAdmin(): Promise<void> {
   }
 }
 
+/** 用系统浏览器打开插件开发文档。 */
+async function openDeveloperDocs(): Promise<void> {
+  try {
+    await window.atoolbox.openExternalUrl('https://docs.a-tools.cc.cd/')
+  } catch (error) {
+    devPluginError.value = toErrorMessage(error, '打开开发文档失败')
+  }
+}
+
 /** 这次拖拽是否携带文件（拖选中的文字、图片链接都不算）。 */
 function hasDraggedFiles(event: DragEvent): boolean {
   return Array.from(event.dataTransfer?.types || []).includes('Files')
@@ -365,6 +374,7 @@ onUnmounted(() => {
                 @remove-plugin="removeDevPlugin"
                 @open-directory="openDevPluginDirectory"
                 @open-admin="openDeveloperAdmin"
+                @open-docs="openDeveloperDocs"
                 @refresh="loadDevPlugins()"
               />
             </section>

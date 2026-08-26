@@ -37,6 +37,8 @@ const props = defineProps<{
   /** 是否正在把目录拖到窗口上；独立窗口整窗接收拖拽，这里只负责把落点标出来。 */
   dropActive?: boolean
 }>()
+const developerDocsUrl = 'https://docs.a-tools.cc.cd/'
+// 插件开发文档地址。
 
 const emit = defineEmits<{
   'add-plugin': []
@@ -45,6 +47,7 @@ const emit = defineEmits<{
   'remove-plugin': [code: string]
   'open-directory': [code: string]
   'open-admin': []
+  'open-docs': []
   refresh: []
 }>()
 
@@ -70,6 +73,13 @@ const missingCount = computed(() => props.devPlugins.filter((item) => !item.avai
           <ExternalLink :size="15" /><span>用浏览器打开</span>
         </button>
       </div>
+      <a
+        class="developer-docs-link"
+        :href="developerDocsUrl"
+        target="_blank"
+        rel="noopener noreferrer"
+        @click.prevent="emit('open-docs')"
+      >查看插件开发文档</a>
     </section>
 
     <section class="settings-card developer-debug-card" :class="{ 'is-drop-active': dropActive }">
@@ -164,3 +174,18 @@ const missingCount = computed(() => props.devPlugins.filter((item) => !item.avai
     </section>
   </div>
 </template>
+
+<style scoped>
+.developer-docs-link {
+  width: fit-content;
+  color: var(--ps-primary);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 18px;
+  text-decoration: none;
+}
+
+.developer-docs-link:hover {
+  text-decoration: underline;
+}
+</style>

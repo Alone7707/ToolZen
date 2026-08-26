@@ -316,18 +316,19 @@ const removedBuiltinPluginCodes = new Set(['json_formatter', 'base64_tool', 'url
 // 已删除的旧版内置插件编码。
 const devApiBaseUrl = 'http://localhost:3000'
 // 开发环境的内置服务端地址：连本机 pnpm dev:server。
-const prodApiBaseUrl = 'https://tools.770733914.xyz'
+const prodApiBaseUrl = 'https://a-tools.cc.cd'
 // 生产环境的内置服务端地址：连线上部署。
 const builtinApiBaseUrls = new Set([
   devApiBaseUrl,
   prodApiBaseUrl,
+  'https://tools.770733914.xyz',
   'http://127.0.0.1:3000',
   'http://192.3.90.246:3000',
   'http://localhost:3000'
 ])
 // 历史与现行的内置地址集合。落在集合里的值一律视为「用户没自定义过」，
 // 每次启动都重新按环境解析，这样同一份 userData 在 pnpm dev 与打包版之间来回切也能各连各的。
-// 想在开发环境连线上，用 ATOOLBOX_API_BASE_URL=https://tools.770733914.xyz pnpm dev 覆盖。
+// 想在开发环境连线上，用 ATOOLBOX_API_BASE_URL=https://a-tools.cc.cd pnpm dev 覆盖。
 
 /**
  * 解析内置服务端地址：环境变量优先，其次按是否打包区分开发/生产。
