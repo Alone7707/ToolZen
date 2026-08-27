@@ -1396,7 +1396,7 @@ function listDevPluginStatus(data: AppData): DevPluginStatus[] {
 function buildDevPluginRecord(directory: string): DevPluginRecord {
   const manifestPath = join(directory, 'manifest.json')
   // 插件清单路径。
-  if (!existsSync(manifestPath)) throw new Error('所选目录下没有 manifest.json，请选择插件根目录')
+  if (!existsSync(manifestPath)) throw new Error('所选目录下没有 manifest.json，请选择构建后的 dist 目录')
 
   const manifest = readPluginManifest(manifestPath)
   // 插件清单。
@@ -7279,7 +7279,7 @@ async function uploadImageToImageBed(payload: { dataBase64: string; mimeType?: s
  * 隐藏着的主窗口硬拽出来，用户身后凭空多一个启动器。
  */
 async function pickPluginDirectory(ownerWindow?: BrowserWindow | null): Promise<string> {
-  const options = { title: '选择插件根目录', properties: ['openDirectory' as const] }
+  const options = { title: '选择插件构建产物 dist 目录', properties: ['openDirectory' as const] }
   // 目录选择参数。
   if (ownerWindow && !ownerWindow.isDestroyed()) {
     const result = await dialog.showOpenDialog(ownerWindow, options)

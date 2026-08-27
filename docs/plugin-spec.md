@@ -12,8 +12,8 @@
 开发者                         后台（server）                    用户（桌面端）
 ──────                        ─────────────                    ─────────────
 create-plugin 脚手架
-  ↓ 本地开发（Vue ESM）
-publish-plugin 上传包  ──→  校验 manifest/文件 → draft
+  ↓ 本地开发（Vue SFC + Vite）
+publish-plugin 上传 dist ─→  校验 manifest/文件 → draft
   ↓ submit 送审        ──→  submitted
                             管理员 publish ──→ published ──→  商店目录可见
                                                               ↓ 安装（仅存元数据）
@@ -24,14 +24,19 @@ publish-plugin 上传包  ──→  校验 manifest/文件 → draft
 - 商店目录 = **官方种子 ∪ 已发布（published）第三方插件**，同 `code` 时第三方覆盖种子。
 - 用户安装只保存元数据 + `entryUrl`；组件在首次打开时按 `entryUrl?v=<version>` 异步加载并缓存。
 
-## 1. 包结构
+## 1. 开发工程与包结构
 
 ```text
 my_plugin/
-  manifest.json    # 商店与安装元数据（必填）
-  index.js         # ESM 入口，default export Vue 组件（必填）
-  README.md        # 可选
-  *.mjs / *.css    # 可选依赖模块与样式（入口内相对路径引用）
+  package.json
+  vite.config.js
+  manifest.json
+  src/
+    App.vue         # Vue SFC 根组件
+    main.js         # 源码入口
+  dist/             # 客户端选择与后台上传目录
+    manifest.json   # 商店与安装元数据（必填）
+    index.js        # 构建后的 ESM 入口（必填）
 ```
 
 上传包硬性限制（服务端强制）：
@@ -152,10 +157,20 @@ const Component = mod.default || mod.Plugin
 ### 组件要求
 
 1. **ESM**：`export default` Vue 组件（或 `export { Plugin }`）。
-2. **不要打包 Vue**，从宿主取运行时：
+2. **不要打包 Vue**。源码可以正常从 `vue` 导入 API，模板的 Vite 配置会将其映射到宿主运行时：
 
-```js
-const { defineComponent, ref, h } = window.Vue
+```vue
+<script setup>
+import { ref } from 'vue'
+
+const props = defineProps({
+  /** 宿主传入的初始文本。 */
+  initialText: { type: String, default: '' }
+})
+// 插件运行参数。
+const text = ref(props.initialText)
+// 当前展示文本。
+</script>
 ```
 
 3. **props**（宿主传入）：
@@ -203,29 +218,31 @@ const { defineComponent, ref, h } = window.Vue
 2. 不要声明 `-webkit-app-region: drag`。该区域在 Windows 上被系统当作原生标题栏，按下后鼠标消息不再进入 DOM，区域内的按钮、划选与双击全部失效；窗口拖动已由宿主顶栏负责。
 3. 需要显示当前功能名就调 `api.setSubtitle(name)`；需要让双击分离带走当前内容就调 `api.setDetachPayload(fn)`（注册函数而非值，宿主在分离那一刻才调用它）。
 
-4. **多文件**：入口内用相对路径 `import('./helper.mjs')`，同版本目录下解析。
-5. **样式**：可复用宿主 class（如 `encoding-workspace`），自建样式请用 `plugin-` 前缀类名，禁止覆盖宿主全局样式。
+4. **多文件**：源码可拆分多个 `.vue` 与 `.js` 文件，由 Vite 合并进交付产物。
+5. **样式**：可使用 SFC `<style>`，自建样式请用 `plugin-` 前缀类名，禁止覆盖宿主全局样式。
 6. **禁止**依赖 Node / Electron 主进程 API；渲染层无 `require`，仅浏览器环境能力。
 7. 发布版本内容**不可变**：客户端按 `entryUrl?v=<version>` 长缓存，改动必须递增 `version`。
 
 ### 最小组件骨架
 
-```js
-const { defineComponent, ref, h } = window.Vue
+```vue
+<script setup>
+import { ref } from 'vue'
 
-export default defineComponent({
-  name: 'MyPlugin',
-  props: {
-    config: { type: Object, default: () => ({}) },
-    initialText: { type: String, default: '' }
-  },
-  setup(props) {
-    const text = ref(props.initialText || '')
-    return () => h('div', { class: 'encoding-workspace' }, [
-      h('p', null, text.value || 'Hello AToolBox plugin')
-    ])
-  }
+const props = defineProps({
+  /** Manifest 配置副本。 */
+  config: { type: Object, default: () => ({}) },
+  /** 宿主带入的初始文本。 */
+  initialText: { type: String, default: '' }
 })
+// 宿主传入的插件参数。
+const text = ref(props.initialText)
+// 当前展示文本。
+</script>
+
+<template>
+  <main class="plugin-my-plugin">{{ text || 'Hello AToolBox plugin' }}</main>
+</template>
 ```
 
 ## 4. clipboardRules（可选）
@@ -318,11 +335,11 @@ draft ──submit──→ submitted ──publish(管理员)──→ publishe
 # 1. 从模板生成
 node scripts/create-plugin.mjs my_tool --name "我的工具"
 
-# 2. 本地调试：目录放 server/public/plugins/<folder>/，启动 pnpm dev:server
-#    临时 entryUrl: http://localhost:3000/plugins/<folder>/index.js
+# 2. 本地调试：在插件工程执行 pnpm dev，客户端开发者专区选择 dist
+#    客户端会生成 localhost 动态端口的临时 entryUrl
 
 # 3. 上传到商店后台（注册/登录 → 上传包 → 送审）
-node scripts/publish-plugin.mjs server/public/plugins/<folder> \
+node scripts/publish-plugin.mjs server/public/plugins/<folder>/dist \
   --api http://localhost:3000 --username dev1 --password secret --submit
 
 # 4. 管理员发布后即出现在商店目录

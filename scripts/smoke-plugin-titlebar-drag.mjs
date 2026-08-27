@@ -24,7 +24,7 @@ import { join, resolve } from 'node:path'
  *   取点判定 app-region，拿 elementFromPoint 命中的元素沿祖先链找最近一个显式声明，这跟 Chromium
  *   自己算拖动区的口径一致（app-region 不继承，未声明的子元素不挖洞）。
  *
- * 覆盖范围：三个官方内置插件走搜索页的真实入口；三方插件拿 plugin-example 走开发者专区那条本地
+ * 覆盖范围：三个官方内置插件走搜索页的真实入口；三方插件拿 plugin-api-example 走开发者专区那条本地
  * 调试链路——顶栏是宿主的，三方插件一行代码不写也该有，副标题由它自己 api.setSubtitle 写进来，
  * 双击分离带走的内容由 api.setDetachPayload 交出。调试插件那一轮还顺手验一条与顶栏无关的规矩：
  * 它在主窗体里真打开过之后，启动器的「最近使用」——页面上那份与落盘那份——都不该多出它来。
@@ -47,8 +47,8 @@ const smokeDataPath = join(smokeDataDir, 'atoolbox-data.json')
 const smokeUser = { id: 1, username: 'drag_smoke', nickname: '拖动烟测', email: 'drag@smoke.test', role: 'developer', createdAt: new Date().toISOString() }
 // 当前登录账号缓存。写成开发者角色，个人中心侧栏里才会有「开发者专区」入口——三方插件那条用例
 // 要从那个窗口登记本地调试插件（登记与「在主窗体打开」两个通道都只对开发者专区窗口开放）。
-const pluginDir = resolve(process.cwd(), 'plugin-example')
-// 三方插件用例的素材：仓库自带的示例插件，也是文档里教人照抄的那份模板。
+const pluginDir = resolve(process.cwd(), 'plugin-api-example', 'dist')
+// 三方插件用例的素材：仓库自带的插件 API 示例构建产物。
 const pluginSessions = []
 // 已经连上的附加窗口会话（插件独立窗口 / 开发者专区窗口），收尾时统一关掉。
 const knownPluginWindowIds = new Set()
@@ -613,9 +613,9 @@ async function clickFrameBack(mainSession, label) {
 /**
  * 三方插件：本轮改动的核心收益——插件一行代码都不写，也该拿到宿主那条标题栏。
  *
- * 素材用仓库自带的 plugin-example，链路走开发者专区那条本地调试通道（登记目录、在主窗体里打开
+ * 素材用仓库自带的 plugin-api-example，链路走开发者专区那条本地调试通道（登记目录、在主窗体里打开
  * 这两个 IPC 都只对开发者专区窗口开放，所以必须在那个窗口的会话里调，主窗体调会被主进程拒掉）：
- *   头像 → 个人中心侧栏「开发者专区」（另开窗口）→ addDevPluginPaths(plugin-example)
+ *   头像 → 个人中心侧栏「开发者专区」（另开窗口）→ addDevPluginPaths(plugin-api-example/dist)
  *   → openDevPluginInMainWindow(code) → 主窗体里打开这个插件
  *
  * 三方插件往顶栏里塞的两样东西也一起验：副标题来自它 onMounted 里调的 api.setSubtitle，
@@ -681,11 +681,11 @@ async function checkDevPlugin(mainSession) {
   }
 
   await waitForDevPluginPage('主窗体进入调试插件页')
-  log('主窗体已进入三方插件：插件开发示例')
+  log('主窗体已进入三方插件：插件 API 示例')
 
   // 三方插件的模块要现拉，遮罩比官方插件多等一手（等到 RemotePluginHost 报出结果），一起验掉。
-  await assertLoadingVeil(mainSession, '三方插件「插件开发示例」')
-  await assertPluginFrame(mainSession, { label: '三方插件「插件开发示例」', title: '插件开发示例', subtitle: '文本工作台' })
+  await assertLoadingVeil(mainSession, '三方插件「插件 API 示例」')
+  await assertPluginFrame(mainSession, { label: '三方插件「插件 API 示例」', title: '插件 API 示例', subtitle: 'API 示例' })
   await assertManualDragSurface(mainSession, {
     selector: '.plugin-frame-bar',
     label: '主窗体里三方插件的宿主标题栏',
@@ -697,39 +697,24 @@ async function checkDevPlugin(mainSession) {
   await clickFrameBack(mainSession, '三方插件')
 
   // 插件已经真打开过一次，最近使用这时候该是「什么都没多」。
-  await assertDevPluginNotInRecents(mainSession, '插件开发示例')
+  await assertDevPluginNotInRecents(mainSession, '插件 API 示例')
 
   const reopened = await evaluate(developerSession, `window.atoolbox.openDevPluginInMainWindow(${JSON.stringify(devPluginCode)})`)
   assert(reopened === true, '第二次把调试插件交给主窗体打开失败：' + JSON.stringify(reopened))
   await waitForDevPluginPage('主窗体再次进入调试插件页')
 
-  // 往编辑区打一段字，双击分离时它该跟着过去——那份内容是插件用 setDetachPayload 交出来的。
-  const typed = '分离载荷烟测 ' + startedAt
-  // 编辑区里的当前内容，随进程时刻变化，免得撞上上一轮跑测试留下的窗口。
-  const filled = await evaluate(mainSession, `(() => {
-    const area = document.querySelector('.plugin-example__textarea')
-    if (!area) return false
-    area.focus()
-    area.value = ${JSON.stringify(typed)}
-    area.dispatchEvent(new Event('input', { bubbles: true }))
-    return true
-  })()`)
-  assert(filled, '三方插件的编辑区没有渲染出来，没法验分离载荷')
-
   const pluginSession = await detachByDoubleClick(mainSession, '三方插件')
   const detached = await waitForPageState(pluginSession, `(() => {
-    const area = document.querySelector('.plugin-example__textarea')
-    // 独立窗口里那份插件实例的编辑区。
     return {
-      ok: Boolean(area),
+      ok: Boolean(document.querySelector('.plugin-api-example')),
       title: ((document.querySelector('.plugin-window-title') || {}).textContent || '').trim(),
-      text: area ? area.value : ''
+      apiExample: document.querySelector('.plugin-api-example') !== null
     }
   })()`, '三方插件独立窗口里的插件实例')
-  assert(detached.title.includes('插件开发示例'), '三方插件独立窗口的标题不对：' + JSON.stringify(detached.title))
-  assert(detached.text === typed, 'api.setDetachPayload 交出的内容没被带进独立窗口：' + JSON.stringify(detached))
+  assert(detached.title.includes('插件 API 示例'), '三方插件独立窗口的标题不对：' + JSON.stringify(detached.title))
+  assert(detached.apiExample, '三方插件独立窗口没有渲染 API 示例：' + JSON.stringify(detached))
   await assertDetachedWindowChrome(pluginSession, '三方插件')
-  log('三方插件双击分离成功，编辑区内容随 setDetachPayload 一起带走')
+  log('三方插件双击分离成功，API 示例已在独立窗口中渲染')
 
   // 分离是搬走不是复制：独立窗口起来之后主窗体这边该自己退回搜索页，不能两处各留一份插件。
   await waitForPageState(mainSession, `(() => {

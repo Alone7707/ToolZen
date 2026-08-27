@@ -7,21 +7,27 @@
 ## 文件
 
 ```text
-plugin-example/
+plugin-api-example/
+  package.json
+  vite.config.js
   manifest.json
-  index.js
+  src/
+    App.vue
+    main.js
+  dist/
+    manifest.json
+    index.js
   README.md
 ```
 
-- `index.js`：按文档分类展示全部运行时 API，每个能力都有独立调用入口和返回结果。
+- `src/App.vue`：按文档分类展示全部运行时 API，每个能力都有独立调用入口和返回结果。
 - `manifest.json`：演示权限、`features[].cmds`、`clipboardRules` 和进入动作。
 
 ## 调试
 
-在客户端打开“开发者专区”，选择本目录。修改代码后点击“重新加载”，再打开插件即可看到变化。
+先执行 `pnpm install`，再执行 `pnpm dev` 持续构建。在客户端打开“开发者专区”，选择 `dist` 目录。修改源码后点击“重新加载”，再打开插件即可看到变化。
 
-入口是原生 ESM：不能包含 TypeScript 语法，不能使用 Node.js、`require`、`fs` 或 Electron 内部 IPC。
-Vue 运行时必须使用宿主提供的 `window.Vue`。
+后台上传时同样选择 `dist` 目录。构建产物不能使用 Node.js、`require`、`fs` 或 Electron 内部 IPC，Vue 运行时仍由宿主提供。
 
 ## 能力清单
 

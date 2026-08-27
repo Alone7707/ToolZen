@@ -8,9 +8,9 @@
 
 ## 1. 插件是什么、怎么被加载
 
-AToolBox 第三方插件是一个**远程 Vue ESM 组件包**：
+AToolBox 第三方插件源码使用 Vue 3 + Vite 开发，交付形态是一个**远程 Vue ESM 组件包**：
 
-- 插件不打包 Vue，运行时从宿主 `window.Vue` 取；
+- 源码可正常使用 `.vue` 和 `.js` 文件，构建产物不打包 Vue，运行时从宿主 `window.Vue` 取；
 - 用户在商店安装时只保存元数据和入口地址 `entryUrl`，**不下载代码**；
 - 用户首次打开插件时，宿主用 `import(entryUrl?v=<version>)` 动态加载入口模块，取 `default` 导出的组件，以 `defineAsyncComponent` 挂载到插件工作区（加载超时 20 秒，同 `entryUrl + version` 只加载一次）；
 - 插件与宿主运行在**同一渲染进程**（无 iframe 沙箱），因此可以使用浏览器标准能力与宿主暴露的少量 API，但没有 Node / Electron 主进程能力。
@@ -48,16 +48,15 @@ pnpm dev
 ## 3. 快速开始（5 分钟跑通）
 
 ```bash
-# 1. 从模板生成插件目录（默认输出到 server/public/plugins/demo-my-tool/）
+# 1. 从模板生成插件工程（默认输出到 server/public/plugins/demo-my-tool/）
 node scripts/create-plugin.mjs my_tool --name "我的工具"
 
-# 2. 启动 pnpm dev:server 后，入口地址即为：
-#    http://localhost:3000/plugins/demo-my-tool/index.js
+# 2. 在生成的工程内安装依赖并持续构建
+cd server/public/plugins/demo-my-tool
+pnpm install
+pnpm dev
 
-# 3. 在桌面端体验：
-#    方式 A：把插件加进服务端商店种子（server/src/store.ts 的 getStoreCatalogSeed），
-#            桌面端商店里安装；
-#    方式 B：走开发者后台接口登记（见 §9 发布流程）。
+# 3. 在桌面端开发者专区选择 dist 目录并打开调试
 ```
 
 > `create-plugin.mjs` 参数：`node scripts/create-plugin.mjs <code> [--name "显示名"] [--out 输出目录]`。`code` 必须是 snake_case 小写字母开头。
@@ -66,27 +65,32 @@ node scripts/create-plugin.mjs my_tool --name "我的工具"
 
 ## 4. 插件包目录结构
 
-一个插件包就是一个目录，上传时整个目录作为一个版本快照托管：
+推荐使用 Vue 3 + Vite 开发，源码工程与上传包分离：
 
 ```text
 my_plugin/
-├── manifest.json        # 【必需】插件元数据与商店展示信息（见 §5）
-├── index.js             # 【必需】ESM 入口，export default 一个 Vue 组件（见 §6）
-├── README.md            # 【可选】说明文档（不参与运行）
-├── helper.mjs           # 【可选】被入口相对路径 import 的子模块
-├── style.css            # 【可选】样式（入口内自行注入或 import）
-└── assets/
-    └── logo.svg         # 【可选】静态资源（base64 方式上传）
+├── package.json
+├── vite.config.js
+├── manifest.json        # 插件元数据与商店展示信息（见 §5）
+├── src/
+│   ├── App.vue          # Vue SFC 根组件
+│   ├── main.js          # 源码入口
+│   └── components/      # 可继续拆分 .vue / .js 文件
+└── dist/                # 客户端选择与后台上传此目录
+    ├── manifest.json    # 【必需】构建时复制
+    ├── index.js         # 【必需】自包含 ESM 入口
+    └── README.md        # 【可选】说明文档
 ```
 
 各文件职责：
 
 | 文件 | 必需 | 职责 |
 |------|------|------|
-| `manifest.json` | ✅ | 商店目录展示、安装元数据、权限声明、剪贴板规则的唯一来源；`code` 必须与后台登记一致 |
-| `index.js`（或 manifest.entry 指定的 `.js/.mjs`） | ✅ | ESM 入口；`export default` Vue 组件（也接受 `export { Plugin }`）；入口文件必须真实存在于包内 |
-| 其他 `.mjs/.js` | — | 拆分逻辑用；入口内以**相对路径**引用（`import('./helper.mjs')`），发布后在同版本目录下解析 |
-| `.css` | — | 自定义样式；类名必须加 `plugin-` 前缀，禁止覆盖宿主全局样式 |
+| `src/App.vue` | ✅ | 使用 template、script、style 编写界面与业务逻辑 |
+| `src/main.js` | ✅ | 默认导出根组件，供 Vite 构建 |
+| `dist/manifest.json` | ✅ | 商店目录展示、安装元数据、权限声明、剪贴板规则的唯一来源；`code` 必须与后台登记一致 |
+| `dist/index.js` | ✅ | 构建后的 ESM 入口；`export default` Vue 组件；入口文件必须真实存在于包内 |
+| `src/**/*.vue`、`src/**/*.js` | — | 源码可按正常 Vue 工程拆分；Vite 会合并为上传产物 |
 | `.svg/.md/.txt/.json` | — | 静态资源与文档 |
 
 **上传硬限制**（服务端强制，超出直接 400）：
@@ -172,41 +176,37 @@ entryUrl: /store-packages/<code>/<version>/<entry>
 
 ### 6.1 最小骨架
 
-```js
-/**
- * my_plugin/index.js
- */
-const { defineComponent, ref, h } = window.Vue
+```vue
+<script setup>
+import { ref } from 'vue'
 
-export default defineComponent({
-  name: 'MyPlugin',
-  props: {
-    // manifest.config 与用户覆盖配置合并后的结果
-    config: { type: Object, default: () => ({}) },
-    // 打开插件时宿主带入的文本（剪贴板识别 / 搜索词），无则空串
-    initialText: { type: String, default: '' },
-    // 本次进入动作 { code, type, payload }（feature cmds 命中信息，见 §8）
-    enterAction: { type: Object, default: null },
-    // 宿主 API（copyText / db / outPlugin / redirect …，见 §7）
-    api: { type: Object, default: null }
-  },
-  setup(props) {
-    const text = ref(props.initialText || '')
-    return () => h('div', { class: 'encoding-workspace' }, [
-      h('p', null, text.value || 'Hello AToolBox plugin')
-    ])
-  }
+const props = defineProps({
+  /** Manifest 配置与用户覆盖配置。 */
+  config: { type: Object, default: () => ({}) },
+  /** 打开插件时宿主带入的文本。 */
+  initialText: { type: String, default: '' },
+  /** 本次进入动作。 */
+  enterAction: { type: Object, default: null },
+  /** 宿主公开插件 API。 */
+  api: { type: Object, default: null }
 })
+// 宿主传入的插件运行参数。
+const text = ref(props.initialText)
+// 当前展示文本。
+</script>
+
+<template>
+  <main class="plugin-my-plugin">{{ text || 'Hello AToolBox plugin' }}</main>
+</template>
 ```
 
 要点：
 
-1. **只用 `window.Vue`**，不要把 Vue 打进包里（否则双实例、体积超限）；可用的即 Vue 3 全量运行时 API（`defineComponent / ref / computed / watch / h / onMounted` 等）。
-2. **`export default`** 组件（或具名 `export { Plugin }`）；导出别的形态会加载失败并向用户展示错误。
-3. 渲染函数用 `h()` 写（模板编译器不可用，不要写 `template` 字符串）。
-4. 多文件：`import { helper } from './helper.mjs'` 相对路径引用，发布后按同版本目录解析。
-5. 样式：优先复用宿主现成 class（如 `encoding-workspace`、`encoding-input-panel`，参考现有官方插件）；自建样式一律 `plugin-` 前缀，**禁止**修改宿主全局样式。
-6. **没有** Node / Electron API（无 `require`、无 `fs`、无 ipcRenderer 直连），只有浏览器环境 + §7 的宿主能力。
+1. 源码可正常 `import { ref, computed } from 'vue'`；模板的 Vite 配置会映射到宿主 `window.Vue`，构建产物不重复打包 Vue。
+2. `src/main.js` 必须 `export default App`；构建产物导出别的形态会加载失败并向用户展示错误。
+3. 可以使用 Vue SFC 的 `<template>`、`<script setup>` 和 `<style>`，也可拆分多个 `.vue` 与 `.js` 文件。
+4. 样式类名使用 `plugin-` 前缀，禁止修改宿主全局样式。
+5. **没有** Node / Electron API（无 `require`、无 `fs`、无 ipcRenderer 直连），只有浏览器环境 + §7 的宿主能力。
 
 ### 6.2 生命周期与关闭
 
@@ -284,7 +284,7 @@ setup(props) {
 - **取色**：桌面端已把 `window.EyeDropper` 替换为全屏实现（原生 Electron 只能取本窗口内像素），按标准 API 调用即可取全屏任意位置颜色；取消时抛 `AbortError`。
 - **通知**：Electron 系统通知；浏览器预览环境降级为 Web Notification（需用户授权）。
 - **独立窗口**：`await api.detachWindow({ title, featureCode, initialText, width, height })`；插件身份和入口由宿主从安装记录绑定，同一功能重复调用只聚焦已有窗口。独立窗口内调用 `api.outPlugin()` 会关闭当前窗口。一般不用自己调——用户双击宿主标题栏就能分离，只要用 `api.setDetachPayload(() => ({ initialText: 当前内容 }))` 告诉宿主要带走什么。
-- **标题栏**：插件在主窗体里运行时，顶部 48px 的标题栏由宿主渲染（图标 / 插件名 / 功能副标题 / 返回启动器 / 按住拖窗口 / 双击分离），和主窗体同底色。插件**不要**自绘标题栏、不要摆「返回启动器」/「分离为独立窗口」按钮，也**不要**声明 `-webkit-app-region: drag`（该区域在 Windows 上被系统当成原生标题栏，按下后鼠标消息不再进 DOM，里面的按钮、划选、双击全部失效）。插件能定制的只有 `api.setSubtitle(功能名)` 与 `api.setDetachPayload(fn)` 两项，示例见 `plugin-example/index.js` 的 `onMounted`。
+- **标题栏**：插件在主窗体里运行时，顶部 48px 的标题栏由宿主渲染（图标 / 插件名 / 功能副标题 / 返回启动器 / 按住拖窗口 / 双击分离），和主窗体同底色。插件**不要**自绘标题栏、不要摆「返回启动器」/「分离为独立窗口」按钮，也**不要**声明 `-webkit-app-region: drag`（该区域在 Windows 上被系统当成原生标题栏，按下后鼠标消息不再进 DOM，里面的按钮、划选、双击全部失效）。插件能定制的只有 `api.setSubtitle(功能名)` 与 `api.setDetachPayload(fn)` 两项，示例见 `plugin-api-example/src/App.vue` 的 `onMounted`。
 
 ---
 
@@ -355,8 +355,8 @@ setup(props) {
 ### 9.1 推荐调试环
 
 ```bash
-# 插件目录放在 server/public/plugins/<folder>/，pnpm dev:server 托管
-# 桌面端安装时 entryUrl 指向 http://localhost:3000/plugins/<folder>/index.js
+# 插件工程内执行 pnpm dev，持续构建 dist
+# 客户端开发者专区选择 dist 目录，本地入口为 localhost 动态端口
 ```
 
 - **开发模式免缓存**：桌面端 dev 模式加载入口时自动附加时间戳参数（`_t=`），改完代码重开插件即生效，无需动版本号。
@@ -371,7 +371,7 @@ setup(props) {
 | `远程插件入口须为 http(s) 地址` | entryUrl 不是 http(s) |
 | `远程插件未按规范导出组件` | 没有 `export default`（或 `export { Plugin }`），或导出的不是组件 |
 | 加载超时（20s） | 服务未启动 / CORS 拦截 / 网络不通 |
-| 白屏且控制台报 `window.Vue` 相关 | 打包器把 `import Vue` 编进去了；应改用 `window.Vue` 解构 |
+| 白屏且控制台报 `window.Vue` 相关 | 没有使用模板的 Vite 配置，或没有通过 AToolBox 宿主加载 `dist` |
 
 ---
 
@@ -394,7 +394,7 @@ draft ──submit──→ submitted ──publish(管理员)──→ publishe
 
 ```bash
 # 注册/登录 → 打包上传 → （--submit 同时送审）
-node scripts/publish-plugin.mjs <插件目录> \
+node scripts/publish-plugin.mjs <插件目录>/dist \
   --api http://localhost:3000 \
   --username dev1 --password secret \
   --submit
@@ -425,10 +425,10 @@ node scripts/publish-plugin.mjs <插件目录> \
 ## 11. FAQ
 
 **Q：能用 npm 依赖吗？**
-可以，但必须构建为自包含 ESM（把依赖打进产物、Vue 除外），产物遵守包体限制。推荐用 esbuild：`esbuild src/index.js --bundle --format=esm --external:vue --outfile=index.js`（然后把对 `vue` 的引用改为 `window.Vue` 或用 alias 注入）。
+可以，模板的 Vite 配置会把普通依赖打进 `dist/index.js`，同时让 Vue 继续使用宿主运行时；产物仍须遵守包体限制。
 
 **Q：能写 TypeScript / .vue 单文件组件吗？**
-可以，本地构建成符合规范的纯 JS ESM 再上传；上传包只收 `.js/.mjs` 等白名单文件。
+可以，模板默认支持 `.vue` 和 `.js`；如需 TypeScript，可自行补充 Vite 类型配置，最终只上传 `dist`。
 
 **Q：插件能常驻后台吗？**
 不能。插件只在工作区打开期间存活，卸载即销毁。需要"打开即执行、完成即退"的工具形态（如取色器），在 `onMounted` 执行任务后自行派发 Escape 关闭。

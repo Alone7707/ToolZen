@@ -90,18 +90,18 @@ const missingCount = computed(() => props.devPlugins.filter((item) => !item.avai
         </button>
       </h2>
       <p class="settings-card-desc">
-        选择插件根目录（含 manifest.json）后即可打开调试，改完源码点「重新加载」就能拿到新代码。
+        选择插件构建后的 dist 目录（含 manifest.json）即可打开调试，改完 src 源码并完成构建后点「重新加载」就能拿到新代码。
       </p>
 
       <div class="developer-admin-row developer-drop-row" :class="{ 'is-drop-active': dropActive }">
         <button type="button" class="account-save-button" :disabled="isAdding" @click="emit('add-plugin')">
           <Loader2 v-if="isAdding" :size="15" class="action-spinner" />
           <FolderPlus v-else :size="15" />
-          <span>{{ isAdding ? '读取中...' : '选择插件目录' }}</span>
+          <span>{{ isAdding ? '读取中...' : '选择 dist 目录' }}</span>
         </button>
         <span class="developer-drop-hint">
           <FolderInput :size="13" />
-          <span>{{ dropActive ? '松手即登记为调试插件' : '也可以把插件目录拖到窗口任意位置' }}</span>
+          <span>{{ dropActive ? '松手即登记为调试插件' : '也可以把 dist 目录拖到窗口任意位置' }}</span>
         </span>
         <span v-if="serverPort" class="developer-port">
           <Server :size="13" />

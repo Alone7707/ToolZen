@@ -20,8 +20,8 @@ const desktopDir = resolve(process.cwd(), 'desktop-client')
 // 桌面端工程目录（package.json 的 main 指向 out/main/index.js）。
 const mainBundle = join(desktopDir, 'out', 'main', 'index.js')
 // 构建产物入口。
-const pluginDir = resolve(process.cwd(), 'plugin-example')
-// 用来拖入的示例插件目录。
+const pluginDir = resolve(process.cwd(), 'plugin-api-example', 'dist')
+// 用来拖入的插件 API 示例构建产物目录。
 const debugPort = Number(process.env.SMOKE_DEVELOPER_PORT || 9333)
 // CDP 调试端口。
 const timeoutMs = Number(process.env.SMOKE_DEVELOPER_TIMEOUT || 180000)
@@ -515,7 +515,7 @@ async function run() {
     })()`, '主窗体进入调试插件页')
     assert(!inMain.personalCenterActive, '主窗体打开插件时个人中心浮层没有收起：' + JSON.stringify(inMain))
     assert(!inMain.fallbackList, '主窗体只是停在插件列表上，没有打开那个调试插件：' + JSON.stringify(inMain))
-    // 插件自身能不能加载由 verify-plugin-example 负责，这里只把它报出来，不当成本条断言的失败。
+    // 插件自身能不能加载由 verify-plugin-api-example 负责，这里只把它报出来，不当成本条断言的失败。
     if (inMain.hostError) log('提示：调试插件在主窗体里加载失败：' + inMain.hostError)
     else {
       // 顶栏归宿主：插件不再自绘标题栏、也不再自己声明拖动区（那片区域会被系统当成原生标题栏，
@@ -536,11 +536,11 @@ async function run() {
           bar: document.querySelector('.plugin-frame-bar') !== null,
           title: read('.plugin-frame-title'),
           subtitle,
-          selfDrawnHeader: region('.plugin-example__header')
+          selfDrawnHeader: region('.plugin-api-example__header')
         }
       })()`, '调试插件的宿主顶栏与副标题')
-      assert(frame.title === '插件开发示例', '宿主顶栏上的插件名不对：' + JSON.stringify(frame))
-      assert(frame.subtitle === '文本工作台', '示例插件用 api.setSubtitle 写的副标题没有落到宿主顶栏上：' + JSON.stringify(frame))
+      assert(frame.title === '插件 API 示例', '宿主顶栏上的插件名不对：' + JSON.stringify(frame))
+      assert(frame.subtitle === 'API 示例', '示例插件用 api.setSubtitle 写的副标题没有落到宿主顶栏上：' + JSON.stringify(frame))
       assert(frame.selfDrawnHeader !== 'drag', '示例插件又自己声明了系统拖动区，会吞掉那片区域的鼠标事件：' + JSON.stringify(frame))
       log('调试插件拿到了宿主顶栏：' + frame.title + ' · ' + frame.subtitle)
     }

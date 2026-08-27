@@ -1,0 +1,30 @@
+{
+  "code": "blank_plugin",
+  "name": "空白插件",
+  "version": "1.0.0",
+  "description": "AToolBox 空白插件模板",
+  "author": "Developer",
+  "entry": "index.js",
+  "runtime": "vue",
+  "category": "开发工具",
+  "icon": "□",
+  "keywords": ["blank_plugin"],
+  "tags": ["模板"],
+  "permissions": [],
+  "features": [
+    {
+      "name": "主界面",
+      "description": "空白插件入口",
+      "code": "main",
+      "cmds": ["blank_plugin"]
+    }
+  ],
+  "clipboardRules": [],
+  "config": {},
+  "changelog": [
+    {
+      "version": "1.0.0",
+      "notes": "首个版本"
+    }
+  ]
+}

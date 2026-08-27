@@ -78,6 +78,7 @@ function copyTemplate(fromDir, toDir, code, name) {
   }
 }
 
+/** 创建插件工程并输出开发提示。 */
 function main() {
   const { code, name, out } = parseArgs(process.argv.slice(2))
   // CLI 参数。
@@ -110,9 +111,10 @@ function main() {
   }
   console.log('已创建插件: ' + targetDir)
   console.log('下一步:')
-  console.log('  1. 编辑 index.js / manifest.json')
-  console.log('  2. 启动 server 后 entryUrl 示例: /plugins/' + folder + '/index.js')
-  console.log('  3. 在商店种子或 POST /api/dev/plugins 登记元数据')
+  console.log('  1. 编辑 src/App.vue / manifest.json')
+  console.log('  2. 在插件目录执行 pnpm install 和 pnpm dev')
+  console.log('  3. 在客户端开发者专区选择 dist 目录')
+  console.log('  4. 开发完成后上传 dist 目录')
 }
 
 main()

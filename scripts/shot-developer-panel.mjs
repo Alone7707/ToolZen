@@ -214,7 +214,7 @@ async function seedDevPlugins(window) {
         code: 'plugin_example',
         name: '示例插件',
         version: '1.0.0',
-        directory: 'D:\\\\work\\\\atoolbox-plugins\\\\plugin-example',
+        directory: 'D:\\\\work\\\\atoolbox-plugins\\\\plugin-api-example\\\\dist',
         entryFile: 'index.mjs',
         revision: 3,
         available: true,
@@ -252,7 +252,7 @@ async function simulateDirectoryDrag(window) {
     const shell = document.querySelector('.developer-window-shell')
     if (!shell) return false
     const transfer = new DataTransfer()
-    transfer.items.add(new File([''], 'plugin-example'))
+    transfer.items.add(new File([''], 'plugin-api-example'))
     shell.dispatchEvent(new DragEvent('dragenter', { bubbles: true, dataTransfer: transfer }))
     shell.dispatchEvent(new DragEvent('dragover', { bubbles: true, dataTransfer: transfer }))
     // Vue 的 DOM 更新排在微任务里，同步查 class 一定是旧的。

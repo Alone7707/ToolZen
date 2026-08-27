@@ -21,7 +21,7 @@
     "smoke:account-window": "pnpm --filter desktop-client build && node scripts/smoke-account-window.mjs",
     "smoke:plugin-titlebar-drag": "pnpm --filter desktop-client build && node scripts/smoke-plugin-titlebar-drag.mjs",
     "verify:native-drag": "pnpm --filter desktop-client build && node scripts/verify-native-drag.mjs",
-    "smoke:plugin-example": "tsx scripts/verify-plugin-example.ts",
+    "smoke:plugin-api-example": "tsx scripts/verify-plugin-api-example.ts",
     "smoke:profile-refresh": "pnpm --filter desktop-client build && electron scripts/smoke-profile-refresh.mjs",
     "shot:developer": "pnpm --filter desktop-client build && electron scripts/shot-developer-panel.mjs",
     "shot:feedback": "pnpm --filter desktop-client build && electron scripts/shot-feedback-panel.mjs",

@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 /**
- * 把本地插件目录上传到 AToolBox 商店后台（三方插件规格 v2）。
+ * 把本地插件 dist 构建目录上传到 AToolBox 商店后台（三方插件规格 v2）。
  *
  * 用法:
- *   node scripts/publish-plugin.mjs <pluginDir> \
+ *   node scripts/publish-plugin.mjs <pluginDir>/dist \
  *     --api http://localhost:3000 --username dev1 --password secret \
  *     [--register] [--submit] [--publish]
  *

@@ -98,7 +98,7 @@ async function loadDevPlugins(silent = false): Promise<void> {
   }
 }
 
-/** 选择插件根目录并登记为调试插件。 */
+/** 选择插件构建产物目录并登记为调试插件。 */
 async function addDevPlugin(): Promise<void> {
   devPluginBusyCode.value = 'add'
   devPluginError.value = ''

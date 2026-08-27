@@ -97,7 +97,7 @@ const api = {
   getDonationConfig: (force = false) => invoke('donation:config', force),
   /** 列出本地调试插件，并确保静态托管服务已启动。 */
   listDevPlugins: () => invoke('dev-plugin:list'),
-  /** 选择插件根目录并登记为调试插件。 */
+  /** 选择插件构建产物目录并登记为调试插件。 */
   addDevPlugin: () => invoke('dev-plugin:add'),
   /** 把拖入的目录（或目录下的 manifest.json）登记为调试插件；仅开发者专区窗口可用。 */
   addDevPluginPaths: (paths: string[]) => invoke('dev-plugin:add-paths', paths),

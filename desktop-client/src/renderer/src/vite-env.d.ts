@@ -567,7 +567,7 @@ type AToolBoxApi = {
   getDonationConfig: (force?: boolean) => Promise<DonationConfig>
   /** 列出本地调试插件，并确保静态托管服务已启动。 */
   listDevPlugins: () => Promise<{ devPlugins: DevPluginStatus[]; plugins: PluginRecord[]; port: number }>
-  /** 选择插件根目录并登记为调试插件；取消选择时 canceled 为 true。 */
+  /** 选择插件构建产物目录并登记为调试插件；取消选择时 canceled 为 true。 */
   addDevPlugin: () => Promise<{ canceled: boolean; devPlugins: DevPluginStatus[]; plugins: PluginRecord[]; record?: DevPluginStatus }>
   /** 把拖入的目录（或目录下的 manifest.json）登记为调试插件；仅开发者专区窗口可用。 */
   addDevPluginPaths: (paths: string[]) => Promise<DevPluginDropResult>

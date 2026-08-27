@@ -4,18 +4,21 @@
 
 ## 开发
 
-1. 用静态服务器打开本目录，确认 `index.js` 可被浏览器 `import`。
-2. 在商店种子或开发者后台登记：
+1. 执行 `pnpm install` 安装开发依赖。
+2. 执行 `pnpm dev` 持续把 `src` 下的 `.vue` 和 `.js` 文件构建到 `dist`。
+3. 客户端开发者专区选择 `dist` 目录。
+4. 开发者后台上传 `dist` 目录。
+
+本地调试入口由客户端自动生成：
 
 ```text
 entryUrl = http://localhost:<port>/index.js
 ```
 
-3. 官方部署：复制到 `server/public/plugins/<folder>/`，entryUrl 使用服务根路径下的 `/plugins/<folder>/index.js`。
-
 ## 约定
 
-- 使用 `window.Vue`，不要打包 Vue
-- `export default` 组件
-- props：`config`、`initialText`
+- 源码使用标准 Vue SFC，入口为 `src/main.js`
+- 构建产物使用宿主 `window.Vue`，不会重复打包 Vue
+- `src/main.js` 默认导出组件
+- props：`config`、`initialText`、`enterAction`、`api`
 - `clipboardRules` 可选，无规则写 `[]`
