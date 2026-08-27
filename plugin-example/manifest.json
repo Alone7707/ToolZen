@@ -2,7 +2,7 @@
   "code": "plugin_example",
   "name": "插件开发示例",
   "version": "1.0.0",
-  "description": "可直接运行的插件模板：演示进入动作、剪贴板、隔离存储、系统通知与宿主顶栏的副标题 / 分离载荷。",
+  "description": "AToolBox 全量插件 API 示例，按文档分类演示事件、窗口、复制、输入、系统、屏幕、身份与存储能力。",
   "author": "AToolBox",
   "entry": "index.js",
   "runtime": "vue",
@@ -13,17 +13,27 @@
   "permissions": ["clipboard:read", "clipboard:write", "file:dialog"],
   "features": [
     {
-      "name": "文本工作台",
-      "description": "统计字符、单词与行数，并演示宿主 API",
+      "name": "插件 API 示例",
+      "description": "查看并调用 AToolBox 宿主公开 API",
       "code": "main",
-      "cmds": ["example", "示例", { "type": "over", "minLength": 1, "maxLength": 5000 }]
+      "cmds": [
+        "api",
+        "插件 API",
+        { "type": "regex", "match": "^(api|插件 api|electron api)$", "flags": "i" },
+        { "type": "over", "minLength": 1, "maxLength": 5000 },
+        { "type": "img" }
+      ]
     }
   ],
-  "clipboardRules": [],
-  "config": {
-    "showStats": true,
-    "placeholder": "在这里输入文本，或从主搜索框带内容进来"
-  },
+  "clipboardRules": [
+    { "name": "JSON", "pattern": "JSON 对象或数组", "example": "{\"name\":\"AToolBox\"}", "action": "打开 API 示例", "matchType": "json" },
+    { "name": "API 关键词", "pattern": "包含 api 关键词的文本", "example": "electron api", "action": "打开 API 示例", "matchType": "regex", "regex": "^.*\\b(api|electron)\\b.*$", "regexFlags": "i" },
+    { "name": "URL", "pattern": "完整 HTTP(S) URL", "example": "https://a-tools.cc.cd", "action": "打开 API 示例", "matchType": "url" },
+    { "name": "时间戳", "pattern": "10 位或 13 位数字时间戳", "example": "1710000000", "action": "打开 API 示例", "matchType": "timestamp" },
+    { "name": "颜色", "pattern": "HEX / RGB 颜色值", "example": "#2f81f7", "action": "打开 API 示例", "matchType": "color" },
+    { "name": "剪贴板图片", "pattern": "剪贴板中的图片内容", "example": "截图后唤出主窗口", "action": "打开 API 示例", "matchType": "image" }
+  ],
+  "config": {},
   "changelog": [
     { "version": "1.0.0", "notes": "首个版本" }
   ]
