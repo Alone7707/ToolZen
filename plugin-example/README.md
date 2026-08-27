@@ -44,7 +44,7 @@ plugin-example/
 | `description` | ✅ | 参与主搜索匹配 |
 | `keywords` | ✅ | **本地调试唯一的搜索触发方式**，缺省为 `[code]` |
 | `icon` | ✅ | ≤ 8 字符的字符/emoji，或 http(s) 图片地址 |
-| `permissions` | ✅ | 登记后可在面板查看；剪贴板 API 会按权限拦截 |
+| `permissions` | ✅ | 登记后可在面板查看；剪贴板与文件对话框 API 会按权限拦截 |
 | `config` | ⚠️ | 只在**首次登记**时写入，见下方「调试期的已知行为」 |
 | `author` | ❌ | 本地调试一律显示为 `Local Debug` |
 | `features[].cmds` | ❌ | 本地调试不读 features，`cmds` 指令触发**不生效** |
@@ -93,6 +93,21 @@ plugin-example/
 | `shellBeep()` | 播放系统提示音 |
 | `getPluginInfo()` / `getPluginConfig()` | 读取插件身份和配置副本 |
 | `getAppVersion()` / `getPlatform()` / `isDev()` | 读取宿主版本、平台和调试环境 |
+
+### 全量 API 示例
+
+模板的 `index.js` 已为每个 API 提供对应按钮或生命周期示例：
+
+- 剪贴板：读取文本 / 图片、复制文本 / 图片、清空剪贴板。
+- 存储：`db` JSON 文档存储与 `dbStorage` 字符串存储，均按插件编码隔离。
+- 文件：`showOpenDialog` 选择文件或目录，`showSaveDialog` 选择保存路径。
+- 窗口：显示 / 隐藏主窗口、退出插件、主动分离、调整高度、读取窗口类型。
+- 事件：进入、退出、主题变化、窗口显示 / 隐藏、插件分离。
+- 屏幕：取色、显示器信息、鼠标位置、屏幕与 DIP 坐标换算。
+- 宿主信息：插件信息、配置、应用名 / 版本、平台、调试状态和系统类型。
+- 系统能力：通知、提示音、打开外链、跨插件跳转、标题栏副标题与分离载荷。
+
+示例按钮会把返回结果写入界面状态栏；事件 API 会在生命周期触发时追加记录，便于开发时确认调用时机。
 
 ### 标题栏归宿主，插件别自绘
 
@@ -145,4 +160,4 @@ if (props.api && props.api.setDetachPayload) {
 本地调试通过后，打包上传到插件开发者后台送审。上传包的硬性限制（文件数、体积、路径深度）
 和完整的清单校验规则见：
 
-- [AToolBox 插件开发文档](https://tools-plugin-docs-ign4.vercel.app/) —— API、Manifest、权限与发布流程
+- [AToolBox 插件开发文档](https://docs.a-tools.cc.cd/) —— API、Manifest、权限与发布流程

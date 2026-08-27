@@ -185,6 +185,57 @@ const STYLE_TEXT = `
 .plugin-example.is-dark .plugin-example__status { color: #82b4f3; }
 .plugin-example__status--warn { color: #d9534f; }
 .plugin-example.is-dark .plugin-example__status--warn { color: #ff8a80; }
+
+.plugin-example__api {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  background: rgba(255, 255, 255, 0.58);
+  border: 1px solid rgba(74, 77, 85, 0.12);
+  border-radius: 10px;
+}
+.plugin-example.is-dark .plugin-example__api {
+  background: rgba(66, 68, 75, 0.58);
+  border-color: rgba(255, 255, 255, 0.1);
+}
+.plugin-example__api-title {
+  margin: 0;
+  font-size: 13px;
+}
+.plugin-example__api-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.plugin-example__api-button {
+  min-height: 28px;
+  padding: 0 9px;
+  color: inherit;
+  font: inherit;
+  font-size: 11px;
+  background: rgba(255, 255, 255, 0.68);
+  border: 1px solid rgba(74, 77, 85, 0.14);
+  border-radius: 6px;
+  cursor: pointer;
+}
+.plugin-example.is-dark .plugin-example__api-button {
+  background: rgba(66, 68, 75, 0.78);
+  border-color: rgba(255, 255, 255, 0.12);
+}
+.plugin-example__api-button:hover { border-color: rgba(79, 142, 232, 0.7); }
+.plugin-example__api-result {
+  max-height: 120px;
+  margin: 0;
+  overflow: auto;
+  color: #626772;
+  font-family: Consolas, "Cascadia Code", monospace;
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  user-select: text;
+}
+.plugin-example.is-dark .plugin-example__api-result { color: #c2c5cc; }
 `
 // 插件自带样式。所有选择器都带 plugin-example 前缀，不碰宿主任何全局类名。
 
@@ -249,6 +300,12 @@ export default defineComponent({
     // onPluginEnter 的取消函数。
     let stopThemeListener = null
     // onThemeChange 的取消函数。
+    const stopEventListeners = []
+    // 其他宿主事件监听器的取消函数。
+    const apiResult = ref('')
+    // API 实验台最近一次调用结果。
+    const imageData = ref('')
+    // 最近一次读取到的剪贴板图片 Data URL。
 
     const characterCount = computed(() => Array.from(text.value).length)
     // 字符数。用 Array.from 而不是 .length，否则 emoji 和生僻字会被算成两个。
@@ -346,6 +403,178 @@ export default defineComponent({
       setStatus('已清空')
     }
 
+    /** 将 API 调用结果格式化到实验台。 */
+    function showApiResult(label, value) {
+      let output = ''
+      // 经过 JSON 格式化后的结果文本。
+      try {
+        output = typeof value === 'string' ? value : JSON.stringify(value, null, 2)
+      } catch {
+        output = String(value)
+      }
+      apiResult.value = `${label}: ${output || '(空)'}`
+      setStatus(`${label} 已调用`)
+    }
+
+    /** 读取系统剪贴板文本。 */
+    async function readClipboardText() {
+      if (!props.api || !props.api.readClipboardText) return showApiResult('readClipboardText', 'API 不可用')
+      showApiResult('readClipboardText', await props.api.readClipboardText())
+    }
+
+    /** 读取系统剪贴板图片。 */
+    async function readClipboardImage() {
+      if (!props.api || !props.api.readClipboardImage) return showApiResult('readClipboardImage', 'API 不可用')
+      imageData.value = await props.api.readClipboardImage()
+      showApiResult('readClipboardImage', imageData.value ? '已读取图片 Data URL' : '剪贴板没有图片')
+    }
+
+    /** 将最近读取的图片写回系统剪贴板。 */
+    async function copyClipboardImage() {
+      if (!props.api || !props.api.copyClipboardImage) return showApiResult('copyClipboardImage', 'API 不可用')
+      if (!imageData.value) return showApiResult('copyClipboardImage', '请先读取剪贴板图片')
+      showApiResult('copyClipboardImage', await props.api.copyClipboardImage(imageData.value))
+    }
+
+    /** 清空系统剪贴板。 */
+    async function clearClipboard() {
+      if (!props.api || !props.api.clearClipboard) return showApiResult('clearClipboard', 'API 不可用')
+      showApiResult('clearClipboard', await props.api.clearClipboard())
+    }
+
+    /** 写入并读取插件隔离存储。 */
+    function useDb() {
+      if (!props.api || !props.api.db) return showApiResult('db', 'API 不可用')
+      props.api.db.put('api-demo', { text: text.value, savedAt: Date.now() })
+      showApiResult('db.get', props.api.db.get('api-demo'))
+    }
+
+    /** 演示字符串存储并读取值。 */
+    function useDbStorage() {
+      if (!props.api || !props.api.dbStorage) return showApiResult('dbStorage', 'API 不可用')
+      props.api.dbStorage.setItem('api-demo', text.value)
+      showApiResult('dbStorage.getItem', props.api.dbStorage.getItem('api-demo'))
+    }
+
+    /** 删除插件隔离存储中的演示数据。 */
+    function removeDbData() {
+      if (!props.api) return showApiResult('remove storage', 'API 不可用')
+      props.api.db && props.api.db.remove('api-demo')
+      props.api.dbStorage && props.api.dbStorage.removeItem('api-demo')
+      showApiResult('remove', '已删除 api-demo')
+    }
+
+    /** 打开系统文件选择对话框。 */
+    async function openFileDialog() {
+      if (!props.api || !props.api.showOpenDialog) return showApiResult('showOpenDialog', 'API 不可用')
+      showApiResult('showOpenDialog', await props.api.showOpenDialog({ title: '选择插件示例文件', properties: ['openFile', 'multiSelections'] }))
+    }
+
+    /** 打开系统文件保存对话框。 */
+    async function saveFileDialog() {
+      if (!props.api || !props.api.showSaveDialog) return showApiResult('showSaveDialog', 'API 不可用')
+      showApiResult('showSaveDialog', await props.api.showSaveDialog({ title: '保存插件示例文本', defaultPath: 'plugin-example.txt' }))
+    }
+
+    /** 读取并转换当前屏幕信息。 */
+    async function readDisplayApis() {
+      if (!props.api) return showApiResult('display APIs', 'API 不可用')
+      const primary = await props.api.getPrimaryDisplay()
+      // 主显示器信息。
+      const displays = await props.api.getAllDisplays()
+      // 全部显示器信息。
+      const cursor = await props.api.getCursorScreenPoint()
+      // 当前鼠标屏幕坐标。
+      const nearest = await props.api.getDisplayNearestPoint(cursor)
+      // 距离鼠标最近的显示器。
+      const matching = await props.api.getDisplayMatching(primary.bounds)
+      // 与主显示器矩形匹配的显示器。
+      const dipPoint = await props.api.screenToDipPoint(cursor)
+      // 转换后的 DIP 坐标。
+      const screenPoint = await props.api.dipToScreenPoint(dipPoint)
+      // 转回屏幕像素坐标。
+      const dipRect = await props.api.screenToDipRect(primary.bounds)
+      // 转换后的 DIP 矩形。
+      const screenRect = await props.api.dipToScreenRect(dipRect)
+      // 转回屏幕像素矩形。
+      showApiResult('display APIs', { primary, displays, cursor, nearest, matching, dipPoint, screenPoint, dipRect, screenRect })
+    }
+
+    /** 调用宿主取色器。 */
+    async function pickScreenColor() {
+      if (!props.api || !props.api.screenColorPick) return showApiResult('screenColorPick', 'API 不可用')
+      showApiResult('screenColorPick', await props.api.screenColorPick())
+    }
+
+    /** 调用窗口与系统 API。 */
+    async function useWindowApis() {
+      if (!props.api) return showApiResult('window APIs', 'API 不可用')
+      const height = await props.api.setExpendHeight(560, { minimumHeight: 420, animate: true })
+      const visible = await props.api.showMainWindow()
+      showApiResult('window APIs', { height, visible, detached: props.api.isDetachedWindow(), windowType: props.api.getWindowType() })
+    }
+
+    /** 隐藏主窗口。再次打开客户端后插件仍可继续运行。 */
+    function hideMainWindow() {
+      if (!props.api || !props.api.hideMainWindow) return showApiResult('hideMainWindow', 'API 不可用')
+      props.api.hideMainWindow()
+      showApiResult('hideMainWindow', '已请求隐藏主窗口')
+    }
+
+    /** 退出当前插件并返回启动器。 */
+    function outPlugin() {
+      if (!props.api || !props.api.outPlugin) return showApiResult('outPlugin', 'API 不可用')
+      props.api.outPlugin()
+    }
+
+    /** 写入宿主标题栏副标题。 */
+    function setSubtitle() {
+      if (!props.api || !props.api.setSubtitle) return showApiResult('setSubtitle', 'API 不可用')
+      props.api.setSubtitle('API 实验台')
+      showApiResult('setSubtitle', 'API 实验台')
+    }
+
+    /** 读取插件、应用和平台信息。 */
+    async function readHostInfo() {
+      if (!props.api) return showApiResult('host info', 'API 不可用')
+      showApiResult('host info', {
+        plugin: props.api.getPluginInfo(),
+        config: props.api.getPluginConfig(),
+        appName: await props.api.getAppName(),
+        appVersion: await props.api.getAppVersion(),
+        platform: props.api.getPlatform(),
+        isDev: props.api.isDev(),
+        isDark: props.api.isDarkColors(),
+        isMacOS: props.api.isMacOS(),
+        isWindows: props.api.isWindows(),
+        isLinux: props.api.isLinux(),
+        enterAction: props.api.getEnterAction()
+      })
+    }
+
+    /** 调用系统通知、提示音和外链 API。 */
+    async function useSystemApis() {
+      if (!props.api) return showApiResult('system APIs', 'API 不可用')
+      const notified = await props.api.showNotification('这是来自插件模板的通知', 'AToolBox API 示例')
+      const beeped = await props.api.shellBeep()
+      const opened = await props.api.shellOpenExternal('https://docs.a-tools.cc.cd/')
+      showApiResult('system APIs', { notified, beeped, opened })
+    }
+
+    /** 演示跨插件跳转 API。 */
+    function redirectToPlugin() {
+      if (!props.api || !props.api.redirect) return showApiResult('redirect', 'API 不可用')
+      props.api.redirect('encoding_assistant', text.value)
+      showApiResult('redirect', '已请求打开 encoding_assistant')
+    }
+
+    /** 演示主动分离与标题栏扩展 API。 */
+    async function detachPlugin() {
+      if (!props.api) return showApiResult('detachWindow', 'API 不可用')
+      if (props.api.setSubtitle) props.api.setSubtitle('API 实验台')
+      showApiResult('detachWindow', await props.api.detachWindow({ title: '插件 API 实验台', width: 760, height: 620 }))
+    }
+
     // 宿主可能在插件常驻期间换一份 initialText 进来，跟着同步。
     watch(
       () => props.initialText,
@@ -374,6 +603,22 @@ export default defineComponent({
       if (props.api && props.api.setDetachPayload) {
         props.api.setDetachPayload(() => ({ initialText: text.value, width: 720, height: 560 }))
       }
+      if (props.api) {
+        const eventBindings = [
+          ['onPluginOut', props.api.onPluginOut, () => { apiResult.value = 'onPluginOut: 插件即将退出' }],
+          ['onPluginDetach', props.api.onPluginDetach, () => { apiResult.value = 'onPluginDetach: 插件已分离' }],
+          ['onWindowShow', props.api.onWindowShow, () => { apiResult.value = 'onWindowShow: 主窗口已显示' }],
+          ['onWindowHide', props.api.onWindowHide, () => { apiResult.value = 'onWindowHide: 主窗口已隐藏' }]
+        ]
+        // 需要注册的非主题事件。
+        eventBindings.forEach(([, register, callback]) => {
+          if (register) {
+            const stop = register(callback)
+            // 当前事件监听器的取消函数。
+            if (stop) stopEventListeners.push(stop)
+          }
+        })
+      }
     })
 
     onBeforeUnmount(() => {
@@ -383,6 +628,7 @@ export default defineComponent({
       stopEnterListener = null
       if (stopThemeListener) stopThemeListener()
       stopThemeListener = null
+      stopEventListeners.splice(0).forEach((stop) => stop())
       if (props.api && props.api.setDetachPayload) props.api.setDetachPayload(null)
     })
 
@@ -424,6 +670,36 @@ export default defineComponent({
           h('button', { class: 'plugin-example__button', type: 'button', disabled: !text.value, onClick: clearText }, '清空'),
           h('button', { class: 'plugin-example__button', type: 'button', onClick: notifyHost }, '系统通知')
           // 这里不用摆「返回启动器」和「分离为独立窗口」：宿主顶栏右边就是返回，双击顶栏就是分离。
+        ]),
+
+        h('section', { class: 'plugin-example__api' }, [
+          h('h2', { class: 'plugin-example__api-title' }, 'AToolBox Electron API 实验台'),
+          h('div', { class: 'plugin-example__api-group' }, [
+            h('button', { class: 'plugin-example__api-button', type: 'button', onClick: readClipboardText }, '读取文本'),
+            h('button', { class: 'plugin-example__api-button', type: 'button', onClick: readClipboardImage }, '读取图片'),
+            h('button', { class: 'plugin-example__api-button', type: 'button', onClick: copyClipboardImage }, '复制图片'),
+            h('button', { class: 'plugin-example__api-button', type: 'button', onClick: clearClipboard }, '清空剪贴板'),
+            h('button', { class: 'plugin-example__api-button', type: 'button', onClick: useDb }, 'db 存储'),
+            h('button', { class: 'plugin-example__api-button', type: 'button', onClick: useDbStorage }, 'dbStorage 存储'),
+            h('button', { class: 'plugin-example__api-button', type: 'button', onClick: removeDbData }, '删除存储')
+          ]),
+          h('div', { class: 'plugin-example__api-group' }, [
+            h('button', { class: 'plugin-example__api-button', type: 'button', onClick: openFileDialog }, '打开文件对话框'),
+            h('button', { class: 'plugin-example__api-button', type: 'button', onClick: saveFileDialog }, '保存文件对话框'),
+            h('button', { class: 'plugin-example__api-button', type: 'button', onClick: pickScreenColor }, '屏幕取色'),
+            h('button', { class: 'plugin-example__api-button', type: 'button', onClick: readDisplayApis }, '屏幕与坐标'),
+            h('button', { class: 'plugin-example__api-button', type: 'button', onClick: readHostInfo }, '插件与环境信息')
+          ]),
+          h('div', { class: 'plugin-example__api-group' }, [
+            h('button', { class: 'plugin-example__api-button', type: 'button', onClick: useWindowApis }, '窗口信息与高度'),
+            h('button', { class: 'plugin-example__api-button', type: 'button', onClick: hideMainWindow }, '隐藏主窗口'),
+            h('button', { class: 'plugin-example__api-button', type: 'button', onClick: outPlugin }, '退出插件'),
+            h('button', { class: 'plugin-example__api-button', type: 'button', onClick: setSubtitle }, '设置标题栏副标题'),
+            h('button', { class: 'plugin-example__api-button', type: 'button', onClick: detachPlugin }, '主动分离窗口'),
+            h('button', { class: 'plugin-example__api-button', type: 'button', onClick: redirectToPlugin }, '跳转编码助手'),
+            h('button', { class: 'plugin-example__api-button', type: 'button', onClick: useSystemApis }, '通知 / 提示音 / 外链')
+          ]),
+          h('pre', { class: 'plugin-example__api-result', role: 'status' }, apiResult.value)
         ]),
 
         h('p', {
