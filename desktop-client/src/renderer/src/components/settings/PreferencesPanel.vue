@@ -145,13 +145,10 @@ function cancelOpacity(): void {
 
         <div class="settings-row-divider" aria-hidden="true"></div>
 
-        <div class="settings-row settings-row-stack">
-          <div class="settings-row-head">
-            <span class="settings-row-label">窗口透明度</span>
-            <em class="settings-opacity-badge">{{ normalizeOpacity(settings.opacity) }}%</em>
-          </div>
-          <!-- 滑块与提示气泡同一个定位容器，气泡贴着滑块下方弹出 -->
-          <div class="settings-opacity-control">
+        <div class="settings-row settings-opacity-row">
+          <span class="settings-row-label">窗口透明度</span>
+          <!-- 滑块、数值与提示气泡位于同一个右侧控件区域。 -->
+          <div class="settings-opacity-control settings-opacity-inline">
             <input
               v-model.number="settings.opacity"
               class="settings-opacity-range"
@@ -164,6 +161,7 @@ function cancelOpacity(): void {
               @pointerup="handleOpacityPreviewEnd"
               @keyup="handleOpacityPreviewEnd"
             />
+            <em class="settings-opacity-badge">{{ normalizeOpacity(settings.opacity) }}%</em>
             <div v-if="showOpacityTip" class="settings-opacity-tip" role="dialog">
               <span class="settings-opacity-tip-text">
                 是否应用 {{ normalizeOpacity(settings.opacity) }}% 的窗口透明度？
@@ -192,24 +190,31 @@ function cancelOpacity(): void {
 
         <div class="settings-row-divider" aria-hidden="true"></div>
 
-        <div class="settings-check-list settings-toggle-group">
-          <label class="settings-check toggle-setting" title="开启后写入系统启动项，下次开机自动运行 AToolBox（打包版最可靠）">
-            <input v-model="settings.autoLaunch" type="checkbox" />
-            <span>开机自启</span>
-          </label>
-          <label class="settings-check toggle-setting">
-            <input v-model="settings.autoUpdate" type="checkbox" />
-            <span>自动检查更新</span>
-          </label>
-          <label class="settings-check toggle-setting" title="桌面上常驻一颗圆形悬浮球：单击呼出主窗体，右键有显示主窗体、设置、隐藏悬浮球、重新启动、退出">
-            <input v-model="settings.floatBallEnabled" type="checkbox" />
-            <span>显示悬浮球</span>
-          </label>
-          <label class="settings-check toggle-setting" title="下次启动 AToolBox 时是否自动打开悬浮球。关掉之后，启动时不显示悬浮球，需要时再从托盘图标右键打开">
-            <input v-model="settings.floatBallAutoStart" type="checkbox" />
-            <span>启动时打开悬浮球</span>
-          </label>
-        </div>
+        <label class="settings-row settings-toggle-row" title="开启后写入系统启动项，下次开机自动运行 AToolBox（打包版最可靠）">
+          <span class="settings-row-label">开机自启</span>
+          <input v-model="settings.autoLaunch" type="checkbox" />
+        </label>
+
+        <div class="settings-row-divider" aria-hidden="true"></div>
+
+        <label class="settings-row settings-toggle-row">
+          <span class="settings-row-label">自动检查更新</span>
+          <input v-model="settings.autoUpdate" type="checkbox" />
+        </label>
+
+        <div class="settings-row-divider" aria-hidden="true"></div>
+
+        <label class="settings-row settings-toggle-row" title="桌面上常驻一颗圆形悬浮球：单击呼出主窗体，右键有显示主窗体、设置、隐藏悬浮球、重新启动、退出">
+          <span class="settings-row-label">显示悬浮球</span>
+          <input v-model="settings.floatBallEnabled" type="checkbox" />
+        </label>
+
+        <div class="settings-row-divider" aria-hidden="true"></div>
+
+        <label class="settings-row settings-toggle-row" title="下次启动 AToolBox 时是否自动打开悬浮球。关掉之后，启动时不显示悬浮球，需要时再从托盘图标右键打开">
+          <span class="settings-row-label">启动时打开悬浮球</span>
+          <input v-model="settings.floatBallAutoStart" type="checkbox" />
+        </label>
       </section>
 
       <section class="settings-card settings-section settings-webdav-card">
@@ -218,9 +223,9 @@ function cancelOpacity(): void {
         </h2>
         <p class="settings-card-desc">配置 WebDAV 服务器以备份和同步您的数据。</p>
 
-        <label class="settings-field-block settings-grid-wide">
-          <span>服务器地址 URL</span>
-          <div class="settings-input-with-icon">
+        <label class="settings-row settings-field-row">
+          <span class="settings-row-label">服务器地址 URL</span>
+          <div class="settings-row-control settings-input-with-icon">
             <Link2 :size="16" class="settings-input-icon" />
             <input
               v-model="settings.webdavUrl"
@@ -230,38 +235,56 @@ function cancelOpacity(): void {
           </div>
         </label>
 
-        <div class="settings-grid settings-webdav-creds">
-          <label class="settings-field-block">
-            <span>用户名</span>
-            <input v-model="settings.webdavUsername" autocomplete="username" />
-          </label>
-          <label class="settings-field-block">
-            <span>密码</span>
-            <input v-model="settings.webdavPassword" type="password" autocomplete="current-password" />
-          </label>
-        </div>
+        <div class="settings-row-divider" aria-hidden="true"></div>
 
-        <label class="settings-field-block settings-grid-wide">
-          <span>远程目录</span>
+        <label class="settings-row settings-field-row">
+          <span class="settings-row-label">用户名</span>
+          <input v-model="settings.webdavUsername" class="settings-row-control" autocomplete="username" />
+        </label>
+
+        <div class="settings-row-divider" aria-hidden="true"></div>
+
+        <label class="settings-row settings-field-row">
+          <span class="settings-row-label">密码</span>
+          <input v-model="settings.webdavPassword" class="settings-row-control" type="password" autocomplete="current-password" />
+        </label>
+
+        <div class="settings-row-divider" aria-hidden="true"></div>
+
+        <label class="settings-row settings-field-row">
+          <span class="settings-row-label">远程目录</span>
           <input
             v-model="settings.webdavRemotePath"
+            class="settings-row-control"
             data-testid="webdav-remote-path"
             placeholder="/AToolBox/backups"
           />
         </label>
 
-        <div class="settings-inline-actions">
+        <div class="settings-row-divider" aria-hidden="true"></div>
+
+        <div class="settings-row settings-action-row">
+          <span class="settings-row-label">连接状态</span>
           <button type="button" data-testid="webdav-test" :disabled="isWebDavBusy" @click="emit('test-webdav')">
             <RefreshCw :size="15" /><span>测试连接</span>
           </button>
+        </div>
+
+        <div class="settings-row-divider" aria-hidden="true"></div>
+
+        <div class="settings-row settings-action-row">
+          <span class="settings-row-label">云端备份</span>
           <button type="button" data-testid="webdav-backup" :disabled="isWebDavBusy" @click="emit('backup-webdav')">
             <Cloud :size="15" /><span>{{ isWebDavBusy ? '处理中...' : '立即备份' }}</span>
           </button>
         </div>
 
-        <label class="settings-field-block settings-grid-wide">
-          <span>ZIP 备份</span>
+        <div class="settings-row-divider" aria-hidden="true"></div>
+
+        <label class="settings-row settings-field-row">
+          <span class="settings-row-label">ZIP 备份</span>
           <select
+            class="settings-row-control"
             :value="selectedWebDavBackupPath"
             data-testid="webdav-backup-select"
             :disabled="isWebDavBusy || webDavBackups.length === 0"
@@ -274,10 +297,19 @@ function cancelOpacity(): void {
           </select>
         </label>
 
-        <div class="settings-inline-actions secondary-actions">
+        <div class="settings-row-divider" aria-hidden="true"></div>
+
+        <div class="settings-row settings-action-row">
+          <span class="settings-row-label">备份列表</span>
           <button type="button" data-testid="webdav-refresh" :disabled="isWebDavBusy" @click="emit('refresh-webdav')">
             刷新备份
           </button>
+        </div>
+
+        <div class="settings-row-divider" aria-hidden="true"></div>
+
+        <div class="settings-row settings-action-row">
+          <span class="settings-row-label">恢复数据</span>
           <button
             type="button"
             data-testid="webdav-restore"
@@ -293,13 +325,26 @@ function cancelOpacity(): void {
         <h2 class="settings-card-title">
           <HardDrive :size="18" /><span>本地数据</span>
         </h2>
-        <div class="settings-inline-actions secondary-actions">
+        <div class="settings-row settings-action-row">
+          <span class="settings-row-label">导出数据</span>
           <button type="button" @click="emit('export-data')">
             <Upload :size="15" /><span>导出本地数据</span>
           </button>
+        </div>
+
+        <div class="settings-row-divider" aria-hidden="true"></div>
+
+        <div class="settings-row settings-action-row">
+          <span class="settings-row-label">导入数据</span>
           <button type="button" @click="emit('import-data')">
             <Download :size="15" /><span>导入本地数据</span>
           </button>
+        </div>
+
+        <div class="settings-row-divider" aria-hidden="true"></div>
+
+        <div class="settings-row settings-action-row">
+          <span class="settings-row-label">应用更新</span>
           <button
             type="button"
             class="settings-update-check"

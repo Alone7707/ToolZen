@@ -24,11 +24,13 @@ const STYLE_TEXT = `
 .plugin-api-example {
   box-sizing: border-box;
   display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr);
   gap: 16px;
   width: 100%;
-  min-height: 100%;
+  height: 100%;
+  min-height: 0;
   padding: 18px;
-  overflow: auto;
+  overflow: hidden;
   color: #1f2328;
   background: #f6f8fa;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
@@ -66,7 +68,15 @@ const STYLE_TEXT = `
   user-select: text;
 }
 .plugin-api-example.is-dark .plugin-api-example__result pre { color: #c7cad1; }
-.plugin-api-example__groups { display: grid; gap: 12px; }
+.plugin-api-example__groups {
+  display: grid;
+  gap: 12px;
+  min-height: 0;
+  padding-right: 4px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
 .plugin-api-example__actions {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
@@ -110,7 +120,13 @@ const STYLE_TEXT = `
 
 /** 把模板样式挂到宿主页面。 */
 function ensureStyles() {
-  if (typeof document === 'undefined' || document.getElementById(STYLE_ID)) return
+  if (typeof document === 'undefined') return
+  const existingStyle = document.getElementById(STYLE_ID)
+  // 热重载前已经挂载的模板样式节点。
+  if (existingStyle) {
+    existingStyle.textContent = STYLE_TEXT
+    return
+  }
   const style = document.createElement('style')
   // 待挂载的样式节点。
   style.id = STYLE_ID

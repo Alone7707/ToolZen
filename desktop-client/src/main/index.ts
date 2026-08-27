@@ -4158,13 +4158,13 @@ function buildFloatBallMenuTemplate(): Electron.MenuItemConstructorOptions[] {
   // 悬浮球右键菜单项。
   if (applicationUpdateState.updateAvailable) {
     menuTemplate.push(
-      { label: '发现新版本 ' + (applicationUpdateState.latestVersion || ''), click: () => void openAccountWindow('settings') },
+      { label: '发现新版本 ' + (applicationUpdateState.latestVersion || ''), click: () => void openAccountWindow(null, 'settings') },
       { type: 'separator' }
     )
   }
   menuTemplate.push(
     { label: '显示主窗体', click: () => activateMainWindowFromFloatBall() },
-    { label: '设置', click: () => void openAccountWindow('settings') },
+    { label: '设置', click: () => void openAccountWindow(null, 'settings') },
     { type: 'separator' },
     { label: '隐藏悬浮球', click: () => setFloatBallEnabled(false) },
     { type: 'separator' },
@@ -4745,14 +4745,45 @@ async function loadPluginWindow(pluginWindow: BrowserWindow): Promise<void> {
 }
 
 /**
+ * 根据发起窗口所在显示器计算独立窗口初始位置。
+ */
+function resolveIndependentWindowInitialBounds(senderId: number | null, width: number, height: number): Rectangle {
+  const senderWindow = senderId == null ? null : BrowserWindow.getAllWindows().find((candidate) => candidate.webContents.id === senderId)
+  // 发起分离请求的主窗口或插件窗口。
+  const sourceWindow = senderWindow && !senderWindow.isDestroyed() ? senderWindow : mainWindow
+  // 用于确定目标显示器的有效来源窗口。
+  const sourceBounds = sourceWindow && !sourceWindow.isDestroyed() ? sourceWindow.getBounds() : null
+  // 来源窗口当前所在的屏幕矩形。
+  const targetDisplay = sourceBounds
+    ? screen.getDisplayMatching(sourceBounds)
+    : screen.getDisplayNearestPoint(screen.getCursorScreenPoint())
+  // 独立窗口应出现的目标显示器。
+  const workArea = targetDisplay.workArea
+  // 目标显示器排除任务栏后的可用区域。
+  const resolvedWidth = Math.min(width, workArea.width)
+  // 限制在目标显示器工作区内的窗口宽度。
+  const resolvedHeight = Math.min(height, workArea.height)
+  // 限制在目标显示器工作区内的窗口高度。
+  const x = Math.round(workArea.x + (workArea.width - resolvedWidth) / 2)
+  // 独立窗口在目标显示器中的水平居中坐标。
+  const y = Math.round(workArea.y + (workArea.height - resolvedHeight) / 2)
+  // 独立窗口在目标显示器中的垂直居中坐标。
+  return { x, y, width: resolvedWidth, height: resolvedHeight }
+}
+
+/**
  * 为每次分离请求创建新的独立插件窗口；窗口不设置 parent，也不绑定主窗体失焦处理。
  */
 async function openPluginWindow(senderId: number, payload: PluginWindowOpenPayload | null | undefined): Promise<boolean> {
   const request = resolvePluginWindowRequest(senderId, payload)
   // 校验并规范化后的独立窗口请求。
+  const initialBounds = resolveIndependentWindowInitialBounds(senderId, request.width, request.height)
+  // 跟随发起窗口所在显示器的独立窗口初始位置与尺寸。
   const pluginWindow = new BrowserWindow({
-    width: request.width,
-    height: request.height,
+    x: initialBounds.x,
+    y: initialBounds.y,
+    width: initialBounds.width,
+    height: initialBounds.height,
     minWidth: pluginWindowMinimumWidth,
     minHeight: pluginWindowMinimumHeight,
     resizable: true,
@@ -4777,7 +4808,6 @@ async function openPluginWindow(senderId: number, payload: PluginWindowOpenPaylo
   // 独立窗口渲染进程标识，用于关闭后的上下文清理。
   pluginWindows.set(contentsId, pluginWindow)
   pluginWindowContexts.set(contentsId, request.context)
-  pluginWindow.center()
   disableWindowReloadShortcuts(pluginWindow)
   pluginWindow.on('maximize', () => emitPluginWindowState(pluginWindow))
   pluginWindow.on('unmaximize', () => emitPluginWindowState(pluginWindow))
@@ -4980,7 +5010,7 @@ async function loadDeveloperWindow(target: BrowserWindow): Promise<void> {
  * 只允许开发者账号打开：入口在个人中心里已经按角色分流，但 IPC 是公开面，
  * 主进程这一道校验才是真正管用的那道。
  */
-async function openDeveloperWindow(): Promise<boolean> {
+async function openDeveloperWindow(senderId: number): Promise<boolean> {
   const data = readData()
   // 当前应用数据。
   const profile = toUserProfile(data.users.find((user) => user.id === data.currentUserId))
@@ -4992,9 +5022,13 @@ async function openDeveloperWindow(): Promise<boolean> {
     developerWindow.focus()
     return true
   }
+  const initialBounds = resolveIndependentWindowInitialBounds(senderId, 1000, 720)
+  // 跟随发起窗口所在显示器的开发者专区初始位置与尺寸。
   const target = new BrowserWindow({
-    width: 1000,
-    height: 720,
+    x: initialBounds.x,
+    y: initialBounds.y,
+    width: initialBounds.width,
+    height: initialBounds.height,
     minWidth: developerWindowMinimumWidth,
     minHeight: developerWindowMinimumHeight,
     resizable: true,
@@ -5016,7 +5050,6 @@ async function openDeveloperWindow(): Promise<boolean> {
   })
   // 与主窗体没有父子关系的开发者专区窗口。
   developerWindow = target
-  target.center()
   disableWindowReloadShortcuts(target)
   target.on('maximize', () => emitDeveloperWindowState())
   target.on('unmaximize', () => emitDeveloperWindowState())
@@ -5169,7 +5202,7 @@ function normalizeAccountWindowView(view: unknown): AccountWindowView {
  * 这里不做登录校验：个人中心本身就是登录的地方，未登录时它显示的是登录/注册页。
  * 已经开着时只聚焦并切到请求的子页——「点头像聚焦独立窗口」走的就是这条。
  */
-async function openAccountWindow(view: unknown): Promise<boolean> {
+async function openAccountWindow(senderId: number | null, view: unknown): Promise<boolean> {
   const target = normalizeAccountWindowView(view)
   // 要停留的子页。
   if (accountWindow && !accountWindow.isDestroyed()) {
@@ -5179,9 +5212,13 @@ async function openAccountWindow(view: unknown): Promise<boolean> {
     accountWindow.webContents.send('account-window:view-request', target)
     return true
   }
+  const initialBounds = resolveIndependentWindowInitialBounds(senderId, 1040, 760)
+  // 跟随发起窗口所在显示器的个人中心初始位置与尺寸。
   const created = new BrowserWindow({
-    width: 1040,
-    height: 760,
+    x: initialBounds.x,
+    y: initialBounds.y,
+    width: initialBounds.width,
+    height: initialBounds.height,
     minWidth: accountWindowMinimumWidth,
     minHeight: accountWindowMinimumHeight,
     resizable: true,
@@ -5203,7 +5240,6 @@ async function openAccountWindow(view: unknown): Promise<boolean> {
   })
   // 与主窗体没有父子关系的个人中心窗口：主窗体失焦收起时它必须留在屏幕上，这正是分离的意义。
   accountWindow = created
-  created.center()
   disableWindowReloadShortcuts(created)
   created.on('maximize', () => emitAccountWindowState())
   created.on('unmaximize', () => emitAccountWindowState())
@@ -7639,12 +7675,12 @@ function registerIpc(): void {
   ipcMain.handle('plugin-window:minimize', (event) => minimizePluginWindow(event.sender.id))
   ipcMain.handle('plugin-window:toggle-maximize', (event) => togglePluginWindowMaximize(event.sender.id))
   ipcMain.handle('plugin-window:close', (event) => closePluginWindow(event.sender.id))
-  ipcMain.handle('developer-window:open', () => openDeveloperWindow())
+  ipcMain.handle('developer-window:open', (event) => openDeveloperWindow(event.sender.id))
   ipcMain.handle('developer-window:state', (event) => getDeveloperWindowState(event.sender.id))
   ipcMain.handle('developer-window:minimize', (event) => minimizeDeveloperWindow(event.sender.id))
   ipcMain.handle('developer-window:toggle-maximize', (event) => toggleDeveloperWindowMaximize(event.sender.id))
   ipcMain.handle('developer-window:close', (event) => closeDeveloperWindow(event.sender.id))
-  ipcMain.handle('account-window:open', (_event, view: unknown) => openAccountWindow(view))
+  ipcMain.handle('account-window:open', (event, view: unknown) => openAccountWindow(event.sender.id, view))
   ipcMain.handle('account-window:state', () => getAccountWindowState())
   ipcMain.handle('account-window:minimize', (event) => minimizeAccountWindow(event.sender.id))
   ipcMain.handle('account-window:toggle-maximize', (event) => toggleAccountWindowMaximize(event.sender.id))
