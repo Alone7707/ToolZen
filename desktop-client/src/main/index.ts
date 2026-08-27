@@ -314,7 +314,7 @@ const builtinPluginCodes = new Set(['encoding_assistant', 'json_toolbox', 'color
 // 随客户端交付并允许保留的官方内置插件编码。
 const removedBuiltinPluginCodes = new Set(['json_formatter', 'base64_tool', 'url_codec', 'timestamp_converter', 'qrcode_generator', 'text_tool', 'calculator'])
 // 已删除的旧版内置插件编码。
-const devApiBaseUrl = 'http://localhost:3000'
+const devApiBaseUrl = 'http://localhost:4392'
 // 开发环境的内置服务端地址：连本机 pnpm dev:server。
 const prodApiBaseUrl = 'https://a-tools.cc.cd'
 // 生产环境的内置服务端地址：连线上部署。
@@ -322,6 +322,7 @@ const builtinApiBaseUrls = new Set([
   devApiBaseUrl,
   prodApiBaseUrl,
   'https://tools.770733914.xyz',
+  'http://127.0.0.1:4392',
   'http://127.0.0.1:3000',
   'http://192.3.90.246:3000',
   'http://localhost:3000'

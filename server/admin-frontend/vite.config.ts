@@ -51,7 +51,7 @@ export default defineConfig(({ command }) => ({
     // 开发时把接口代理到本地 server，避免跨域；生产是同源，不走这段。
     proxy: {
       '/api': {
-        target: 'http://127.0.0.1:3000',
+        target: 'http://127.0.0.1:4392',
         changeOrigin: true
       }
     }
