@@ -1042,7 +1042,7 @@ function isOfficialSeedChanged(item: StoreCatalogItem, row: Record<string, unkno
  * 开发者记录转公开目录项：仅暴露已发布版本；未发布返回 null。
  */
 function toPublicCatalogItem(record: DevStorePluginRecord, origin: string): StoreCatalogItem | null {
-  if (!record.publishedVersion) return null
+  if (!record.publishedVersion || record.status === 'rejected') return null
   const { status: _s, authorUserId: _a, createdAt: _c, reviewNote: _r, publishedVersion, publishedEntryUrl, ...catalog } = record
   // 去除内部字段后的目录项。
   const downloadCount = record.downloadCount || 0
@@ -1556,7 +1556,7 @@ export function registerStoreRoutes(app: Express, options: StoreModuleOptions): 
     }
   })
 
-  /** 管理员：驳回（→ rejected，附原因；已发布的旧版本继续在目录可见）。 */
+  /** 管理员：驳回（→ rejected，附原因；同时将插件从商城下架）。 */
   app.post('/api/dev/plugins/:code/reject', requireAuthenticatedRequest, async (request, response) => {
     try {
       const user = getAuthUser(request)
@@ -1582,8 +1582,17 @@ export function registerStoreRoutes(app: Express, options: StoreModuleOptions): 
       if (record.builtin) throw new StoreValidationError(['内置插件不参与远程插件审核'])
       const reason = readString((request.body as Record<string, unknown> | undefined)?.reason).slice(0, 300)
       // 驳回原因。
-      const next: DevStorePluginRecord = { ...record, status: 'rejected', reviewNote: reason || '未通过审核', updatedAt: new Date().toISOString() }
-      // 驳回后记录。
+      const next: DevStorePluginRecord = {
+        ...record,
+        status: 'rejected',
+        publishedVersion: undefined,
+        publishedEntryUrl: undefined,
+        // 驳回后撤掉平台推荐，避免已下架插件继续占用推荐位置。
+        featured: false,
+        reviewNote: reason || '未通过审核',
+        updatedAt: new Date().toISOString()
+      }
+      // 驳回并下架后的记录。
       await writeDevStorePlugin(next)
       response.json(ok(next, '已驳回'))
     } catch (error) {

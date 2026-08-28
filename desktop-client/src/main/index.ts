@@ -931,6 +931,54 @@ function mergeDefaultPlugins(plugins: PluginRecord[]): PluginRecord[] {
   }
   return Array.from(pluginMap.values()).map(ensureOfficialClipboardRules).map(ensureOfficialTone)
 }
+
+/**
+ * 清理未登录状态下的插件安装记录，只保留随客户端交付的官方内置插件。
+ */
+function normalizeUnauthenticatedPluginState(data: AppData): boolean {
+  const before = JSON.stringify({
+    currentUserId: data.currentUserId,
+    serverToken: data.settings.serverToken,
+    syncEnabled: data.settings.syncEnabled,
+    plugins: data.plugins,
+    devPlugins: data.devPlugins,
+    recentLaunchers: data.recentLaunchers,
+    pinnedLaunchers: data.pinnedLaunchers
+  })
+  // 清理前的会话与插件快照。
+  const removedPluginCodes = data.plugins
+    .filter((plugin) => plugin.pluginType !== 'builtin' && !builtinPluginCodes.has(plugin.code))
+    .map((plugin) => plugin.code)
+  // 即将移除的非内置插件编码。
+  data.currentUserId = null
+  data.settings.serverToken = ''
+  data.settings.syncEnabled = false
+  data.plugins = mergeDefaultPlugins(data.plugins.filter((plugin) => plugin.pluginType === 'builtin' || builtinPluginCodes.has(plugin.code)))
+  data.devPlugins = []
+  setDevPluginRoots([])
+  data.recentLaunchers = normalizeRecentLaunchers(data.recentLaunchers, data.plugins, data.devPlugins)
+  data.pinnedLaunchers = normalizePinnedLaunchers(data.pinnedLaunchers, data.plugins)
+  for (const code of removedPluginCodes) closePluginWindowsByCode(code)
+  // 清理非内置插件后关闭仍打开的独立插件窗口。
+  const after = JSON.stringify({
+    currentUserId: data.currentUserId,
+    serverToken: data.settings.serverToken,
+    syncEnabled: data.settings.syncEnabled,
+    plugins: data.plugins,
+    devPlugins: data.devPlugins,
+    recentLaunchers: data.recentLaunchers,
+    pinnedLaunchers: data.pinnedLaunchers
+  })
+  // 清理后的会话与插件快照。
+  return before !== after
+}
+
+/**
+ * 校验桌面端当前会话仍可进行需要登录的插件操作。
+ */
+function assertAuthenticatedSession(data: AppData): void {
+  if (data.currentUserId == null || !data.settings.serverToken) throw new Error('请先登录账号')
+}
 /**
  * 从最近/固定记录解析基础插件 code（去掉 seed 后缀；编码助手功能项返回 encoding_assistant）。
  */
@@ -1119,6 +1167,10 @@ function readData(): AppData {
   }
   // 登记的调试插件是它们在 plugins 里的唯一事实来源，读出来就立刻对齐一次。
   applyDevPlugins(data)
+  const unauthenticatedPluginStateChanged = !data.currentUserId || !data.settings.serverToken
+    ? normalizeUnauthenticatedPluginState(data)
+    : false
+  // 未登录或令牌缺失时清理全部非内置插件安装状态。
   if (legacyAccounts) {
     // 旧版本地用户 ID 与服务端 ID 无关，按 userId 绑定的固定启动项一并丢弃，避免错挂到别人的账号上。
     data.users = []
@@ -1131,7 +1183,8 @@ function readData(): AppData {
     return data
   }
   if (
-    JSON.stringify(recentLaunchers) !== JSON.stringify(parsedData.recentLaunchers || [])
+    unauthenticatedPluginStateChanged
+    || JSON.stringify(data.recentLaunchers) !== JSON.stringify(parsedData.recentLaunchers || [])
     || JSON.stringify(searchHistory) !== JSON.stringify(parsedData.searchHistory || [])
     || JSON.stringify(plugins) !== JSON.stringify(parsedData.plugins || [])
   ) writeData(data)
@@ -1165,6 +1218,8 @@ function clearExpiredServerSession(): void {
   data.settings.serverToken = ''
   data.settings.syncEnabled = false
   data.currentUserId = null
+  normalizeUnauthenticatedPluginState(data)
+  // 令牌失效后清理所有非内置插件安装记录。
   appendLog(data, 'auth', user?.username || 'unknown', 'Server token rejected, cleared local session')
   writeData(data)
   mainWindow?.webContents.send('auth:session-expired')
@@ -1441,6 +1496,8 @@ async function registerDevPlugin(directory: string): Promise<{ devPlugins: DevPl
 
   const data = readData()
   // 当前应用数据。
+  assertAuthenticatedSession(data)
+  // 登记调试插件前再次确认当前登录态有效。
   const existing = (data.devPlugins || []).find((item) => item.code === record.code)
   // 同编码的已有登记。
   // 保留首次登记时间：这一栏是给人看「什么时候加进来的」，覆盖一次就重置会失去意义。
@@ -4962,6 +5019,8 @@ function isDeveloperWindowSender(senderId: number): boolean {
  */
 function openDevPluginInMainWindow(senderId: number, code: unknown): boolean {
   if (!isDeveloperWindowSender(senderId)) throw new Error('只有开发者专区窗口可以在主窗体里打开调试插件')
+  assertAuthenticatedSession(readData())
+  // 打开调试插件前确认当前登录态有效。
   const target = String(code || '').trim()
   // 目标插件编码。
   if (!target) throw new Error('无效的插件编码')
@@ -7348,7 +7407,20 @@ function registerIpc(): void {
     broadcastAppDataChanged('auth', event.sender.id)
     return toUserProfile(user)
   })
-  ipcMain.handle('auth:logout', (event) => { const data = readData(); const user = data.users.find((item) => item.id === data.currentUserId); appendLog(data, 'auth', user?.username || 'unknown', 'Logout'); data.currentUserId = null; data.settings.serverToken = ''; data.settings.syncEnabled = false; writeData(data); closeDeveloperWindowForSessionEnd(); resetFeedbackUnread(); broadcastAppDataChanged('auth', event.sender.id); return true })
+  ipcMain.handle('auth:logout', (event) => {
+    const data = readData()
+    // 当前应用数据。
+    const user = data.users.find((item) => item.id === data.currentUserId)
+    // 退出前的当前用户。
+    appendLog(data, 'auth', user?.username || 'unknown', 'Logout')
+    normalizeUnauthenticatedPluginState(data)
+    // 退出登录时清理所有非内置插件安装记录。
+    writeData(data)
+    closeDeveloperWindowForSessionEnd()
+    resetFeedbackUnread()
+    broadcastAppDataChanged('auth', event.sender.id)
+    return true
+  })
   ipcMain.handle('auth:update-profile', async (event, payload: { nickname?: string; email?: string; avatar?: string }) => {
     const data = readData()
     // 当前应用数据。
@@ -7693,6 +7765,8 @@ function registerIpc(): void {
    * 后面照样要回推目录，多一步还多一种「选错文件」的失败方式。
    */
   ipcMain.handle('plugin:import', async () => {
+    assertAuthenticatedSession(readData())
+    // 导入插件前确认当前登录态有效。
     const directory = await pickPluginDirectory()
     // 选中的插件根目录，空串表示取消。
     if (!directory) return readData().plugins
@@ -7703,6 +7777,8 @@ function registerIpc(): void {
     return result.plugins
   })
   ipcMain.handle('dev-plugin:list', async () => {
+    assertAuthenticatedSession(readData())
+    // 读取调试插件前确认当前登录态有效。
     // 列表本身就是开发者专区的首屏，顺手把服务拉起来，省掉一次「加载后才可用」的空窗。
     await ensureDevPluginServer()
     const data = readData()
@@ -7711,6 +7787,8 @@ function registerIpc(): void {
     return { devPlugins: listDevPluginStatus(data), plugins: data.plugins, port: getDevPluginServerPort() }
   })
   ipcMain.handle('dev-plugin:add', async (event) => {
+    assertAuthenticatedSession(readData())
+    // 登记调试插件前确认当前登录态有效。
     const directory = await pickPluginDirectory(isDeveloperWindowSender(event.sender.id) ? developerWindow : null)
     // 选中的插件根目录，空串表示取消。
     if (!directory) {
@@ -7732,6 +7810,8 @@ function registerIpc(): void {
    * 不该把同批拖入的其他目录一起废掉。
    */
   ipcMain.handle('dev-plugin:add-paths', async (event, paths: unknown) => {
+    assertAuthenticatedSession(readData())
+    // 批量登记调试插件前确认当前登录态有效。
     if (!isDeveloperWindowSender(event.sender.id)) throw new Error('只有开发者专区窗口可以拖拽登记调试插件')
     const targets = (Array.isArray(paths) ? paths : [])
       .map((item) => String(item || '').trim())
@@ -7759,6 +7839,8 @@ function registerIpc(): void {
     return { devPlugins: listDevPluginStatus(data), plugins: data.plugins, records, failures }
   })
   ipcMain.handle('dev-plugin:remove', (event, code: string) => {
+    assertAuthenticatedSession(readData())
+    // 移除调试插件前确认当前登录态有效。
     const data = readData()
     // 当前应用数据。
     const target = String(code || '').trim()
@@ -7780,6 +7862,8 @@ function registerIpc(): void {
    * 静态服务响应带 no-store，渲染层清掉模块缓存重新 import 就能拿到新代码。
    */
   ipcMain.handle('dev-plugin:reload', async (event, code: string) => {
+    assertAuthenticatedSession(readData())
+    // 重载调试插件前确认当前登录态有效。
     const target = String(code || '').trim()
     // 目标插件编码。
     const data = readData()
@@ -7794,6 +7878,8 @@ function registerIpc(): void {
     return result
   })
   ipcMain.handle('dev-plugin:open-directory', (_event, code: string) => {
+    assertAuthenticatedSession(readData())
+    // 打开调试插件目录前确认当前登录态有效。
     const target = String(code || '').trim()
     // 目标插件编码。
     const existing = (readData().devPlugins || []).find((item) => item.code === target)
@@ -7811,6 +7897,8 @@ function registerIpc(): void {
     try {
       const data = readData()
       // 当前应用数据。
+      assertAuthenticatedSession(data)
+      // 安装远程插件前确认当前登录态有效。
       const plain = payload && typeof payload === 'object' ? JSON.parse(JSON.stringify(payload)) as typeof payload : null
       // 去除不可克隆/Proxy 字段后的纯载荷。
       if (!plain) throw new Error('安装参数无效')

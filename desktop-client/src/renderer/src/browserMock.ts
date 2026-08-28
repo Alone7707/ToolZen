@@ -121,9 +121,21 @@ function mergeBrowserPlugins(plugins: PluginRecord[]): PluginRecord[] {
 }
 
 /**
+ * 清理浏览器预览未登录状态下的插件安装记录，只保留官方内置插件。
+ */
+function normalizeBrowserUnauthenticatedPluginState(data: AppData): void {
+  if (data.currentUserId != null && data.currentUser) return
+  data.currentUserId = null
+  data.currentUser = null
+  data.plugins = mergeBrowserPlugins(data.plugins.filter((plugin) => plugin.pluginType === 'builtin' || browserBuiltinPluginCodes.has(plugin.code)))
+}
+
+/**
  * Remove legacy plugin entries from preview recent usage.
  */
 function normalizeBrowserRecentLaunchers(items: RecentLauncher[], plugins: PluginRecord[]): RecentLauncher[] {
+  const installedCodes = new Set(plugins.map((plugin) => plugin.code))
+  // 当前仍保留的插件编码。
   const seenPluginKeys = new Set<string>()
   // Plugin keys already retained.
   return items.flatMap((item) => {
@@ -134,6 +146,7 @@ function normalizeBrowserRecentLaunchers(items: RecentLauncher[], plugins: Plugi
     const pluginCode = (item.pluginCode || item.itemKey.replace('plugin:', '')).split('#')[0]
     // Plugin code represented by the recent item.
     if (pluginCode === 'encoding_assistant' || removedBrowserBuiltinPluginCodes.has(pluginCode)) return []
+    if (!installedCodes.has(pluginCode)) return []
     const itemKey = `plugin:${pluginCode}`
     // Keep one recent record per plugin.
     if (seenPluginKeys.has(itemKey)) return []
@@ -146,12 +159,14 @@ function normalizeBrowserRecentLaunchers(items: RecentLauncher[], plugins: Plugi
 /**
  * Remove legacy plugin entries from preview pinned launchers.
  */
-function normalizeBrowserPinnedLaunchers(items: PinnedLauncher[]): PinnedLauncher[] {
+function normalizeBrowserPinnedLaunchers(items: PinnedLauncher[], plugins: PluginRecord[]): PinnedLauncher[] {
+  const installedCodes = new Set(plugins.map((plugin) => plugin.code))
+  // 当前仍保留的插件编码。
   return items.filter((item) => {
     if (item.itemType !== 'plugin' || !item.itemKey.startsWith('plugin:')) return true
     const pluginCode = item.itemKey.replace('plugin:', '')
     // Plugin code represented by the pinned item.
-    return pluginCode !== 'encoding_assistant' && !removedBrowserBuiltinPluginCodes.has(pluginCode)
+    return pluginCode !== 'encoding_assistant' && !removedBrowserBuiltinPluginCodes.has(pluginCode) && installedCodes.has(pluginCode)
   })
 }
 
@@ -205,13 +220,20 @@ function readBrowserData(): AppData {
     logs: parsedData.logs || [],
     searchHistory,
     recentLaunchers,
-    pinnedLaunchers: normalizeBrowserPinnedLaunchers(parsedData.pinnedLaunchers || []),
+    pinnedLaunchers: normalizeBrowserPinnedLaunchers(parsedData.pinnedLaunchers || [], plugins),
     settings: { ...initialData.settings, ...(parsedData.settings || {}), shortcut: normalizeBrowserShortcut(parsedData.settings?.shortcut) }
   }
+  normalizeBrowserUnauthenticatedPluginState(data)
+  // 未登录时只保留官方内置插件。
+  data.recentLaunchers = normalizeBrowserRecentLaunchers(data.recentLaunchers, data.plugins)
+  // 按当前插件列表清理最近使用记录。
+  data.pinnedLaunchers = normalizeBrowserPinnedLaunchers(data.pinnedLaunchers, data.plugins)
+  // 按当前插件列表清理固定记录。
   if (
-    JSON.stringify(recentLaunchers) !== JSON.stringify(parsedData.recentLaunchers || [])
+    JSON.stringify(data.recentLaunchers) !== JSON.stringify(parsedData.recentLaunchers || [])
     || JSON.stringify(searchHistory) !== JSON.stringify(parsedData.searchHistory || [])
-    || JSON.stringify(plugins) !== JSON.stringify(parsedData.plugins || [])
+    || JSON.stringify(data.plugins) !== JSON.stringify(parsedData.plugins || [])
+    || JSON.stringify(data.pinnedLaunchers) !== JSON.stringify(parsedData.pinnedLaunchers || [])
   ) writeBrowserData(data)
   return data
 }
@@ -292,6 +314,8 @@ function createBrowserApi(): AToolBoxApi {
       // Current preview data.
       data.currentUserId = null
       data.currentUser = null
+      normalizeBrowserUnauthenticatedPluginState(data)
+      // 退出后清理所有非内置插件安装记录。
       appendBrowserLog(data, 'auth', 'preview', 'Logout')
       writeBrowserData(data)
       return true
@@ -399,6 +423,7 @@ function createBrowserApi(): AToolBoxApi {
     importPlugin: async () => {
       const data = readBrowserData()
       // Current preview data.
+      if (!data.currentUser) throw new Error('Please login first')
       const plugin: PluginRecord = { id: nextBrowserId(data.plugins), name: 'Preview Local Plugin', code: 'preview_local_plugin', description: 'Imported preview plugin', keywords: ['preview', 'local'], enabled: true, pluginType: 'local', icon: 'tool', version: '1.0.0', author: 'preview', permissions: ['clipboard:read'] }
       // Preview plugin.
       data.plugins = data.plugins.filter((item) => item.code !== plugin.code)
@@ -410,6 +435,7 @@ function createBrowserApi(): AToolBoxApi {
     installRemotePlugin: async (payload) => {
       const data = readBrowserData()
       // Current preview data.
+      if (!data.currentUser) throw new Error('Please login first')
       const code = String(payload.code || '').trim()
       // Plugin code.
       const entryUrl = String(payload.entryUrl || '').trim()

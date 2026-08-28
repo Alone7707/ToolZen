@@ -17,6 +17,7 @@ const props = defineProps<{
   open: boolean
   themeClass: string
   installedPlugins: PluginRecord[]
+  authenticated: boolean
 }>()
 
 const emit = defineEmits<{
@@ -117,7 +118,7 @@ async function loadCatalog(): Promise<void> {
 }
 
 const storeItems = computed<StorePluginItem[]>(() => {
-  const installedCodes = new Set(props.installedPlugins.map((item) => item.code))
+  const installedCodes = new Set(props.authenticated ? props.installedPlugins.map((item) => item.code) : [])
   // 已安装插件编码集合。
   return catalog.value.map((item) => {
     const isOfficial = Boolean(item.official || item.builtin)

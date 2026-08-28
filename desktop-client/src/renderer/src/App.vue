@@ -2902,6 +2902,10 @@ function toggleAuthMode(): void {
 async function performLogout(): Promise<void> {
   try {
     await window.atoolbox.logoutUser()
+    plugins.value = plugins.value.filter((plugin) => plugin.pluginType === 'builtin')
+    // 退出后立即移除界面中的非内置插件，避免等待数据重载期间仍可打开。
+    await loadData()
+    // 退出后立即同步主进程清理后的插件列表，只保留官方内置插件。
     currentUser.value = null
     pinnedLaunchers.value = []
     resetDeveloperState()
@@ -2928,6 +2932,10 @@ const { pending: isLoggingOut, run: logout } = useAsyncAction(performLogout)
  * 已登录，而每个要联网的操作都报错，用户根本看不出该去重新登录。
  */
 function handleSessionExpired(): void {
+  void loadData()
+  // 令牌失效后立即同步主进程清理后的插件列表，只保留官方内置插件。
+  plugins.value = plugins.value.filter((plugin) => plugin.pluginType === 'builtin')
+  // 令牌失效后立即移除界面中的非内置插件。
   if (!currentUser.value) return
   currentUser.value = null
   pinnedLaunchers.value = []
@@ -4738,6 +4746,7 @@ onUnmounted(() => {
         :open='pluginStoreOpen'
         :theme-class='themeClass'
         :installed-plugins='plugins'
+        :authenticated='Boolean(currentUser)'
         @close='closePluginStore'
         @download='downloadOfficialPluginFromStore'
         @open-installed='openInstalledPluginFromStore'
