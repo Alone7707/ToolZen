@@ -4259,6 +4259,19 @@ button.search-profile-button {
  */
 .app-shell .workspace.plugin-active {
   grid-template-rows: auto minmax(0, 1fr);
+  /*
+   * contain: paint 是给第三方插件兜底的，不是性能优化。
+   * 插件常把自己的底部操作条写成 position: fixed; left/right/bottom: 0——只要祖先链上没人
+   * 建立包含块（transform / filter / backdrop-filter / contain 全都没有），它的包含块就是视口，
+   * 于是整条绕过 .app-shell 的 border-radius + overflow: hidden，在窗口底边画出一条通栏矩形，
+   * 左下右下两个圆角被它齐齐削平（顶部 48px 是普通流的标题栏，所以只坏下面两个）。
+   * contain: paint 让 .workspace 成为 fixed 的包含块并把绘制裁进自己的 padding box，
+   * 插件条重新落回裁剪链里，圆角就回来了。
+   * 锚点必须选 overflow: hidden 的这一层：换成下面 overflow: auto 的 .plugin-page，
+   * 插件条会跟着内容滚走，不再钉在底部。
+   * .workspace 无 padding 且铺满窗口，所以插件条的位置一像素不动。
+   */
+  contain: paint;
 }
 
 .app-shell .workspace.plugin-active > .plugin-page,
@@ -4590,6 +4603,17 @@ button.search-profile-button {
   color: #25292e;
   background: #f4f4f3;
   border-radius: var(--app-window-radius);
+}
+
+/*
+ * 独立插件窗口同一个毛病：插件的 fixed 底栏会溢出外壳圆角。原因与修法见上面
+ * .app-shell .workspace.plugin-active 那段注释。
+ * 锚点落在外壳而不是 .plugin-window-content：后者 overflow: auto，接过包含块之后插件条会跟着滚。
+ * plugin-window-shell 被账户窗口与开发者专区窗口共用（它们各自再加一个 *-window-shell），
+ * 那两个窗口装的是应用自己的页面、没有这类越界的 fixed 条，所以排除掉，不做多余的裁剪与层叠上下文。
+ */
+.app-shell.plugin-window-shell:not(.account-window-shell):not(.developer-window-shell) {
+  contain: paint;
 }
 
 .app-shell.plugin-window-shell.is-maximized {
