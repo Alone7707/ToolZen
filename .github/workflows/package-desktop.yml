@@ -49,6 +49,10 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          # 更新说明要数「上一个版本 tag 到本次构建」之间的提交，得有历史、也得有 tag。
+          # 默认的浅克隆（fetch-depth: 1）两样都没有，算出来的区间永远是空的。
+          fetch-depth: 0
 
       - name: Install pnpm
         uses: pnpm/action-setup@v4
@@ -121,10 +125,12 @@ jobs:
           if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
             # 正式版本：tag 已经推上来了，--verify-tag 防止 tag 名写错时凭空造一个出来。
             tag="${{ github.ref_name }}"
-            notes="自动构建的安装包。"
+            note_version="${tag#v}"
+            note_version="${note_version#.}"
+            # 生成说明要的是纯版本号，兼容 v0.0.7 与 v.0.0.7 两种 tag 命名。
             create_args=(--verify-tag --title "$tag")
             # 同一个版本号很可能已经被手动自测建成预发布了，正式构建负责把它转正、并把标题正过来。
-            # 但不带 --notes：Release 建好之后手写的更新日志，不该被上面那句占位文字覆盖掉。
+            # 正文覆不覆盖交给下面的标记判断：自动生成的可以刷新，人手写过的留着。
             edit_args=(--title "$tag" --prerelease=false)
           else
             # 手动自测也按版本号归档：标题就是 v<版本号>，一个版本一个 Release。
@@ -145,16 +151,25 @@ jobs:
             tag="v$version"
             # 同一版本反复自测会命中同一个 Release；tag 停在第一次创建它的那个提交上、之后不再移动，
             # 当前挂着的装包究竟来自哪一次构建，看 notes 里的 run 编号和 commit。
-            notes="版本更新构建 · run #${{ github.run_number }} · commit ${{ github.sha }}"
+            note_version="$version"
             create_args=(--prerelease --target "${{ github.sha }}" --title "$tag")
-            # notes 每轮都刷，否则看不出装包是哪次构建产的。
+            # 正文每轮都刷：run 编号与 commit 现在落在自动说明的末尾一行，照样看得出装包是哪次构建产的。
             # 但绝不碰 --prerelease：这个版本万一已经正式发布了，重跑一次自测不该把它打回预发布。
-            edit_args=(--title "$tag" --notes "$notes")
+            edit_args=(--title "$tag")
+          fi
+
+          # 更新说明从 git 历史生成：上一个版本 tag → 本次构建，按 feat/fix/… 归类。
+          # 三个平台的 job 跑的是同一个 commit，各自生成的正文逐字相同，抢着写也无所谓。
+          # 生成失败不致命，降级成一行占位——装包是几十分钟换来的，不能让一句说明把上传拖下水。
+          notes_file=release-notes.md
+          if ! node scripts/release-notes.mjs --version "$note_version" --run "${{ github.run_number }}" --sha "${{ github.sha }}" > "$notes_file"; then
+            echo "::warning::更新说明生成失败，已退回占位文字，去 Release 页面手写一下。"
+            echo "自动构建的安装包。" > "$notes_file"
           fi
 
           # 三个平台的 job 并行跑，谁先到谁建；后到的 create 会因为重名失败，再 view 一次确认真的已经有了。
           gh release view "$tag" >/dev/null 2>&1 \
-            || gh release create "$tag" "${create_args[@]}" --notes "$notes" \
+            || gh release create "$tag" "${create_args[@]}" --notes-file "$notes_file" \
             || gh release view "$tag" >/dev/null 2>&1
 
           # 复用已有 Release 时，上面的 create 被跳过，标题/预发布标记/notes 就得在这里对齐。
@@ -162,6 +177,25 @@ jobs:
           #
           # 故意不让它致命：这一步改的全是元信息，而装包是花了几十分钟才构建出来的，
           # 没有任何理由让一次改标题失败把上传一起拖下水——出问题就报个 warning，人去页面上点两下。
+          # 正文只在三种情况下覆盖：空的、上一轮自动生成的（带标记）、历史遗留的两句占位文字。
+          # 人手写过的更新日志没有那个标记，一律留着——以前手动构建那句 --notes 每轮冲掉手写内容，就是缺这道判断。
+          # 读正文本身也可能失败（网络抖一下）。读不到就当成「不知道」，一律不覆盖：
+          # 宁可留着一份过时的说明，也不能把人手写的东西按「空正文」冲掉。
+          if existing_body=$(gh release view "$tag" --json body -q .body 2>/dev/null); then
+            body_known=1
+          else
+            body_known=0
+            echo "::warning::读不到 Release $tag 的现有正文，本轮不动说明。"
+          fi
+          if [ "$body_known" = 1 ] && { [ -z "$(echo "$existing_body" | tr -d "[:space:]")" ] || echo "$existing_body" | grep -qF "<!-- auto-release-notes -->" || echo "$existing_body" | grep -qE "^(自动构建的安装包。|版本更新构建 · run)"; }; then
+            edit_args+=(--notes-file "$notes_file")
+          else
+            # 只有确实读到了正文、且它不是自动生成的，才是「人工写过」。读不到的情况上面已经报过 warning。
+            if [ "$body_known" = 1 ]; then
+              echo "::notice::Release $tag 的正文是人工写的，本轮不覆盖，只对齐标题与预发布标记。"
+            fi
+          fi
+
           gh release edit "$tag" "${edit_args[@]}" >/dev/null \
             || echo "::warning::Release 元信息没改成功（标题/预发布标记/说明），装包照常上传，去 Release 页面确认一下。"
 

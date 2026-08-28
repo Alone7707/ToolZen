@@ -24,3 +24,5 @@ backups/
 .DS_Store
 .omo
 */dist/
+# CI 生成的 Release 更新说明（scripts/release-notes.mjs 的输出），不进版本库。
+release-notes.md
