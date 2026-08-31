@@ -28,9 +28,9 @@ const timeoutMs = Number(process.env.SMOKE_ACCOUNT_TIMEOUT || 180000)
 // 整体超时。
 const startedAt = Date.now()
 // 起始时刻，日志里带上耗时，卡在哪一步能一眼看出来。
-const smokeDataDir = mkdtempSync(join(tmpdir(), 'atoolbox-accountwin-'))
+const smokeDataDir = mkdtempSync(join(tmpdir(), 'toolzen-accountwin-'))
 // 临时数据目录。
-const smokeDataPath = join(smokeDataDir, 'atoolbox-data.json')
+const smokeDataPath = join(smokeDataDir, 'toolzen-data.json')
 // 临时数据文件。
 const smokeUser = { id: 1, username: 'account_smoke', nickname: '个人中心烟测', email: 'account@smoke.test', role: 'user', createdAt: new Date().toISOString() }
 // 当前登录账号缓存：登录态决定个人中心右侧是资料面板还是登录面板，退出同步那一步要靠它。
@@ -418,7 +418,7 @@ async function run() {
 
   const child = spawn(process.execPath, [resolve(process.cwd(), 'node_modules', 'electron', 'cli.js'), `--remote-debugging-port=${debugPort}`, desktopDir], {
     cwd: process.cwd(),
-    env: { ...process.env, ATOOLBOX_DATA_PATH: smokeDataPath, ATOOLBOX_SMOKE_SHORTCUT: process.env.SMOKE_ACCOUNT_SHORTCUT || 'CommandOrControl+Alt+Shift+F10' },
+    env: { ...process.env, TOOLZEN_DATA_PATH: smokeDataPath, TOOLZEN_SMOKE_SHORTCUT: process.env.SMOKE_ACCOUNT_SHORTCUT || 'CommandOrControl+Alt+Shift+F10' },
     stdio: ['ignore', 'pipe', 'pipe']
   })
   // 桌面端子进程。
@@ -446,11 +446,11 @@ async function run() {
     log('主窗体已就绪')
 
     // 标题栏风格没写进烟测数据文件，主进程会按本机平台补默认值——个人中心窗口开出来就该是这个风格。
-    const platformTitleBarStyle = await evaluate(mainSession, 'window.atoolbox.getDefaultTitleBarStyle()')
+    const platformTitleBarStyle = await evaluate(mainSession, 'window.toolzen.getDefaultTitleBarStyle()')
     // 本机平台默认的标题栏风格。
     assert(platformTitleBarStyle === 'mac' || platformTitleBarStyle === 'win', '本机默认的标题栏风格不是 mac / win：' + JSON.stringify(platformTitleBarStyle))
 
-    const initialState = await evaluate(mainSession, 'window.atoolbox.getAccountWindowState()')
+    const initialState = await evaluate(mainSession, 'window.toolzen.getAccountWindowState()')
     // 个人中心窗口的初始状态。
     assert(initialState && initialState.open === false, '启动时就报告个人中心窗口开着：' + JSON.stringify(initialState))
 
@@ -559,7 +559,7 @@ async function run() {
       }
     })()`, '主窗体收起内嵌个人中心')
     assert(!afterDetach.hasPersonalCenterPage, '分离后主窗体里的个人中心没有关掉：' + JSON.stringify(afterDetach))
-    const detachedState = await evaluate(mainSession, 'window.atoolbox.getAccountWindowState()')
+    const detachedState = await evaluate(mainSession, 'window.toolzen.getAccountWindowState()')
     // 分离后主进程报告的窗口状态。
     assert(detachedState && detachedState.open === true, '分离后主进程没有报告个人中心窗口开着：' + JSON.stringify(detachedState))
     log('分离后主窗体只剩启动器，个人中心只有独立窗口这一份')
@@ -611,9 +611,9 @@ async function run() {
     // 存设置之前主窗体的外壳类名。
     assert(!themeBefore.classes.includes('dark'), '主窗体一开始就是深色，主题这条同步断言测不出东西：' + JSON.stringify(themeBefore.classes))
     const savedTheme = await evaluate(accountSession, `(async () => {
-      const data = await window.atoolbox.getData()
+      const data = await window.toolzen.getData()
       // 当前应用数据：其余设置项照原样回写，只动主题这一项。
-      const settings = await window.atoolbox.saveSettings({ ...data.settings, theme: 'dark' })
+      const settings = await window.toolzen.saveSettings({ ...data.settings, theme: 'dark' })
       return settings.theme
     })()`)
     assert(savedTheme === 'dark', '独立窗口保存主题失败：' + JSON.stringify(savedTheme))
@@ -629,7 +629,7 @@ async function run() {
      * 同样绕开界面：主窗体直接调退出登录，独立窗口必须自己重读数据、换成登录面板，
      * 顺带证明上一步存的深色主题在它重读时也一起生效了。
      */
-    const loggedOut = await evaluate(mainSession, 'window.atoolbox.logoutUser()')
+    const loggedOut = await evaluate(mainSession, 'window.toolzen.logoutUser()')
     assert(loggedOut === true, '主窗体退出登录失败：' + JSON.stringify(loggedOut))
     await waitForPageState(accountSession, `(() => {
       const shell = document.querySelector('.app-shell')
@@ -643,9 +643,9 @@ async function run() {
     log('实时同步：主窗体的登录态变化立刻落到独立窗口')
 
     // 窗口控制：最大化时圆角要归零，还原后要回来。
-    const beforeMaximize = await evaluate(accountSession, 'window.atoolbox.getAccountWindowState()')
+    const beforeMaximize = await evaluate(accountSession, 'window.toolzen.getAccountWindowState()')
     assert(beforeMaximize && beforeMaximize.maximized === false, '个人中心窗口初始就报告最大化：' + JSON.stringify(beforeMaximize))
-    const maximized = await evaluate(accountSession, 'window.atoolbox.toggleAccountWindowMaximize()')
+    const maximized = await evaluate(accountSession, 'window.toolzen.toggleAccountWindowMaximize()')
     assert(maximized && maximized.maximized === true, '个人中心窗口没有最大化：' + JSON.stringify(maximized))
     const maximizedShell = await waitForPageState(accountSession, `(() => {
       const shell = document.querySelector('.app-shell')
@@ -654,7 +654,7 @@ async function run() {
       return { ok: shell.classList.contains('is-maximized') && radius === '0px', radius, classes: Array.from(shell.classList) }
     })()`, '个人中心窗口最大化后圆角归零')
     assert(maximizedShell.radius === '0px', '个人中心窗口最大化后还留着圆角：' + JSON.stringify(maximizedShell))
-    const restored = await evaluate(accountSession, 'window.atoolbox.toggleAccountWindowMaximize()')
+    const restored = await evaluate(accountSession, 'window.toolzen.toggleAccountWindowMaximize()')
     assert(restored && restored.maximized === false, '个人中心窗口没有还原：' + JSON.stringify(restored))
     const restoredShell = await waitForPageState(accountSession, `(() => {
       const shell = document.querySelector('.app-shell')
@@ -679,8 +679,8 @@ async function run() {
      * 一调窗口就没了，等这次求值的返回值会等到超时，所以让它下一拍再走。
      */
     await evaluate(accountSession, `(() => {
-      if (typeof window.atoolbox.reattachAccountWindow !== 'function') throw new Error('preload 没有暴露 reattachAccountWindow')
-      setTimeout(() => window.atoolbox.reattachAccountWindow('settings'), 0)
+      if (typeof window.toolzen.reattachAccountWindow !== 'function') throw new Error('preload 没有暴露 reattachAccountWindow')
+      setTimeout(() => window.toolzen.reattachAccountWindow('settings'), 0)
       return true
     })()`)
     await waitForTargetGone((item) => item.url.includes('window=account'), '收回启动器后的个人中心独立窗口')
@@ -697,7 +697,7 @@ async function run() {
       }
     })()`, '主窗体按同一子页收回个人中心')
     assert(reattached.labels.some((label) => label.includes('设置')), '收回启动器后主窗体没有停在同一子页：' + JSON.stringify(reattached))
-    const afterReattach = await evaluate(mainSession, 'window.atoolbox.getAccountWindowState()')
+    const afterReattach = await evaluate(mainSession, 'window.toolzen.getAccountWindowState()')
     // 收回之后主进程报告的窗口状态。
     assert(afterReattach && afterReattach.open === false, '收回启动器后主进程还报告个人中心窗口开着：' + JSON.stringify(afterReattach))
     log('收回启动器：独立窗口关掉，主窗体回到同一子页')
@@ -728,7 +728,7 @@ async function run() {
     const afterClose = await readMainState(mainSession)
     // ✕ 关窗之后主窗体的形态。
     assert(!afterClose.hasPersonalCenterPage, '独立窗口的 ✕ 把个人中心退回了主窗体：' + JSON.stringify(afterClose))
-    const closedState = await evaluate(mainSession, 'window.atoolbox.getAccountWindowState()')
+    const closedState = await evaluate(mainSession, 'window.toolzen.getAccountWindowState()')
     // ✕ 关窗之后主进程报告的窗口状态。
     assert(closedState && closedState.open === false, '独立窗口关掉后主进程还报告它开着：' + JSON.stringify(closedState))
     log('独立窗口的 ✕ 就是关窗，主窗体保持在启动器')

@@ -65,7 +65,7 @@ async function run(): Promise<void> {
   const withoutApi = await renderToString(
     Vue.createSSRApp(component, { config: manifest.config, initialText: '', enterAction: null, api: null })
   )
-  assert(withoutApi.includes('AToolBox 全量插件 API 示例'), 'api 为 null 时应正常渲染 API 示例标题')
+  assert(withoutApi.includes('ToolZen 全量插件 API 示例'), 'api 为 null 时应正常渲染 API 示例标题')
   assert(withoutApi.includes('getEnterAction'), '应展示进入动作 API')
   checks.push('api=null 时渲染正常（判空路径没有崩）')
 

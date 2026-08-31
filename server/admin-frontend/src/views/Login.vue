@@ -44,7 +44,7 @@ async function handleSubmit(): Promise<void> {
     <a-card class="card" :bordered="true">
       <div class="head">
         <span class="mark">A</span>
-        <h1>AToolBox 后台管理</h1>
+        <h1>ToolZen 后台管理</h1>
         <p class="muted">登录后台管理系统</p>
       </div>
 

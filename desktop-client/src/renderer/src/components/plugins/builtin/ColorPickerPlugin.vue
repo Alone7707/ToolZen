@@ -43,7 +43,7 @@ function closeWorkspace(): void {
  * 将取色结果复制到系统剪贴板。
  */
 async function copyHex(hex: string): Promise<void> {
-  await window.atoolbox.copyClipboard(hex)
+  await window.toolzen.copyClipboard(hex)
 }
 
 /**
@@ -64,7 +64,7 @@ async function pickAndCopy(): Promise<void> {
     // 规范化 HEX。
     if (hex) {
       await copyHex(hex)
-      void window.atoolbox.showNotification({ title: '取色器', body: `已复制 ${hex} 到剪贴板` })
+      void window.toolzen.showNotification({ title: '取色器', body: `已复制 ${hex} 到剪贴板` })
     }
   } catch {
     // 用户取消时直接关闭工作区。

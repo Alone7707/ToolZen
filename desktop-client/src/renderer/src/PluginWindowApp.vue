@@ -50,21 +50,21 @@ const enterAction = computed<PluginEnterAction>(() => {
  * 关闭当前独立插件窗口。
  */
 function closePluginWindow(): void {
-  void window.atoolbox.closePluginWindow()
+  void window.toolzen.closePluginWindow()
 }
 
 /**
  * 最小化当前独立插件窗口。
  */
 function minimizePluginWindow(): void {
-  void window.atoolbox.minimizePluginWindow()
+  void window.toolzen.minimizePluginWindow()
 }
 
 /**
  * 在最大化与还原之间切换当前独立插件窗口。
  */
 async function togglePluginWindowMaximize(): Promise<void> {
-  const state = await window.atoolbox.togglePluginWindowMaximize()
+  const state = await window.toolzen.togglePluginWindowMaximize()
   // 主进程完成切换后的独立窗口状态。
   if (state) isMaximized.value = state.maximized
 }
@@ -74,10 +74,10 @@ async function togglePluginWindowMaximize(): Promise<void> {
  */
 async function initializePluginWindow(): Promise<void> {
   try {
-    systemTheme.value = await window.atoolbox.getSystemTheme()
-    context.value = await window.atoolbox.getPluginWindowContext()
+    systemTheme.value = await window.toolzen.getSystemTheme()
+    context.value = await window.toolzen.getPluginWindowContext()
     if (!context.value) throw new Error('未找到独立插件窗口上下文')
-    const windowState = await window.atoolbox.getPluginWindowState()
+    const windowState = await window.toolzen.getPluginWindowState()
     // 当前独立插件窗口的原生状态。
     isMaximized.value = Boolean(windowState?.maximized)
     encodingInput.value = context.value.initialText
@@ -89,13 +89,13 @@ async function initializePluginWindow(): Promise<void> {
 }
 
 onMounted(() => {
-  removeThemeSettingChangedListener = window.atoolbox.onThemeSettingChanged((theme) => {
+  removeThemeSettingChangedListener = window.toolzen.onThemeSettingChanged((theme) => {
     if (context.value) context.value = { ...context.value, theme }
   })
-  removeSystemThemeChangedListener = window.atoolbox.onSystemThemeChanged((theme) => {
+  removeSystemThemeChangedListener = window.toolzen.onSystemThemeChanged((theme) => {
     systemTheme.value = theme
   })
-  removePluginWindowMaximizedListener = window.atoolbox.onPluginWindowMaximizedChanged((maximized) => {
+  removePluginWindowMaximizedListener = window.toolzen.onPluginWindowMaximizedChanged((maximized) => {
     isMaximized.value = maximized
   })
   void initializePluginWindow()
@@ -128,7 +128,7 @@ onUnmounted(() => {
         ></button>
       </div>
       <!-- 标题落在拖动区里，收不到鼠标事件：双击放大与 tooltip 都归系统管，这里不要再挂 no-drag 的处理器。 -->
-      <strong class="plugin-window-title">{{ context?.title || 'AToolBox' }}</strong>
+      <strong class="plugin-window-title">{{ context?.title || 'ToolZen' }}</strong>
       <span class="plugin-window-titlebar-balance" aria-hidden="true"></span>
     </header>
     <div v-if="loadError" class="plugin-window-state">{{ loadError }}</div>

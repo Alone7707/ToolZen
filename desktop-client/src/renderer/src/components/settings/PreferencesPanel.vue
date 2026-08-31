@@ -190,7 +190,7 @@ function cancelOpacity(): void {
 
         <div class="settings-row-divider" aria-hidden="true"></div>
 
-        <label class="settings-row settings-toggle-row" title="开启后写入系统启动项，下次开机自动运行 AToolBox（打包版最可靠）">
+        <label class="settings-row settings-toggle-row" title="开启后写入系统启动项，下次开机自动运行 ToolZen（打包版最可靠）">
           <span class="settings-row-label">开机自启</span>
           <input v-model="settings.autoLaunch" type="checkbox" />
         </label>
@@ -211,7 +211,7 @@ function cancelOpacity(): void {
 
         <div class="settings-row-divider" aria-hidden="true"></div>
 
-        <label class="settings-row settings-toggle-row" title="下次启动 AToolBox 时是否自动打开悬浮球。关掉之后，启动时不显示悬浮球，需要时再从托盘图标右键打开">
+        <label class="settings-row settings-toggle-row" title="下次启动 ToolZen 时是否自动打开悬浮球。关掉之后，启动时不显示悬浮球，需要时再从托盘图标右键打开">
           <span class="settings-row-label">启动时打开悬浮球</span>
           <input v-model="settings.floatBallAutoStart" type="checkbox" />
         </label>
@@ -257,7 +257,7 @@ function cancelOpacity(): void {
             v-model="settings.webdavRemotePath"
             class="settings-row-control"
             data-testid="webdav-remote-path"
-            placeholder="/AToolBox/backups"
+            placeholder="/ToolZen/backups"
           />
         </label>
 

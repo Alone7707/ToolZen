@@ -6,7 +6,7 @@
  */
 export function installScreenEyeDropper(): void {
   if (!navigator.userAgent.includes('Electron')) return
-  const api = window.atoolbox
+  const api = window.toolzen
   // 桌面端 IPC 接口。
   if (typeof api?.pickScreenColor !== 'function') return
   class ScreenEyeDropper {

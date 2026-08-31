@@ -33,7 +33,7 @@ services:
       # ADMIN_PASSWORD 留空时生产环境随机生成，只在创建那次打进日志：docker compose logs server。
       ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
-      ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@atoolbox.local}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@toolzen.local}
       ADMIN_SEED_ENABLED: ${ADMIN_SEED_ENABLED:-true}
       # 浏览器跨域来源白名单；桌面客户端不带 Origin，留空不影响它。
       CORS_ORIGINS: ${CORS_ORIGINS:-}

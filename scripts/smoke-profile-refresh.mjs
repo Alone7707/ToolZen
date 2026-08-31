@@ -30,7 +30,7 @@ function settle(ms) {
 /** 写入登录态：头像用 data URL，避免这次冒烟依赖网络。 */
 function buildSetupScript() {
   return `(() => {
-    const store = JSON.parse(localStorage.getItem('atoolbox-browser-data') || '{}')
+    const store = JSON.parse(localStorage.getItem('toolzen-browser-data') || '{}')
     store.currentUserId = 1
     store.currentUser = {
       id: 1,
@@ -42,7 +42,7 @@ function buildSetupScript() {
       role: 'user',
       isDeveloper: false
     }
-    localStorage.setItem('atoolbox-browser-data', JSON.stringify(store))
+    localStorage.setItem('toolzen-browser-data', JSON.stringify(store))
     return true
   })()`
 }
@@ -51,7 +51,7 @@ function buildSetupScript() {
 function buildStubScript(nickname, avatar, avatarSource, delayMs = 0) {
   return `(() => {
     window.__refreshCalls = 0
-    window.atoolbox.refreshUserProfile = async () => {
+    window.toolzen.refreshUserProfile = async () => {
       window.__refreshCalls += 1
       if (${delayMs} > 0) await new Promise((done) => setTimeout(done, ${delayMs}))
       return {

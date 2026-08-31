@@ -94,7 +94,7 @@ function buildHeaders(config: GithubReleaseConfig, accept: string): Record<strin
     Authorization: `Bearer ${config.token}`,
     'X-GitHub-Api-Version': '2022-11-28',
     // GitHub 对没有 User-Agent 的请求直接回 403。
-    'User-Agent': 'AToolBox-Server'
+    'User-Agent': 'ToolZen-Server'
   }
 }
 

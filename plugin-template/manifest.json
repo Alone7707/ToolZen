@@ -2,7 +2,7 @@
   "code": "blank_plugin",
   "name": "空白插件",
   "version": "1.0.0",
-  "description": "AToolBox 空白插件模板",
+  "description": "ToolZen 空白插件模板",
   "author": "Developer",
   "entry": "index.js",
   "runtime": "vue",

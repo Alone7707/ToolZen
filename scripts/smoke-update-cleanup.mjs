@@ -28,9 +28,9 @@ const sandboxDir = resolve(process.cwd(), 'data', 'smoke-update-cleanup')
 // 与真实环境隔离的冒烟沙盒。
 const fakeTempDir = resolve(sandboxDir, 'temp')
 // 冒充系统临时目录，客户端的 app.getPath('temp') 会落到这里。
-const updatesDir = resolve(fakeTempDir, 'AToolBox', 'updates')
+const updatesDir = resolve(fakeTempDir, 'ToolZen', 'updates')
 // 被测的更新缓存目录。
-const smokeDataPath = resolve(sandboxDir, 'atoolbox-data.json')
+const smokeDataPath = resolve(sandboxDir, 'toolzen-data.json')
 // 隔离的应用数据文件。
 const timeoutMs = 90000
 // 整体超时。
@@ -68,9 +68,9 @@ function prepareSandbox(selfName, appImageName) {
 
   // 该被删掉的：上个版本的安装包（三个平台的产物各来一个）与崩溃留下的下载半成品。
   const doomed = [
-    'AToolBox-Setup-0.0.1-x64.exe',
-    'AToolBox-0.0.1-x64.dmg',
-    'AToolBox-Setup-0.0.2-x64.exe.5f1c8a3e.download'
+    'ToolZen-Setup-0.0.1-x64.exe',
+    'ToolZen-0.0.1-x64.dmg',
+    'ToolZen-Setup-0.0.2-x64.exe.5f1c8a3e.download'
   ]
   for (const name of doomed) writeFileSync(resolve(updatesDir, name), 'stale installer', 'utf8')
 
@@ -95,7 +95,7 @@ async function run() {
 
   const selfName = electronBinaryName()
   // 客户端进程自己的可执行文件名。
-  const appImageName = 'AToolBox-0.0.3-x64.AppImage'
+  const appImageName = 'ToolZen-0.0.3-x64.AppImage'
   // 冒充「正在运行的 AppImage」的文件名，通过 APPIMAGE 环境变量告知客户端。
   const { doomed, spared } = prepareSandbox(selfName, appImageName)
   log(`沙盒就绪：待删 ${doomed.length} 个，应留 ${spared.length} 个 + 一个子目录`)
@@ -108,9 +108,9 @@ async function run() {
       TMP: fakeTempDir,
       TEMP: fakeTempDir,
       TMPDIR: fakeTempDir,
-      ATOOLBOX_DATA_PATH: smokeDataPath,
+      TOOLZEN_DATA_PATH: smokeDataPath,
       // 别抢用户真实的全局快捷键。
-      ATOOLBOX_SMOKE_SHORTCUT: process.env.SMOKE_UPDATE_CLEANUP_SHORTCUT || 'CommandOrControl+Alt+Shift+F9',
+      TOOLZEN_SMOKE_SHORTCUT: process.env.SMOKE_UPDATE_CLEANUP_SHORTCUT || 'CommandOrControl+Alt+Shift+F9',
       // 冒充 Linux 下由 AppImage 启动的场景，验证那条保命分支。
       APPIMAGE: resolve(updatesDir, appImageName)
     },

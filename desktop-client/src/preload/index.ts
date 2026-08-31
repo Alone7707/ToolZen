@@ -356,7 +356,7 @@ const api = {
   showApplicationInFolder: (applicationPath: string) => invoke('application:show-item-in-folder', applicationPath),
   openApplicationAsAdmin: (payload: unknown) => invoke('application:open-as-admin', payload),
   openExternalUrl: (url: string) => invoke('web:open-external', url),
-  /** 显示并聚焦 AToolBox 主窗口。 */
+  /** 显示并聚焦 ToolZen 主窗口。 */
   showMainWindow: () => invoke('window:show'),
   /** 读取应用名称。 */
   getAppName: () => invoke('app:name'),
@@ -453,4 +453,6 @@ const api = {
 }
 // 渲染进程可访问的安全 API。
 
+contextBridge.exposeInMainWorld('toolzen', api)
 contextBridge.exposeInMainWorld('atoolbox', api)
+// 旧版插件与已有渲染扩展仍可通过 window.atoolbox 调用同一套桥接。

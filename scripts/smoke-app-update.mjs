@@ -10,7 +10,7 @@ let baseUrl = `http://127.0.0.1:${port}`
 // 应用更新冒烟服务地址。
 const timeoutMs = 30000
 // 服务启动最长等待时间。
-const smokeSqliteFile = resolve(process.cwd(), 'data', 'atoolbox-app-update-smoke.db')
+const smokeSqliteFile = resolve(process.cwd(), 'data', 'toolzen-app-update-smoke.db')
 // 与真实库隔离的应用更新冒烟数据库。
 const smokeDataDir = resolve(process.cwd(), 'data', 'smoke-app-update')
 // 与真实安装包目录隔离的冒烟数据目录。
@@ -175,28 +175,28 @@ async function run() {
       notes: '错误扩展名',
       platform: 'darwin',
       arch: 'x64',
-      fileName: 'AToolBox-Setup-2.0.0.exe'
+      fileName: 'ToolZen-Setup-2.0.0.exe'
     }, token, [400])
 
-    const package190 = Buffer.from('AToolBox smoke installer 1.9.0')
+    const package190 = Buffer.from('ToolZen smoke installer 1.9.0')
     // 1.9.0 模拟安装包。
     const published190 = await publishRelease(token, {
       version: '1.9.0',
       notes: '较早版本',
       platform: 'win32',
       arch: 'x64',
-      fileName: 'AToolBox-Setup-1.9.0-x64.exe'
+      fileName: 'ToolZen-Setup-1.9.0-x64.exe'
     }, package190)
     // 首个发布并自动设为最新的 1.9.0 记录。
     assert(published190.isLatest === true, '首个上传发布的版本没有自动设为最新')
-    const package1100 = Buffer.from('AToolBox smoke installer 1.10.0')
+    const package1100 = Buffer.from('ToolZen smoke installer 1.10.0')
     // 1.10.0 模拟安装包。
     const published = await publishRelease(token, {
       version: '1.10.0',
       notes: '验证语义版本与下载校验',
       platform: 'win32',
       arch: 'x64',
-      fileName: 'AToolBox-Setup-1.10.0-x64.exe'
+      fileName: 'ToolZen-Setup-1.10.0-x64.exe'
     }, package1100)
     // 最新已发布版本。
     const expectedSha256 = createHash('sha256').update(package1100).digest('hex')
@@ -226,7 +226,7 @@ async function run() {
       notes: '重复发布',
       platform: 'win32',
       arch: 'x64',
-      fileName: 'AToolBox-Setup-1.10.0-x64.exe'
+      fileName: 'ToolZen-Setup-1.10.0-x64.exe'
     }, token, [409])
     const records = await requestJson('GET', '/api/admin/app-releases', null, token)
     // 后台发布记录响应。

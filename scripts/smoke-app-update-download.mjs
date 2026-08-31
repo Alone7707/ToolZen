@@ -36,9 +36,9 @@ const sandboxDir = resolve(process.cwd(), 'data', 'smoke-update-dialog')
 // 与真实环境隔离的冒烟沙盒。
 const fakeTempDir = resolve(sandboxDir, 'temp')
 // 冒充系统临时目录，客户端的 app.getPath('temp') 会落到这里。
-const updatesDir = resolve(fakeTempDir, 'AToolBox', 'updates')
+const updatesDir = resolve(fakeTempDir, 'ToolZen', 'updates')
 // 安装包下载目录，取消后要在这里确认没留下半成品。
-const smokeDataPath = resolve(sandboxDir, 'atoolbox-data.json')
+const smokeDataPath = resolve(sandboxDir, 'toolzen-data.json')
 // 隔离的应用数据文件。
 const totalBytes = 12 * 1024 * 1024
 // 假安装包声明的总大小，和 seedSmokeApplicationUpdate 里那份 sizeBytes 对齐。
@@ -264,15 +264,15 @@ function readDialogState(session) {
 
 /** 把主窗体重新推到「已呈现」状态，并等失焦保护窗口过去。 */
 async function presentMainWindow(session) {
-  await evaluate(session, 'window.atoolbox.holdWindowVisible()')
-  await evaluate(session, 'window.atoolbox.releaseWindowVisible()')
+  await evaluate(session, 'window.toolzen.holdWindowVisible()')
+  await evaluate(session, 'window.toolzen.releaseWindowVisible()')
   // releaseMainWindowVisibilityLock 会留 350ms 失焦保护，等它过去，否则下一步的失焦会被这层挡掉。
   await settle(700)
 }
 
 /** 抢走主窗体的焦点：开个人中心独立窗口，等它真的出现。 */
 async function stealFocus(session) {
-  await evaluate(session, 'window.atoolbox.openAccountWindow()')
+  await evaluate(session, 'window.toolzen.openAccountWindow()')
   const target = await waitForTarget((item) => item.url.includes('window=account'), '个人中心独立窗口', 20000)
   // 个人中心独立窗口的调试目标。
   const accountSession = await openSession(target.webSocketDebuggerUrl)
@@ -307,7 +307,7 @@ async function waitForTargetGone(match, description, waitMs = 15000) {
  */
 async function dropFocusThief(accountSession) {
   await evaluate(accountSession, `(() => {
-    window.atoolbox.closeAccountWindow()
+    window.toolzen.closeAccountWindow()
     return true
   })()`)
   accountSession.close()
@@ -354,11 +354,11 @@ async function run() {
       TMP: fakeTempDir,
       TEMP: fakeTempDir,
       TMPDIR: fakeTempDir,
-      ATOOLBOX_DATA_PATH: smokeDataPath,
-      ATOOLBOX_API_BASE_URL: apiBaseUrl,
+      TOOLZEN_DATA_PATH: smokeDataPath,
+      TOOLZEN_API_BASE_URL: apiBaseUrl,
       // 让主进程直接带着一个「有新版本」的状态启动，省掉一次真实版本查询。
-      ATOOLBOX_SMOKE_UPDATE_AVAILABLE: '1',
-      ATOOLBOX_SMOKE_SHORTCUT: process.env.SMOKE_UPDATE_DIALOG_SHORTCUT || 'CommandOrControl+Alt+Shift+F11'
+      TOOLZEN_SMOKE_UPDATE_AVAILABLE: '1',
+      TOOLZEN_SMOKE_SHORTCUT: process.env.SMOKE_UPDATE_DIALOG_SHORTCUT || 'CommandOrControl+Alt+Shift+F11'
     },
     stdio: ['ignore', 'pipe', 'pipe']
   })
@@ -384,7 +384,7 @@ async function run() {
     await settle(1500)
     log('主窗体已就绪')
 
-    const seeded = await evaluate(mainSession, 'window.atoolbox.getUpdateState()')
+    const seeded = await evaluate(mainSession, 'window.toolzen.getUpdateState()')
     // 启动时注入的更新状态。
     assert(seeded && seeded.phase === 'available' && seeded.updateAvailable === true, '启动时没有拿到「有新版本」状态：' + JSON.stringify(seeded))
     assert(seeded.downloadedBytes === 0, '新增的 downloadedBytes 字段没有跨 IPC 传过来：' + JSON.stringify(seeded))
@@ -400,7 +400,7 @@ async function run() {
     await evaluate(mainSession, `(() => {
       window.__updateSmokeHidden = 0
       if (window.__updateSmokeOff) window.__updateSmokeOff()
-      window.__updateSmokeOff = window.atoolbox.onWindowHidden(() => { window.__updateSmokeHidden += 1 })
+      window.__updateSmokeOff = window.toolzen.onWindowHidden(() => { window.__updateSmokeHidden += 1 })
       return true
     })()`)
 
@@ -421,7 +421,7 @@ async function run() {
     // 不能 await：这个 invoke 要等整包下完才返回，而我们就是要在下载途中做断言。
     await evaluate(mainSession, `(() => {
       window.__updateSmokeResult = 'pending'
-      window.atoolbox.downloadUpdate()
+      window.toolzen.downloadUpdate()
         .then((value) => { window.__updateSmokeResult = value })
         .catch((error) => { window.__updateSmokeResult = 'rejected:' + (error && error.message) })
       return true
@@ -481,7 +481,7 @@ async function run() {
     const afterEscape = await readDialogState(mainSession)
     // 按过 Esc 之后的弹窗形态。
     assert(afterEscape.present, 'Esc 把下载进度弹窗按掉了，几百兆的下载不能被一次误按取消掉')
-    const escapeState = await evaluate(mainSession, 'window.atoolbox.getUpdateState()')
+    const escapeState = await evaluate(mainSession, 'window.toolzen.getUpdateState()')
     // 按过 Esc 之后的更新状态。
     assert(escapeState.phase === 'downloading', 'Esc 之后下载阶段变了：' + JSON.stringify(escapeState))
     log('Esc 没能关掉下载弹窗，下载照常')
@@ -496,7 +496,7 @@ async function run() {
       return true
     })()`)
     const cancelled = await waitForPageState(mainSession, `(async () => {
-      const state = await window.atoolbox.getUpdateState()
+      const state = await window.toolzen.getUpdateState()
       return { ok: state.phase === 'available', phase: state.phase, progress: state.progress, downloadedBytes: state.downloadedBytes, message: state.message }
     })()`, '取消后阶段退回 available', 30000)
     assert(cancelled.progress === 0 && cancelled.downloadedBytes === 0, '取消后进度没有归零：' + JSON.stringify(cancelled))
@@ -546,7 +546,7 @@ async function run() {
     // ---- 取消之后还能重来 ----
     await presentMainWindow(mainSession)
     await evaluate(mainSession, `(() => {
-      window.atoolbox.downloadUpdate().catch(() => {})
+      window.toolzen.downloadUpdate().catch(() => {})
       return true
     })()`)
     const retry = await waitForPageState(mainSession, `(() => {
@@ -554,9 +554,9 @@ async function run() {
       return { ok: overlay !== null, overlay: overlay !== null }
     })()`, '重新下载时进度弹窗再次出现', 30000)
     assert(retry.ok, '取消之后再点下载就没反应了')
-    await evaluate(mainSession, 'window.atoolbox.cancelUpdate()')
+    await evaluate(mainSession, 'window.toolzen.cancelUpdate()')
     await waitForPageState(mainSession, `(async () => {
-      const state = await window.atoolbox.getUpdateState()
+      const state = await window.toolzen.getUpdateState()
       return { ok: state.phase === 'available', phase: state.phase }
     })()`, '第二次取消完成', 20000)
     assert(downloadRequests === 2, '第二次下载没有真的重新发起请求：' + downloadRequests)

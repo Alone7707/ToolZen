@@ -1,6 +1,6 @@
 # Bug Hunter 准备记录
 
-- 项目：AToolBox，Electron + Vue 3 + TypeScript 桌面客户端、Express + SQLite 服务端、Vue 管理端、插件运行时。
+- 项目：ToolZen，Electron + Vue 3 + TypeScript 桌面客户端、Express + SQLite 服务端、Vue 管理端、插件运行时。
 - 入口：`desktop-client/src/main/index.ts`、`desktop-client/src/renderer/src/main.ts`、`server/src/main.ts`、`server/admin-frontend/src/main.ts`。
 - 构建：pnpm workspace；根命令提供 build、typecheck 及各模块 smoke 脚本。
 - 测试类型：白盒调用链审计、现有自动化冒烟、服务/API 黑盒、Web UI 黑盒。

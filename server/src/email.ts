@@ -134,10 +134,10 @@ async function sendVerificationMail(email: string, code: string): Promise<void> 
   await getTransporter().sendMail({
     from: config.smtpFrom,
     to: email,
-    subject: 'AToolBox 注册验证码',
-    text: `你的 AToolBox 注册验证码是 ${code}，${minutes} 分钟内有效。如果这不是你本人的操作，请忽略本邮件。`,
+    subject: 'ToolZen 注册验证码',
+    text: `你的 ToolZen 注册验证码是 ${code}，${minutes} 分钟内有效。如果这不是你本人的操作，请忽略本邮件。`,
     html: `<div style="font-family:system-ui,-apple-system,'Segoe UI',sans-serif;font-size:14px;line-height:1.8;color:#1f2937">
-      <p>你正在注册 AToolBox 账号，验证码如下：</p>
+      <p>你正在注册 ToolZen 账号，验证码如下：</p>
       <p style="font-size:28px;font-weight:700;letter-spacing:6px;color:#4f46e5;margin:16px 0">${code}</p>
       <p>验证码 ${minutes} 分钟内有效。如果这不是你本人的操作，请忽略本邮件。</p>
     </div>`
@@ -167,10 +167,10 @@ export async function sendTestMail(to: string): Promise<string | null> {
     await getTransporter().sendMail({
       from: config.smtpFrom,
       to,
-      subject: 'AToolBox 邮件配置测试',
-      text: `这是一封来自 AToolBox 后台的测试邮件，发送时间 ${sentAt}。收到它说明 SMTP 配置可用。`,
+      subject: 'ToolZen 邮件配置测试',
+      text: `这是一封来自 ToolZen 后台的测试邮件，发送时间 ${sentAt}。收到它说明 SMTP 配置可用。`,
       html: `<div style="font-family:system-ui,-apple-system,'Segoe UI',sans-serif;font-size:14px;line-height:1.8;color:#1f2937">
-        <p>这是一封来自 AToolBox 后台的测试邮件。</p>
+        <p>这是一封来自 ToolZen 后台的测试邮件。</p>
         <p>发送时间：${sentAt}</p>
         <p>收到它说明当前 SMTP 配置可用，注册验证码可以正常发出。</p>
       </div>`
@@ -218,13 +218,13 @@ export async function sendFeedbackReplyMail(
     await getTransporter().sendMail({
       from: config.smtpFrom,
       to,
-      subject: 'AToolBox 反馈有新回复',
-      text: `你提交的反馈「${title}」有了新回复，当前状态：${statusLabel}。打开 AToolBox 客户端的「个人中心 - 意见反馈」即可查看完整对话。`,
+      subject: 'ToolZen 反馈有新回复',
+      text: `你提交的反馈「${title}」有了新回复，当前状态：${statusLabel}。打开 ToolZen 客户端的「个人中心 - 意见反馈」即可查看完整对话。`,
       html: `<div style="font-family:system-ui,-apple-system,'Segoe UI',sans-serif;font-size:14px;line-height:1.8;color:#1f2937">
         <p>你提交的反馈有了新回复：</p>
         <p style="font-size:16px;font-weight:600;margin:16px 0 8px">${safeTitle}</p>
         <p style="color:#6b7280;margin:0 0 16px">当前状态：${escapeHtml(statusLabel)}</p>
-        <p>打开 AToolBox 客户端的「个人中心 - 意见反馈」即可查看完整对话并继续追问。</p>
+        <p>打开 ToolZen 客户端的「个人中心 - 意见反馈」即可查看完整对话并继续追问。</p>
       </div>`
     })
     return null

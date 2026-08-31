@@ -219,7 +219,7 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 
-public static class AToolBoxIconExtractor
+public static class ToolZenIconExtractor
 {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern int PrivateExtractIcons(string lpszFile, int nIconIndex, int cxIcon, int cyIcon, IntPtr[] phicon, int[] piconid, int nIcons, uint flags);
@@ -358,7 +358,7 @@ $succeeded = New-Object System.Collections.ArrayList
 foreach ($item in $items) {
   try {
     $outputPath = Join-Path $OutputDirectory ([string]$item.key + '.png')
-    if ([AToolBoxIconExtractor]::Save([string]$item.path, [int]$item.index, ${iconRequestSize}, ${iconRenderSize}, $outputPath)) {
+    if ([ToolZenIconExtractor]::Save([string]$item.path, [int]$item.index, ${iconRequestSize}, ${iconRenderSize}, $outputPath)) {
       [void]$succeeded.Add([string]$item.key)
     }
   } catch {}

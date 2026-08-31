@@ -61,7 +61,7 @@ app.whenReady().then(async () => {
   for (const item of windows) {
     console.log(`  [${item.id}] title=${JSON.stringify(item.getTitle())} url=${item.webContents.getURL()} visible=${item.isVisible()} size=${JSON.stringify(item.getBounds())}`)
   }
-  const mainWindow = windows.find((item) => !item.isDestroyed() && item.getTitle() === 'AToolBox')
+  const mainWindow = windows.find((item) => !item.isDestroyed() && item.getTitle() === 'ToolZen')
     || windows.find((item) => !item.isDestroyed() && !item.webContents.getURL().includes('plugin'))
     || null
   // 主窗口。

@@ -36,7 +36,13 @@ function getDataDir() {
 function resolveSqliteFile() {
   const configured = String(process.env.DB_SQLITE_FILE || '').trim()
   // 自定义库文件路径。
-  if (!configured) return join(getDataDir(), 'atoolbox.db')
+  if (!configured) {
+    const currentFile = join(getDataDir(), 'toolzen.db')
+    // ToolZen 默认数据库文件。
+    const legacyFile = join(getDataDir(), 'atoolbox.db')
+    // AToolBox 旧版数据库文件。
+    return existsSync(currentFile) || !existsSync(legacyFile) ? currentFile : legacyFile
+  }
   return isAbsolute(configured) ? configured : resolve(process.cwd(), configured)
 }
 
@@ -80,7 +86,7 @@ function countRows(db, table) {
 /** 导出全库结构与数据为可直接回灌的 SQL 文本。 */
 function dumpDatabase(db, objects) {
   const lines = [
-    `-- AToolBox 数据库备份：${dbFile}`,
+    `-- ToolZen 数据库备份：${dbFile}`,
     `-- 生成时间：${new Date().toISOString()}`,
     `-- 回灌方式：sqlite3 "${dbFile}" < 本文件`,
     '',
@@ -171,7 +177,7 @@ async function run() {
     const backupDir = join(process.cwd(), 'backups')
     // 备份目录。
     mkdirSync(backupDir, { recursive: true })
-    const backupPath = join(backupDir, `atoolbox-${timestamp()}.sql`)
+    const backupPath = join(backupDir, `toolzen-${timestamp()}.sql`)
     // 备份文件路径。
     const dump = dumpDatabase(db, objects)
     writeFileSync(backupPath, dump, 'utf8')

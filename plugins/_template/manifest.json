@@ -2,7 +2,7 @@
   "code": "__CODE__",
   "name": "__NAME__",
   "version": "1.0.0",
-  "description": "AToolBox 远程 Vue 插件模板",
+  "description": "ToolZen 远程 Vue 插件模板",
   "author": "Developer",
   "entry": "index.js",
   "runtime": "vue",

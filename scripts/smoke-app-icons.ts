@@ -11,7 +11,7 @@ import { extractApplicationIcons, initializeApplicationIconCache, readCachedAppl
  * 4. 提取数量不设上限，应用数超过历史预算 60 时仍然全部有图标。
  */
 
-const workRoot = join(tmpdir(), 'atoolbox-smoke-app-icons')
+const workRoot = join(tmpdir(), 'toolzen-smoke-app-icons')
 // 本次冒烟的工作目录。
 
 /**

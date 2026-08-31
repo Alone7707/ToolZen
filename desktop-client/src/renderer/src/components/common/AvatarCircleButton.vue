@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { Loader2, Upload } from 'lucide-vue-next'
+import defaultAvatarUrl from '../../assets/default-avatar.png'
 
 const props = withDefaults(defineProps<{
   avatarUrl?: string | null
@@ -65,7 +66,7 @@ async function resolveDisplayUrl(url?: string | null): Promise<void> {
   }
   displayUrl.value = source
   try {
-    const resolved = await window.atoolbox.resolveAvatar(source)
+    const resolved = await window.toolzen.resolveAvatar(source)
     // 本地缓存或原地址。
     if (resolved) displayUrl.value = resolved
   } catch {
@@ -78,7 +79,7 @@ watch(() => props.avatarUrl, (value) => {
 }, { immediate: true })
 
 onMounted(() => {
-  removeCacheReadyListener = window.atoolbox.onAvatarCacheReady((payload) => {
+  removeCacheReadyListener = window.toolzen.onAvatarCacheReady((payload) => {
     const current = normalizeSourceUrl(props.avatarUrl || '')
     // 当前组件绑定的远程源。
     if (current && current === normalizeSourceUrl(payload.sourceUrl)) {
@@ -95,8 +96,6 @@ onUnmounted(() => {
 
 const showImage = computed(() => Boolean(displayUrl.value) && !imageFailed.value)
 // 是否展示图片。
-const fallbackInitial = computed(() => Array.from(props.fallbackLabel.trim())[0]?.toLocaleUpperCase() || 'A')
-// 默认头像使用的昵称或用户名首字符。
 </script>
 
 <template>
@@ -120,9 +119,7 @@ const fallbackInitial = computed(() => Array.from(props.fallbackLabel.trim())[0]
       referrerpolicy="no-referrer"
       @error="imageFailed = true"
     />
-    <span v-else class="avatar-monogram-placeholder" aria-hidden="true">
-      <span class="avatar-monogram-glyph">{{ fallbackInitial }}</span>
-    </span>
+    <img v-else :src="defaultAvatarUrl" alt="" aria-hidden="true" />
     <!-- 小头像：轻量悬停遮罩，仅提示可点击 -->
     <span v-if="size === 'sm'" class="avatar-hover-mask avatar-hover-mask-compact" aria-hidden="true"></span>
     <!-- 中大头像：悬停显示上传提示；上传中常显 loading -->

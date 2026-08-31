@@ -212,7 +212,7 @@ function handlePaste(event: ClipboardEvent): void {
 async function copyContent(): Promise<void> {
   if (!content.value) return
   try {
-    await window.atoolbox.copyClipboard(content.value)
+    await window.toolzen.copyClipboard(content.value)
     emit('status', '已复制')
   } catch {
     emit('status', '复制失败')

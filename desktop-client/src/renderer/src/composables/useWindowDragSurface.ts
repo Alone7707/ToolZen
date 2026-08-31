@@ -47,7 +47,7 @@ export function useWindowDragSurface(isEnabled: () => boolean = () => true): Win
     if (activePointerId === null) return
     activePointerId = null
     dragging.value = false
-    window.atoolbox.endWindowDrag()
+    window.toolzen.endWindowDrag()
   }
 
   function pointerdown(event: PointerEvent): void {
@@ -69,12 +69,12 @@ export function useWindowDragSurface(isEnabled: () => boolean = () => true): Win
     }
     activePointerId = event.pointerId
     dragging.value = true
-    window.atoolbox.beginWindowDrag()
+    window.toolzen.beginWindowDrag()
   }
 
   function pointermove(event: PointerEvent): void {
     if (activePointerId !== event.pointerId) return
-    window.atoolbox.updateWindowDrag()
+    window.toolzen.updateWindowDrag()
   }
 
   function pointerup(event: PointerEvent): void {

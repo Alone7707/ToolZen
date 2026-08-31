@@ -1,5 +1,5 @@
 <script setup>
-defineOptions({ name: 'AToolBoxBlankPlugin' })
+defineOptions({ name: 'ToolZenBlankPlugin' })
 
 defineProps({
   /** Manifest 配置副本。 */

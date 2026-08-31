@@ -11,10 +11,10 @@ input_path="${1:-}"
 mount_dir=""
 # DMG 的临时只读挂载目录。
 source_app=""
-# 准备复制的 AToolBox 应用目录。
+# 准备复制的 ToolZen 应用目录。
 install_dir="${HOME}/Applications"
 # 无需管理员权限的当前用户应用目录。
-destination_app="${install_dir}/AToolBox.app"
+destination_app="${install_dir}/ToolZen.app"
 # 解除隔离并执行临时签名后的应用路径。
 
 if [[ "$(uname -s)" != "Darwin" ]]; then
@@ -28,7 +28,7 @@ fi
 
 if [[ -z "${input_path}" ]]; then
   shopt -s nullglob
-  package_candidates=("${script_dir}"/AToolBox-*-"${package_arch}".dmg)
+  package_candidates=("${script_dir}"/ToolZen-*-"${package_arch}".dmg)
   # 与当前 Mac 架构匹配的 DMG 候选文件。
   shopt -u nullglob
 
@@ -56,21 +56,21 @@ trap cleanup_mount EXIT
 
 case "${input_path}" in
   *.dmg|*.DMG)
-    mount_dir="$(mktemp -d "${TMPDIR:-/tmp}/atoolbox-install.XXXXXX")"
+    mount_dir="$(mktemp -d "${TMPDIR:-/tmp}/toolzen-install.XXXXXX")"
     hdiutil attach "${input_path}" -nobrowse -readonly -mountpoint "${mount_dir}" -quiet
-    source_app="$(find "${mount_dir}" -maxdepth 2 -type d -name "AToolBox.app" -print -quit)"
+    source_app="$(find "${mount_dir}" -maxdepth 2 -type d -name "ToolZen.app" -print -quit)"
     ;;
   *.app|*.APP)
     source_app="${input_path}"
     ;;
   *)
-    echo "仅支持 AToolBox 的 .dmg 或 .app 文件。" >&2
+    echo "仅支持 ToolZen 的 .dmg 或 .app 文件。" >&2
     exit 1
     ;;
 esac
 
 if [[ -z "${source_app}" || ! -d "${source_app}" ]]; then
-  echo "安装包中未找到 AToolBox.app。" >&2
+  echo "安装包中未找到 ToolZen.app。" >&2
   exit 1
 fi
 
@@ -81,4 +81,4 @@ xattr -cr "${destination_app}"
 codesign --force --deep --sign - "${destination_app}"
 open "${destination_app}"
 
-echo "AToolBox 已安装到 ${destination_app}，隔离属性已移除并完成本机临时签名。"
+echo "ToolZen 已安装到 ${destination_app}，隔离属性已移除并完成本机临时签名。"

@@ -11,8 +11,10 @@ import { themeConfigFor, type ThemeMode } from '../theme'
  * 因为 antd-vue 4.x 是 CSS-in-JS，CSS 变量进不去组件内部。
  */
 
-const STORAGE_KEY = 'atoolbox_admin_theme'
-// 主题存储键。与 atoolbox_admin_token 同前缀，同域下不与客户端串味。
+const STORAGE_KEY = 'toolzen_admin_theme'
+// 主题存储键。与 toolzen_admin_token 同前缀，同域下不与客户端串味。
+const LEGACY_STORAGE_KEY = 'atoolbox_admin_theme'
+// AToolBox 旧版主题存储键。
 
 type ThemeState = {
   mode: ThemeMode
@@ -20,7 +22,10 @@ type ThemeState = {
 
 /** 读取上次的选择；没存过或存了脏值都回落到浅色。 */
 function readStoredMode(): ThemeMode {
-  return localStorage.getItem(STORAGE_KEY) === 'dark' ? 'dark' : 'light'
+  const storedMode = localStorage.getItem(STORAGE_KEY) || localStorage.getItem(LEGACY_STORAGE_KEY)
+  // 当前或旧版保存的主题模式。
+  if (storedMode) localStorage.setItem(STORAGE_KEY, storedMode)
+  return storedMode === 'dark' ? 'dark' : 'light'
 }
 
 const state = reactive<ThemeState>({

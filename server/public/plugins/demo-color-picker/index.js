@@ -34,8 +34,8 @@ const ColorPickerPlugin = defineComponent({
 
     /** 复制走宿主 IPC；应用窗口隐藏时浏览器剪贴板 API 会因失焦失败。 */
     const copyHex = async (hex) => {
-      if (window.atoolbox && typeof window.atoolbox.copyClipboard === 'function') {
-        await window.atoolbox.copyClipboard(hex)
+      if (window.toolzen && typeof window.toolzen.copyClipboard === 'function') {
+        await window.toolzen.copyClipboard(hex)
         return
       }
       await navigator.clipboard.writeText(hex)
@@ -47,8 +47,8 @@ const ColorPickerPlugin = defineComponent({
         return
       }
       // 像失焦隐藏一样先把应用窗口藏起来，再开始全屏取色。
-      if (window.atoolbox && typeof window.atoolbox.minimizeWindow === 'function') {
-        void window.atoolbox.minimizeWindow()
+      if (window.toolzen && typeof window.toolzen.minimizeWindow === 'function') {
+        void window.toolzen.minimizeWindow()
       }
       try {
         const result = await new window.EyeDropper().open()
@@ -56,8 +56,8 @@ const ColorPickerPlugin = defineComponent({
         if (hex) {
           await copyHex(hex)
           // 应用窗口保持隐藏，用系统通知反馈取色结果。
-          if (window.atoolbox && typeof window.atoolbox.showNotification === 'function') {
-            void window.atoolbox.showNotification({ title: '取色器', body: '已复制 ' + hex + ' 到剪贴板' })
+          if (window.toolzen && typeof window.toolzen.showNotification === 'function') {
+            void window.toolzen.showNotification({ title: '取色器', body: '已复制 ' + hex + ' 到剪贴板' })
           }
         }
       } catch {

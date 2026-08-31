@@ -1,4 +1,4 @@
-﻿import { spawn, spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { createServer } from 'node:net'
 import { createRequire } from 'node:module'
 import { rmSync } from 'node:fs'
@@ -13,7 +13,7 @@ const Sqlite = require('better-sqlite3')
 dotenv.config({ path: join(process.cwd(), 'server/.env') })
 dotenv.config()
 
-const smokeSqliteFile = join(process.cwd(), 'data', 'atoolbox-smoke.db')
+const smokeSqliteFile = join(process.cwd(), 'data', 'toolzen-smoke.db')
 // SQLite 冒烟库文件，与真实库隔离。
 const smokeDataDir = join(process.cwd(), 'data', 'smoke')
 // 冒烟专用数据目录。只为把备份产物隔出去：备份写在 <DATA_DIR>/backups 下，
@@ -651,7 +651,7 @@ async function verifyBackups(founderToken) {
   const created = await request('POST', '/api/admin/system/backups', null, founderToken)
   const file = created.payload.data.created
   // 刚生成的备份文件。
-  assert(file && /^atoolbox-\d{8}-\d{6}(?:-\d+)?\.db$/.test(file.name), `备份文件名不符合约定：${file && file.name}`)
+  assert(file && /^toolzen-\d{8}-\d{6}(?:-\d+)?\.db$/.test(file.name), `备份文件名不符合约定：${file && file.name}`)
   assert(file.sizeBytes > 0, '备份文件大小为 0，说明没真的写出来')
   assert(created.payload.data.items.some((entry) => entry.name === file.name), '新建的备份没有出现在列表里')
   assert(created.payload.data.items.length <= info.retention, `列表长度 ${created.payload.data.items.length} 超过了保留份数 ${info.retention}`)
@@ -670,7 +670,7 @@ async function verifyBackups(founderToken) {
 
   // 未登录不能下载，编码过的目录穿越一律 404（既不能读到库外文件，也不能靠报错区分存在与否）。
   assert((await rawGet(`/api/admin/system/backups/${file.name}/download`, null)).status === 401, '未登录竟然能下载备份')
-  for (const probe of ['..%2F..%2Fserver%2F.env', '..%5Catoolbox-smoke.db', 'atoolbox-smoke.db', 'not-a-backup.db']) {
+  for (const probe of ['..%2F..%2Fserver%2F.env', '..%5Ctoolzen-smoke.db', 'toolzen-smoke.db', 'not-a-backup.db']) {
     const denied = await rawGet(`/api/admin/system/backups/${probe}/download`, founderToken)
     // 穿越探测的响应。
     assert(denied.status === 404, `备份下载放行了越界文件名 ${probe}：${denied.status}`)

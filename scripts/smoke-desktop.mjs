@@ -1,9 +1,9 @@
-﻿import { spawn, spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
-const defaultExePath = resolve(process.cwd(), 'desktop-client', 'release', 'win-unpacked', 'AToolBox.exe')
+const defaultExePath = resolve(process.cwd(), 'desktop-client', 'release', 'win-unpacked', 'ToolZen.exe')
 // Default packaged desktop executable path.
 const exePath = process.env.SMOKE_DESKTOP_EXE || defaultExePath
 // Packaged desktop executable path.
@@ -11,9 +11,9 @@ const timeoutMs = Number(process.env.SMOKE_DESKTOP_TIMEOUT || 90000)
 // Desktop smoke timeout.
 // 90 秒而不是 60：userData 隔离之后图标缓存每趟都是空的，主进程会在建窗之前真提取一小批图标
 // （一趟 PowerShell，几秒），这段时间原本不在预算里。
-const smokeDataDir = mkdtempSync(join(tmpdir(), 'atoolbox-smoke-'))
+const smokeDataDir = mkdtempSync(join(tmpdir(), 'toolzen-smoke-'))
 // Temporary desktop smoke data directory.
-const smokeDataPath = join(smokeDataDir, 'atoolbox-data.json')
+const smokeDataPath = join(smokeDataDir, 'toolzen-data.json')
 // Temporary desktop smoke data file path.
 const smokeUserDataDir = join(smokeDataDir, 'user-data')
 // 隔离的 userData 目录（跟着 smokeDataDir 一起删）。
@@ -77,7 +77,7 @@ async function run() {
   writeFileSync(smokeDataPath, JSON.stringify({ users: [smokeInitialUser], currentUserId: smokeInitialUser.id, recentLaunchers: smokeRecentLaunchers, settings: smokeInitialSettings }, null, 2), 'utf8')
   const child = spawn(exePath, ['--user-data-dir=' + smokeUserDataDir], {
     cwd: process.cwd(),
-    env: { ...process.env, ATOOLBOX_SMOKE: '1', ATOOLBOX_SMOKE_LOCAL_DATA: '1', ATOOLBOX_SMOKE_UPDATE_AVAILABLE: '1', ATOOLBOX_SMOKE_SHORTCUT: process.env.SMOKE_DESKTOP_SHORTCUT || 'CommandOrControl+Alt+Shift+F12', ATOOLBOX_DATA_PATH: smokeDataPath },
+    env: { ...process.env, TOOLZEN_SMOKE: '1', TOOLZEN_SMOKE_LOCAL_DATA: '1', TOOLZEN_SMOKE_UPDATE_AVAILABLE: '1', TOOLZEN_SMOKE_SHORTCUT: process.env.SMOKE_DESKTOP_SHORTCUT || 'CommandOrControl+Alt+Shift+F12', TOOLZEN_DATA_PATH: smokeDataPath },
     stdio: ['ignore', 'pipe', 'pipe']
   })
   // Desktop child process.
@@ -93,7 +93,7 @@ async function run() {
     await new Promise((resolvePromise, rejectPromise) => {
       child.stdout.on('data', (chunk) => {
         output += chunk.toString()
-        const match = output.match(/ATOOLBOX_SMOKE_STATUS (\{[^\n]+\})/)
+        const match = output.match(/TOOLZEN_SMOKE_STATUS (\{[^\n]+\})/)
         // Smoke status output match.
         if (!match) return
         const status = JSON.parse(match[1])
@@ -247,7 +247,7 @@ async function run() {
       child.stderr.on('data', (chunk) => { output += chunk.toString() })
       child.on('error', rejectPromise)
       child.on('exit', (code) => {
-        if (!output.includes('ATOOLBOX_SMOKE_STATUS')) rejectPromise(new Error('desktop exited before smoke status, code=' + code + ', output=' + output))
+        if (!output.includes('TOOLZEN_SMOKE_STATUS')) rejectPromise(new Error('desktop exited before smoke status, code=' + code + ', output=' + output))
       })
     })
     console.log('smoke-desktop: ok')

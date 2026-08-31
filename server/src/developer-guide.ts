@@ -17,9 +17,9 @@ type DeveloperGuideRow = {
 const GUIDE_KEY = 'plugin-development'
 // 插件开发指南的唯一键。
 const DEFAULT_DEVELOPER_GUIDE = [
-  '# AToolBox 插件开发指南',
+  '# ToolZen 插件开发指南',
   '',
-  'AToolBox 插件使用 Vue 3 + Vite 开发，构建后的 ESM 组件由宿主动态加载。插件包上传后按版本托管，审核通过并发布后才会出现在商店。',
+  'ToolZen 插件使用 Vue 3 + Vite 开发，构建后的 ESM 组件由宿主动态加载。插件包上传后按版本托管，审核通过并发布后才会出现在商店。',
   '',
   '## 基本约定',
   '',

@@ -11,7 +11,7 @@ const dotenv = require('dotenv')
 dotenv.config({ path: join(process.cwd(), 'server/.env') })
 dotenv.config()
 
-const smokeSqliteFile = join(process.cwd(), 'data', 'atoolbox-store-roles-smoke.db')
+const smokeSqliteFile = join(process.cwd(), 'data', 'toolzen-store-roles-smoke.db')
 // SQLite 冒烟库文件，与真实库和 smoke-store 的库都隔离。
 const smokeDataDir = join(process.cwd(), 'data', 'smoke-roles')
 // 冒烟专用数据目录：本用例会建备份，落在 <DATA_DIR>/backups 下，别混进本机开发时留的备份。
@@ -221,7 +221,7 @@ async function run() {
     await request('GET', '/api/admin/users', null, developerToken, [403])
     const initialGuide = await request('GET', '/api/admin/developer-guide', null, developerToken)
     // 开发者只读获取到的初始指南。
-    assert(initialGuide.payload.data.content.includes('# AToolBox 插件开发指南'), 'developer guide seed content is missing')
+    assert(initialGuide.payload.data.content.includes('# ToolZen 插件开发指南'), 'developer guide seed content is missing')
     assert(initialGuide.payload.data.canEdit === false, 'developer must not receive guide edit capability')
     await request('PUT', '/api/admin/developer-guide', { content: '# developer overwrite' }, developerToken, [403])
 

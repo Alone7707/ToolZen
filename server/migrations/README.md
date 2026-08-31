@@ -2,7 +2,7 @@
 
 ## 变更说明
 
-插件商店的所有数据（星数、下载量、版本号、主页等）已从 JSON 文件迁移到数据库中。服务端只使用 SQLite，库文件默认落在 `data/atoolbox.db`（可用 `DB_SQLITE_FILE` / `DATA_DIR` 覆盖）。
+插件商店的所有数据（星数、下载量、版本号、主页等）已从 JSON 文件迁移到数据库中。服务端只使用 SQLite，库文件默认落在 `data/toolzen.db`（可用 `DB_SQLITE_FILE` / `DATA_DIR` 覆盖）。
 
 ### 数据表
 
@@ -55,7 +55,7 @@ npx tsx server/migrations/test_store_migration.ts
 或直接查库：
 
 ```bash
-sqlite3 data/atoolbox.db "SELECT id, name, code, version, status, download_count FROM store_plugins;"
+sqlite3 data/toolzen.db "SELECT id, name, code, version, status, download_count FROM store_plugins;"
 ```
 
 ## 官方插件配置
@@ -87,7 +87,7 @@ sqlite3 data/atoolbox.db "SELECT id, name, code, version, status, download_count
 1. 从数据库导出数据到 JSON：
 
 ```bash
-sqlite3 -json data/atoolbox.db "SELECT * FROM store_plugins;" > store-plugins-export.json
+sqlite3 -json data/toolzen.db "SELECT * FROM store_plugins;" > store-plugins-export.json
 ```
 
 2. 按 `DevStorePluginRecord` 的字段名（camelCase）转换后保存到 `data/store-plugins.json`

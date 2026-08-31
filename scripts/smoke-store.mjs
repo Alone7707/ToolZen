@@ -11,7 +11,7 @@ const dotenv = require('dotenv')
 dotenv.config({ path: join(process.cwd(), 'server/.env') })
 dotenv.config()
 
-const smokeSqliteFile = join(process.cwd(), 'data', 'atoolbox-store-smoke.db')
+const smokeSqliteFile = join(process.cwd(), 'data', 'toolzen-store-smoke.db')
 // SQLite 冒烟库文件，与真实库隔离。
 
 /**
@@ -290,7 +290,7 @@ async function run() {
     assert(officialUploaded.payload.data.official === true, 'official upload lost official flag')
     assert(officialUploaded.payload.data.builtin === false, 'official remote upload was marked builtin')
     assert(officialUploaded.payload.data.runtime === 'vue', 'official remote upload runtime mismatch')
-    assert(officialUploaded.payload.data.author === 'AToolBox Official', 'official upload author mismatch')
+    assert(officialUploaded.payload.data.author === 'ToolZen Official', 'official upload author mismatch')
     assert(officialUploaded.payload.data.authorUserId === 0, 'official upload must be platform-owned')
     assert(officialUploaded.payload.data.publishedVersion === '1.0.0', 'official upload publishedVersion mismatch')
     assert(officialUploaded.payload.data.featured === true, 'official upload did not atomically set featured state')

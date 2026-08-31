@@ -1,6 +1,6 @@
 # 后端部署文档
 
-AToolBox 服务端（`server/`）的部署说明。涵盖 Docker Compose 与裸机两种方式、环境变量清单、反向代理、备份与排障。
+ToolZen 服务端（`server/`）的部署说明。涵盖 Docker Compose 与裸机两种方式、环境变量清单、反向代理、备份与排障。
 
 ---
 
@@ -21,9 +21,9 @@ AToolBox 服务端（`server/`）的部署说明。涵盖 Docker Compose 与裸�
 
 ```text
 data/
-├── atoolbox.db          # SQLite 主库（9 张表，含后台改过的配置 system_settings）
-├── atoolbox.db-wal      # WAL 日志，运行期存在
-├── atoolbox.db-shm      # 共享内存索引，运行期存在
+├── toolzen.db          # SQLite 主库（9 张表，含后台改过的配置 system_settings）
+├── toolzen.db-wal      # WAL 日志，运行期存在
+├── toolzen.db-shm      # 共享内存索引，运行期存在
 ├── runtime-config.json  # 运行时配置覆盖（可选）
 ├── backups/             # 后台「系统设置 → 数据备份」生成的整库副本，只留最近 10 份
 ├── store-packages/      # 商店插件包，按 <code>/<version>/ 分层
@@ -113,8 +113,8 @@ docker compose logs -f server
 启动成功的标志：
 
 ```text
-AToolBox server running at http://localhost:3000
-已连接 SQLite /app/data/atoolbox.db
+ToolZen server running at http://localhost:3000
+已连接 SQLite /app/data/toolzen.db
 [email] SMTP 已配置，注册邮箱验证码将真实发信
 ```
 
@@ -122,7 +122,7 @@ AToolBox server running at http://localhost:3000
 
 ```bash
 curl http://localhost:3000/api/health/db
-# {"code":200,"message":"success","data":{"connected":true,"driver":"sqlite","database":"SQLite /app/data/atoolbox.db"}}
+# {"code":200,"message":"success","data":{"connected":true,"driver":"sqlite","database":"SQLite /app/data/toolzen.db"}}
 ```
 
 ### 3.5 常用运维命令
@@ -198,22 +198,22 @@ cd server && npm start        # node dist/main.js
 
 ### 4.4 用 systemd 托管
 
-`/etc/systemd/system/atoolbox.service`：
+`/etc/systemd/system/toolzen.service`：
 
 ```ini
 [Unit]
-Description=AToolBox Server
+Description=ToolZen Server
 After=network.target
 
 [Service]
 Type=simple
-User=atoolbox
-WorkingDirectory=/opt/atoolbox/server
+User=toolzen
+WorkingDirectory=/opt/toolzen/server
 ExecStart=/usr/bin/node dist/main.js
 Restart=always
 RestartSec=5
 Environment=NODE_ENV=production
-EnvironmentFile=/opt/atoolbox/server/.env
+EnvironmentFile=/opt/toolzen/server/.env
 
 [Install]
 WantedBy=multi-user.target
@@ -221,8 +221,8 @@ WantedBy=multi-user.target
 
 ```bash
 sudo systemctl daemon-reload
-sudo systemctl enable --now atoolbox
-sudo journalctl -u atoolbox -f
+sudo systemctl enable --now toolzen
+sudo journalctl -u toolzen -f
 ```
 
 `WorkingDirectory` 必须固定——`DATA_DIR` 默认值和商店插件包路径都相对它解析（见 §8）。
@@ -255,7 +255,7 @@ sudo journalctl -u atoolbox -f
 | `PORT` | `3000` | HTTP 监听端口 |
 | `NODE_ENV` | 空 | 生产部署必须设为 `production`，用于生产配置、密钥与邮件策略；角色权限始终按数据库角色执行 |
 | `DATA_DIR` | `<cwd>/data` | 数据目录；Docker 里必须指向挂载卷 |
-| `DB_SQLITE_FILE` | `<DATA_DIR>/atoolbox.db` | 库文件路径，相对路径按启动目录解析 |
+| `DB_SQLITE_FILE` | `<DATA_DIR>/toolzen.db` | 库文件路径，相对路径按启动目录解析 |
 | `DB_CONNECT_RETRIES` | `1` | 库文件被独占时的重试次数 |
 | `DB_CONNECT_RETRY_DELAY_MS` | `2000` | 重试间隔 |
 | `SYSTEM_SETTINGS_DISABLED` | 空 | 填 `true` 时忽略后台配置，一切按环境变量生效（见 5.0） |
@@ -341,8 +341,8 @@ curl -X PUT http://<host>:3000/api/admin/users/2/role \
 没有带外恢复通道，唯一出路是直接改库：
 
 ```bash
-docker compose exec server sh -c "sqlite3 /app/data/atoolbox.db 'SELECT id,username,role FROM users'"
-docker compose exec server sh -c "sqlite3 /app/data/atoolbox.db \"UPDATE users SET role='founder' WHERE id=<你的 uid>\""
+docker compose exec server sh -c "sqlite3 /app/data/toolzen.db 'SELECT id,username,role FROM users'"
+docker compose exec server sh -c "sqlite3 /app/data/toolzen.db \"UPDATE users SET role='founder' WHERE id=<你的 uid>\""
 ```
 
 改完立刻生效，不用重启——权限每次请求都从库里读。
@@ -426,10 +426,10 @@ CI 只把安装包传到 GitHub Release。要让客户端看见新版本，得�
 ```nginx
 server {
     listen 443 ssl http2;
-    server_name atoolbox.example.com;
+    server_name toolzen.example.com;
 
-    ssl_certificate     /etc/letsencrypt/live/atoolbox.example.com/fullchain.pem;
-    ssl_certificate_key /etc/letsencrypt/live/atoolbox.example.com/privkey.pem;
+    ssl_certificate     /etc/letsencrypt/live/toolzen.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/toolzen.example.com/privkey.pem;
 
     # 客户端安装包上传走 PUT /api/admin/app-releases/:id/package，一个 Windows 安装包两百兆上下，
     # 服务端自己的上限是 2GB（MAX_RELEASE_SIZE_BYTES），这里必须跟上，否则 nginx 会先回 413。
@@ -455,7 +455,7 @@ server {
 
 server {
     listen 80;
-    server_name atoolbox.example.com;
+    server_name toolzen.example.com;
     return 301 https://$host$request_uri;
 }
 ```
@@ -473,7 +473,7 @@ server {
 `server/src/store.ts` 里商店包目录写死为 `join(process.cwd(), 'data', 'store-packages')`，**不走 `getDataDir()`**。
 
 - Docker 下 `cwd=/app`、`DATA_DIR=/app/data`，两者恰好一致，没问题；
-- 裸机下若把 `DATA_DIR` 指向别处（如 `/var/lib/atoolbox`），库文件会去新路径，而插件包仍留在 `<启动目录>/data/store-packages`，数据被拆成两处，备份容易漏。
+- 裸机下若把 `DATA_DIR` 指向别处（如 `/var/lib/toolzen`），库文件会去新路径，而插件包仍留在 `<启动目录>/data/store-packages`，数据被拆成两处，备份容易漏。
 
 裸机部署建议：要么不改 `DATA_DIR` 只固定启动目录，要么两处路径一起确认。
 
@@ -504,7 +504,7 @@ Compose 默认的 `pull_policy: missing` 意思是「本地已有这个镜像就
 
 ### 9.1 在后台点一下（日常用这个）
 
-以管理员登录 `/admin`，进「系统设置 → 数据备份 → 立即备份」。它在服务运行中执行 `VACUUM INTO`，产出一个**独立完整**的 `.db` 文件落到 `data/backups/atoolbox-YYYYMMDD-HHMMSS.db`，不需要停服，也不会像 `cp` 那样丢掉尚未 checkpoint 的 WAL 事务。
+以管理员登录 `/admin`，进「系统设置 → 数据备份 → 立即备份」。它在服务运行中执行 `VACUUM INTO`，产出一个**独立完整**的 `.db` 文件落到 `data/backups/toolzen-YYYYMMDD-HHMMSS.db`，不需要停服，也不会像 `cp` 那样丢掉尚未 checkpoint 的 WAL 事务。
 
 - 只保留最近 **10** 份，新建时自动删掉更旧的；被删掉的文件名会写进操作日志。
 - 备份期间其他数据库请求会排在它后面（同一条串行队列），库大时接口会短暂变慢，别在高峰点。
@@ -518,7 +518,7 @@ Compose 默认的 `pull_policy: missing` 意思是「本地已有这个镜像就
 
 ```bash
 docker compose stop server
-tar czf atoolbox-backup-$(date +%F).tar.gz data/
+tar czf toolzen-backup-$(date +%F).tar.gz data/
 docker compose start server
 ```
 
@@ -526,7 +526,7 @@ docker compose start server
 
 ```bash
 docker compose exec server \
-  sh -c 'apk add --no-cache sqlite >/dev/null && sqlite3 /app/data/atoolbox.db ".backup /app/data/backup.db"'
+  sh -c 'apk add --no-cache sqlite >/dev/null && sqlite3 /app/data/toolzen.db ".backup /app/data/backup.db"'
 ```
 
 直接 `cp` 单个 `.db` 文件而不带 `-wal` 是**不安全**的，会丢掉尚未 checkpoint 的事务。
@@ -537,8 +537,8 @@ docker compose exec server \
 
 ```bash
 docker compose stop server
-cp data/backups/atoolbox-YYYYMMDD-HHMMSS.db data/atoolbox.db
-rm -f data/atoolbox.db-wal data/atoolbox.db-shm
+cp data/backups/toolzen-YYYYMMDD-HHMMSS.db data/toolzen.db
+rm -f data/toolzen.db-wal data/toolzen.db-shm
 docker compose start server
 ```
 
@@ -548,8 +548,8 @@ docker compose start server
 
 ```bash
 docker compose down
-rm -f data/atoolbox.db data/atoolbox.db-wal data/atoolbox.db-shm
-tar xzf atoolbox-backup-2026-08-06.tar.gz
+rm -f data/toolzen.db data/toolzen.db-wal data/toolzen.db-shm
+tar xzf toolzen-backup-2026-08-06.tar.gz
 docker compose up -d
 ```
 
@@ -595,8 +595,8 @@ docker compose up -d
 | 开发（`pnpm dev`） | `app.isPackaged === false` | `http://127.0.0.1:3000` |
 | 生产（打包版） | `app.isPackaged === true` | `http://192.3.90.246:3000` |
 
-优先级：`ATOOLBOX_API_BASE_URL` > 环境默认值。所以开发时想连线上，用
-`ATOOLBOX_API_BASE_URL=http://192.3.90.246:3000 pnpm dev` 即可。
+优先级：`TOOLZEN_API_BASE_URL` > 环境默认值。所以开发时想连线上，用
+`TOOLZEN_API_BASE_URL=http://192.3.90.246:3000 pnpm dev` 即可。
 
 > **当前没有修改后端地址的界面入口。** 设置页只有 WebDAV 的「服务器地址 URL」（绑定 `settings.webdavUrl`），与后端 API 无关；`apiBaseUrl` 没有任何输入框绑定。
 
@@ -610,13 +610,13 @@ docker compose up -d
 **① 改本地数据文件**
 
 ```text
-打包版：%APPDATA%\AToolBox\atoolbox-data.json
-开发版：%APPDATA%\desktop-client\atoolbox-data.json
+打包版：%APPDATA%\ToolZen\toolzen-data.json
+开发版：%APPDATA%\desktop-client\toolzen-data.json
 ```
 
-改 `settings.apiBaseUrl` 后重启客户端。注意只有非内置地址才会被保留（见上）。路径也可用环境变量 `ATOOLBOX_DATA_PATH` 覆盖（`main/index.ts:325`）。
+改 `settings.apiBaseUrl` 后重启客户端。注意只有非内置地址才会被保留（见上）。路径也可用环境变量 `TOOLZEN_DATA_PATH` 覆盖（`main/index.ts:325`）。
 
-**② 环境变量 `ATOOLBOX_API_BASE_URL`**
+**② 环境变量 `TOOLZEN_API_BASE_URL`**
 
 每次启动都生效——只要数据文件里存的还是内置地址。用户手填过自定义地址后，该地址优先，环境变量不再覆盖。
 
@@ -654,7 +654,7 @@ docker compose exec server env | grep -E 'PORT|DATA_DIR|NODE_ENV|TRUST_PROXY|RAT
 只想确认库里被覆盖了哪些项（不含密钥的值）：
 
 ```bash
-docker compose exec server sh -c "sqlite3 /app/data/atoolbox.db 'SELECT setting_key, updated_at FROM system_settings'"
+docker compose exec server sh -c "sqlite3 /app/data/toolzen.db 'SELECT setting_key, updated_at FROM system_settings'"
 ```
 
 ---

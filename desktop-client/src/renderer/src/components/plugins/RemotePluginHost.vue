@@ -61,9 +61,9 @@ const apiContext = computed<PluginApiContext | null>(() => {
     permissions: props.permissions,
     getEnterAction: () => resolvedEnterAction.value,
     isDarkColors: () => Boolean(props.dark),
-    getPlatform: () => window.atoolbox?.getPlatform?.() || navigator.platform,
+    getPlatform: () => window.toolzen?.getPlatform?.() || navigator.platform,
     isDev: props.pluginType === 'local',
-    closeCurrentPlugin: props.detached ? () => { void window.atoolbox.closePluginWindow() } : undefined,
+    closeCurrentPlugin: props.detached ? () => { void window.toolzen.closePluginWindow() } : undefined,
     // 插件写的副标题要落到主窗体那条顶栏上；独立窗口里没人接这个事件，自然是空操作。
     onSubtitleChange: (text) => emit('subtitle', text)
   })

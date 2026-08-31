@@ -21,7 +21,7 @@ dotenv.config()
  * - admin / founder 通过申请时保持原角色，不被降级成 developer。
  */
 
-const smokeSqliteFile = join(process.cwd(), 'data', 'atoolbox-developer-application-smoke.db')
+const smokeSqliteFile = join(process.cwd(), 'data', 'toolzen-developer-application-smoke.db')
 // SQLite 冒烟库文件，与真实库及其他冒烟库都隔离。
 const smokeDataDir = join(process.cwd(), 'data', 'smoke-developer-application')
 // 冒烟专用数据目录。

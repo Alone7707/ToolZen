@@ -2,7 +2,7 @@
   "name": "desktop-client",
   "version": "0.0.14",
   "description": "Personal desktop productivity toolbox",
-  "author": "AToolBox",
+  "author": "ToolZen",
   "private": true,
   "main": "out/main/index.js",
   "scripts": {
@@ -42,8 +42,8 @@
     "vue-tsc": "^2.1.10"
   },
   "build": {
-    "appId": "com.alone.atoolbox",
-    "productName": "AToolBox",
+    "appId": "com.alone.toolzen",
+    "productName": "ToolZen",
     "electronVersion": "43.4.1",
     "npmRebuild": false,
     "directories": {
@@ -54,6 +54,7 @@
       "build/icon.png",
       "build/icon.ico",
       "build/icon.icns",
+      "build/float-ball-icon.png",
       "!node_modules/**"
     ],
     "win": {
@@ -67,14 +68,14 @@
       "target": [
         "dmg"
       ],
-      "artifactName": "AToolBox-${version}-${arch}.${ext}"
+      "artifactName": "ToolZen-${version}-${arch}.${ext}"
     },
     "linux": {
       "icon": "build/icon.png",
       "target": [
         "AppImage"
       ],
-      "artifactName": "AToolBox-${version}-${arch}.${ext}",
+      "artifactName": "ToolZen-${version}-${arch}.${ext}",
       "category": "Utility"
     },
     "nsis": {
@@ -84,7 +85,7 @@
       "createStartMenuShortcut": true,
       "installerIcon": "build/icon.ico",
       "uninstallerIcon": "build/icon.ico",
-      "artifactName": "AToolBox-Setup-${version}-${arch}.${ext}"
+      "artifactName": "ToolZen-Setup-${version}-${arch}.${ext}"
     }
   }
 }

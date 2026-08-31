@@ -105,7 +105,7 @@ async function loadCatalog(): Promise<void> {
   loading.value = true
   loadError.value = ''
   try {
-    catalog.value = await window.atoolbox.listStorePlugins()
+    catalog.value = await window.toolzen.listStorePlugins()
   } catch (error) {
     const message = error instanceof Error ? error.message : '商店目录加载失败'
     // 商店目录加载失败提示。

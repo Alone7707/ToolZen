@@ -1,6 +1,6 @@
-# AToolBox Plugin Spec v2 — 第三方插件开发规格
+# ToolZen Plugin Spec v2 — 第三方插件开发规格
 
-本规范定义 AToolBox 插件商店的**第三方插件**开发、打包、上传、审核与运行规则。服务端实现见 `server/src/store.ts`（`validateStoreManifest` 为校验的唯一事实来源），客户端加载见 `desktop-client/src/renderer/src/utils/remotePlugins.ts`。
+本规范定义 ToolZen 插件商店的**第三方插件**开发、打包、上传、审核与运行规则。服务端实现见 `server/src/store.ts`（`validateStoreManifest` 为校验的唯一事实来源），客户端加载见 `desktop-client/src/renderer/src/utils/remotePlugins.ts`。
 
 > 上手教程与目录结构详解见 [插件开发指南](./plugin-dev-guide.md)；本文为硬性规格参考。
 
@@ -180,7 +180,7 @@ const text = ref(props.initialText)
 | `config` | `Record<string, string \| number \| boolean>` | manifest 默认配置合并用户覆盖 |
 | `initialText` | `string` | 打开时带入文本（剪贴板识别 / 搜索）；无则 `''` |
 | `enterAction` | `{ code, type, payload }` | 本次进入动作：命中的 feature `code`（主入口 `main`、剪贴板 `clipboard`、跳转 `redirect`），`type` 为 `open`/`text`/`regex`/`over`/`img`，`payload` 为携带文本或图片 dataUrl |
-| `api` | `AToolBoxPluginApi \| null` | 宿主 API 对象（见下「宿主 api」）；浏览器直开预览等场景可能为 null，注意判空 |
+| `api` | `ToolZenPluginApi \| null` | 宿主 API 对象（见下「宿主 api」）；浏览器直开预览等场景可能为 null，注意判空 |
 
 ### 宿主 api（对齐 uTools window.utools）
 
@@ -204,7 +204,7 @@ const text = ref(props.initialText)
 | `setSubtitle` | `(text) => void` | — | 写宿主标题栏上的副标题（当前功能名），≤ 40 字；传 `''` 清掉。独立窗口内为无害空操作 |
 | `setDetachPayload` | `(fn \| null) => void` | — | 注册「双击标题栏分离时带走什么」，回调返回 `{ title?, featureCode?, initialText?, width?, height? }`；传 `null` 取消，此时落回本次进入动作的默认值 |
 
-`api` 由 `RemotePluginHost` 创建（实现见 `desktop-client/src/renderer/src/utils/pluginApi.ts`），存储命名空间为 `atoolbox-plugin-db:<code>:`。
+`api` 由 `RemotePluginHost` 创建（实现见 `desktop-client/src/renderer/src/utils/pluginApi.ts`），存储命名空间为 `toolzen-plugin-db:<code>:`。
 
 `detachWindow` 的 `options` 支持 `{ title?, featureCode?, initialText?, width?, height? }`。插件编码由宿主自动绑定，第三方插件不能替换自身身份或指定任意页面地址；同一 `pluginCode + featureCode` 重复调用时聚焦已有窗口。`setDetachPayload` 的回调返回值走同一份字段白名单，超出的字段一律丢弃。
 
@@ -241,7 +241,7 @@ const text = ref(props.initialText)
 </script>
 
 <template>
-  <main class="plugin-my-plugin">{{ text || 'Hello AToolBox plugin' }}</main>
+  <main class="plugin-my-plugin">{{ text || 'Hello ToolZen plugin' }}</main>
 </template>
 ```
 

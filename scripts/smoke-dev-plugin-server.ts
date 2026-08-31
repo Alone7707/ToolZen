@@ -23,7 +23,7 @@ function assert(condition: unknown, message: string): void {
   if (!condition) throw new Error(message)
 }
 
-const workspace = mkdtempSync(join(tmpdir(), 'atoolbox-dev-plugin-'))
+const workspace = mkdtempSync(join(tmpdir(), 'toolzen-dev-plugin-'))
 // 冒烟工作目录。
 const pluginDir = join(workspace, 'my_plugin')
 // 被托管的插件根目录。

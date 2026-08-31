@@ -1,4 +1,4 @@
-# AToolBox 第三方插件开发指南
+# ToolZen 第三方插件开发指南
 
 面向插件开发者的完整开发文档：从环境准备、目录结构、manifest 逐字段说明，到本地调试与上架发布。
 
@@ -8,7 +8,7 @@
 
 ## 1. 插件是什么、怎么被加载
 
-AToolBox 第三方插件源码使用 Vue 3 + Vite 开发，交付形态是一个**远程 Vue ESM 组件包**：
+ToolZen 第三方插件源码使用 Vue 3 + Vite 开发，交付形态是一个**远程 Vue ESM 组件包**：
 
 - 源码可正常使用 `.vue` 和 `.js` 文件，构建产物不打包 Vue，运行时从宿主 `window.Vue` 取；
 - 用户在商店安装时只保存元数据和入口地址 `entryUrl`，**不下载代码**；
@@ -196,7 +196,7 @@ const text = ref(props.initialText)
 </script>
 
 <template>
-  <main class="plugin-my-plugin">{{ text || 'Hello AToolBox plugin' }}</main>
+  <main class="plugin-my-plugin">{{ text || 'Hello ToolZen plugin' }}</main>
 </template>
 ```
 
@@ -270,13 +270,13 @@ setup(props) {
 
 ### 7.2 浏览器标准能力
 
-插件与宿主同渲染进程，除 `api` 外也可使用（其余 `window.atoolbox` 上的方法属宿主内部实现，随时可能变化，不要依赖）：
+插件与宿主同渲染进程，除 `api` 外也可使用（其余 `window.toolzen` 上的方法属宿主内部实现，随时可能变化，不要依赖）：
 
 | 能力 | 用法 | 对应权限声明 |
 |------|------|--------------|
 | 全屏取色 | `new window.EyeDropper().open()`（标准 EyeDropper API） | — |
 | 网络请求 | 标准 `fetch`（注意目标服务的 CORS） | `network:fetch` |
-| 哈希计算 | `await window.atoolbox.hashText({ algorithm: 'md5'\|'sha1'\|'sha256'…, text })` | — |
+| 哈希计算 | `await window.toolzen.hashText({ algorithm: 'md5'\|'sha1'\|'sha256'…, text })` | — |
 
 说明：
 
@@ -318,7 +318,7 @@ setup(props) {
 
 ### 8.2 clipboardRules：剪贴板快捷识别
 
-用户按全局快捷键唤出 AToolBox 时，宿主会检查剪贴板文本；命中你声明的规则时，自动填入搜索框并提示"打开你的插件"，命中文本会作为 `initialText` 传入（`enterAction.code` 为 `clipboard`）。
+用户按全局快捷键唤出 ToolZen 时，宿主会检查剪贴板文本；命中你声明的规则时，自动填入搜索框并提示"打开你的插件"，命中文本会作为 `initialText` 传入（`enterAction.code` 为 `clipboard`）。
 
 ```json
 {
@@ -371,7 +371,7 @@ setup(props) {
 | `远程插件入口须为 http(s) 地址` | entryUrl 不是 http(s) |
 | `远程插件未按规范导出组件` | 没有 `export default`（或 `export { Plugin }`），或导出的不是组件 |
 | 加载超时（20s） | 服务未启动 / CORS 拦截 / 网络不通 |
-| 白屏且控制台报 `window.Vue` 相关 | 没有使用模板的 Vite 配置，或没有通过 AToolBox 宿主加载 `dist` |
+| 白屏且控制台报 `window.Vue` 相关 | 没有使用模板的 Vite 配置，或没有通过 ToolZen 宿主加载 `dist` |
 
 ---
 

@@ -4,6 +4,7 @@ import { Modal, message } from 'ant-design-vue'
 import { computed, onMounted, ref } from 'vue'
 import { fetchPermissionsConfig, updateAdminPermissions } from '../api'
 import PageHeader from '../components/PageHeader.vue'
+import UserAvatar from '../components/UserAvatar.vue'
 import type {
   AdminPermission,
   AdminPermissionDefinition,
@@ -231,7 +232,7 @@ onMounted(load)
           :class="{ active: admin.id === selectedId }"
           @click="selectAdministrator(admin)"
         >
-          <span class="avatar">{{ (admin.nickname || admin.username).slice(0, 1).toUpperCase() }}</span>
+          <UserAvatar :name="admin.nickname || admin.username" :size="34" />
           <span class="administrator-main">
             <span class="administrator-name">{{ admin.nickname || admin.username }}</span>
             <span class="administrator-meta">{{ admin.username }} · uid {{ admin.id }}</span>
@@ -345,18 +346,6 @@ onMounted(load)
 .administrator-item.active {
   border-color: var(--accent);
   background: var(--accent-soft);
-}
-
-.avatar {
-  display: grid;
-  place-items: center;
-  width: 34px;
-  height: 34px;
-  flex-shrink: 0;
-  border-radius: 50%;
-  background: var(--accent);
-  color: #fff;
-  font-weight: 700;
 }
 
 .administrator-main {

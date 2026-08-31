@@ -35,7 +35,7 @@ export function useFeedbackShots(options: UseFeedbackShotsOptions) {
   /** 锁定主窗口可见，避免系统文件对话框把焦点抢走后启动器直接隐藏。 */
   async function holdWindowVisible(): Promise<void> {
     if (windowHoldActive) return
-    await window.atoolbox.holdWindowVisible()
+    await window.toolzen.holdWindowVisible()
     windowHoldActive = true
   }
 
@@ -43,7 +43,7 @@ export function useFeedbackShots(options: UseFeedbackShotsOptions) {
   async function releaseWindowVisible(): Promise<void> {
     if (!windowHoldActive) return
     windowHoldActive = false
-    await window.atoolbox.releaseWindowVisible()
+    await window.toolzen.releaseWindowVisible()
   }
 
   /**
@@ -84,7 +84,7 @@ export function useFeedbackShots(options: UseFeedbackShotsOptions) {
       return {
         dataBase64: canvas.toDataURL('image/jpeg', 0.9),
         mimeType: 'image/jpeg',
-        fileName: `atoolbox-feedback-${Date.now()}-${index}.jpg`
+        fileName: `toolzen-feedback-${Date.now()}-${index}.jpg`
       }
     } finally {
       URL.revokeObjectURL(objectUrl)
@@ -151,7 +151,7 @@ export function useFeedbackShots(options: UseFeedbackShotsOptions) {
             failure = `「${file.name}」压缩后仍然过大`
             continue
           }
-          const uploaded = await window.atoolbox.uploadFeedbackShot(compressed)
+          const uploaded = await window.toolzen.uploadFeedbackShot(compressed)
           // 图床上传结果。
           if (!shots.value.includes(uploaded.url)) shots.value = [...shots.value, uploaded.url]
         } catch (error) {

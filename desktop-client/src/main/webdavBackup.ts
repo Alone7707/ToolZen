@@ -9,11 +9,11 @@ export type WebDavConnectionSettings = {
 }
 
 export type WebDavBackupManifest = {
-  format: 'atoolbox-webdav-backup'
+  format: 'toolzen-webdav-backup' | 'atoolbox-webdav-backup'
   version: 1
   appVersion: string
   createdAt: string
-  dataFile: 'atoolbox-data.json'
+  dataFile: 'toolzen-data.json' | 'atoolbox-data.json'
 }
 
 export type WebDavBackupResult = {
@@ -51,7 +51,7 @@ export function normalizeWebDavUrl(url: string): string {
 export function normalizeWebDavRemotePath(remotePath: string): string {
   const pathSegments = remotePath.trim().split('/').filter((segment) => segment && segment !== '.' && segment !== '..')
   // 过滤后的远程目录片段。
-  return '/' + (pathSegments.length > 0 ? pathSegments.join('/') : 'AToolBox/backups')
+  return '/' + (pathSegments.length > 0 ? pathSegments.join('/') : 'ToolZen/backups')
 }
 
 /**
@@ -128,7 +128,7 @@ async function ensureWebDavRemoteDirectory(client: WebDAVClient, remotePath: str
 export async function createWebDavBackupArchive(data: unknown, appVersion: string, createdAt = new Date().toISOString()): Promise<Buffer> {
   const zipArchive = new JSZip()
   // WebDAV 备份压缩包实例。
-  const manifest: WebDavBackupManifest = { format: 'atoolbox-webdav-backup', version: 1, appVersion, createdAt, dataFile: 'atoolbox-data.json' }
+  const manifest: WebDavBackupManifest = { format: 'toolzen-webdav-backup', version: 1, appVersion, createdAt, dataFile: 'toolzen-data.json' }
   // WebDAV 备份清单。
   zipArchive.file('manifest.json', JSON.stringify(manifest, null, 2))
   zipArchive.file(manifest.dataFile, JSON.stringify(data, null, 2))
@@ -136,7 +136,7 @@ export async function createWebDavBackupArchive(data: unknown, appVersion: strin
 }
 
 /**
- * 解压并校验 AToolBox WebDAV ZIP 备份。
+ * 解压并校验 ToolZen WebDAV ZIP 备份。
  */
 export async function readWebDavBackupArchive(archive: Buffer): Promise<unknown> {
   let zipArchive: JSZip
@@ -156,8 +156,14 @@ export async function readWebDavBackupArchive(archive: Buffer): Promise<unknown>
   } catch {
     throw new Error('ZIP 备份清单格式无效')
   }
-  if (manifest.format !== 'atoolbox-webdav-backup' || manifest.version !== 1 || manifest.dataFile !== 'atoolbox-data.json') throw new Error('ZIP 备份格式或版本不受支持')
-  const dataEntry = zipArchive.file(manifest.dataFile)
+  const supportedFormat = manifest.format === 'toolzen-webdav-backup' || manifest.format === 'atoolbox-webdav-backup'
+  // 当前或旧版 WebDAV 备份格式。
+  const supportedDataFile = manifest.dataFile === 'toolzen-data.json' || manifest.dataFile === 'atoolbox-data.json'
+  // 当前或旧版 WebDAV 数据文件名。
+  if (!supportedFormat || manifest.version !== 1 || !supportedDataFile) throw new Error('ZIP 备份格式或版本不受支持')
+  const dataFile = manifest.dataFile as WebDavBackupManifest['dataFile']
+  // 已通过格式校验的应用数据文件名。
+  const dataEntry = zipArchive.file(dataFile)
   // ZIP 中的应用数据文件。
   if (!dataEntry) throw new Error('ZIP 备份缺少应用数据文件')
   try {
@@ -179,7 +185,7 @@ function toBackupBuffer(fileContents: unknown): Buffer {
 }
 
 /**
- * 列出 WebDAV 远程目录中的 AToolBox ZIP 备份。
+ * 列出 WebDAV 远程目录中的 ToolZen ZIP 备份。
  */
 export async function listWebDavBackups(settings: WebDavConnectionSettings): Promise<WebDavBackupFile[]> {
   const client = createWebDavClient(settings)
@@ -194,7 +200,7 @@ export async function listWebDavBackups(settings: WebDavConnectionSettings): Pro
     throw createWebDavOperationError(error, '读取备份列表')
   }
   return directoryContents
-    .filter((item) => item.type === 'file' && /^AToolBox-backup-.*\.zip$/i.test(item.basename))
+    .filter((item) => item.type === 'file' && /^(?:ToolZen|AToolBox)-backup-.*\.zip$/i.test(item.basename))
     .map((item) => ({ fileName: item.basename, remotePath: normalizeWebDavFilePath(item.filename), size: Number(item.size) || 0, lastModified: item.lastmod || '' }))
     .sort((leftItem, rightItem) => Date.parse(rightItem.lastModified) - Date.parse(leftItem.lastModified) || rightItem.fileName.localeCompare(leftItem.fileName))
 }
@@ -229,10 +235,10 @@ export async function testWebDavConnection(settings: WebDavConnectionSettings): 
   const remotePath = normalizeWebDavRemotePath(settings.remotePath)
   // 规范化后的远程备份目录。
   await ensureWebDavRemoteDirectory(client, remotePath)
-  const testFilePath = `${remotePath}/.atoolbox-connection-test.tmp`
+  const testFilePath = `${remotePath}/.toolzen-connection-test.tmp`
   // 用于验证远程目录写入权限的临时文件路径。
   try {
-    const uploaded = await client.putFileContents(testFilePath, Buffer.from('AToolBox WebDAV connection test', 'utf8'), { overwrite: true })
+    const uploaded = await client.putFileContents(testFilePath, Buffer.from('ToolZen WebDAV connection test', 'utf8'), { overwrite: true })
     // WebDAV 测试文件是否上传成功。
     if (!uploaded) throw new Error('服务器未确认测试文件写入成功')
   } catch (error) {
@@ -259,7 +265,7 @@ export async function uploadWebDavBackup(settings: WebDavConnectionSettings, dat
   // 待上传的 ZIP 备份数据。
   const timestamp = createdAt.replace(/[:.]/g, '-').replace('T', '_').replace('Z', '')
   // 适用于文件名的备份时间戳。
-  const fileName = `AToolBox-backup-${timestamp}.zip`
+  const fileName = `ToolZen-backup-${timestamp}.zip`
   // WebDAV 备份文件名。
   const remoteFilePath = `${remoteDirectory}/${fileName}`
   // WebDAV 备份完整路径。

@@ -67,17 +67,17 @@ function toErrorMessage(error: unknown, fallback: string): string {
 
 /** 关闭当前窗口。 */
 function closeWindow(): void {
-  void window.atoolbox.closeDeveloperWindow()
+  void window.toolzen.closeDeveloperWindow()
 }
 
 /** 最小化当前窗口。 */
 function minimizeWindow(): void {
-  void window.atoolbox.minimizeDeveloperWindow()
+  void window.toolzen.minimizeDeveloperWindow()
 }
 
 /** 在最大化与还原之间切换当前窗口。 */
 async function toggleMaximize(): Promise<void> {
-  const state = await window.atoolbox.toggleDeveloperWindowMaximize()
+  const state = await window.toolzen.toggleDeveloperWindowMaximize()
   // 主进程完成切换后的窗口状态。
   if (state) isMaximized.value = state.maximized
 }
@@ -87,7 +87,7 @@ async function loadDevPlugins(silent = false): Promise<void> {
   isLoading.value = true
   devPluginError.value = ''
   try {
-    const result = await window.atoolbox.listDevPlugins()
+    const result = await window.toolzen.listDevPlugins()
     devPlugins.value = result.devPlugins
     devPluginPort.value = result.port
     plugins.value = result.plugins
@@ -103,7 +103,7 @@ async function addDevPlugin(): Promise<void> {
   devPluginBusyCode.value = 'add'
   devPluginError.value = ''
   try {
-    const result = await window.atoolbox.addDevPlugin()
+    const result = await window.toolzen.addDevPlugin()
     devPlugins.value = result.devPlugins
     plugins.value = result.plugins
     if (!result.canceled) setStatus(`调试插件「${result.record?.name || ''}」已加载`)
@@ -124,7 +124,7 @@ async function registerDevPluginPaths(paths: string[]): Promise<void> {
   devPluginBusyCode.value = 'add'
   devPluginError.value = ''
   try {
-    const result = await window.atoolbox.addDevPluginPaths(paths)
+    const result = await window.toolzen.addDevPluginPaths(paths)
     devPlugins.value = result.devPlugins
     plugins.value = result.plugins
     devPluginError.value = result.failures.map((item) => `${item.path}：${item.message}`).join('；')
@@ -142,7 +142,7 @@ async function reloadDevPlugin(code: string): Promise<void> {
   devPluginBusyCode.value = code
   devPluginError.value = ''
   try {
-    const result = await window.atoolbox.reloadDevPlugin(code)
+    const result = await window.toolzen.reloadDevPlugin(code)
     devPlugins.value = result.devPlugins
     plugins.value = result.plugins
     setStatus(`「${result.record.name}」已重新加载`)
@@ -158,7 +158,7 @@ async function removeDevPlugin(code: string): Promise<void> {
   devPluginBusyCode.value = code
   devPluginError.value = ''
   try {
-    const result = await window.atoolbox.removeDevPlugin(code)
+    const result = await window.toolzen.removeDevPlugin(code)
     devPlugins.value = result.devPlugins
     plugins.value = result.plugins
     setStatus('已移除调试插件')
@@ -172,7 +172,7 @@ async function removeDevPlugin(code: string): Promise<void> {
 /** 在系统文件管理器中打开该调试插件目录。 */
 async function openDevPluginDirectory(code: string): Promise<void> {
   try {
-    await window.atoolbox.openDevPluginDirectory(code)
+    await window.toolzen.openDevPluginDirectory(code)
   } catch (error) {
     devPluginError.value = toErrorMessage(error, '打开目录失败')
   }
@@ -194,7 +194,7 @@ async function openDevPluginInMain(code: string): Promise<void> {
   }
   devPluginError.value = ''
   try {
-    await window.atoolbox.openDevPluginInMainWindow(code)
+    await window.toolzen.openDevPluginInMainWindow(code)
     setStatus(`已在主窗体打开「${plugin.name}」`)
   } catch (error) {
     devPluginError.value = toErrorMessage(error, '打开调试失败')
@@ -205,7 +205,7 @@ async function openDevPluginInMain(code: string): Promise<void> {
 async function openDeveloperAdmin(): Promise<void> {
   if (!adminUrl.value) return
   try {
-    await window.atoolbox.openExternalUrl(adminUrl.value)
+    await window.toolzen.openExternalUrl(adminUrl.value)
   } catch (error) {
     devPluginError.value = toErrorMessage(error, '打开后台失败')
   }
@@ -214,7 +214,7 @@ async function openDeveloperAdmin(): Promise<void> {
 /** 用系统浏览器打开插件开发文档。 */
 async function openDeveloperDocs(): Promise<void> {
   try {
-    await window.atoolbox.openExternalUrl('https://docs.a-tools.cc.cd/')
+    await window.toolzen.openExternalUrl('https://docs.toolzen.top/')
   } catch (error) {
     devPluginError.value = toErrorMessage(error, '打开开发文档失败')
   }
@@ -258,7 +258,7 @@ async function handleDrop(event: DragEvent): Promise<void> {
     setStatus('没有识别到拖入的文件夹')
     return
   }
-  const paths = files.map((file) => window.atoolbox.getDroppedPath(file)).filter((path) => Boolean(path))
+  const paths = files.map((file) => window.toolzen.getDroppedPath(file)).filter((path) => Boolean(path))
   // 拖入项对应的本地绝对路径。
   if (!paths.length) {
     setStatus('读不到拖入项的本地路径，请改用「选择插件目录」', 5000)
@@ -276,12 +276,12 @@ function preventWindowDrop(event: DragEvent): void {
 async function initializeDeveloperWindow(): Promise<void> {
   document.title = '开发者专区'
   try {
-    systemTheme.value = await window.atoolbox.getSystemTheme()
-    const data = await window.atoolbox.getData()
+    systemTheme.value = await window.toolzen.getSystemTheme()
+    const data = await window.toolzen.getData()
     // 应用数据：这里只用它的主题与服务端地址。
     themeSetting.value = data.settings.theme
     apiBaseUrl.value = data.settings.apiBaseUrl || ''
-    const windowState = await window.atoolbox.getDeveloperWindowState()
+    const windowState = await window.toolzen.getDeveloperWindowState()
     // 当前窗口的原生状态。
     isMaximized.value = Boolean(windowState?.maximized)
   } catch (error) {
@@ -291,16 +291,16 @@ async function initializeDeveloperWindow(): Promise<void> {
 }
 
 onMounted(() => {
-  removeThemeSettingChangedListener = window.atoolbox.onThemeSettingChanged((theme) => {
+  removeThemeSettingChangedListener = window.toolzen.onThemeSettingChanged((theme) => {
     themeSetting.value = theme
   })
-  removeSystemThemeChangedListener = window.atoolbox.onSystemThemeChanged((theme) => {
+  removeSystemThemeChangedListener = window.toolzen.onSystemThemeChanged((theme) => {
     systemTheme.value = theme
   })
-  removeMaximizedChangedListener = window.atoolbox.onDeveloperWindowMaximizedChanged((maximized) => {
+  removeMaximizedChangedListener = window.toolzen.onDeveloperWindowMaximizedChanged((maximized) => {
     isMaximized.value = maximized
   })
-  removeDevPluginsChangedListener = window.atoolbox.onDevPluginsChanged(() => {
+  removeDevPluginsChangedListener = window.toolzen.onDevPluginsChanged(() => {
     void loadDevPlugins(true)
   })
   window.addEventListener('dragover', preventWindowDrop)

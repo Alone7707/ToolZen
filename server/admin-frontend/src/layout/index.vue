@@ -22,10 +22,12 @@ import { visibleNavigationRoutes } from './navigation'
  * 侧边栏折叠状态才能跨页存活。
  */
 
-const COLLAPSE_KEY = 'atoolbox_admin_sidebar_collapsed'
+const COLLAPSE_KEY = 'toolzen_admin_sidebar_collapsed'
 // 折叠状态存储键。窄屏用户每次进来都要重折一次太烦，存住。
+const LEGACY_COLLAPSE_KEY = 'atoolbox_admin_sidebar_collapsed'
+// AToolBox 旧版折叠状态存储键。
 
-const collapsed = ref(localStorage.getItem(COLLAPSE_KEY) === '1')
+const collapsed = ref((localStorage.getItem(COLLAPSE_KEY) || localStorage.getItem(LEGACY_COLLAPSE_KEY)) === '1')
 // 侧边栏是否折叠。只在桌面端有意义，手机端没有侧边栏可折。
 
 const route = useRoute()

@@ -21,7 +21,7 @@ let githubPort = 0
 // 假 GitHub 服务端口，运行时选。
 const timeoutMs = 30000
 // 服务启动最长等待时间。
-const smokeSqliteFile = resolve(process.cwd(), 'data', 'atoolbox-app-release-github-smoke.db')
+const smokeSqliteFile = resolve(process.cwd(), 'data', 'toolzen-app-release-github-smoke.db')
 // 与真实库隔离的冒烟数据库。
 const smokeDataDir = resolve(process.cwd(), 'data', 'smoke-app-release-github')
 // 与真实安装包目录隔离的冒烟数据目录。
@@ -31,7 +31,7 @@ const founderUsername = 'release_github_admin'
 // 冒烟环境创始人用户名。
 const founderPassword = 'releaseGithub123456'
 // 冒烟环境创始人密码。
-const githubRepo = 'atoolbox-smoke/desktop'
+const githubRepo = 'toolzen-smoke/desktop'
 // 假仓库名。
 const githubToken = 'ghp_fake_smoke_token'
 // 假访问令牌，只有假 GitHub 服务认它。
@@ -42,25 +42,25 @@ const wrongDigest = 'sha256:' + '0'.repeat(64)
 
 /** 造一份看得出是哪个包的假安装包字节。 */
 function buildPackageBytes(label) {
-  return Buffer.from(`AToolBox smoke installer ${label}\n${'x'.repeat(4096)}`)
+  return Buffer.from(`ToolZen smoke installer ${label}\n${'x'.repeat(4096)}`)
 }
 
 /** 假 GitHub 上的资产表。digest 为 auto 时按当前字节实时算，模拟 GitHub 如实给出摘要。 */
 const githubAssets = new Map([
-  [9001, { id: 9001, name: 'AToolBox-Setup-1.2.0-x64.exe', bytes: buildPackageBytes('1.2.0 win32/x64'), digest: 'auto' }],
-  [9002, { id: 9002, name: 'AToolBox-1.2.0-arm64.dmg', bytes: buildPackageBytes('1.2.0 darwin/arm64'), digest: 'none' }],
-  [9003, { id: 9003, name: 'AToolBox-1.2.0-x86_64.AppImage', bytes: buildPackageBytes('1.2.0 linux/x64'), digest: 'none' }],
+  [9001, { id: 9001, name: 'ToolZen-Setup-1.2.0-x64.exe', bytes: buildPackageBytes('1.2.0 win32/x64'), digest: 'auto' }],
+  [9002, { id: 9002, name: 'ToolZen-1.2.0-arm64.dmg', bytes: buildPackageBytes('1.2.0 darwin/arm64'), digest: 'none' }],
+  [9003, { id: 9003, name: 'ToolZen-1.2.0-x86_64.AppImage', bytes: buildPackageBytes('1.2.0 linux/x64'), digest: 'none' }],
   [9004, { id: 9004, name: 'install-unsigned-macos.sh', bytes: Buffer.from('#!/bin/sh\necho smoke\n'), digest: 'none' }],
-  [9005, { id: 9005, name: 'AToolBox-Setup-9.9.9-x64.exe', bytes: buildPackageBytes('9.9.9 坏包'), digest: 'wrong' }],
-  [9101, { id: 9101, name: 'AToolBox-Setup-1.0.0-x64.exe', bytes: buildPackageBytes('1.0.0 win32/x64'), digest: 'auto' }],
-  [9102, { id: 9102, name: 'AToolBox-Setup-1.1.0-x64.exe', bytes: buildPackageBytes('1.1.0 win32/x64'), digest: 'auto' }]
+  [9005, { id: 9005, name: 'ToolZen-Setup-9.9.9-x64.exe', bytes: buildPackageBytes('9.9.9 坏包'), digest: 'wrong' }],
+  [9101, { id: 9101, name: 'ToolZen-Setup-1.0.0-x64.exe', bytes: buildPackageBytes('1.0.0 win32/x64'), digest: 'auto' }],
+  [9102, { id: 9102, name: 'ToolZen-Setup-1.1.0-x64.exe', bytes: buildPackageBytes('1.1.0 win32/x64'), digest: 'auto' }]
 ])
 
 /** 假 GitHub 上的 Release 表。 */
 const githubReleases = new Map([
-  ['v1.2.0', { tag: 'v1.2.0', name: 'AToolBox v1.2.0', prerelease: true, assetIds: [9001, 9002, 9003, 9004] }],
-  ['v1.1.0', { tag: 'v1.1.0', name: 'AToolBox v1.1.0', prerelease: false, assetIds: [9102] }],
-  ['v1.0.0', { tag: 'v1.0.0', name: 'AToolBox v1.0.0', prerelease: false, assetIds: [9101] }],
+  ['v1.2.0', { tag: 'v1.2.0', name: 'ToolZen v1.2.0', prerelease: true, assetIds: [9001, 9002, 9003, 9004] }],
+  ['v1.1.0', { tag: 'v1.1.0', name: 'ToolZen v1.1.0', prerelease: false, assetIds: [9102] }],
+  ['v1.0.0', { tag: 'v1.0.0', name: 'ToolZen v1.0.0', prerelease: false, assetIds: [9101] }],
   ['v9.9.9-broken', { tag: 'v9.9.9-broken', name: '摘要对不上的构建', prerelease: true, assetIds: [9005] }]
 ])
 

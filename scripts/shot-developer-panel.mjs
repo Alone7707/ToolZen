@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path'
 /**
  * 个人中心开发者面板、以及插件页宿主标题栏的布局取证。
  *
- * 不加载 preload，渲染层因此拿不到 window.atoolbox，会自动退回 browserMock，
+ * 不加载 preload，渲染层因此拿不到 window.toolzen，会自动退回 browserMock，
  * 于是整个页面能脱离主进程独立跑起来——这正好够用来看排版。
  *
  * 「申请插件开发者」还在个人中心里（点侧栏进入），「开发者专区」已经搬进独立窗口，
@@ -29,7 +29,7 @@ function settle(ms) {
 /** 在页面里点开个人中心的指定子页，并按需要伪造一个已登录的开发者账号。 */
 function buildSetupScript(asDeveloper, theme = 'light') {
   return `(async () => {
-    const store = JSON.parse(localStorage.getItem('atoolbox-browser-data') || '{}')
+    const store = JSON.parse(localStorage.getItem('toolzen-browser-data') || '{}')
     store.currentUserId = 1
     store.currentUser = {
       id: 1,
@@ -41,7 +41,7 @@ function buildSetupScript(asDeveloper, theme = 'light') {
       isDeveloper: ${asDeveloper}
     }
     store.settings = Object.assign({}, store.settings, { theme: ${JSON.stringify(theme)} })
-    localStorage.setItem('atoolbox-browser-data', JSON.stringify(store))
+    localStorage.setItem('toolzen-browser-data', JSON.stringify(store))
     return true
   })()`
 }
@@ -214,7 +214,7 @@ async function seedDevPlugins(window) {
         code: 'plugin_example',
         name: '示例插件',
         version: '1.0.0',
-        directory: 'D:\\\\work\\\\atoolbox-plugins\\\\plugin-api-example\\\\dist',
+        directory: 'D:\\\\work\\\\toolzen-plugins\\\\plugin-api-example\\\\dist',
         entryFile: 'index.mjs',
         revision: 3,
         available: true,
@@ -224,14 +224,14 @@ async function seedDevPlugins(window) {
         code: 'batch_rename',
         name: '批量重命名',
         version: '0.3.1',
-        directory: 'D:\\\\work\\\\atoolbox-plugins\\\\batch-rename-a-rather-long-folder-name',
+        directory: 'D:\\\\work\\\\toolzen-plugins\\\\batch-rename-a-rather-long-folder-name',
         entryFile: 'dist/index.mjs',
         revision: 1,
         available: false,
         entryUrl: ''
       }
     ]
-    window.atoolbox.listDevPlugins = async () => ({ devPlugins: records, plugins: [], port: 37610 })
+    window.toolzen.listDevPlugins = async () => ({ devPlugins: records, plugins: [], port: 37610 })
     const refresh = Array.from(document.querySelectorAll('.developer-panel button'))
       .find((button) => (button.textContent || '').includes('刷新'))
     if (refresh) refresh.click()
@@ -386,11 +386,11 @@ async function run() {
       reviewedAt: new Date().toISOString(),
       createdAt: new Date().toISOString()
     }
-    window.atoolbox.getDeveloperApplication = async () => ({
+    window.toolzen.getDeveloperApplication = async () => ({
       application: window.__shotRejected,
       role: 'user',
       isDeveloper: false,
-      currentUser: JSON.parse(localStorage.getItem('atoolbox-browser-data') || '{}').currentUser
+      currentUser: JSON.parse(localStorage.getItem('toolzen-browser-data') || '{}').currentUser
     })
     return true
   })()`)

@@ -28,9 +28,9 @@ const timeoutMs = Number(process.env.SMOKE_DEVELOPER_TIMEOUT || 180000)
 // 整体超时。
 const startedAt = Date.now()
 // 起始时刻，日志里带上耗时，卡在哪一步能一眼看出来。
-const smokeDataDir = mkdtempSync(join(tmpdir(), 'atoolbox-devwin-'))
+const smokeDataDir = mkdtempSync(join(tmpdir(), 'toolzen-devwin-'))
 // 临时数据目录。
-const smokeDataPath = join(smokeDataDir, 'atoolbox-data.json')
+const smokeDataPath = join(smokeDataDir, 'toolzen-data.json')
 // 临时数据文件：账号必须带开发者角色，否则主进程会直接拒绝开窗。
 const smokeUser = { id: 1, username: 'dev_smoke', nickname: '开发者烟测', email: 'dev@smoke.test', role: 'developer', createdAt: new Date().toISOString() }
 // 当前登录账号缓存。
@@ -350,9 +350,9 @@ async function waitForTitleBarStyle(session, label, expected, waitMs = 10000) {
 /** 从主窗体走「设置 - 保存」那条 IPC 切换标题栏风格，返回主进程规范化后的值。 */
 async function saveTitleBarStyle(mainSession, titleBarStyle) {
   const saved = await evaluate(mainSession, `(async () => {
-    const data = await window.atoolbox.getData()
+    const data = await window.toolzen.getData()
     // 当前应用数据：其余设置项照原样回写，只动标题栏风格这一项。
-    const settings = await window.atoolbox.saveSettings({ ...data.settings, titleBarStyle: ${JSON.stringify(titleBarStyle)} })
+    const settings = await window.toolzen.saveSettings({ ...data.settings, titleBarStyle: ${JSON.stringify(titleBarStyle)} })
     return settings.titleBarStyle
   })()`)
   assert(saved === titleBarStyle, '保存标题栏风格 ' + titleBarStyle + ' 后主进程回给的值是：' + saved)
@@ -366,7 +366,7 @@ async function run() {
 
   const child = spawn(process.execPath, [resolve(process.cwd(), 'node_modules', 'electron', 'cli.js'), `--remote-debugging-port=${debugPort}`, desktopDir], {
     cwd: process.cwd(),
-    env: { ...process.env, ATOOLBOX_DATA_PATH: smokeDataPath, ATOOLBOX_SMOKE_SHORTCUT: process.env.SMOKE_DEVELOPER_SHORTCUT || 'CommandOrControl+Alt+Shift+F11' },
+    env: { ...process.env, TOOLZEN_DATA_PATH: smokeDataPath, TOOLZEN_SMOKE_SHORTCUT: process.env.SMOKE_DEVELOPER_SHORTCUT || 'CommandOrControl+Alt+Shift+F11' },
     stdio: ['ignore', 'pipe', 'pipe']
   })
   // 桌面端子进程。
@@ -396,10 +396,10 @@ async function run() {
     log('主窗体已就绪')
 
     // 标题栏风格没写进烟测数据文件，主进程会按本机平台补默认值——两个独立窗口开出来就该是这个风格。
-    const platformTitleBarStyle = await evaluate(mainSession, 'window.atoolbox.getDefaultTitleBarStyle()')
+    const platformTitleBarStyle = await evaluate(mainSession, 'window.toolzen.getDefaultTitleBarStyle()')
     // 本机平台默认的标题栏风格。
     assert(platformTitleBarStyle === 'mac' || platformTitleBarStyle === 'win', '本机默认的标题栏风格不是 mac / win：' + JSON.stringify(platformTitleBarStyle))
-    const settingsStyle = await evaluate(mainSession, '(async () => (await window.atoolbox.getData()).settings.titleBarStyle)()')
+    const settingsStyle = await evaluate(mainSession, '(async () => (await window.toolzen.getData()).settings.titleBarStyle)()')
     // 规范化之后落到设置里的标题栏风格。
     assert(settingsStyle === platformTitleBarStyle, '老配置里没有标题栏风格时没有补成平台默认值：' + JSON.stringify(settingsStyle))
     log('标题栏风格按平台补到了默认值：' + platformTitleBarStyle)
@@ -442,7 +442,7 @@ async function run() {
     assertTitleBarLayout(await readTitleBarLayout(developerSession), '开发者专区窗口', platformTitleBarStyle)
 
     // 拖拽登记：真实的拖放拿不到，但拖放之后走的就是这一个通道。
-    const added = await evaluate(developerSession, `window.atoolbox.addDevPluginPaths([${JSON.stringify(pluginDir)}])`)
+    const added = await evaluate(developerSession, `window.toolzen.addDevPluginPaths([${JSON.stringify(pluginDir)}])`)
     assert(added.records.length === 1, '拖入示例插件目录没有登记成功：' + JSON.stringify(added))
     assert(added.failures.length === 0, '登记示例插件目录时报了错：' + JSON.stringify(added.failures))
     assert(added.devPlugins.some((item) => item.code === added.records[0].code && item.available), '登记后的调试插件不可用：' + JSON.stringify(added.devPlugins))
@@ -463,16 +463,16 @@ async function run() {
     assert(listed === 1, '登记成功但列表没有出现这一行：' + listed)
 
     // manifest.json 也应当被认成插件根目录。
-    const viaManifest = await evaluate(developerSession, `window.atoolbox.addDevPluginPaths([${JSON.stringify(join(pluginDir, 'manifest.json'))}])`)
+    const viaManifest = await evaluate(developerSession, `window.toolzen.addDevPluginPaths([${JSON.stringify(join(pluginDir, 'manifest.json'))}])`)
     assert(viaManifest.records.length === 1, '拖入 manifest.json 没有被归一成插件根目录：' + JSON.stringify(viaManifest))
 
     // 不存在的路径要给出可读原因，而不是把 ENOENT 原文摆到面板上。
-    const missing = await evaluate(developerSession, `window.atoolbox.addDevPluginPaths([${JSON.stringify(join(smokeDataDir, 'not-exist'))}])`)
+    const missing = await evaluate(developerSession, `window.toolzen.addDevPluginPaths([${JSON.stringify(join(smokeDataDir, 'not-exist'))}])`)
     assert(missing.records.length === 0, '不存在的路径竟然登记成功了')
     assert(missing.failures[0]?.message === '这个路径已经不存在了', '不存在的路径没有给出可读原因：' + JSON.stringify(missing.failures))
 
     // 通道只对开发者专区窗口开放。
-    const fromMain = await evaluateExpectingRejection(mainSession, `window.atoolbox.addDevPluginPaths([${JSON.stringify(pluginDir)}])`)
+    const fromMain = await evaluateExpectingRejection(mainSession, `window.toolzen.addDevPluginPaths([${JSON.stringify(pluginDir)}])`)
     assert(!fromMain.ok, '主窗体也能调拖拽登记通道')
     assert(fromMain.message.includes('只有开发者专区窗口'), '拒绝主窗体时的原因不对：' + fromMain.message)
     log('拖拽登记链路通过')
@@ -556,7 +556,7 @@ async function run() {
 
     // 插件独立窗口（官方插件的分离窗口走的是同一套外壳）仍然得能拖动顶部移动窗口。
     // 「打开调试」不再开它了，就按正常路径从主窗体分离一个出来测。
-    const detached = await evaluate(mainSession, `window.atoolbox.openPluginWindow({ pluginCode: ${JSON.stringify(devPluginCode)} })`)
+    const detached = await evaluate(mainSession, `window.toolzen.openPluginWindow({ pluginCode: ${JSON.stringify(devPluginCode)} })`)
     assert(detached === true, '主窗体分离插件独立窗口失败：' + JSON.stringify(detached))
     const pluginTarget = await waitForTarget((item) => item.url.includes('window=plugin'), '插件独立窗口')
     pluginSession = await openSession(pluginTarget.webSocketDebuggerUrl)
@@ -579,27 +579,27 @@ async function run() {
     log('标题栏风格可以在两个方向上实时切换')
 
     // 窗口控制。
-    const state = await evaluate(developerSession, 'window.atoolbox.getDeveloperWindowState()')
+    const state = await evaluate(developerSession, 'window.toolzen.getDeveloperWindowState()')
     assert(state && state.maximized === false, '开发者专区窗口初始状态不对：' + JSON.stringify(state))
-    const maximized = await evaluate(developerSession, 'window.atoolbox.toggleDeveloperWindowMaximize()')
+    const maximized = await evaluate(developerSession, 'window.toolzen.toggleDeveloperWindowMaximize()')
     assert(maximized && maximized.maximized === true, '开发者专区窗口没有最大化：' + JSON.stringify(maximized))
-    const restored = await evaluate(developerSession, 'window.atoolbox.toggleDeveloperWindowMaximize()')
+    const restored = await evaluate(developerSession, 'window.toolzen.toggleDeveloperWindowMaximize()')
     assert(restored && restored.maximized === false, '开发者专区窗口没有还原：' + JSON.stringify(restored))
 
     // 不能等这次调用的返回值：窗口一关，渲染进程就没了，那个 Promise 永远不会有结果。
-    await evaluate(developerSession, 'void window.atoolbox.closeDeveloperWindow()')
+    await evaluate(developerSession, 'void window.toolzen.closeDeveloperWindow()')
     await waitForTargetGone((item) => item.url.includes('window=developer'), '开发者专区窗口')
     log('窗口控制与关闭通过')
 
     // 关掉之后还得能再开：单例引用要在 closed 里归零，否则第二次点入口就没反应了。
-    const reopened = await evaluate(mainSession, 'window.atoolbox.openDeveloperWindow()')
+    const reopened = await evaluate(mainSession, 'window.toolzen.openDeveloperWindow()')
     assert(reopened === true, '关闭后再打开开发者专区窗口失败：' + JSON.stringify(reopened))
     await waitForTarget((item) => item.url.includes('window=developer'), '重新打开的开发者专区窗口')
     log('关闭后可以再次打开')
 
     // 角色校验：入口在界面上已按角色分流，但 IPC 是公开面，主进程这一道才是真正管用的。
     writeFileSync(smokeDataPath, JSON.stringify({ users: [{ ...smokeUser, role: 'user' }], currentUserId: smokeUser.id, settings: { theme: 'light' } }, null, 2), 'utf8')
-    const refused = await evaluateExpectingRejection(mainSession, 'window.atoolbox.openDeveloperWindow()')
+    const refused = await evaluateExpectingRejection(mainSession, 'window.toolzen.openDeveloperWindow()')
     assert(!refused.ok, '普通账号也能打开开发者专区窗口')
     assert(refused.message.includes('插件开发者权限'), '拒绝普通账号时的原因不对：' + refused.message)
     log('非开发者账号被拒绝')

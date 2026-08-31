@@ -1,4 +1,4 @@
-﻿# AToolBox Requirements Audit
+# ToolZen Requirements Audit
 
 This file maps the project document requirements to current implementation evidence.
 
@@ -13,7 +13,7 @@ Status values:
 | Requirement | Current evidence | Status | Remaining proof or work |
 | --- | --- | --- | --- |
 | Guest mode local-first access | Renderer no longer blocks workspace behind login; guest can use search, links, builtin plugins and local settings; plugin import and sync require login | Done | Smoke passed: rtk npm run smoke:guest. |
-| Launcher-style UI without uTools visual copy | Renderer uses AToolBox-specific light launcher layout with oversized search input, grouped icon grid, icon-style search results, real local application icons, hidden app type/path metadata, recent/pinned/featured sections and module sidebar | Done | Typecheck/build, guest smoke, browser preview and packaged desktop smoke passed after application icon refresh. |
+| Launcher-style UI without uTools visual copy | Renderer uses ToolZen-specific light launcher layout with oversized search input, grouped icon grid, icon-style search results, real local application icons, hidden app type/path metadata, recent/pinned/featured sections and module sidebar | Done | Typecheck/build, guest smoke, browser preview and packaged desktop smoke passed after application icon refresh. |
 | User register and login | server/src/main.ts auth APIs are the only account authority; desktop-client/src/main/index.ts auth IPC calls POST /api/auth/register + /api/auth/login and only caches the returned profile plus token; desktop-client/src/renderer/src/App.vue auth form | Done | Endpoint smoke passed: rtk npm run smoke:server. |
 | Password hashing | server/src/main.ts uses bcrypt and is the only place passwords are stored or verified; the desktop client keeps no password hash at all, and packaged desktop smoke asserts the local data file contains no passwordHash/salt field | Done | Server endpoint smoke and packaged desktop local-data smoke passed. |
 | Legacy local accounts discarded | desktop-client/src/main/index.ts hasLegacyLocalAccounts detects pre-server-auth records (passwordHash/salt) on read and clears users, currentUserId, pinnedLaunchers and serverToken so re-registration against the server is required | Done | Packaged desktop local-data smoke asserts the wipe and that no credentials are left on disk. |
@@ -78,7 +78,7 @@ Latest known passing commands:
 - rtk npm run smoke:docker-config
 - SQLite backend smoke passed: smoke:server + smoke:store + typecheck on 2026-08-06
 - Browser preview smoke: search results render as .search-results-panel.icon-result-grid with .icon-result-tile entries and zero legacy .result-item rows
-- Packaged exe launch smoke: desktop-client/release-final-shortcut-filter-zip/win-unpacked/AToolBox.exe started AToolBox process and passed local auth/data/settings/plugin/backup/tray/native-app-icon/QQ-dedupe/QQ-png-icon/renderer-image-icon/uninstall-filter smoke; sample status showed applicationCount=77, uninstallApplicationCount=0, applicationImageCount=77, applicationLetterIconCount=0, qqImageCount=1, qqLetterIconCount=0, iconTitleWhiteSpace=nowrap
+- Packaged exe launch smoke: desktop-client/release-final-shortcut-filter-zip/win-unpacked/ToolZen.exe started ToolZen process and passed local auth/data/settings/plugin/backup/tray/native-app-icon/QQ-dedupe/QQ-png-icon/renderer-image-icon/uninstall-filter smoke; sample status showed applicationCount=77, uninstallApplicationCount=0, applicationImageCount=77, applicationLetterIconCount=0, qqImageCount=1, qqLetterIconCount=0, iconTitleWhiteSpace=nowrap
 - Docker config smoke passed; compose runtime skipped because docker binary is not available on PATH and Docker Desktop/service/install entries were not found on 2026-07-06
 
 ## High Priority Remaining Work

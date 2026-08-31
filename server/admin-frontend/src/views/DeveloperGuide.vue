@@ -139,7 +139,7 @@ onBeforeUnmount(() => {
   <div>
     <PageHeader
       title="插件开发指南"
-      :subtitle="canEdit ? '编辑 Markdown 并发布到插件开发者后台' : 'AToolBox 插件开发与发布规范'"
+      :subtitle="canEdit ? '编辑 Markdown 并发布到插件开发者后台' : 'ToolZen 插件开发与发布规范'"
     >
       <template #actions>
         <a-button :disabled="loading || saving" @click="reloadGuide">

@@ -1,8 +1,8 @@
-# AToolBox 全量插件 API 示例
+# ToolZen 全量插件 API 示例
 
-该目录只用于演示 AToolBox 向第三方插件公开的能力，不包含文本编辑器、统计工具或其他业务功能。
+该目录只用于演示 ToolZen 向第三方插件公开的能力，不包含文本编辑器、统计工具或其他业务功能。
 
-开发文档中的“Electron Bridge 完整清单”包含账号、更新、商店、开发者专区、内部窗口等宿主内部通道；第三方插件模板只覆盖通过 `api` prop 稳定公开的能力，不直接调用 `window.atoolbox`。
+开发文档中的“Electron Bridge 完整清单”包含账号、更新、商店、开发者专区、内部窗口等宿主内部通道；第三方插件模板只覆盖通过 `api` prop 稳定公开的能力，不直接调用 `window.toolzen`。
 
 ## 文件
 
@@ -117,4 +117,4 @@ plugin-api-example/
 
 剪贴板读写需要 `clipboard:read` / `clipboard:write`，文件对话框需要 `file:dialog`。模板已在 Manifest 中声明这些权限。
 
-完整说明：[AToolBox 插件开发文档](https://docs.a-tools.cc.cd/)
+完整说明：[ToolZen 插件开发文档](https://docs.toolzen.top/)

@@ -3712,7 +3712,7 @@ button.search-profile-button {
 }
 
 /* 异步操作 loading 图标（登录、注册、保存、上传等）。 */
-@keyframes atoolbox-action-spin {
+@keyframes toolzen-action-spin {
   to {
     transform: rotate(360deg);
   }
@@ -3722,7 +3722,7 @@ button.search-profile-button {
 .avatar-crop-spinner,
 .app-update-progress-spinner {
   flex: none;
-  animation: atoolbox-action-spin 900ms linear infinite;
+  animation: toolzen-action-spin 900ms linear infinite;
 }
 
 .avatar-file-input {

@@ -31,9 +31,9 @@ function handleSelect(info: { key: string | number }): void {
 <template>
   <div class="sidebar">
     <div class="brand" :class="{ collapsed: props.collapsed }">
-      <span class="logo">A</span>
+      <img class="logo" src="../assets/app-icon.png" alt="ToolZen" draggable="false" />
       <span v-if="!props.collapsed" class="name">
-        {{ isDeveloper ? 'AToolBox 插件开发者后台' : 'AToolBox 管理后台' }}
+        {{ isDeveloper ? 'ToolZen 插件开发者后台' : 'ToolZen 管理后台' }}
       </span>
     </div>
 
@@ -83,15 +83,11 @@ function handleSelect(info: { key: string | number }): void {
 }
 
 .logo {
-  display: grid;
-  place-items: center;
   width: 28px;
   height: 28px;
   flex-shrink: 0;
   border-radius: 8px;
-  background: var(--accent);
-  color: #fff;
-  font-weight: 700;
+  object-fit: contain;
 }
 
 .name {

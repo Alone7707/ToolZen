@@ -136,7 +136,7 @@ jobs:
             # 手动自测也按版本号归档：标题就是 v<版本号>，一个版本一个 Release。
             #
             # 之前所有手动构建共用 dev-build 那一个预发布，结果反倒是最会堆积的：安装包文件名里
-            # 带版本号（AToolBox-Setup-0.0.2-x64.exe），跨版本就不同名，--clobber 覆盖不到，
+            # 带版本号（ToolZen-Setup-0.0.2-x64.exe），跨版本就不同名，--clobber 覆盖不到，
             # 于是每升一版就往同一个 Release 里多塞 6 个文件。按版本分开之后，同一个 Release 里
             # 的文件名每轮都一样，--clobber 真能覆盖，一个 Release 稳定就是那 6 个装包。
             #
@@ -201,9 +201,9 @@ jobs:
 
           shopt -s nullglob
           candidates=(
-            desktop-client/release/AToolBox-Setup-*.exe
-            desktop-client/release/AToolBox-*.dmg
-            desktop-client/release/AToolBox-*.AppImage
+            desktop-client/release/ToolZen-Setup-*.exe
+            desktop-client/release/ToolZen-*.dmg
+            desktop-client/release/ToolZen-*.AppImage
             desktop-client/release/install-unsigned-macos.sh
           )
           # 逐个确认文件真的在，别指望 nullglob：它只清理「没匹配上的通配符」，

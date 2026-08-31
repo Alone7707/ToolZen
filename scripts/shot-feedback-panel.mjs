@@ -5,7 +5,7 @@ import { resolve } from 'node:path'
 /**
  * 个人中心反馈面板的布局取证。
  *
- * 不加载 preload，渲染层因此拿不到 window.atoolbox，会自动退回 browserMock，整页能脱离
+ * 不加载 preload，渲染层因此拿不到 window.toolzen，会自动退回 browserMock，整页能脱离
  * 主进程独立跑起来。但 browserMock 里的反馈是空的（它刻意不假装提交真的发出去了），
  * 所以这里在页面里把那几个方法换成固定样本，才看得到列表行与对话气泡长什么样。
  *
@@ -80,7 +80,7 @@ function check(condition, message) {
 /** 伪造一个已登录账号并写死主题；browserMock 只在模块初始化时读一次，写完要重载。 */
 function buildSetupScript(theme) {
   return `(async () => {
-    const store = JSON.parse(localStorage.getItem('atoolbox-browser-data') || '{}')
+    const store = JSON.parse(localStorage.getItem('toolzen-browser-data') || '{}')
     store.currentUserId = 1
     store.currentUser = {
       id: 1,
@@ -92,7 +92,7 @@ function buildSetupScript(theme) {
       isDeveloper: false
     }
     store.settings = Object.assign({}, store.settings, { theme: ${JSON.stringify(theme)} })
-    localStorage.setItem('atoolbox-browser-data', JSON.stringify(store))
+    localStorage.setItem('toolzen-browser-data', JSON.stringify(store))
     return true
   })()`
 }
@@ -165,10 +165,10 @@ function buildFixtureScript() {
         }
       ]
     })
-    window.atoolbox.listFeedback = async () => ({ items, unread: 1 })
-    window.atoolbox.getFeedbackUnread = async () => 1
+    window.toolzen.listFeedback = async () => ({ items, unread: 1 })
+    window.toolzen.getFeedbackUnread = async () => 1
     // 按 ID 返回：只有 41 号带完整对话，33 号是已解决的，用来看「不接受追问」那一态。
-    window.atoolbox.getFeedbackDetail = async (id) => {
+    window.toolzen.getFeedbackDetail = async (id) => {
       if (Number(id) === detail.id) return { item: detail, unread: 0 }
       const hit = items.find((item) => item.id === Number(id)) || items[0]
       return { item: Object.assign({}, hit, { userUnread: false, replies: [] }), unread: 0 }
@@ -541,8 +541,8 @@ async function reportEmptyState(window) {
   await settle(700)
 
   const refreshed = await evaluate(window, `(() => {
-    window.atoolbox.listFeedback = async () => ({ items: [], unread: 0 })
-    window.atoolbox.getFeedbackUnread = async () => 0
+    window.toolzen.listFeedback = async () => ({ items: [], unread: 0 })
+    window.toolzen.getFeedbackUnread = async () => 0
     const refresh = Array.from(document.querySelectorAll('.feedback-panel .settings-reset-button'))
       .find((button) => (button.textContent || '').includes('刷新'))
     if (refresh) refresh.click()

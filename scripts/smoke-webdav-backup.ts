@@ -79,7 +79,7 @@ function createMultiStatusXml(path: string, depth: string | undefined): string {
  */
 async function handleWebDavRequest(request: IncomingMessage, response: ServerResponse): Promise<void> {
   if (request.headers.authorization !== expectedAuthorization) {
-    response.writeHead(401, { 'WWW-Authenticate': 'Basic realm="AToolBox Smoke"' })
+    response.writeHead(401, { 'WWW-Authenticate': 'Basic realm="ToolZen Smoke"' })
     response.end()
     return
   }
@@ -156,7 +156,7 @@ async function run(): Promise<void> {
   const address = server.address()
   // 模拟 WebDAV 服务监听地址。
   assert(address && typeof address !== 'string', 'mock WebDAV server did not start')
-  const settings: WebDavConnectionSettings = { url: `http://127.0.0.1:${address.port}`, username, password, remotePath: '/AToolBox/backups' }
+  const settings: WebDavConnectionSettings = { url: `http://127.0.0.1:${address.port}`, username, password, remotePath: '/ToolZen/backups' }
   // WebDAV 测试连接配置。
   const backupData = { plugins: [{ id: 1, code: 'smoke', name: 'Smoke' }], settings: { webdavPassword: '', serverToken: '' } }
   // 待备份的测试数据（快捷网页已下线，改用 plugins 字段做备份还原探针）。
@@ -164,9 +164,9 @@ async function run(): Promise<void> {
     const connectionResult = await testWebDavConnection(settings)
     // WebDAV 连接测试结果。
     assert(connectionResult.connected, 'WebDAV connection test failed')
-    assert(directories.has('/AToolBox/backups'), 'WebDAV backup directory was not created recursively')
+    assert(directories.has('/ToolZen/backups'), 'WebDAV backup directory was not created recursively')
     assert(propFindRequestCount === 0, 'WebDAV connection test still depends on PROPFIND directory listing')
-    assert(!files.has('/AToolBox/backups/.atoolbox-connection-test.tmp'), 'WebDAV connection test file was not cleaned up')
+    assert(!files.has('/ToolZen/backups/.toolzen-connection-test.tmp'), 'WebDAV connection test file was not cleaned up')
     const backupResult = await uploadWebDavBackup(settings, backupData, '1.0.0-smoke', '2026-07-14T00:00:00.000Z')
     // WebDAV ZIP 上传结果。
     assert(backupResult.fileName.endsWith('.zip'), 'WebDAV backup file is not a ZIP archive')
@@ -183,9 +183,9 @@ async function run(): Promise<void> {
     // 解析后的 WebDAV ZIP 备份。
     const manifest = JSON.parse(await zipArchive.file('manifest.json')!.async('string'))
     // ZIP 备份清单。
-    const restoredData = JSON.parse(await zipArchive.file('atoolbox-data.json')!.async('string'))
+    const restoredData = JSON.parse(await zipArchive.file('toolzen-data.json')!.async('string'))
     // ZIP 中的应用数据。
-    assert(manifest.format === 'atoolbox-webdav-backup' && manifest.version === 1, 'WebDAV backup manifest is invalid')
+    assert(manifest.format === 'toolzen-webdav-backup' && manifest.version === 1, 'WebDAV backup manifest is invalid')
     assert(restoredData.plugins[0].code === 'smoke', 'WebDAV backup data is incomplete')
     assert(restoredData.settings.webdavPassword === '' && restoredData.settings.serverToken === '', 'WebDAV backup contains authentication secrets')
     let invalidPasswordRejected = false

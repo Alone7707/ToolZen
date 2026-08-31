@@ -31,7 +31,7 @@ const sandboxDir = resolve(process.cwd(), 'data', 'smoke-quit-race')
 // 与真实环境隔离的冒烟沙盒。
 const userDataDir = resolve(sandboxDir, 'user-data')
 // 冒充 userData 的目录，通过 --user-data-dir 注入。
-const smokeDataPath = resolve(sandboxDir, 'atoolbox-data.json')
+const smokeDataPath = resolve(sandboxDir, 'toolzen-data.json')
 // 隔离的应用数据文件。
 const launchTimeoutMs = Number(process.env.SMOKE_QUIT_RACE_TIMEOUT || 45000)
 // 等子进程自己退出的上限。崩了的话主进程会弹一个模态错误框、卡在那里不退，只能靠这个超时兜。
@@ -66,11 +66,11 @@ async function launch() {
     cwd: process.cwd(),
     env: {
       ...process.env,
-      ATOOLBOX_SMOKE_QUIT_RACE: '1',
-      ATOOLBOX_DATA_PATH: smokeDataPath,
-      ATOOLBOX_API_BASE_URL: deadApiBaseUrl,
+      TOOLZEN_SMOKE_QUIT_RACE: '1',
+      TOOLZEN_DATA_PATH: smokeDataPath,
+      TOOLZEN_API_BASE_URL: deadApiBaseUrl,
       // 别抢用户真实的全局快捷键。
-      ATOOLBOX_SMOKE_SHORTCUT: process.env.SMOKE_QUIT_RACE_SHORTCUT || 'CommandOrControl+Alt+Shift+F7'
+      TOOLZEN_SMOKE_SHORTCUT: process.env.SMOKE_QUIT_RACE_SHORTCUT || 'CommandOrControl+Alt+Shift+F7'
     },
     stdio: ['ignore', 'pipe', 'pipe']
   })
@@ -101,7 +101,7 @@ async function run() {
   try {
     const { exitCode, output } = await launch()
     // 这一轮的退出码与全部输出。
-    const match = output.match(/ATOOLBOX_QUIT_RACE (\{[^\n]+\})/)
+    const match = output.match(/TOOLZEN_QUIT_RACE (\{[^\n]+\})/)
     // 主进程在 will-quit 上报的那一行。
     assert(match, '没等到 will-quit 的取样行，主进程可能压根没起来或提前挂了。输出：\n' + output)
     const report = JSON.parse(match[1])

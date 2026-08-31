@@ -1,5 +1,5 @@
 <script setup>
-defineOptions({ name: 'AToolBoxGeneratedPlugin' })
+defineOptions({ name: 'ToolZenGeneratedPlugin' })
 
 defineProps({
   /** Manifest 配置副本。 */

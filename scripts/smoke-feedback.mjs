@@ -25,7 +25,7 @@ dotenv.config()
  * - 24 小时提交条数上限真的拦得住。
  */
 
-const smokeSqliteFile = join(process.cwd(), 'data', 'atoolbox-feedback-smoke.db')
+const smokeSqliteFile = join(process.cwd(), 'data', 'toolzen-feedback-smoke.db')
 // SQLite 冒烟库文件，与真实库及其他冒烟库都隔离。
 const smokeDataDir = join(process.cwd(), 'data', 'smoke-feedback')
 // 冒烟专用数据目录。

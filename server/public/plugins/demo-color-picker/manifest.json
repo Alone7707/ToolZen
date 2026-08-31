@@ -3,7 +3,7 @@
   "name": "取色器",
   "version": "1.1.0",
   "description": "打开即全屏取色，取色完成自动复制 HEX 色值。",
-  "author": "AToolBox Official",
+  "author": "ToolZen Official",
   "entry": "index.js",
   "runtime": "vue",
   "category": "开发工具",

@@ -37,14 +37,14 @@ let ticking = false
  * 也会把这个时间往后推——这正是想要的，刚手动备过就没必要再自动来一份。
  *
  * 解析的是文件名里的本地时间戳而不是 mtime：mtime 会被拷贝、rsync、同步盘改写，
- * 命名规则 `atoolbox-YYYYMMDD-HHmmss.db` 则是写入时定死的（见 backup.ts）。
+ * 命名规则 `toolzen-YYYYMMDD-HHmmss.db` 则是写入时定死的（见 backup.ts）。
  */
 function findLastBackupTime(): number {
   const [latest] = listBackups()
   // 最新的备份文件（listBackups 已按名倒序，即时间倒序）。
   if (!latest) return 0
 
-  const matched = /^atoolbox-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})/.exec(latest.name)
+  const matched = /^(?:toolzen|atoolbox)-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})/.exec(latest.name)
   // 文件名里的时间戳分段。
   if (!matched) return 0
 

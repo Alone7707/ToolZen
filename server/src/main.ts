@@ -844,7 +844,7 @@ async function seedFounderUser(db: DbClient): Promise<void> {
   const generated = !envPassword
   // 是否为本函数生成（决定要不要把明文打进日志）。
 
-  const email = normalizeEmail(process.env.ADMIN_EMAIL || 'admin@atoolbox.local')
+  const email = normalizeEmail(process.env.ADMIN_EMAIL || 'admin@toolzen.local')
   // 创始人邮箱。
   const emailTaken = await db.query<{ id: number }>('SELECT id FROM users WHERE email = ? LIMIT 1', [email])
   // 邮箱是否已被占用（users.email 上有唯一索引，撞了会让启动直接失败）。
@@ -3506,7 +3506,7 @@ app.post('/api/admin/system/settings/image', async (request, response) => {
       return
     }
 
-    const result = await uploadImageToBed(payload, definition.label, `atoolbox-${key.toLowerCase()}`)
+    const result = await uploadImageToBed(payload, definition.label, `toolzen-${key.toLowerCase()}`)
     // 图床上传结果。
     if (!result.ok) {
       response.status(result.status).json({ code: result.status, message: result.message, data: null })
@@ -3848,7 +3848,7 @@ app.post('/api/avatar/upload', async (request, response) => {
     // 不传就是头像，老客户端的行为一个字都不变。
     const subject = scene === 'feedback' ? '截图' : '头像'
     // 提示语里的主体称呼。
-    const result = await uploadImageToBed(payload, subject, `atoolbox-${scene}`)
+    const result = await uploadImageToBed(payload, subject, `toolzen-${scene}`)
     // 图床上传结果。
     if (!result.ok) {
       response.status(result.status).json({ code: result.status, message: result.message, data: null })
@@ -4190,7 +4190,7 @@ app.use((error: unknown, _request: Request, response: Response, _next: NextFunct
 initializeStorage()
   .then(() => {
     app.listen(port, () => {
-      console.log('AToolBox server running at http://localhost:' + port)
+      console.log('ToolZen server running at http://localhost:' + port)
       console.log('已连接 ' + describeDatabaseTarget())
       // 排在 listen 回调里而不是 initializeStorage 里：先能对外服务，再开始占用数据库
       // 串行队列的后台活儿。自动备份默认是关的，这一步只是把 tick 挂上去。

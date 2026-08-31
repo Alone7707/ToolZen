@@ -5,9 +5,9 @@ import { resolve } from 'node:path'
 /**
  * 个人中心打赏面板的布局取证。
  *
- * 不加载 preload，渲染层因此拿不到 window.atoolbox，会自动退回 browserMock，整页能脱离
+ * 不加载 preload，渲染层因此拿不到 window.toolzen，会自动退回 browserMock，整页能脱离
  * 主进程独立跑起来。但打赏的内容全部来自后台配置，browserMock 默认按「后台没开」处理，
- * 所以样本得靠 localStorage 键 atoolbox-browser-donation 递进去（见 browserMock.ts 的
+ * 所以样本得靠 localStorage 键 toolzen-browser-donation 递进去（见 browserMock.ts 的
  * readBrowserDonation）。注意时序：App.vue 在 onMounted 就会读一次配置，读到「没开」时
  * 还会把 ?view=donation 打回「我的账号」，所以样本必须在页面重载之前写好——也就是
  * 跟主题一起写进 localStorage，再 window.reload()。
@@ -114,7 +114,7 @@ const wechatQr = buildQrDataUrl('#07c160')
  */
 function buildSetupScript(theme, donation) {
   return `(async () => {
-    const store = JSON.parse(localStorage.getItem('atoolbox-browser-data') || '{}')
+    const store = JSON.parse(localStorage.getItem('toolzen-browser-data') || '{}')
     store.currentUserId = 1
     store.currentUser = {
       id: 1,
@@ -126,8 +126,8 @@ function buildSetupScript(theme, donation) {
       isDeveloper: false
     }
     store.settings = Object.assign({}, store.settings, { theme: ${JSON.stringify(theme)} })
-    localStorage.setItem('atoolbox-browser-data', JSON.stringify(store))
-    localStorage.setItem('atoolbox-browser-donation', ${JSON.stringify(JSON.stringify(donation))})
+    localStorage.setItem('toolzen-browser-data', JSON.stringify(store))
+    localStorage.setItem('toolzen-browser-donation', ${JSON.stringify(JSON.stringify(donation))})
     return true
   })()`
 }

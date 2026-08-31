@@ -8,7 +8,7 @@
  *   copyText            ← utools.copyText
  *   hideMainWindow      ← utools.hideMainWindow
  *   outPlugin           ← utools.outPlugin
- *   detachWindow        ← AToolBox 独立插件窗口
+ *   detachWindow        ← ToolZen 独立插件窗口
  *   redirect            ← utools.redirect
  *   showNotification    ← utools.showNotification
  *   onPluginEnter/Out   ← utools.onPluginEnter / onPluginOut
@@ -18,8 +18,8 @@
  *   showOpenDialog / showSaveDialog / shellBeep ← uTools 文件对话框与系统提示音
  *   getPrimaryDisplay / getAllDisplays / 坐标换算 ← uTools 屏幕 API
  *   isDarkColors        ← utools.isDarkColors
- *   setSubtitle         ← AToolBox 宿主标题栏副标题
- *   setDetachPayload    ← AToolBox 双击标题栏分离时带走的内容
+ *   setSubtitle         ← ToolZen 宿主标题栏副标题
+ *   setDetachPayload    ← ToolZen 双击标题栏分离时带走的内容
  *   readClipboardText/Image、copyClipboardImage ← utools.getCopyedFiles / copyImage 的受控子集
  *   onThemeChange、onWindowShow/Hide、onPluginDetach ← uTools 事件与主题监听
  *   getPluginInfo、getPluginConfig、getWindowType、getAppVersion、isWindows/isMacOS/isLinux
@@ -33,7 +33,7 @@
 export type PluginApiEnterAction = PluginEnterAction
 
 /** 跨插件跳转事件名（App.vue 监听并打开目标插件）。 */
-export const PLUGIN_REDIRECT_EVENT = 'atoolbox:plugin-redirect'
+export const PLUGIN_REDIRECT_EVENT = 'toolzen:plugin-redirect'
 
 /** 跨插件跳转事件载荷。 */
 export type PluginRedirectDetail = { code: string; payload?: string }
@@ -62,10 +62,12 @@ export type PluginInfo = {
 const PLUGIN_SUBTITLE_MAX_LENGTH = 40
 
 /** 插件本地存储 key 前缀（按插件 code 隔离）。 */
-const PLUGIN_DB_PREFIX = 'atoolbox-plugin-db:'
+const PLUGIN_DB_PREFIX = 'toolzen-plugin-db:'
+/** 旧版插件本地存储 key 前缀，用于首次读取时迁移数据。 */
+const LEGACY_PLUGIN_DB_PREFIX = 'atoolbox-plugin-db:'
 
 /** 传给远程插件组件的宿主 API 形态。 */
-export type AToolBoxPluginApi = {
+export type ToolZenPluginApi = {
   /** 当前插件 code。 */
   pluginCode: string
   /** 复制文本（走主进程，窗口失焦也可用）。 */
@@ -178,7 +180,7 @@ export type AToolBoxPluginApi = {
 
 /** 宿主侧持有的插件 API 上下文（含触发入口）。 */
 export type PluginApiContext = {
-  api: AToolBoxPluginApi
+  api: ToolZenPluginApi
   /** 宿主触发进入回调。 */
   emitEnter: (action: PluginApiEnterAction) => void
   /** 宿主触发退出回调并清空监听。 */
@@ -216,6 +218,38 @@ function sanitizeDetachPayload(value: unknown): PluginDetachWindowOptions | null
  */
 function scopedStorageKey(pluginCode: string, key: string): string {
   return PLUGIN_DB_PREFIX + pluginCode + ':' + String(key || '')
+}
+
+/**
+ * 旧版插件隔离存储 key。
+ */
+function legacyScopedStorageKey(pluginCode: string, key: string): string {
+  return LEGACY_PLUGIN_DB_PREFIX + pluginCode + ':' + String(key || '')
+}
+
+/**
+ * 读取插件隔离存储；新键不存在时迁移旧版数据。
+ */
+function readScopedStorage(pluginCode: string, key: string): string | null {
+  const currentKey = scopedStorageKey(pluginCode, key)
+  // ToolZen 当前存储键。
+  const currentValue = localStorage.getItem(currentKey)
+  // 当前存储值。
+  if (currentValue != null) return currentValue
+  const legacyKey = legacyScopedStorageKey(pluginCode, key)
+  // AToolBox 旧版存储键。
+  const legacyValue = localStorage.getItem(legacyKey)
+  // 旧版存储值。
+  if (legacyValue != null) localStorage.setItem(currentKey, legacyValue)
+  return legacyValue
+}
+
+/**
+ * 删除当前与旧版插件隔离存储键。
+ */
+function removeScopedStorage(pluginCode: string, key: string): void {
+  localStorage.removeItem(scopedStorageKey(pluginCode, key))
+  localStorage.removeItem(legacyScopedStorageKey(pluginCode, key))
 }
 
 /**
@@ -261,59 +295,59 @@ export function createPluginApiContext(options: {
     return options.permissions?.includes(permission) ?? false
   }
 
-  const api: AToolBoxPluginApi = {
+  const api: ToolZenPluginApi = {
     pluginCode,
     copyText: async (text) => {
       const value = String(text ?? '')
       // 待复制文本。
       if (!value || !hasPermission('clipboard:write')) return false
-      if (window.atoolbox?.copyClipboard) return window.atoolbox.copyClipboard(value)
+      if (window.toolzen?.copyClipboard) return window.toolzen.copyClipboard(value)
       await navigator.clipboard.writeText(value)
       return true
     },
     readClipboardText: async () => {
       if (!hasPermission('clipboard:read')) return ''
-      if (!window.atoolbox?.readClipboardText) return navigator.clipboard?.readText?.() || ''
-      return String(await window.atoolbox.readClipboardText() || '')
+      if (!window.toolzen?.readClipboardText) return navigator.clipboard?.readText?.() || ''
+      return String(await window.toolzen.readClipboardText() || '')
     },
     readClipboardImage: async () => {
       if (!hasPermission('clipboard:read')) return ''
-      if (!window.atoolbox?.readClipboardImage) return ''
-      return String(await window.atoolbox.readClipboardImage() || '')
+      if (!window.toolzen?.readClipboardImage) return ''
+      return String(await window.toolzen.readClipboardImage() || '')
     },
     clearClipboard: async () => {
-      if (!hasPermission('clipboard:write') || !window.atoolbox?.clearClipboard) return false
-      return Boolean(await window.atoolbox.clearClipboard())
+      if (!hasPermission('clipboard:write') || !window.toolzen?.clearClipboard) return false
+      return Boolean(await window.toolzen.clearClipboard())
     },
     copyClipboardImage: async (dataUrl) => {
       const value = String(dataUrl || '').trim()
       // 待复制的图片 Data URL。
-      if (!hasPermission('clipboard:write') || !/^data:image\/[\w.+-]+;base64,/i.test(value) || !window.atoolbox?.copyClipboardImage) return false
-      return Boolean(await window.atoolbox.copyClipboardImage(value))
+      if (!hasPermission('clipboard:write') || !/^data:image\/[\w.+-]+;base64,/i.test(value) || !window.toolzen?.copyClipboardImage) return false
+      return Boolean(await window.toolzen.copyClipboardImage(value))
     },
     showNotification: async (body, title) => {
-      return window.atoolbox.showNotification({ title: title || options.pluginName || pluginCode, body: String(body ?? '') })
+      return window.toolzen.showNotification({ title: title || options.pluginName || pluginCode, body: String(body ?? '') })
     },
     showOpenDialog: async (dialogOptions = {}) => {
-      if (!hasPermission('file:dialog') || !window.atoolbox?.showOpenDialog) return []
-      const result = await window.atoolbox.showOpenDialog(dialogOptions)
+      if (!hasPermission('file:dialog') || !window.toolzen?.showOpenDialog) return []
+      const result = await window.toolzen.showOpenDialog(dialogOptions)
       // 用户选择的文件或目录路径。
       return Array.isArray(result) ? result.map(String) : []
     },
     showSaveDialog: async (dialogOptions = {}) => {
-      if (!hasPermission('file:dialog') || !window.atoolbox?.showSaveDialog) return ''
-      return String(await window.atoolbox.showSaveDialog(dialogOptions) || '')
+      if (!hasPermission('file:dialog') || !window.toolzen?.showSaveDialog) return ''
+      return String(await window.toolzen.showSaveDialog(dialogOptions) || '')
     },
     shellBeep: async () => {
-      if (!window.atoolbox?.shellBeep) return false
-      return Boolean(await window.atoolbox.shellBeep())
+      if (!window.toolzen?.shellBeep) return false
+      return Boolean(await window.toolzen.shellBeep())
     },
     hideMainWindow: () => {
-      void window.atoolbox.minimizeWindow()
+      void window.toolzen.minimizeWindow()
     },
     showMainWindow: async () => {
-      if (!window.atoolbox?.showMainWindow) return false
-      return Boolean(await window.atoolbox.showMainWindow())
+      if (!window.toolzen?.showMainWindow) return false
+      return Boolean(await window.toolzen.showMainWindow())
     },
     outPlugin: () => {
       if (options.closeCurrentPlugin) {
@@ -336,7 +370,7 @@ export function createPluginApiContext(options: {
         height: windowOptions.height
       }
       // 仅包含当前插件身份与受控窗口参数的分离请求。
-      const opened = await window.atoolbox.openPluginWindow(request)
+      const opened = await window.toolzen.openPluginWindow(request)
       // 独立窗口是否已创建或聚焦。
       if (opened) {
         emitCallbacks(detachCallbacks)
@@ -346,11 +380,11 @@ export function createPluginApiContext(options: {
       return opened
     },
     setExpendHeight: async (height, resizeOptions = {}) => {
-      if (options.closeCurrentPlugin || !window.atoolbox?.resizeWindowHeight) return 0
+      if (options.closeCurrentPlugin || !window.toolzen?.resizeWindowHeight) return 0
       const numericHeight = Number(height)
       // 插件请求的主窗口高度。
       if (!Number.isFinite(numericHeight)) return 0
-      return Number(await window.atoolbox.resizeWindowHeight({ ...resizeOptions, height: numericHeight }) || 0)
+      return Number(await window.toolzen.resizeWindowHeight({ ...resizeOptions, height: numericHeight }) || 0)
     },
     isDetachedWindow: () => Boolean(options.closeCurrentPlugin),
     redirect: (code, payload) => {
@@ -392,7 +426,7 @@ export function createPluginApiContext(options: {
     db: {
       get: <T = unknown>(key: string): T | null => {
         try {
-          const raw = localStorage.getItem(scopedStorageKey(pluginCode, key))
+          const raw = readScopedStorage(pluginCode, key)
           // 序列化文档。
           return raw == null ? null : (JSON.parse(raw) as T)
         } catch {
@@ -408,35 +442,35 @@ export function createPluginApiContext(options: {
         }
       },
       remove: (key) => {
-        localStorage.removeItem(scopedStorageKey(pluginCode, key))
+        removeScopedStorage(pluginCode, key)
         return true
       }
     },
     dbStorage: {
-      getItem: (key) => localStorage.getItem(scopedStorageKey(pluginCode, key)),
+      getItem: (key) => readScopedStorage(pluginCode, key),
       setItem: (key, value) => localStorage.setItem(scopedStorageKey(pluginCode, key), String(value ?? '')),
-      removeItem: (key) => localStorage.removeItem(scopedStorageKey(pluginCode, key))
+      removeItem: (key) => removeScopedStorage(pluginCode, key)
     },
     screenColorPick: async () => {
-      const result = await window.atoolbox.pickScreenColor()
+      const result = await window.toolzen.pickScreenColor()
       // 主进程取色结果。
       return result?.sRGBHex ? { hex: result.sRGBHex } : null
     },
-    getPrimaryDisplay: async () => window.atoolbox.getPrimaryDisplay(),
-    getAllDisplays: async () => window.atoolbox.getAllDisplays(),
-    getCursorScreenPoint: async () => window.atoolbox.getCursorScreenPoint(),
-    getDisplayNearestPoint: async (point) => window.atoolbox.getDisplayNearestPoint(point),
-    getDisplayMatching: async (rect) => window.atoolbox.getDisplayMatching(rect),
-    screenToDipPoint: async (point) => window.atoolbox.screenToDipPoint(point),
-    dipToScreenPoint: async (point) => window.atoolbox.dipToScreenPoint(point),
-    screenToDipRect: async (rect) => window.atoolbox.screenToDipRect(rect),
-    dipToScreenRect: async (rect) => window.atoolbox.dipToScreenRect(rect),
+    getPrimaryDisplay: async () => window.toolzen.getPrimaryDisplay(),
+    getAllDisplays: async () => window.toolzen.getAllDisplays(),
+    getCursorScreenPoint: async () => window.toolzen.getCursorScreenPoint(),
+    getDisplayNearestPoint: async (point) => window.toolzen.getDisplayNearestPoint(point),
+    getDisplayMatching: async (rect) => window.toolzen.getDisplayMatching(rect),
+    screenToDipPoint: async (point) => window.toolzen.screenToDipPoint(point),
+    dipToScreenPoint: async (point) => window.toolzen.dipToScreenPoint(point),
+    screenToDipRect: async (rect) => window.toolzen.screenToDipRect(rect),
+    dipToScreenRect: async (rect) => window.toolzen.dipToScreenRect(rect),
     shellOpenExternal: async (url) => {
       const target = String(url || '').trim()
       // 外链地址。
       if (!/^https?:\/\//i.test(target)) return false
       try {
-        return Boolean(await window.atoolbox.shellOpenExternal(target))
+        return Boolean(await window.toolzen.shellOpenExternal(target))
       } catch {
         return false
       }
@@ -458,13 +492,13 @@ export function createPluginApiContext(options: {
     }),
     getPluginConfig: <T extends Record<string, unknown> = Record<string, unknown>>() => ({ ...(options.pluginConfig || {}) } as T),
     getWindowType: () => options.closeCurrentPlugin ? 'detach' : 'main',
-    getAppName: async () => String(await window.atoolbox?.getAppName?.() || 'AToolBox'),
-    getAppVersion: async () => String(await window.atoolbox?.getAppVersion?.() || ''),
-    getPlatform: () => options.getPlatform?.() || window.atoolbox?.getPlatform?.() || navigator.platform,
+    getAppName: async () => String(await window.toolzen?.getAppName?.() || 'ToolZen'),
+    getAppVersion: async () => String(await window.toolzen?.getAppVersion?.() || ''),
+    getPlatform: () => options.getPlatform?.() || window.toolzen?.getPlatform?.() || navigator.platform,
     isDev: () => Boolean(options.isDev),
-    isMacOS: () => /mac/i.test(options.getPlatform?.() || window.atoolbox?.getPlatform?.() || navigator.platform),
-    isWindows: () => /win/i.test(options.getPlatform?.() || window.atoolbox?.getPlatform?.() || navigator.platform),
-    isLinux: () => /linux/i.test(options.getPlatform?.() || window.atoolbox?.getPlatform?.() || navigator.platform)
+    isMacOS: () => /mac/i.test(options.getPlatform?.() || window.toolzen?.getPlatform?.() || navigator.platform),
+    isWindows: () => /win/i.test(options.getPlatform?.() || window.toolzen?.getPlatform?.() || navigator.platform),
+    isLinux: () => /linux/i.test(options.getPlatform?.() || window.toolzen?.getPlatform?.() || navigator.platform)
   }
 
   /** 触发一组插件回调并隔离异常。 */
@@ -480,9 +514,9 @@ export function createPluginApiContext(options: {
 
   /** 订阅宿主 bridge 的窗口显示和隐藏事件。 */
   function bindBridgeEvents(): void {
-    const removeShown = window.atoolbox?.onWindowShown?.(() => emitCallbacks(showCallbacks))
+    const removeShown = window.toolzen?.onWindowShown?.(() => emitCallbacks(showCallbacks))
     // 主窗口显示事件清理函数。
-    const removeHidden = window.atoolbox?.onWindowHidden?.(() => emitCallbacks(hideCallbacks))
+    const removeHidden = window.toolzen?.onWindowHidden?.(() => emitCallbacks(hideCallbacks))
     // 主窗口隐藏事件清理函数。
     if (removeShown) bridgeCleanupCallbacks.add(removeShown)
     if (removeHidden) bridgeCleanupCallbacks.add(removeHidden)

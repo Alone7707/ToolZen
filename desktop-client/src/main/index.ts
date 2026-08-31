@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { screen } from 'electron'
 import { nativeTheme } from 'electron'
 import { spawn } from 'node:child_process'
-import { chmodSync, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, watch, writeFileSync, type FSWatcher, type Stats } from 'node:fs'
+import { chmodSync, copyFileSync, cpSync, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, watch, writeFileSync, type FSWatcher, type Stats } from 'node:fs'
 import { readdir } from 'node:fs/promises'
 import { basename, delimiter, dirname, extname, isAbsolute, join } from 'node:path'
 import { Transform } from 'node:stream'
@@ -26,6 +26,47 @@ import {
   readCachedApplicationIcon,
   type ApplicationIconSource
 } from './appIcons'
+
+const toolZenUserDataPath = join(app.getPath('appData'), 'ToolZen')
+// ToolZen 当前用户数据目录。
+const legacyUserDataPaths = [join(app.getPath('appData'), 'AToolBox'), join(app.getPath('appData'), 'desktop-client')]
+// 打包版与开发版曾使用的用户数据目录。
+
+/**
+ * 将旧版用户数据复制到 ToolZen 目录，已存在的新文件不覆盖。
+ */
+function migrateLegacyUserData(): void {
+  mkdirSync(toolZenUserDataPath, { recursive: true })
+  const fileMappings = [
+    { sources: ['toolzen-data.json', 'atoolbox-data.json'], target: 'toolzen-data.json' },
+    { sources: ['avatar-cache.json'], target: 'avatar-cache.json' },
+    { sources: ['donation-cache.json'], target: 'donation-cache.json' },
+    { sources: ['float-ball-state.json'], target: 'float-ball-state.json' }
+  ]
+  // 需要迁移的独立数据文件。
+  for (const legacyUserDataPath of legacyUserDataPaths) {
+    // 当前检查的旧版用户数据目录。
+    if (!existsSync(legacyUserDataPath) || legacyUserDataPath === toolZenUserDataPath) continue
+    for (const mapping of fileMappings) {
+      // 当前文件迁移规则。
+      const targetPath = join(toolZenUserDataPath, mapping.target)
+      // ToolZen 目标文件路径。
+      if (existsSync(targetPath)) continue
+      const sourceName = mapping.sources.find((name) => existsSync(join(legacyUserDataPath, name)))
+      // 旧目录中实际存在的源文件名。
+      if (sourceName) copyFileSync(join(legacyUserDataPath, sourceName), targetPath)
+    }
+    const legacyIconCachePath = join(legacyUserDataPath, 'icon-cache')
+    // 旧版应用图标缓存目录。
+    const toolZenIconCachePath = join(toolZenUserDataPath, 'icon-cache')
+    // ToolZen 应用图标缓存目录。
+    if (existsSync(legacyIconCachePath) && !existsSync(toolZenIconCachePath)) cpSync(legacyIconCachePath, toolZenIconCachePath, { recursive: true })
+  }
+}
+
+app.setName('ToolZen')
+app.setPath('userData', toolZenUserDataPath)
+migrateLegacyUserData()
 
 type UserRecord = { id: number; username: string; nickname: string; email?: string; avatar?: string; /** 服务端角色。个人中心据此决定显示「申请插件开发者」还是「开发者专区」。 */ role?: UserRole; createdAt: string; lastLoginAt?: string }
 // 服务端账号的本地缓存。账号与密码由服务端权威保管，这里只留展示用的资料，绝不存任何凭据。
@@ -210,14 +251,14 @@ let applicationUpdateState: AppUpdateState = initialApplicationUpdateState
 
 /** 在桌面冒烟环境注入一个可用版本，覆盖红点与手动确认框。 */
 function seedSmokeApplicationUpdate(): void {
-  if (process.env.ATOOLBOX_SMOKE_UPDATE_AVAILABLE !== '1') return
+  if (process.env.TOOLZEN_SMOKE_UPDATE_AVAILABLE !== '1') return
   const release: AppReleaseInfo = {
     id: 9001,
     version: '9.9.9',
     notes: '桌面冒烟更新内容',
     platform: process.platform,
     arch: process.arch,
-    fileName: 'AToolBox-Setup-9.9.9-x64.exe',
+    fileName: 'ToolZen-Setup-9.9.9-x64.exe',
     sizeBytes: 12 * 1024 * 1024,
     sha256: '0'.repeat(64),
     status: 'published',
@@ -316,7 +357,7 @@ const removedBuiltinPluginCodes = new Set(['json_formatter', 'base64_tool', 'url
 // 已删除的旧版内置插件编码。
 const devApiBaseUrl = 'http://localhost:4392'
 // 开发环境的内置服务端地址：连本机 pnpm dev:server。
-const prodApiBaseUrl = 'https://a-tools.cc.cd'
+const prodApiBaseUrl = 'https://toolzen.top'
 // 生产环境的内置服务端地址：连线上部署。
 const builtinApiBaseUrls = new Set([
   devApiBaseUrl,
@@ -329,13 +370,13 @@ const builtinApiBaseUrls = new Set([
 ])
 // 历史与现行的内置地址集合。落在集合里的值一律视为「用户没自定义过」，
 // 每次启动都重新按环境解析，这样同一份 userData 在 pnpm dev 与打包版之间来回切也能各连各的。
-// 想在开发环境连线上，用 ATOOLBOX_API_BASE_URL=https://a-tools.cc.cd pnpm dev 覆盖。
+// 想在开发环境连线上，用 TOOLZEN_API_BASE_URL=https://toolzen.top pnpm dev 覆盖。
 
 /**
  * 解析内置服务端地址：环境变量优先，其次按是否打包区分开发/生产。
  */
 function resolveDefaultApiBaseUrl(): string {
-  return (process.env.ATOOLBOX_API_BASE_URL || (app.isPackaged ? prodApiBaseUrl : devApiBaseUrl)).replace(/\/+$/, '')
+  return (process.env.TOOLZEN_API_BASE_URL || process.env.ATOOLBOX_API_BASE_URL || (app.isPackaged ? prodApiBaseUrl : devApiBaseUrl)).replace(/\/+$/, '')
 }
 
 /**
@@ -357,7 +398,7 @@ function getPlatformDefaultShortcut(): string {
   return 'CommandOrControl+Space'
 }
 
-const defaultSettings: Settings = { shortcut: getPlatformDefaultShortcut(), theme: 'system', titleBarStyle: getPlatformTitleBarStyle(), searchHistoryEnabled: true, maxSearchHistory: 100, opacity: 96, sessionResetSeconds: 30, autoLaunch: false, autoUpdate: true, floatBallEnabled: true, floatBallAutoStart: true, apiBaseUrl: resolveDefaultApiBaseUrl(), syncEnabled: false, serverToken: '', webdavUrl: '', webdavUsername: '', webdavPassword: '', webdavRemotePath: '/AToolBox/backups' }
+const defaultSettings: Settings = { shortcut: getPlatformDefaultShortcut(), theme: 'system', titleBarStyle: getPlatformTitleBarStyle(), searchHistoryEnabled: true, maxSearchHistory: 100, opacity: 96, sessionResetSeconds: 30, autoLaunch: false, autoUpdate: true, floatBallEnabled: true, floatBallAutoStart: true, apiBaseUrl: resolveDefaultApiBaseUrl(), syncEnabled: false, serverToken: '', webdavUrl: '', webdavUsername: '', webdavPassword: '', webdavRemotePath: '/ToolZen/backups' }
 // 默认设置。
 const defaultData: AppData = { users: [], currentUserId: null, plugins: defaultPlugins, devPlugins: [], logs: [], searchHistory: [], recentLaunchers: [], pinnedLaunchers: [], settings: defaultSettings }
 // 默认应用数据。
@@ -757,7 +798,7 @@ async function loginAgainstServer(data: AppData, payload: { username: string; pa
 /**
  * 获取本地数据文件路径。
  */
-function getDataPath(): string { return process.env.ATOOLBOX_DATA_PATH || join(app.getPath('userData'), 'atoolbox-data.json') }
+function getDataPath(): string { return process.env.TOOLZEN_DATA_PATH || process.env.ATOOLBOX_DATA_PATH || join(app.getPath('userData'), 'toolzen-data.json') }
 /**
  * 合并官方内置插件与用户导入插件，并清理旧版内置插件。
  */
@@ -777,7 +818,7 @@ const officialBuiltinPluginSeeds: OfficialBuiltinPluginSeed[] = [
     pluginType: 'builtin',
     official: true,
     version: '1.1.0',
-    author: 'AToolBox Official',
+    author: 'ToolZen Official',
     icon: '{}',
     tone: 'violet',
     permissions: ['clipboard:write'],
@@ -816,7 +857,7 @@ const officialBuiltinPluginSeeds: OfficialBuiltinPluginSeed[] = [
     pluginType: 'builtin',
     official: true,
     version: '1.1.0',
-    author: 'AToolBox Official',
+    author: 'ToolZen Official',
     icon: '🎨',
     tone: 'rose',
     permissions: ['clipboard:write'],
@@ -835,7 +876,7 @@ const officialBuiltinPluginSeeds: OfficialBuiltinPluginSeed[] = [
     pluginType: 'builtin',
     official: true,
     version: '1.0.0',
-    author: 'AToolBox Official',
+    author: 'ToolZen Official',
     icon: '🖼️',
     tone: 'amber',
     permissions: ['clipboard:read'],
@@ -1998,7 +2039,7 @@ const macIconConversionTimeoutMs = 10000
  */
 async function convertMacIcnsToPng(iconPath: string, cacheKey: string): Promise<Buffer | undefined> {
   if (process.platform !== 'darwin' || !iconPath.toLowerCase().endsWith('.icns')) return undefined
-  const temporaryDirectory = join(app.getPath('temp'), 'atoolbox-mac-icon-cache')
+  const temporaryDirectory = join(app.getPath('temp'), 'toolzen-mac-icon-cache')
   // macOS 图标转换临时目录。
   const outputPath = join(temporaryDirectory, cacheKey + '.png')
   // 当前图标的临时 PNG 路径。
@@ -2618,7 +2659,7 @@ async function openLocalApplicationAsAdmin(payload: unknown): Promise<boolean> {
   if (process.platform !== 'win32') return openLocalApplication(launch)
   const launchArgs = launch.launchArgs || []
   // 管理员启动参数。
-  const powershellScript = '$command = [Environment]::GetEnvironmentVariable("ATOOLBOX_ADMIN_COMMAND"); $json = [Environment]::GetEnvironmentVariable("ATOOLBOX_ADMIN_ARGS"); $arguments = @(); if ($json) { $arguments = ConvertFrom-Json $json }; Start-Process -FilePath $command -ArgumentList $arguments -Verb RunAs'
+  const powershellScript = '$command = [Environment]::GetEnvironmentVariable("TOOLZEN_ADMIN_COMMAND"); $json = [Environment]::GetEnvironmentVariable("TOOLZEN_ADMIN_ARGS"); $arguments = @(); if ($json) { $arguments = ConvertFrom-Json $json }; Start-Process -FilePath $command -ArgumentList $arguments -Verb RunAs'
   // 通过环境变量传递参数，避免拼接用户输入造成命令注入。
   const child = spawn('powershell.exe', [
     '-NoProfile',
@@ -2631,7 +2672,7 @@ async function openLocalApplicationAsAdmin(payload: unknown): Promise<boolean> {
     detached: true,
     stdio: 'ignore',
     windowsHide: true,
-    env: { ...process.env, ATOOLBOX_ADMIN_COMMAND: actionPath, ATOOLBOX_ADMIN_ARGS: JSON.stringify(launchArgs) }
+    env: { ...process.env, TOOLZEN_ADMIN_COMMAND: actionPath, TOOLZEN_ADMIN_ARGS: JSON.stringify(launchArgs) }
   })
   // 提权启动子进程。
   child.unref()
@@ -3091,7 +3132,7 @@ function buildScreenPickOverlayHtml(): string {
     'sampleInFlight=true;',
     'let sample=null;',
     '/* 当前光标位置返回的局部像素。 */',
-    'try{sample=await window.atoolbox.sampleScreenPick({x:point.x,y:point.y});}catch{}',
+    'try{sample=await window.toolzen.sampleScreenPick({x:point.x,y:point.y});}catch{}',
     'sampleInFlight=false;',
     'if(sequence===sampleSequence&&sample)drawSample(sample,point.x,point.y);',
     'if(latestPointer&&(latestPointer.x!==point.x||latestPointer.y!==point.y))scheduleSample();',
@@ -3106,12 +3147,12 @@ function buildScreenPickOverlayHtml(): string {
     'scheduleSample();',
     '});',
     "document.addEventListener('mousedown',(event)=>{",
-    'if(event.button===0&&currentHex){window.atoolbox.completeScreenPick(currentHex);return;}',
-    'if(event.button===2)window.atoolbox.completeScreenPick(null);',
+    'if(event.button===0&&currentHex){window.toolzen.completeScreenPick(currentHex);return;}',
+    'if(event.button===2)window.toolzen.completeScreenPick(null);',
     '});',
     "document.addEventListener('contextmenu',(event)=>event.preventDefault());",
-    "document.addEventListener('keydown',(event)=>{if(event.key==='Escape')window.atoolbox.completeScreenPick(null);});",
-    'window.atoolbox.onScreenPickState((state)=>{',
+    "document.addEventListener('keydown',(event)=>{if(event.key==='Escape')window.toolzen.completeScreenPick(null);});",
+    'window.toolzen.onScreenPickState((state)=>{',
     'const payload=typeof state==="boolean"?{ready:state}:state;',
     '/* 当前取色会话状态。 */',
     'if(payload&&payload.ready){',
@@ -3216,7 +3257,7 @@ async function ensureScreenPickOverlayPool(): Promise<BrowserWindow[]> {
  */
 function warmScreenPickOverlays(): void {
   void ensureScreenPickOverlayPool().catch((error) => {
-    console.warn('[AToolBox] Failed to warm screen picker overlays:', error)
+    console.warn('[ToolZen] Failed to warm screen picker overlays:', error)
   })
 }
 
@@ -3244,7 +3285,7 @@ async function ensureScreenPickCaptureWarm(): Promise<void> {
  */
 function warmScreenPickCapture(): void {
   void ensureScreenPickCaptureWarm().catch((error) => {
-    console.warn('[AToolBox] Failed to warm screen capture backend:', error)
+    console.warn('[ToolZen] Failed to warm screen capture backend:', error)
   })
 }
 
@@ -3529,12 +3570,12 @@ function fitFloatImageSize(width: number, ratio: number): { width: number; heigh
 function buildFloatImageHtml(): string {
   const script = [
     "const pic=document.getElementById('pic');",
-    'window.atoolbox.getFloatImageData().then((dataUrl)=>{',
-    'if(!dataUrl){window.atoolbox.closeFloatImage();return;}',
+    'window.toolzen.getFloatImageData().then((dataUrl)=>{',
+    'if(!dataUrl){window.toolzen.closeFloatImage();return;}',
     'pic.src=dataUrl;',
     '});',
     'function zoomBy(factor){',
-    'window.atoolbox.resizeFloatImage({width:Math.round(window.innerWidth*factor),height:Math.round(window.innerHeight*factor)});',
+    'window.toolzen.resizeFloatImage({width:Math.round(window.innerWidth*factor),height:Math.round(window.innerHeight*factor)});',
     '}',
     'let dragPointer=null;',
     'function startDrag(mode,event){',
@@ -3542,16 +3583,16 @@ function buildFloatImageHtml(): string {
     'event.preventDefault();',
     'dragPointer=event.pointerId;',
     'document.body.setPointerCapture(event.pointerId);',
-    'window.atoolbox.beginFloatImageDrag(mode);',
+    'window.toolzen.beginFloatImageDrag(mode);',
     '}',
     'function endDrag(event){',
     'if(dragPointer!==event.pointerId)return;',
     'dragPointer=null;',
     'if(document.body.hasPointerCapture(event.pointerId))document.body.releasePointerCapture(event.pointerId);',
-    'window.atoolbox.endFloatImageDrag();',
+    'window.toolzen.endFloatImageDrag();',
     '}',
     "document.body.addEventListener('pointerdown',(event)=>startDrag('move',event));",
-    "document.body.addEventListener('pointermove',(event)=>{if(dragPointer===event.pointerId)window.atoolbox.updateFloatImageDrag();});",
+    "document.body.addEventListener('pointermove',(event)=>{if(dragPointer===event.pointerId)window.toolzen.updateFloatImageDrag();});",
     "document.body.addEventListener('pointerup',endDrag);",
     "document.body.addEventListener('pointercancel',endDrag);",
     "document.body.addEventListener('lostpointercapture',endDrag);",
@@ -3563,11 +3604,11 @@ function buildFloatImageHtml(): string {
     '});',
     "window.addEventListener('wheel',(event)=>{event.preventDefault();zoomBy(event.deltaY<0?1.1:0.9);},{passive:false});",
     "window.addEventListener('keydown',(event)=>{",
-    "if(event.key==='Escape'){window.atoolbox.closeFloatImage();return;}",
+    "if(event.key==='Escape'){window.toolzen.closeFloatImage();return;}",
     "if(event.key==='+'||event.key==='=')zoomBy(1.1);",
     "if(event.key==='-')zoomBy(0.9);",
     '});',
-    "document.addEventListener('contextmenu',(event)=>{event.preventDefault();window.atoolbox.showFloatImageMenu();});"
+    "document.addEventListener('contextmenu',(event)=>{event.preventDefault();window.toolzen.showFloatImageMenu();});"
   ].join('')
   // 悬浮图片窗口内联脚本。
   return [
@@ -3841,7 +3882,7 @@ let floatBallWindow: BrowserWindow | null = null
 let floatBallDragSession: FloatBallDragSession | null = null
 // 悬浮球从按下到抬起之间的拖动会话。
 let floatBallIconDataUrl = ''
-// 应用图标的 PNG data URL 缓存（每次开窗都重新编码一遍没必要）。
+// 黑白悬浮球图标的 PNG data URL 缓存（每次开窗都重新编码一遍没必要）。
 
 const FLOAT_BALL_DIAMETER = 44
 // 可见圆的直径。
@@ -3940,12 +3981,12 @@ function getDefaultFloatBallPosition(): Electron.Point {
   })
 }
 
-/** 悬浮球上显示的应用图标（PNG data URL）：缩到 128 见方，够清晰又不至于把内联页面撑大。 */
+/** 悬浮球上显示黑白 Logo（PNG data URL）：缩到 128 见方，够清晰又不至于把内联页面撑大。 */
 function getFloatBallIconDataUrl(): string {
   if (floatBallIconDataUrl) return floatBallIconDataUrl
   try {
-    const icon = nativeImage.createFromPath(applicationIconPath)
-    // 由正式应用图标读出的原图。
+    const icon = nativeImage.createFromPath(join(__dirname, '../../build/float-ball-icon.png'))
+    // 由独立的黑白悬浮球图标读出的原图。
     if (icon.isEmpty()) return ''
     floatBallIconDataUrl = icon.resize({ width: 128, height: 128, quality: 'best' }).toDataURL()
   } catch {
@@ -3975,30 +4016,30 @@ function buildFloatBallHtml(): string {
     "dot.style.display=available?'block':'none';",
     '}',
     // 先拉一次当前状态再挂监听：只挂监听的话，主进程在页面脚本跑起来之前推的那一次就丢了。
-    'window.atoolbox.getFloatBallState().then((state)=>{',
+    'window.toolzen.getFloatBallState().then((state)=>{',
     "if(state&&state.icon)logo.src=state.icon;else ball.classList.add('fallback');",
     'paintDot(Boolean(state&&state.updateAvailable));',
     '});',
-    'window.atoolbox.onFloatBallUpdateState(paintDot);',
+    'window.toolzen.onFloatBallUpdateState(paintDot);',
     'let dragPointer=null;',
     'function endDrag(event){',
     'if(dragPointer!==event.pointerId)return;',
     'dragPointer=null;',
     'if(ball.hasPointerCapture(event.pointerId))ball.releasePointerCapture(event.pointerId);',
-    'window.atoolbox.endFloatBallDrag();',
+    'window.toolzen.endFloatBallDrag();',
     '}',
     "ball.addEventListener('pointerdown',(event)=>{",
     'if(event.button!==0)return;',
     'event.preventDefault();',
     'dragPointer=event.pointerId;',
     'ball.setPointerCapture(event.pointerId);',
-    'window.atoolbox.beginFloatBallDrag();',
+    'window.toolzen.beginFloatBallDrag();',
     '});',
-    "ball.addEventListener('pointermove',(event)=>{if(dragPointer===event.pointerId)window.atoolbox.updateFloatBallDrag();});",
+    "ball.addEventListener('pointermove',(event)=>{if(dragPointer===event.pointerId)window.toolzen.updateFloatBallDrag();});",
     "ball.addEventListener('pointerup',endDrag);",
     "ball.addEventListener('pointercancel',endDrag);",
     "ball.addEventListener('lostpointercapture',endDrag);",
-    "ball.addEventListener('contextmenu',(event)=>{event.preventDefault();window.atoolbox.showFloatBallMenu();});",
+    "ball.addEventListener('contextmenu',(event)=>{event.preventDefault();window.toolzen.showFloatBallMenu();});",
     "document.addEventListener('contextmenu',(event)=>event.preventDefault());",
     "document.addEventListener('dragstart',(event)=>event.preventDefault());"
   ].join('')
@@ -4017,13 +4058,13 @@ function buildFloatBallHtml(): string {
     // 不悬停时压一点透明度，别一直抢眼；悬停放大一点，给个能点的反馈。
     `#ball:hover{opacity:1;transform:scale(${FLOAT_BALL_HOVER_SCALE});}`,
     '#ball:active{transform:scale(0.96);}',
-    '#ball.fallback{background:#2f6bff;}',
+    '#ball.fallback{background:#111;}',
     '#logo{width:72%;height:72%;border-radius:50%;object-fit:contain;-webkit-user-drag:none;pointer-events:none;}',
     // 角标压在圆的右上，尺寸跟着 44px 的圆收过：再大一点就把 logo 盖掉了。
     '#dot{position:absolute;top:4px;right:4px;width:9px;height:9px;border-radius:50%;',
     'background:#ff4d4f;border:2px solid rgba(255,255,255,0.95);display:none;pointer-events:none;}',
     '</style></head><body>',
-    '<div id="ball" title="AToolBox：单击呼出主窗体，右键更多操作"><img id="logo" alt="" /><span id="dot"></span></div>',
+    '<div id="ball" title="ToolZen：单击呼出主窗体，右键更多操作"><img id="logo" alt="" /><span id="dot"></span></div>',
     `<script>${script}</script></body></html>`
   ].join('')
 }
@@ -4053,7 +4094,7 @@ function createFloatBallWindow(): void {
     skipTaskbar: true,
     hasShadow: false,
     roundedCorners: false,
-    title: 'AToolBox 悬浮球',
+    title: 'ToolZen 悬浮球',
     icon: applicationIconPath,
     backgroundColor: '#00000000',
     webPreferences: { preload: join(__dirname, '../preload/index.js'), contextIsolation: true, nodeIntegration: false }
@@ -4592,12 +4633,12 @@ function handleWindowSystemMenuShortcut(): void {
 }
 
 /**
- * 根据 AToolBox 窗口焦点同步 Alt+Space 占用状态，失焦后立即归还给系统。
+ * 根据 ToolZen 窗口焦点同步 Alt+Space 占用状态，失焦后立即归还给系统。
  */
 function syncWindowSystemMenuShortcut(): void {
   if (process.platform !== 'win32') return
   const focusedWindow = BrowserWindow.getFocusedWindow()
-  // 当前获得焦点的 AToolBox 窗口。
+  // 当前获得焦点的 ToolZen 窗口。
   if (focusedWindow) {
     if (activeRegisteredShortcut === windowSystemMenuShortcut || windowSystemMenuShortcutRegistered) return
     windowSystemMenuShortcutRegistered = globalShortcut.register(windowSystemMenuShortcut, handleWindowSystemMenuShortcut)
@@ -4649,7 +4690,7 @@ function disableWindowReloadShortcuts(window: BrowserWindow): void {
  */
 function createWindow(): void {
   // backgroundThrottling 必须关闭：主窗口原生隐藏时，重置计时仍需准时执行。
-  mainWindow = new BrowserWindow({ width: 860, height: 580, minWidth: mainWindowMinimumWidth, minHeight: mainWindowMinimumHeight, resizable: false, maximizable: false, show: false, skipTaskbar: mainWindowSkipsTaskbar, frame: false, transparent: true, roundedCorners: false, title: 'AToolBox', icon: applicationIconPath, backgroundColor: '#00000000', webPreferences: { preload: join(__dirname, '../preload/index.js'), contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } })
+  mainWindow = new BrowserWindow({ width: 860, height: 580, minWidth: mainWindowMinimumWidth, minHeight: mainWindowMinimumHeight, resizable: false, maximizable: false, show: false, skipTaskbar: mainWindowSkipsTaskbar, frame: false, transparent: true, roundedCorners: false, title: 'ToolZen', icon: applicationIconPath, backgroundColor: '#00000000', webPreferences: { preload: join(__dirname, '../preload/index.js'), contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } })
   const data = readData()
   // 当前窗口设置数据。
   mainWindowTargetOpacity = data.settings.opacity / 100
@@ -5412,7 +5453,7 @@ function resolveDevPluginDirectory(target: string): string {
 function registerShortcut(): void {
   const data = readData()
   // 当前应用设置数据。
-  const shortcut = process.env.ATOOLBOX_SMOKE_SHORTCUT || data.settings.shortcut
+  const shortcut = process.env.TOOLZEN_SMOKE_SHORTCUT || data.settings.shortcut
   // 待注册的全局快捷键。
   globalShortcut.unregisterAll()
   windowSystemMenuShortcutRegistered = false
@@ -6039,7 +6080,7 @@ async function reloadRendererAfterLocalDataSmoke(): Promise<void> {
  * 输出桌面运行态烟测状态。
  */
 async function emitSmokeStatus(): Promise<void> {
-  const localDataSmoke = process.env.ATOOLBOX_SMOKE_LOCAL_DATA === '1' ? await runLocalDataSmoke() : undefined
+  const localDataSmoke = process.env.TOOLZEN_SMOKE_LOCAL_DATA === '1' ? await runLocalDataSmoke() : undefined
   // 本地数据烟测结果。
   if (localDataSmoke) await reloadRendererAfterLocalDataSmoke()
   const shortcutClipboardSearchSmoke = await runShortcutClipboardSearchSmoke()
@@ -6103,8 +6144,8 @@ async function emitSmokeStatus(): Promise<void> {
   // 桌面烟测状态。
   const serializedStatus = JSON.stringify(status)
   // 序列化后的烟测状态。
-  console.log('ATOOLBOX_SMOKE_STATUS ' + serializedStatus)
-  if (process.env.ATOOLBOX_SMOKE_FILE) writeFileSync(process.env.ATOOLBOX_SMOKE_FILE, serializedStatus, 'utf-8')
+  console.log('TOOLZEN_SMOKE_STATUS ' + serializedStatus)
+  if (process.env.TOOLZEN_SMOKE_FILE) writeFileSync(process.env.TOOLZEN_SMOKE_FILE, serializedStatus, 'utf-8')
 }
 
 /**
@@ -6113,7 +6154,7 @@ async function emitSmokeStatus(): Promise<void> {
 async function getRendererSmokeStatus(applicationSearchTerm: string): Promise<RendererSmokeStatus | null> {
   if (!mainWindow) return null
   await mainWindow.webContents.executeJavaScript('new Promise((resolve) => setTimeout(resolve, 300))')
-  const accountScreenshotPath = process.env.ATOOLBOX_SMOKE_ACCOUNT_SCREENSHOT
+  const accountScreenshotPath = process.env.TOOLZEN_SMOKE_ACCOUNT_SCREENSHOT
   // 登录态账号页烟测截图输出路径。
   if (accountScreenshotPath) {
     await mainWindow.webContents.executeJavaScript(`(async () => { document.querySelector('.search-profile-button')?.click(); await new Promise((resolve) => setTimeout(resolve, 300)); })()`)
@@ -6259,7 +6300,7 @@ async function getRendererSmokeStatus(applicationSearchTerm: string): Promise<Re
       // WebDAV 远程目录输入框。
       const webDavUrlInputPresent = Boolean(webDavUrlInput);
       // WebDAV 地址输入框是否存在。
-      const webDavRemotePathDefault = webDavRemotePathInput?.value === '/AToolBox/backups';
+      const webDavRemotePathDefault = webDavRemotePathInput?.value === '/ToolZen/backups';
       // WebDAV 远程目录是否使用默认备份路径。
       const webDavTestButtonPresent = Boolean(document.querySelector('[data-testid="webdav-test"]'));
       // WebDAV 连接测试按钮是否存在。
@@ -6486,7 +6527,7 @@ function getAutoLaunchExecutablePath(): string {
  */
 function getAutoLaunchArgs(): string[] {
   if (app.isPackaged) return []
-  const appEntry = process.env.ATOOLBOX_AUTOLAUNCH_ENTRY || app.getAppPath()
+  const appEntry = process.env.TOOLZEN_AUTOLAUNCH_ENTRY || process.env.ATOOLBOX_AUTOLAUNCH_ENTRY || app.getAppPath()
   // 开发态传给 Electron 的应用入口路径。
   return [appEntry]
 }
@@ -6516,12 +6557,16 @@ function applyLinuxAutoLaunch(enabled: boolean): void {
   // Linux 用户配置目录。
   const autostartDirectory = join(configHome, 'autostart')
   // XDG 开机启动目录。
-  const desktopEntryPath = join(autostartDirectory, 'atoolbox.desktop')
-  // AToolBox 开机启动桌面项路径。
+  const desktopEntryPath = join(autostartDirectory, 'toolzen.desktop')
+  // ToolZen 开机启动桌面项路径。
+  const legacyDesktopEntryPath = join(autostartDirectory, 'atoolbox.desktop')
+  // AToolBox 旧版开机启动桌面项路径。
   if (!enabled) {
-    if (existsSync(desktopEntryPath)) {
+    for (const removablePath of [desktopEntryPath, legacyDesktopEntryPath]) {
+      // 当前待删除的开机启动项。
+      if (!existsSync(removablePath)) continue
       try {
-        unlinkSync(desktopEntryPath)
+        unlinkSync(removablePath)
       } catch {
         // 删除失败时不应阻断设置保存。
       }
@@ -6537,14 +6582,21 @@ function applyLinuxAutoLaunch(enabled: boolean): void {
     '[Desktop Entry]',
     'Type=Application',
     'Version=1.0',
-    'Name=AToolBox',
-    'Comment=AToolBox auto launch',
+    'Name=ToolZen',
+    'Comment=ToolZen auto launch',
     `Exec=${execCommand}`,
     'Terminal=false',
     'X-GNOME-Autostart-enabled=true'
   ].join('\n') + '\n'
   // XDG 桌面启动项内容。
   writeFileSync(desktopEntryPath, desktopEntry, 'utf-8')
+  if (existsSync(legacyDesktopEntryPath)) {
+    try {
+      unlinkSync(legacyDesktopEntryPath)
+    } catch {
+      // 新启动项已写入，旧项清理失败不阻断保存。
+    }
+  }
 }
 
 /**
@@ -6587,7 +6639,7 @@ function applyAutoLaunch(enabled: boolean): { requested: boolean; openAtLogin: b
     loginItemSettings.path = getAutoLaunchExecutablePath()
     loginItemSettings.args = getAutoLaunchArgs()
     loginItemSettings.enabled = enabled
-    loginItemSettings.name = 'AToolBox'
+    loginItemSettings.name = 'ToolZen'
   }
 
   app.setLoginItemSettings(loginItemSettings)
@@ -6598,7 +6650,7 @@ function applyAutoLaunch(enabled: boolean): { requested: boolean; openAtLogin: b
   if (!applied) {
     throw new Error(enabled
       ? '开机自启写入失败，请检查系统启动项权限后重试'
-      : '关闭开机自启失败，请到系统启动项中手动取消 AToolBox')
+      : '关闭开机自启失败，请到系统启动项中手动取消 ToolZen')
   }
   return {
     requested: enabled,
@@ -6691,7 +6743,7 @@ function createTray(): void {
   const trayIcon = createTrayIcon()
   // 符合当前平台状态栏尺寸的托盘图标。
   tray = new Tray(trayIcon)
-  tray.setToolTip('AToolBox')
+  tray.setToolTip('ToolZen')
   refreshTrayMenu()
   // 右键菜单归 setContextMenu，左键单击走这里：呼出/收起主窗体。
   tray.on('click', handleTrayClick)
@@ -6774,7 +6826,7 @@ async function checkApplicationUpdate(settings: Settings): Promise<UpdateCheckRe
   // 当前安装版本。
   const checkedAt = new Date().toISOString()
   // 本次检查时间。
-  if (process.env.ATOOLBOX_SMOKE_UPDATE_AVAILABLE === '1' && availableApplicationRelease) {
+  if (process.env.TOOLZEN_SMOKE_UPDATE_AVAILABLE === '1' && availableApplicationRelease) {
     applicationUpdateState = {
       ...applicationUpdateState,
       currentVersion,
@@ -6873,7 +6925,7 @@ function applyFeedbackUnread(unread: unknown, options: { notify?: boolean } = {}
   feedbackUnreadCount = next
   broadcastToAppWindows('feedback:unread-changed', next)
   if (options.notify && grew) {
-    showSystemNotification('AToolBox 反馈有新回复', `你有 ${next} 条反馈收到了官方回复，可在「个人中心 - 反馈与意见」查看。`)
+    showSystemNotification('ToolZen 反馈有新回复', `你有 ${next} 条反馈收到了官方回复，可在「个人中心 - 反馈与意见」查看。`)
   }
   return next
 }
@@ -6958,7 +7010,7 @@ async function launchApplicationInstaller(filePath: string): Promise<void> {
 
 /** 安装包的下载目录。下载和清理必须共用这一个来源，否则改了一处、另一处就在删别的地方。 */
 function getApplicationUpdateDirectory(): string {
-  return join(app.getPath('temp'), 'AToolBox', 'updates')
+  return join(app.getPath('temp'), 'ToolZen', 'updates')
 }
 
 /**
@@ -7006,9 +7058,9 @@ function cleanupApplicationUpdateDirectory(keepPath?: string): void {
     }
   } catch (error) {
     // 清理是纯家务事：无论失败在哪一步，都不能让更新流程或启动流程跟着出错。
-    console.warn('[AToolBox] Failed to clean update cache:', error)
+    console.warn('[ToolZen] Failed to clean update cache:', error)
   }
-  if (removed || busy) console.log(`[AToolBox] Update cache cleaned: removed ${removed}, in use ${busy}`)
+  if (removed || busy) console.log(`[ToolZen] Update cache cleaned: removed ${removed}, in use ${busy}`)
 }
 
 /** 流式下载安装包、校验 SHA-256 并启动系统安装流程。 */
@@ -7024,7 +7076,7 @@ async function performApplicationUpdate(): Promise<boolean> {
   const updateDirectory = getApplicationUpdateDirectory()
   // 应用更新临时目录。
   mkdirSync(updateDirectory, { recursive: true })
-  const installerName = basename(release.fileName) || `AToolBox-${release.version}${process.platform === 'win32' ? '.exe' : ''}`
+  const installerName = basename(release.fileName) || `ToolZen-${release.version}${process.platform === 'win32' ? '.exe' : ''}`
   // 去除路径成分后的安装包文件名。
   const installerPath = join(updateDirectory, installerName)
   // 校验通过后的安装包路径。
@@ -7147,7 +7199,7 @@ function removeApplicationUpdateTemporaryFile(temporaryPath: string): void {
   try {
     rmSync(temporaryPath, { force: true })
   } catch (error) {
-    console.warn('[AToolBox] 清理更新临时文件失败，留待下次启动清理：', error)
+    console.warn('[ToolZen] 清理更新临时文件失败，留待下次启动清理：', error)
   }
 }
 
@@ -7222,7 +7274,7 @@ async function importDataFromPath(filePath: string): Promise<AppData> {
   try {
     applyAutoLaunch(importedData.settings.autoLaunch)
   } catch (error) {
-    console.warn('[AToolBox] Failed to apply auto launch after import:', error)
+    console.warn('[ToolZen] Failed to apply auto launch after import:', error)
   }
   return readData()
 }
@@ -7247,7 +7299,7 @@ async function restoreWebDavBackup(settings: WebDavConnectionSettings, remoteFil
   try {
     applyAutoLaunch(importedData.settings.autoLaunch)
   } catch (error) {
-    console.warn('[AToolBox] Failed to apply auto launch after WebDAV restore:', error)
+    console.warn('[ToolZen] Failed to apply auto launch after WebDAV restore:', error)
   }
   return readData()
 }
@@ -7300,7 +7352,7 @@ async function uploadImageToImageBed(payload: { dataBase64: string; mimeType?: s
       body: JSON.stringify({
         dataBase64: base64Body,
         mimeType,
-        fileName: payload.fileName || `atoolbox-${scene}-${Date.now()}.jpg`,
+        fileName: payload.fileName || `toolzen-${scene}-${Date.now()}.jpg`,
         scene
       })
     })
@@ -7946,7 +7998,7 @@ function registerIpc(): void {
         icon: plain.icon != null ? String(plain.icon) : existing?.icon,
         tone: plain.tone != null ? String(plain.tone) : existing?.tone,
         version: String(plain.version || existing?.version || '1.0.0'),
-        author: String(plain.author || existing?.author || 'AToolBox Official'),
+        author: String(plain.author || existing?.author || 'ToolZen Official'),
         permissions: Array.isArray(plain.permissions) ? plain.permissions.map(String) : (existing?.permissions || []),
         config: plain.config && typeof plain.config === 'object' ? plain.config : (existing?.config || {}),
         clipboardRules,
@@ -8110,16 +8162,16 @@ function registerIpc(): void {
   ipcMain.handle('settings:cancel-update', () => cancelApplicationUpdateDownload())
   ipcMain.handle('data:export', async (event) => runWithNativeDialogOwner(event.sender.id, async (ownerWindow) => {
     const result = ownerWindow
-      ? await dialog.showSaveDialog(ownerWindow, { title: 'Export AToolBox data', defaultPath: 'atoolbox-backup-' + new Date().toISOString().slice(0, 10) + '.json', filters: [{ name: 'JSON', extensions: ['json'] }] })
-      : await dialog.showSaveDialog({ title: 'Export AToolBox data', defaultPath: 'atoolbox-backup-' + new Date().toISOString().slice(0, 10) + '.json', filters: [{ name: 'JSON', extensions: ['json'] }] })
+      ? await dialog.showSaveDialog(ownerWindow, { title: 'Export ToolZen data', defaultPath: 'toolzen-backup-' + new Date().toISOString().slice(0, 10) + '.json', filters: [{ name: 'JSON', extensions: ['json'] }] })
+      : await dialog.showSaveDialog({ title: 'Export ToolZen data', defaultPath: 'toolzen-backup-' + new Date().toISOString().slice(0, 10) + '.json', filters: [{ name: 'JSON', extensions: ['json'] }] })
     // 数据导出文件选择结果。
     if (result.canceled || !result.filePath) return false
     return exportDataToPath(result.filePath)
   }))
   ipcMain.handle('data:import', async (event) => runWithNativeDialogOwner(event.sender.id, async (ownerWindow) => {
     const result = ownerWindow
-      ? await dialog.showOpenDialog(ownerWindow, { title: 'Import AToolBox data', filters: [{ name: 'AToolBox Backup', extensions: ['json', 'zip'] }], properties: ['openFile'] })
-      : await dialog.showOpenDialog({ title: 'Import AToolBox data', filters: [{ name: 'AToolBox Backup', extensions: ['json', 'zip'] }], properties: ['openFile'] })
+      ? await dialog.showOpenDialog(ownerWindow, { title: 'Import ToolZen data', filters: [{ name: 'ToolZen Backup', extensions: ['json', 'zip'] }], properties: ['openFile'] })
+      : await dialog.showOpenDialog({ title: 'Import ToolZen data', filters: [{ name: 'ToolZen Backup', extensions: ['json', 'zip'] }], properties: ['openFile'] })
     // 数据导入文件选择结果。
     if (result.canceled || !result.filePaths[0]) return readData()
     const imported = await importDataFromPath(result.filePaths[0])
@@ -8237,7 +8289,7 @@ function registerIpc(): void {
     showFloatBallMenu(event.sender.id)
   })
   ipcMain.handle('notification:show', (_event, payload: { title?: unknown; body?: unknown }) => {
-    return showSystemNotification(String(payload?.title || 'AToolBox'), String(payload?.body || ''))
+    return showSystemNotification(String(payload?.title || 'ToolZen'), String(payload?.body || ''))
   })
   ipcMain.handle('window:resize-height', (_event, payload: WindowHeightPayload) => resizeMainWindowHeight(payload))
   ipcMain.on('window:drag-begin', (event) => beginMainWindowDrag(event.sender.id))
@@ -8280,18 +8332,18 @@ function runQuitRaceSmoke(): void {
     const armedBeforeQuit = mainWindowFocusGuardTimer !== null
     // 是否真把失焦守卫挂上了，必须在退出之前取样。
     app.once('will-quit', () => {
-      console.log('ATOOLBOX_QUIT_RACE ' + JSON.stringify({ armedBeforeQuit, windowCleared: mainWindow === null, guardCleared: mainWindowFocusGuardTimer === null }))
+      console.log('TOOLZEN_QUIT_RACE ' + JSON.stringify({ armedBeforeQuit, windowCleared: mainWindow === null, guardCleared: mainWindowFocusGuardTimer === null }))
     })
     app.quit()
   }, 800)
 }
 
 app.whenReady().then(async () => {
-  if (process.platform === 'win32') app.setAppUserModelId('AToolBox')
+  if (process.platform === 'win32') app.setAppUserModelId('ToolZen')
   // 图标缓存要在任何一次应用扫描之前就位，否则首屏会白白错过所有已落盘的图标。
   initializeApplicationIconCache(app.getPath('userData'))
   // 冒烟的 userData 是隔离的空目录，先热一小批图标再建窗（为什么必须在建窗之前，见函数注释）。
-  if (process.env.ATOOLBOX_SMOKE === '1') await warmApplicationIconsForSmoke()
+  if (process.env.TOOLZEN_SMOKE === '1') await warmApplicationIconsForSmoke()
   // 移除默认应用菜单，避免 View > Reload / Ctrl+R 触发刷新。
   Menu.setApplicationMenu(null)
   app.on('browser-window-created', (_event, window) => disableWindowSystemMenu(window))
@@ -8300,7 +8352,7 @@ app.whenReady().then(async () => {
   try {
     if (readData().devPlugins?.length) await ensureDevPluginServer()
   } catch (error) {
-    console.warn('[AToolBox] Failed to start debug plugin server on startup:', error)
+    console.warn('[ToolZen] Failed to start debug plugin server on startup:', error)
   }
   createWindow()
   createTray()
@@ -8325,7 +8377,7 @@ app.whenReady().then(async () => {
   try {
     applyAutoLaunch(readData().settings.autoLaunch)
   } catch (error) {
-    console.warn('[AToolBox] Failed to apply auto launch on startup:', error)
+    console.warn('[ToolZen] Failed to apply auto launch on startup:', error)
   }
   nativeTheme.on('updated', () => {
     syncMainWindowBackgroundColor()
@@ -8343,18 +8395,18 @@ app.whenReady().then(async () => {
       developerWindow.webContents.send('theme:system-changed', nativeTheme.shouldUseDarkColors ? 'dark' : 'light')
     }
   })
-  const shouldShowForSmoke = process.env.ATOOLBOX_SMOKE === '1'
+  const shouldShowForSmoke = process.env.TOOLZEN_SMOKE === '1'
   // 烟测环境是否需要主动显示主窗口。
   if (shouldShowForSmoke) {
     showMainWindow()
     setTimeout(() => {
       void emitSmokeStatus().catch((error) => {
-        console.error('ATOOLBOX_SMOKE_ERROR', error)
+        console.error('TOOLZEN_SMOKE_ERROR', error)
         app.exit(1)
       })
     }, 1500)
   }
-  if (process.env.ATOOLBOX_SMOKE_QUIT_RACE === '1') runQuitRaceSmoke()
+  if (process.env.TOOLZEN_SMOKE_QUIT_RACE === '1') runQuitRaceSmoke()
 })
 app.on('window-all-closed', () => { hideMainWindow() })
 app.on('will-quit', () => { globalShortcut.unregisterAll(); stopStartupWarmups(); disposeScreenPickOverlays(); stopWindowHeightAnimation(); stopApplicationUpdateScheduler(); stopFeedbackUnreadScheduler(); stopWatchingApplicationDirectories() })

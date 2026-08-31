@@ -37,7 +37,7 @@ const props = defineProps<{
   /** 是否正在把目录拖到窗口上；独立窗口整窗接收拖拽，这里只负责把落点标出来。 */
   dropActive?: boolean
 }>()
-const developerDocsUrl = 'https://docs.a-tools.cc.cd/'
+const developerDocsUrl = 'https://docs.toolzen.top/'
 // 插件开发文档地址。
 
 const emit = defineEmits<{

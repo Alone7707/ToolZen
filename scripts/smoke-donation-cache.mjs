@@ -34,7 +34,7 @@ const userDataDir = resolve(sandboxDir, 'user-data')
 // 冒充 userData 的目录，通过 --user-data-dir 注入，缓存文件就落在这里面。
 const cachePath = resolve(userDataDir, 'donation-cache.json')
 // 被测的打赏缓存文件。
-const smokeDataPath = resolve(sandboxDir, 'atoolbox-data.json')
+const smokeDataPath = resolve(sandboxDir, 'toolzen-data.json')
 // 隔离的应用数据文件。
 const launchTimeoutMs = 60000
 // 单轮启动的等待上限。
@@ -163,10 +163,10 @@ async function runLaunch(apiBaseUrl, counts, expectDonationRequest, label) {
     cwd: process.cwd(),
     env: {
       ...process.env,
-      ATOOLBOX_DATA_PATH: smokeDataPath,
-      ATOOLBOX_API_BASE_URL: apiBaseUrl,
+      TOOLZEN_DATA_PATH: smokeDataPath,
+      TOOLZEN_API_BASE_URL: apiBaseUrl,
       // 别抢用户真实的全局快捷键。
-      ATOOLBOX_SMOKE_SHORTCUT: process.env.SMOKE_DONATION_CACHE_SHORTCUT || 'CommandOrControl+Alt+Shift+F8'
+      TOOLZEN_SMOKE_SHORTCUT: process.env.SMOKE_DONATION_CACHE_SHORTCUT || 'CommandOrControl+Alt+Shift+F8'
     },
     stdio: ['ignore', 'pipe', 'pipe']
   })

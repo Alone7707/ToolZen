@@ -40,9 +40,9 @@ const timeoutMs = Number(process.env.SMOKE_PLUGIN_DRAG_TIMEOUT || 180000)
 // 整体超时。
 const startedAt = Date.now()
 // 起始时刻，日志里带上耗时，卡在哪一步能一眼看出来。
-const smokeDataDir = mkdtempSync(join(tmpdir(), 'atoolbox-plugindrag-'))
+const smokeDataDir = mkdtempSync(join(tmpdir(), 'toolzen-plugindrag-'))
 // 临时数据目录。
-const smokeDataPath = join(smokeDataDir, 'atoolbox-data.json')
+const smokeDataPath = join(smokeDataDir, 'toolzen-data.json')
 // 临时数据文件。
 const smokeUser = { id: 1, username: 'drag_smoke', nickname: '拖动烟测', email: 'drag@smoke.test', role: 'developer', createdAt: new Date().toISOString() }
 // 当前登录账号缓存。写成开发者角色，个人中心侧栏里才会有「开发者专区」入口——三方插件那条用例
@@ -645,13 +645,13 @@ async function checkDevPlugin(mainSession) {
   pluginSessions.push(developerSession)
   await settle(1200)
 
-  const added = await evaluate(developerSession, `window.atoolbox.addDevPluginPaths([${JSON.stringify(pluginDir)}])`)
+  const added = await evaluate(developerSession, `window.toolzen.addDevPluginPaths([${JSON.stringify(pluginDir)}])`)
   assert(added.records.length === 1, '登记示例插件目录失败：' + JSON.stringify(added))
   const devPluginCode = added.records[0].code
   // 本次登记的调试插件编码。
   assert(devPluginCode === 'plugin_example', '示例插件的编码变了，用例里的断言要跟着改：' + devPluginCode)
   await evaluate(mainSession, VEIL_RESET_EXPRESSION)
-  const requested = await evaluate(developerSession, `window.atoolbox.openDevPluginInMainWindow(${JSON.stringify(devPluginCode)})`)
+  const requested = await evaluate(developerSession, `window.toolzen.openDevPluginInMainWindow(${JSON.stringify(devPluginCode)})`)
   assert(requested === true, '开发者专区没能把调试插件交给主窗体打开：' + JSON.stringify(requested))
   log('开发者专区已登记示例插件并请求主窗体打开')
 
@@ -699,7 +699,7 @@ async function checkDevPlugin(mainSession) {
   // 插件已经真打开过一次，最近使用这时候该是「什么都没多」。
   await assertDevPluginNotInRecents(mainSession, '插件 API 示例')
 
-  const reopened = await evaluate(developerSession, `window.atoolbox.openDevPluginInMainWindow(${JSON.stringify(devPluginCode)})`)
+  const reopened = await evaluate(developerSession, `window.toolzen.openDevPluginInMainWindow(${JSON.stringify(devPluginCode)})`)
   assert(reopened === true, '第二次把调试插件交给主窗体打开失败：' + JSON.stringify(reopened))
   await waitForDevPluginPage('主窗体再次进入调试插件页')
 
@@ -791,7 +791,7 @@ async function run() {
 
   const child = spawn(process.execPath, [resolve(process.cwd(), 'node_modules', 'electron', 'cli.js'), `--remote-debugging-port=${debugPort}`, desktopDir], {
     cwd: process.cwd(),
-    env: { ...process.env, ATOOLBOX_DATA_PATH: smokeDataPath, ATOOLBOX_SMOKE_SHORTCUT: process.env.SMOKE_PLUGIN_DRAG_SHORTCUT || 'CommandOrControl+Alt+Shift+F10' },
+    env: { ...process.env, TOOLZEN_DATA_PATH: smokeDataPath, TOOLZEN_SMOKE_SHORTCUT: process.env.SMOKE_PLUGIN_DRAG_SHORTCUT || 'CommandOrControl+Alt+Shift+F10' },
     stdio: ['ignore', 'pipe', 'pipe']
   })
   // 桌面端子进程。
@@ -815,7 +815,7 @@ async function run() {
     mainSession = await openSession(mainTarget.webSocketDebuggerUrl)
     await settle(1500)
     // 主窗体默认失焦即隐藏，取可见性锁把它按住，免得布局取点撞上隐藏时机。
-    await evaluate(mainSession, 'window.atoolbox.holdWindowVisible()')
+    await evaluate(mainSession, 'window.toolzen.holdWindowVisible()')
     await settle(600)
     // 过场遮罩活得很短，得先在页面里装好记录器，之后每次进插件页都能回看它挂了没、什么时候撤的。
     await evaluate(mainSession, VEIL_RECORDER_EXPRESSION)

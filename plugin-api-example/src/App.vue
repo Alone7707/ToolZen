@@ -1,14 +1,14 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 
-const DEFAULT_TEXT = 'AToolBox 插件 API 示例'
+const DEFAULT_TEXT = 'ToolZen 插件 API 示例'
 // 示例 API 使用的默认文本。
-const DOCS_URL = 'https://docs.a-tools.cc.cd/'
+const DOCS_URL = 'https://docs.toolzen.top/'
 // 插件开发文档地址。
 const REDIRECT_PLUGIN_CODE = 'encoding_assistant'
 // 跨插件跳转示例使用的目标插件编码。
 
-defineOptions({ name: 'AToolBoxPluginApiExample' })
+defineOptions({ name: 'ToolZenPluginApiExample' })
 
 const props = defineProps({
   /** Manifest 配置副本。 */
@@ -186,9 +186,9 @@ const groups = computed(() => [
   {
     title: '系统',
     actions: [
-      createAction('showNotification', '发送系统通知', () => props.api.showNotification('插件 API 示例通知', 'AToolBox')),
+      createAction('showNotification', '发送系统通知', () => props.api.showNotification('插件 API 示例通知', 'ToolZen')),
       createAction('showOpenDialog', '打开文件选择对话框', () => props.api.showOpenDialog({ title: '选择文件', properties: ['openFile', 'multiSelections'] })),
-      createAction('showSaveDialog', '打开文件保存对话框', () => props.api.showSaveDialog({ title: '选择保存位置', defaultPath: 'atoolbox-api-example.txt' })),
+      createAction('showSaveDialog', '打开文件保存对话框', () => props.api.showSaveDialog({ title: '选择保存位置', defaultPath: 'toolzen-api-example.txt' })),
       createAction('shellBeep', '播放系统提示音', () => props.api.shellBeep()),
       createAction('shellOpenExternal', '在浏览器打开开发文档', () => props.api.shellOpenExternal(DOCS_URL)),
       createAction('getAppName', '读取宿主应用名称', () => props.api.getAppName()),
@@ -258,7 +258,7 @@ onBeforeUnmount(() => {
 <template>
   <main class="plugin-api-example" :class="{ 'is-dark': isDark }">
     <header class="plugin-api-example__header">
-      <h1>AToolBox 全量插件 API 示例</h1>
+      <h1>ToolZen 全量插件 API 示例</h1>
       <p>每个公开能力独立展示。点击方法即可调用，事件能力会在生命周期触发时自动输出结果。</p>
     </header>
 

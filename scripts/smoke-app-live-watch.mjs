@@ -62,7 +62,7 @@ app.whenReady().then(async () => {
   try {
     // 真实主进程也注册了 whenReady：这里排在它后面，再给建窗与首次数据加载留时间。
     await settle(6000)
-    const mainWindow = BrowserWindow.getAllWindows().find((item) => !item.isDestroyed() && item.getTitle() === 'AToolBox')
+    const mainWindow = BrowserWindow.getAllWindows().find((item) => !item.isDestroyed() && item.getTitle() === 'ToolZen')
     // 主窗口。
     assert(mainWindow, '未找到主窗口')
     assert(!existsSync(probePath), '探针快捷方式已存在，请重试：' + probePath)

@@ -158,10 +158,10 @@ const FloatImagePlugin = defineComponent({
      */
     const holdWindow = async () => {
       if (visibilityHeld) return
-      if (!window.atoolbox || typeof window.atoolbox.holdWindowVisible !== 'function') return
+      if (!window.toolzen || typeof window.toolzen.holdWindowVisible !== 'function') return
       visibilityHeld = true
       try {
-        await window.atoolbox.holdWindowVisible()
+        await window.toolzen.holdWindowVisible()
       } catch (err) {
         visibilityHeld = false
       }
@@ -174,9 +174,9 @@ const FloatImagePlugin = defineComponent({
     const releaseWindow = async () => {
       if (!visibilityHeld) return
       visibilityHeld = false
-      if (!window.atoolbox || typeof window.atoolbox.releaseWindowVisible !== 'function') return
+      if (!window.toolzen || typeof window.toolzen.releaseWindowVisible !== 'function') return
       try {
-        await window.atoolbox.releaseWindowVisible()
+        await window.toolzen.releaseWindowVisible()
       } catch (err) {
         /* 释放失败不阻断贴图 */
       }
@@ -189,18 +189,18 @@ const FloatImagePlugin = defineComponent({
 
     /** 悬浮图片；成功后隐藏应用窗口并关闭工作区。 */
     const pinImage = async (dataUrl) => {
-      if (!window.atoolbox || typeof window.atoolbox.showFloatImage !== 'function') {
-        notice.value = '当前环境不支持悬浮图片（需要 AToolBox 桌面端）'
+      if (!window.toolzen || typeof window.toolzen.showFloatImage !== 'function') {
+        notice.value = '当前环境不支持悬浮图片（需要 ToolZen 桌面端）'
         return
       }
       try {
-        const shown = await window.atoolbox.showFloatImage(dataUrl)
+        const shown = await window.toolzen.showFloatImage(dataUrl)
         if (!shown) {
           notice.value = '悬浮图片失败'
           return
         }
         await releaseWindow()
-        if (typeof window.atoolbox.minimizeWindow === 'function') void window.atoolbox.minimizeWindow()
+        if (typeof window.toolzen.minimizeWindow === 'function') void window.toolzen.minimizeWindow()
         closeWorkspace()
       } catch (err) {
         notice.value = err instanceof Error ? err.message : '悬浮图片失败'

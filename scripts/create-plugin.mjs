@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 从 plugins/_template 生成新的 AToolBox 远程 Vue 插件目录。
+ * 从 plugins/_template 生成新的 ToolZen 远程 Vue 插件目录。
  * 用法: node scripts/create-plugin.mjs <code> [--name "显示名"] [--out server/public/plugins]
  */
 import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync } from 'node:fs'

@@ -29,7 +29,7 @@ export function useTitleBarStyle() {
   // 挂到窗口外壳上的风格类名。
 
   onMounted(() => {
-    removeTitleBarStyleChangedListener = window.atoolbox.onTitleBarStyleChanged((style) => {
+    removeTitleBarStyleChangedListener = window.toolzen.onTitleBarStyleChanged((style) => {
       titleBarStyle.value = style
     })
   })

@@ -32,9 +32,9 @@ const timeoutMs = Number(process.env.VERIFY_NATIVE_DRAG_TIMEOUT || 180000)
 // 整体超时。
 const startedAt = Date.now()
 // 起始时刻，日志里带上耗时。
-const smokeDataDir = mkdtempSync(join(tmpdir(), 'atoolbox-nativedrag-'))
+const smokeDataDir = mkdtempSync(join(tmpdir(), 'toolzen-nativedrag-'))
 // 临时数据目录。
-const smokeDataPath = join(smokeDataDir, 'atoolbox-data.json')
+const smokeDataPath = join(smokeDataDir, 'toolzen-data.json')
 // 临时数据文件。
 const smokeUser = { id: 1, username: 'native_drag', nickname: '真实拖动', email: 'native@drag.test', createdAt: new Date().toISOString() }
 // 当前登录账号缓存。
@@ -166,9 +166,9 @@ function WindowsOf([uint32]$processId) { [AppWin]::VisibleOf($processId) }
 function Raise([int64]$handle) { [void][AppWin]::Topmost($handle) }
 `
 
-const nativeDoneMarker = '@@ATOOLBOX-DONE@@'
+const nativeDoneMarker = '@@TOOLZEN-DONE@@'
 // 一条命令跑完的标记。stdin 模式的 PowerShell 不回显输入，这个标记只会来自我们自己。
-const nativeErrorMarker = '@@ATOOLBOX-ERR@@'
+const nativeErrorMarker = '@@TOOLZEN-ERR@@'
 // 一条命令抛异常的标记。
 let nativeShell = null
 // 常驻的 PowerShell 会话。
@@ -793,7 +793,7 @@ async function run() {
   const child = spawn(process.execPath, [resolve(process.cwd(), 'node_modules', 'electron', 'cli.js'), `--remote-debugging-port=${debugPort}`, desktopDir], {
     cwd: process.cwd(),
     // 全局快捷键换一个没人用的组合：开发机上常有 pnpm dev 的实例在跑，注册撞车这边就起不来。
-    env: { ...process.env, ATOOLBOX_DATA_PATH: smokeDataPath, ATOOLBOX_SMOKE_SHORTCUT: 'CommandOrControl+Alt+Shift+F9' },
+    env: { ...process.env, TOOLZEN_DATA_PATH: smokeDataPath, TOOLZEN_SMOKE_SHORTCUT: 'CommandOrControl+Alt+Shift+F9' },
     stdio: ['ignore', 'pipe', 'pipe']
   })
   // 桌面端子进程。
@@ -823,7 +823,7 @@ async function run() {
     mainSession = await openSession(mainTarget.webSocketDebuggerUrl)
     await settle(1500)
     // 主窗体默认失焦即隐藏，取可见性锁按住它：这里要拿真实光标去别处点，不然它会中途收起来。
-    await evaluate(mainSession, 'window.atoolbox.holdWindowVisible()')
+    await evaluate(mainSession, 'window.toolzen.holdWindowVisible()')
     await settle(600)
     appPid = await findAppPid(child.pid)
     // 抬到最上层，真实鼠标事件才落得进来：后台起的窗口抢不到前台，默认会被别的窗口盖着。

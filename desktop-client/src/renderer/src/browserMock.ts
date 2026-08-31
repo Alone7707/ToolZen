@@ -1,7 +1,11 @@
-﻿const storageKey = 'atoolbox-browser-data'
+const storageKey = 'toolzen-browser-data'
 // Browser preview storage key.
-const donationFixtureKey = 'atoolbox-browser-donation'
+const legacyStorageKey = 'atoolbox-browser-data'
+// AToolBox browser preview legacy storage key.
+const donationFixtureKey = 'toolzen-browser-donation'
 // Browser preview donation fixture key（见 readBrowserDonation）。
+const legacyDonationFixtureKey = 'atoolbox-browser-donation'
+// AToolBox browser preview legacy donation fixture key.
 const previewApplicationIcon = 'data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%2264%22 height=%2264%22 viewBox=%220 0 64 64%22%3E%3Crect width=%2264%22 height=%2264%22 rx=%2214%22 fill=%22%231fb6ff%22/%3E%3Cpath d=%22M18 20h28v24H18z%22 fill=%22white%22 opacity=%22.92%22/%3E%3Cpath d=%22M22 24h20v4H22zm0 8h20v4H22z%22 fill=%22%231fb6ff%22/%3E%3C/svg%3E'
 // Browser preview application icon.
 
@@ -37,9 +41,9 @@ const initialData: AppData = {
   currentUser: null,
   plugins: [
     { id: 1, name: '编码助手', code: 'encoding_assistant', description: '编码、解码、哈希与常用格式转换', keywords: ['encode', 'decode', 'base64', 'url', 'unicode', 'hash', '编码', '解码'], enabled: true, pluginType: 'builtin', official: true, version: '1.0.0', author: 'system', icon: '<>', tone: 'sky' },
-    { id: 2, name: 'JSON', code: 'json_toolbox', description: '官方内置插件：支持 JSON 美化、压缩、校验及 URL Params 转换。', keywords: ['json', 'format', 'pretty', 'compress', 'url params', 'JSON', '参数转换'], enabled: true, pluginType: 'builtin', official: true, version: '1.1.0', author: 'AToolBox Official', icon: '{}', tone: 'violet', permissions: ['clipboard:write'] },
-    { id: 3, name: '取色器', code: 'color_picker', description: '官方内置插件：打开即全屏取色，取色完成自动复制 HEX 色值。', keywords: ['color', 'eyedropper', 'hex', 'rgb', '取色', '拾色'], enabled: true, pluginType: 'builtin', official: true, version: '1.1.0', author: 'AToolBox Official', icon: '🎨', tone: 'rose', permissions: ['clipboard:write'] },
-    { id: 4, name: '悬浮图片', code: 'float_image', description: '官方内置插件：把剪贴板或粘贴的图片悬浮在屏幕最上层。', keywords: ['image', 'pin', 'float', '悬浮', '图片', '贴图'], enabled: true, pluginType: 'builtin', official: true, version: '1.0.0', author: 'AToolBox Official', icon: '🖼️', tone: 'amber', permissions: ['clipboard:read'] }
+    { id: 2, name: 'JSON', code: 'json_toolbox', description: '官方内置插件：支持 JSON 美化、压缩、校验及 URL Params 转换。', keywords: ['json', 'format', 'pretty', 'compress', 'url params', 'JSON', '参数转换'], enabled: true, pluginType: 'builtin', official: true, version: '1.1.0', author: 'ToolZen Official', icon: '{}', tone: 'violet', permissions: ['clipboard:write'] },
+    { id: 3, name: '取色器', code: 'color_picker', description: '官方内置插件：打开即全屏取色，取色完成自动复制 HEX 色值。', keywords: ['color', 'eyedropper', 'hex', 'rgb', '取色', '拾色'], enabled: true, pluginType: 'builtin', official: true, version: '1.1.0', author: 'ToolZen Official', icon: '🎨', tone: 'rose', permissions: ['clipboard:write'] },
+    { id: 4, name: '悬浮图片', code: 'float_image', description: '官方内置插件：把剪贴板或粘贴的图片悬浮在屏幕最上层。', keywords: ['image', 'pin', 'float', '悬浮', '图片', '贴图'], enabled: true, pluginType: 'builtin', official: true, version: '1.0.0', author: 'ToolZen Official', icon: '🖼️', tone: 'amber', permissions: ['clipboard:read'] }
   ],
   logs: [],
   searchHistory: [],
@@ -63,7 +67,7 @@ const initialData: AppData = {
     webdavUrl: '',
     webdavUsername: '',
     webdavPassword: '',
-    webdavRemotePath: '/AToolBox/backups'
+    webdavRemotePath: '/ToolZen/backups'
   }
 }
 // Default browser preview data.
@@ -174,14 +178,14 @@ function normalizeBrowserPinnedLaunchers(items: PinnedLauncher[], plugins: Plugi
  * Read the donation fixture from preview storage.
  *
  * 预览模式没有服务端可问，默认按「后台没开打赏」处理：菜单不出现，与真机上关掉开关时一致。
- * 单独留一个存储键是为了取证脚本（scripts/shot-donation-panel.mjs）——window.atoolbox 在模块
+ * 单独留一个存储键是为了取证脚本（scripts/shot-donation-panel.mjs）——window.toolzen 在模块
  * 初始化时就装好了，脚本没办法在应用启动之前替换掉它，只能靠启动前写进去的这份样本。
  */
 function readBrowserDonation(): DonationConfig {
   const empty: DonationConfig = { enabled: false, alipayQr: '', wechatQr: '' }
   // 没有样本时的兜底。
   try {
-    const stored = localStorage.getItem(donationFixtureKey)
+    const stored = localStorage.getItem(donationFixtureKey) || localStorage.getItem(legacyDonationFixtureKey)
     // 序列化的打赏样本。
     if (!stored) return empty
     const parsed = JSON.parse(stored) as Partial<DonationConfig>
@@ -201,7 +205,7 @@ function readBrowserDonation(): DonationConfig {
  * Read browser preview data from localStorage.
  */
 function readBrowserData(): AppData {
-  const storedData = localStorage.getItem(storageKey)
+  const storedData = localStorage.getItem(storageKey) || localStorage.getItem(legacyStorageKey)
   // Serialized local preview data.
   if (!storedData) return structuredClone(initialData)
   const parsedData = JSON.parse(storedData) as Partial<AppData>
@@ -286,7 +290,7 @@ function makePreviewUser(payload: { username: string; nickname?: string; email?:
 /**
  * Build browser preview API compatible with preload API.
  */
-function createBrowserApi(): AToolBoxApi {
+function createBrowserApi(): ToolZenApi {
   return {
     getData: async () => readBrowserData(),
     registerUser: async (payload) => {
@@ -474,7 +478,7 @@ function createBrowserApi(): AToolBoxApi {
           name: '编码助手',
           code: 'encoding_assistant',
           description: '内置编解码工具',
-          author: 'AToolBox Official',
+          author: 'ToolZen Official',
           version: '1.0.0',
           category: '开发工具',
           downloads: '内置',
@@ -494,7 +498,7 @@ function createBrowserApi(): AToolBoxApi {
           name: 'JSON',
           code: 'json_toolbox',
           description: '支持 JSON 格式化与 URL Params 转 JSON',
-          author: 'AToolBox Official',
+          author: 'ToolZen Official',
           version: '1.1.0',
           category: '开发工具',
           downloads: '内置',
@@ -516,7 +520,7 @@ function createBrowserApi(): AToolBoxApi {
           name: '取色器',
           code: 'color_picker',
           description: '打开即全屏取色，自动复制 HEX',
-          author: 'AToolBox Official',
+          author: 'ToolZen Official',
           version: '1.1.0',
           category: '开发工具',
           downloads: '内置',
@@ -537,7 +541,7 @@ function createBrowserApi(): AToolBoxApi {
           name: '悬浮图片',
           code: 'float_image',
           description: '图片悬浮屏幕最上层，可拖动缩放',
-          author: 'AToolBox Official',
+          author: 'ToolZen Official',
           version: '1.0.0',
           category: '效率办公',
           downloads: '内置',
@@ -562,7 +566,7 @@ function createBrowserApi(): AToolBoxApi {
           name: '编码助手',
           code: 'encoding_assistant',
           description: '内置编解码工具',
-          author: 'AToolBox Official',
+          author: 'ToolZen Official',
           version: '1.0.0',
           category: '开发工具',
           downloads: '内置',
@@ -582,7 +586,7 @@ function createBrowserApi(): AToolBoxApi {
           name: 'JSON',
           code: 'json_toolbox',
           description: '支持 JSON 格式化与 URL Params 转 JSON',
-          author: 'AToolBox Official',
+          author: 'ToolZen Official',
           version: '1.1.0',
           category: '开发工具',
           downloads: '内置',
@@ -604,7 +608,7 @@ function createBrowserApi(): AToolBoxApi {
           name: '取色器',
           code: 'color_picker',
           description: '打开即全屏取色，自动复制 HEX',
-          author: 'AToolBox Official',
+          author: 'ToolZen Official',
           version: '1.1.0',
           category: '开发工具',
           downloads: '内置',
@@ -625,7 +629,7 @@ function createBrowserApi(): AToolBoxApi {
           name: '悬浮图片',
           code: 'float_image',
           description: '图片悬浮屏幕最上层，可拖动缩放',
-          author: 'AToolBox Official',
+          author: 'ToolZen Official',
           version: '1.0.0',
           category: '效率办公',
           downloads: '内置',
@@ -813,9 +817,9 @@ function createBrowserApi(): AToolBoxApi {
     onUpdateStateChanged: () => () => undefined,
     exportData: async () => true,
     importData: async () => readBrowserData(),
-    testWebDavConnection: async (settings) => ({ connected: true, remotePath: settings.remotePath || '/AToolBox/backups' }),
-    backupToWebDav: async (settings) => ({ fileName: 'AToolBox-backup-preview.zip', remotePath: (settings.remotePath || '/AToolBox/backups') + '/AToolBox-backup-preview.zip', size: 1024, createdAt: new Date().toISOString() }),
-    listWebDavBackups: async (settings) => [{ fileName: 'AToolBox-backup-preview.zip', remotePath: (settings.remotePath || '/AToolBox/backups') + '/AToolBox-backup-preview.zip', size: 1024, lastModified: new Date().toISOString() }],
+    testWebDavConnection: async (settings) => ({ connected: true, remotePath: settings.remotePath || '/ToolZen/backups' }),
+    backupToWebDav: async (settings) => ({ fileName: 'ToolZen-backup-preview.zip', remotePath: (settings.remotePath || '/ToolZen/backups') + '/ToolZen-backup-preview.zip', size: 1024, createdAt: new Date().toISOString() }),
+    listWebDavBackups: async (settings) => [{ fileName: 'ToolZen-backup-preview.zip', remotePath: (settings.remotePath || '/ToolZen/backups') + '/ToolZen-backup-preview.zip', size: 1024, lastModified: new Date().toISOString() }],
     restoreWebDavBackup: async () => readBrowserData(),
     testSyncConnection: async () => ({ connected: true, storageMode: 'browser-mock', database: 'preview' }),
     loginServer: async () => {
@@ -859,7 +863,7 @@ function createBrowserApi(): AToolBoxApi {
     /** Browser preview has no native main window to show. */
     showMainWindow: async () => true,
     /** Browser preview application name. */
-    getAppName: async () => 'AToolBox',
+    getAppName: async () => 'ToolZen',
     /** Browser preview application version. */
     getAppVersion: async () => '1.0.0',
     /** Browser preview platform identifier. */
@@ -964,7 +968,7 @@ function createBrowserApi(): AToolBoxApi {
  * Ensure browser preview has an API when Electron preload is unavailable.
  */
 export function ensureBrowserMock(): void {
-  if (window.atoolbox) return
-  window.atoolbox = createBrowserApi()
+  if (window.toolzen) return
+  window.toolzen = createBrowserApi()
   writeBrowserData(readBrowserData())
 }

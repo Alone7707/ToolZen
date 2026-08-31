@@ -31,12 +31,12 @@ export function getBackupRetention(): number {
 }
 
 /**
- * 备份文件名格式：`atoolbox-20260809-142530.db`，同一秒内重复触发时追加 `-2`、`-3`。
+ * 备份文件名格式：`toolzen-20260809-142530.db`，同一秒内重复触发时追加 `-2`、`-3`。
  *
  * 这条正则同时是**下载与删除接口的白名单**：文件名从 URL 参数进来，不匹配就直接当不存在，
  * 所以这里既不能出现路径分隔符，也不能出现 `.`  以外的通配可能。
  */
-const BACKUP_NAME_PATTERN = /^atoolbox-\d{8}-\d{6}(?:-\d+)?\.db$/
+const BACKUP_NAME_PATTERN = /^(?:toolzen|atoolbox)-\d{8}-\d{6}(?:-\d+)?\.db$/
 
 /** 一个备份文件。 */
 export type BackupFile = {
@@ -81,7 +81,7 @@ function timestamp(): string {
 
 /** 选一个尚未占用的文件名：VACUUM INTO 拒绝写入已存在的文件，撞名必须先躲开。 */
 function pickBackupName(dir: string): string {
-  const base = `atoolbox-${timestamp()}`
+  const base = `toolzen-${timestamp()}`
   // 不含序号的基础名。
   if (!existsSync(join(dir, `${base}.db`))) return `${base}.db`
   for (let index = 2; index < 100; index += 1) {

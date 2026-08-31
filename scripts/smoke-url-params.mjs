@@ -10,7 +10,7 @@ function convertToObject(input) {
   return converted == null ? null : JSON.parse(converted)
 }
 
-assert.deepEqual(convertToObject('id=1&name=AToolBox'), { id: '1', name: 'AToolBox' })
+assert.deepEqual(convertToObject('id=1&name=ToolZen'), { id: '1', name: 'ToolZen' })
 assert.deepEqual(convertToObject('?keyword=hello+world&lang=zh-CN'), { keyword: 'hello world', lang: 'zh-CN' })
 assert.deepEqual(convertToObject('https://example.com/search?q=%E4%B8%AD%E6%96%87&tag=a&tag=b#result'), { q: '中文', tag: ['a', 'b'] })
 assert.deepEqual(convertToObject('/search?empty=&enabled=true'), { empty: '', enabled: 'true' })

@@ -32,7 +32,7 @@ watch(
  */
 async function run(): Promise<void> {
   try {
-    output.value = await executeEncodingOperation(props.operation, input.value, (payload) => window.atoolbox.hashText(payload))
+    output.value = await executeEncodingOperation(props.operation, input.value, (payload) => window.toolzen.hashText(payload))
   } catch (error) {
     output.value = error instanceof Error ? error.message : '插件执行失败'
   }
@@ -43,7 +43,7 @@ async function run(): Promise<void> {
  */
 async function copyOutput(): Promise<void> {
   if (!output.value) return
-  await window.atoolbox.copyClipboard(output.value)
+  await window.toolzen.copyClipboard(output.value)
   emit('status', '插件输出已复制')
 }
 

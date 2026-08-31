@@ -1,4 +1,4 @@
-﻿$app = Get-Content -Raw -Path desktop-client/src/renderer/src/App.vue
+$app = Get-Content -Raw -Path desktop-client/src/renderer/src/App.vue
 $style = Get-Content -Raw -Path desktop-client/src/renderer/src/style.css
 $electronViteConfig = Get-Content -Raw -Path desktop-client/electron.vite.config.ts
 $mainProcess = Get-Content -Raw -Path desktop-client/src/main/index.ts
@@ -43,7 +43,7 @@ Assert-Contains $style 'scrollbar-width: thin' 'global scrollbar must use a comp
 Assert-Contains $app 游客模式可使用搜索、网页、内置插件、剪贴板、命令和本地设置 'settings must explain guest capabilities'
 Assert-Contains $app handleGlobalKeydown 'Esc must be handled globally'
 Assert-Contains $app "personalCenterView.value === 'settings'" 'Esc must return from settings to account first'
-Assert-Contains $app "void window.atoolbox.minimizeWindow()" 'Esc on initial search page must hide window'
+Assert-Contains $app "void window.toolzen.minimizeWindow()" 'Esc on initial search page must hide window'
 Assert-Contains $app runEncodingAssistant 'encoding assistant must execute selected operation'
 Assert-Contains $app hashText 'hash algorithms must use the desktop IPC bridge'
 Assert-Contains $app encodingOperations 'encoding assistant functions must be independently searchable'
@@ -68,5 +68,5 @@ Assert-Contains $style 'grid-template-rows: auto minmax(0, 2fr) minmax(0, 1fr)' 
 Assert-Contains $style '.encoding-workspace {' 'encoding workspace must define a full-height layout'
 Assert-Contains $style 'transition: max-height 0.28s cubic-bezier(0.22, 1, 0.36, 1)' 'recent usage must animate between collapsed and expanded heights'
 Assert-Contains $electronViteConfig 'const rendererDevPort = 4390' 'renderer dev server must avoid the Windows reserved port range'
-Assert-Contains $mainProcess "const shouldShowForSmoke = process.env.ATOOLBOX_SMOKE === '1'" 'normal startup must keep the main window hidden'
+Assert-Contains $mainProcess "const shouldShowForSmoke = process.env.TOOLZEN_SMOKE === '1'" 'normal startup must keep the main window hidden'
 Write-Output smoke-guest-mode:ok

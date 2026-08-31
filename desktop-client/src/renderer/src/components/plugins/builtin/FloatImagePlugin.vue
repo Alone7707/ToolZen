@@ -37,7 +37,7 @@ async function holdWindow(): Promise<void> {
   if (visibilityHeld) return
   visibilityHeld = true
   try {
-    await window.atoolbox.holdWindowVisible()
+    await window.toolzen.holdWindowVisible()
   } catch {
     visibilityHeld = false
   }
@@ -50,7 +50,7 @@ async function releaseWindow(): Promise<void> {
   if (!visibilityHeld) return
   visibilityHeld = false
   try {
-    await window.atoolbox.releaseWindowVisible()
+    await window.toolzen.releaseWindowVisible()
   } catch {
     // 释放失败不阻断悬浮流程。
   }
@@ -68,14 +68,14 @@ function closeWorkspace(): void {
  */
 async function pinImage(dataUrl: string): Promise<void> {
   try {
-    const shown = await window.atoolbox.showFloatImage(dataUrl)
+    const shown = await window.toolzen.showFloatImage(dataUrl)
     // 悬浮窗口创建结果。
     if (!shown) {
       emit('status', '悬浮图片失败')
       return
     }
     await releaseWindow()
-    void window.atoolbox.minimizeWindow()
+    void window.toolzen.minimizeWindow()
     closeWorkspace()
   } catch (caught) {
     emit('status', caught instanceof Error ? caught.message : '悬浮图片失败')

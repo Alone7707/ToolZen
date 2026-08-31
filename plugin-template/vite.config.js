@@ -10,7 +10,7 @@ const MANIFEST_PATH = fileURLToPath(new URL('./manifest.json', import.meta.url))
 // 插件清单文件路径。
 const README_PATH = fileURLToPath(new URL('./README.md', import.meta.url))
 // 插件说明文件路径。
-const VIRTUAL_VUE_ID = '\0atoolbox-host-vue'
+const VIRTUAL_VUE_ID = '\0toolzen-host-vue'
 // 宿主 Vue 运行时虚拟模块标识。
 const RESERVED_EXPORT_NAMES = new Set(['default', 'delete', 'in', 'instanceof', 'new', 'typeof', 'void'])
 // 不能作为具名导出的 JavaScript 保留字。
@@ -21,7 +21,7 @@ const VUE_EXPORT_NAMES = Object.keys(VueExports)
 /** 创建把源码中的 vue 导入映射到宿主 window.Vue 的构建插件。 */
 function createHostVuePlugin() {
   return {
-    name: 'atoolbox-host-vue',
+    name: 'toolzen-host-vue',
     enforce: 'pre',
     /** 将 vue 包解析为内部虚拟模块。 */
     resolveId(id) {
@@ -34,7 +34,7 @@ function createHostVuePlugin() {
         .map((name) => `export const ${name} = VueRuntime.${name}`)
         .join('\n')
       // 按当前 Vue 版本生成的导出语句。
-      return `const VueRuntime = window.Vue\n// AToolBox 宿主注入的 Vue 运行时。\nif (!VueRuntime) throw new Error('未找到 window.Vue，请通过 AToolBox 客户端加载插件')\n${exportsSource}\n`
+      return `const VueRuntime = window.Vue\n// ToolZen 宿主注入的 Vue 运行时。\nif (!VueRuntime) throw new Error('未找到 window.Vue，请通过 ToolZen 客户端加载插件')\n${exportsSource}\n`
     }
   }
 }
@@ -42,7 +42,7 @@ function createHostVuePlugin() {
 /** 创建清单复制与 CSS 内联构建插件。 */
 function createPluginPackagePlugin() {
   return {
-    name: 'atoolbox-plugin-package',
+    name: 'toolzen-plugin-package',
     enforce: 'post',
     /** 将清单和说明文件加入监听并复制到 dist。 */
     buildStart() {
@@ -60,7 +60,7 @@ function createPluginPackagePlugin() {
       // 合并后的插件样式文本。
       const manifest = JSON.parse(readFileSync(MANIFEST_PATH, 'utf8'))
       // 当前插件清单。
-      const styleId = `atoolbox-plugin-style-${manifest.code}`
+      const styleId = `toolzen-plugin-style-${manifest.code}`
       // 注入宿主页面的样式节点 ID。
       const entryChunk = Object.values(bundle).find((item) => item.type === 'chunk' && item.isEntry)
       // 插件入口构建产物。

@@ -1,4 +1,4 @@
-﻿/// <reference types="vite/client" />
+/// <reference types="vite/client" />
 
 type UserProfile = {
   id: number
@@ -515,7 +515,7 @@ type AppData = {
   settings: Settings
 }
 
-type AToolBoxApi = {
+type ToolZenApi = {
   getData: () => Promise<AppData>
   registerUser: (payload: { username: string; password: string; nickname?: string; email: string; emailCode: string }) => Promise<UserProfile>
   /** 注册前请求邮箱验证码，返回有效期与重发冷却（秒）。 */
@@ -802,5 +802,7 @@ type AToolBoxApi = {
 }
 
 interface Window {
-  atoolbox: AToolBoxApi
+  toolzen: ToolZenApi
+  /** 旧版桥接别名，仅用于兼容现有插件。 */
+  atoolbox?: ToolZenApi
 }

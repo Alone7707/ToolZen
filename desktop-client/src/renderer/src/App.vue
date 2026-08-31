@@ -242,7 +242,7 @@ const selectedWebDavBackupPath = ref('')
 // 当前选择的 WebDAV 备份文件路径。
 const isRecordingShortcut = ref(false)
 // 快捷键录制状态。
-const settings = reactive<Settings>({ shortcut: getPlatformDefaultShortcut(), theme: 'system', titleBarStyle: 'win', searchHistoryEnabled: true, maxSearchHistory: 100, opacity: 96, sessionResetSeconds: 30, autoLaunch: false, autoUpdate: true, floatBallEnabled: true, floatBallAutoStart: true, apiBaseUrl: import.meta.env.DEV ? 'http://localhost:4392' : 'https://a-tools.cc.cd', syncEnabled: false, serverToken: '', webdavUrl: '', webdavUsername: '', webdavPassword: '', webdavRemotePath: '/AToolBox/backups' })
+const settings = reactive<Settings>({ shortcut: getPlatformDefaultShortcut(), theme: 'system', titleBarStyle: 'win', searchHistoryEnabled: true, maxSearchHistory: 100, opacity: 96, sessionResetSeconds: 30, autoLaunch: false, autoUpdate: true, floatBallEnabled: true, floatBallAutoStart: true, apiBaseUrl: import.meta.env.DEV ? 'http://localhost:4392' : 'https://toolzen.top', syncEnabled: false, serverToken: '', webdavUrl: '', webdavUsername: '', webdavPassword: '', webdavRemotePath: '/ToolZen/backups' })
 // 应用设置。首屏占位值，主进程 loadData 后会被真实设置覆盖，这里也按环境区分免得闪一下错地址。
 const defaultTitleBarStyle = ref<'mac' | 'win'>('win')
 // 本机平台默认的标题栏风格。标题栏风格没有「跟随系统」这一档，恢复默认与选项标注都得靠它。
@@ -408,7 +408,7 @@ const applicationUpdateBrowserDownloadUrl = computed(() => {
   // 服务端返回的安装包相对或绝对地址。
   if (!downloadPath) return ''
   try {
-    const baseUrl = new URL((settings.apiBaseUrl || 'https://a-tools.cc.cd').replace(/\/+$/, '') + '/')
+    const baseUrl = new URL((settings.apiBaseUrl || 'https://toolzen.top').replace(/\/+$/, '') + '/')
     // 当前客户端使用的业务服务地址。
     const downloadUrl = new URL(downloadPath, baseUrl)
     // 可交给系统浏览器的完整安装包地址。
@@ -990,13 +990,13 @@ async function startShortcutRecording(): Promise<void> {
   if (isRecordingShortcut.value) return
   isRecordingShortcut.value = true
   try {
-    const suspended = await window.atoolbox.suspendGlobalShortcut()
+    const suspended = await window.toolzen.suspendGlobalShortcut()
     // 全局快捷键是否已暂停。
     if (!suspended) throw new Error('默认快捷键已被系统或其他应用占用')
     setStatus('请按下快捷键组合，Esc 取消')
   } catch (error) {
     isRecordingShortcut.value = false
-    await window.atoolbox.resumeGlobalShortcut()
+    await window.toolzen.resumeGlobalShortcut()
     setStatus(error instanceof Error ? error.message : '快捷键录制启动失败')
   }
 }
@@ -1008,7 +1008,7 @@ async function stopShortcutRecording(): Promise<void> {
   const wasRecording = isRecordingShortcut.value
   // 停止前是否处于录制状态。
   isRecordingShortcut.value = false
-  if (wasRecording) await window.atoolbox.resumeGlobalShortcut()
+  if (wasRecording) await window.toolzen.resumeGlobalShortcut()
 }
 
 /**
@@ -1103,7 +1103,7 @@ async function saveRecordedShortcut(shortcut: string): Promise<void> {
     setStatus('快捷键已生效：' + formatShortcutLabel(shortcut))
   } catch (error) {
     settings.shortcut = previousShortcut
-    await window.atoolbox.resumeGlobalShortcut()
+    await window.toolzen.resumeGlobalShortcut()
     setStatus(error instanceof Error ? error.message : '快捷键保存失败')
   }
 }
@@ -1132,7 +1132,7 @@ async function toggleContextPinned(): Promise<void> {
   if (!item) return
   const wasPinned = isLauncherPinned(item)
   // 切换前是否已固定。
-  pinnedLaunchers.value = await window.atoolbox.togglePinnedLauncher(toPinnedLauncherPayload(item))
+  pinnedLaunchers.value = await window.toolzen.togglePinnedLauncher(toPinnedLauncherPayload(item))
   setStatus(wasPinned ? '已取消固定' : '已固定到搜索框')
   hideContextMenu()
 }
@@ -1144,7 +1144,7 @@ async function deleteContextRecent(): Promise<void> {
   const recentItem = getContextRecentLauncher()
   // 待删除的最近启动记录。
   if (!recentItem) return
-  recentLaunchers.value = await window.atoolbox.deleteRecentLauncher(recentItem.id)
+  recentLaunchers.value = await window.toolzen.deleteRecentLauncher(recentItem.id)
   setStatus('使用记录已删除')
   hideContextMenu()
 }
@@ -1156,7 +1156,7 @@ async function showContextApplicationInFolder(): Promise<void> {
   const applicationPath = contextMenu.item?.applicationPath
   // 本机应用路径。
   if (!applicationPath) return
-  await window.atoolbox.showApplicationInFolder(applicationPath)
+  await window.toolzen.showApplicationInFolder(applicationPath)
   hideContextMenu()
 }
 
@@ -1167,7 +1167,7 @@ async function openContextApplicationAsAdmin(): Promise<void> {
   const applicationPath = contextMenu.item?.applicationPath
   // 本机应用路径。
   if (!applicationPath) return
-  await window.atoolbox.openApplicationAsAdmin({ path: applicationPath, launchCommand: contextMenu.item?.applicationLaunchCommand, launchArgs: contextMenu.item?.applicationLaunchArgs })
+  await window.toolzen.openApplicationAsAdmin({ path: applicationPath, launchCommand: contextMenu.item?.applicationLaunchCommand, launchArgs: contextMenu.item?.applicationLaunchArgs })
   resetSearchAfterApplicationLaunch()
   await recordApplicationLaunch(applicationPath, contextMenu.item?.applicationLaunchCommand, contextMenu.item?.applicationLaunchArgs)
   setStatus('已请求管理员身份打开')
@@ -1433,7 +1433,7 @@ function handleGlobalKeydown(event: KeyboardEvent): void {
   // 兜底的「Esc 收起窗口」只对启动器成立：window:minimize 不看 sender，独立窗口按下去
   // 收起的会是主窗体。此形态下上面那条个人中心分支已经把 Esc 接走了，正常走不到这里。
   if (isAccountWindow) return
-  void window.atoolbox.minimizeWindow()
+  void window.toolzen.minimizeWindow()
 }
 
 /**
@@ -1948,7 +1948,7 @@ function resetSessionWhileHidden(): void {
     try {
       await syncAdaptiveWindowHeight()
     } finally {
-      window.atoolbox.notifyWindowSessionResetDone()
+      window.toolzen.notifyWindowSessionResetDone()
     }
   })
 }
@@ -2017,7 +2017,7 @@ async function refreshApplicationsOnDemand(): Promise<void> {
   if (now - lastApplicationRefreshAt < applicationRefreshIntervalMs) return
   lastApplicationRefreshAt = now
   try {
-    applications.value = await window.atoolbox.listApplications(true)
+    applications.value = await window.toolzen.listApplications(true)
   } catch {
     // 刷新失败保留上一份列表：搜不到新软件也好过整个应用列表变空。
   }
@@ -2111,11 +2111,11 @@ async function syncAdaptiveWindowHeight(durationMs?: number): Promise<void> {
   // 本次高度同步是否使用过渡动画（durationMs 显式传 0 表示直接落地）。
   adaptiveHeightInitialized = true
   if (personalCenterOpen.value || pluginStoreOpen.value) {
-    await window.atoolbox.resizeWindowHeight({ height: settingsWindowMinimumHeight, minimumHeight: settingsWindowMinimumHeight, animate: shouldAnimate, durationMs })
+    await window.toolzen.resizeWindowHeight({ height: settingsWindowMinimumHeight, minimumHeight: settingsWindowMinimumHeight, animate: shouldAnimate, durationMs })
     return
   }
   if (activeView.value === 'plugins') {
-    await window.atoolbox.resizeWindowHeight({ height: pluginWindowHeight, minimumHeight: pluginWindowHeight, animate: shouldAnimate, durationMs })
+    await window.toolzen.resizeWindowHeight({ height: pluginWindowHeight, minimumHeight: pluginWindowHeight, animate: shouldAnimate, durationMs })
     // 主进程要等窗口边界真正落到 640 才回这一句（见 resizeMainWindowHeight），所以这里就是
     // 「高度过渡完成」那一刻——过场遮罩到这里揭开，插件内容一露面就已经在最终高度上了。
     settlePluginFrameHeight()
@@ -2132,7 +2132,7 @@ async function syncAdaptiveWindowHeight(durationMs?: number): Promise<void> {
   // 窗口高度一次到位，不再出现「先到中间值再落位」的两段式伸缩。
   const requestedHeight = Math.max(adaptiveWindowMinimumHeight, Math.ceil(titlebarHeight + contentHeight))
   // 当前工作区请求的窗口高度。
-  await window.atoolbox.resizeWindowHeight({ height: requestedHeight, minimumHeight: adaptiveWindowMinimumHeight, animate: shouldAnimate, durationMs })
+  await window.toolzen.resizeWindowHeight({ height: requestedHeight, minimumHeight: adaptiveWindowMinimumHeight, animate: shouldAnimate, durationMs })
 }
 
 /**
@@ -2200,7 +2200,7 @@ function openPersonalCenter(): void {
  */
 async function focusAccountWindow(view: PersonalCenterView): Promise<void> {
   try {
-    if (await window.atoolbox.openAccountWindow(view)) return
+    if (await window.toolzen.openAccountWindow(view)) return
   } catch (error) {
     setStatus(error instanceof Error ? error.message : '个人中心窗口唤起失败')
   }
@@ -2218,7 +2218,7 @@ async function detachPersonalCenter(): Promise<void> {
   if (isAccountWindow) return
   if (guardUnsavedProfile({ type: 'detach' })) return
   try {
-    if (!await window.atoolbox.openAccountWindow(personalCenterView.value)) {
+    if (!await window.toolzen.openAccountWindow(personalCenterView.value)) {
       setStatus('个人中心窗口打开失败')
       return
     }
@@ -2233,14 +2233,14 @@ async function detachPersonalCenter(): Promise<void> {
  * 独立窗口形态：最小化自己。
  */
 function handleAccountWindowMinimize(): void {
-  void window.atoolbox.minimizeAccountWindow()
+  void window.toolzen.minimizeAccountWindow()
 }
 
 /**
  * 独立窗口形态：在最大化与还原之间切换自己。
  */
 async function handleAccountWindowToggleMaximize(): Promise<void> {
-  const state = await window.atoolbox.toggleAccountWindowMaximize()
+  const state = await window.toolzen.toggleAccountWindowMaximize()
   // 切换后的原生状态。
   if (state) isAccountWindowMaximized.value = state.maximized
 }
@@ -2250,7 +2250,7 @@ async function handleAccountWindowToggleMaximize(): Promise<void> {
  */
 async function reattachPersonalCenter(): Promise<void> {
   try {
-    await window.atoolbox.reattachAccountWindow(personalCenterView.value)
+    await window.toolzen.reattachAccountWindow(personalCenterView.value)
   } catch (error) {
     setStatus(error instanceof Error ? error.message : '收回启动器失败')
   }
@@ -2301,7 +2301,7 @@ function mergeRefreshedProfile(next: UserProfile): void {
 async function refreshCurrentUserProfile(): Promise<void> {
   if (!currentUser.value) return
   try {
-    const profile = await window.atoolbox.refreshUserProfile()
+    const profile = await window.toolzen.refreshUserProfile()
     // 服务端上的最新资料，未登录时为 null。
     if (profile) mergeRefreshedProfile(profile)
   } catch {
@@ -2505,7 +2505,7 @@ async function downloadOfficialPluginFromStore(item: StoreCatalogItem): Promise<
     setStatus('该插件未提供远程入口地址')
     return
   }
-  if (typeof window.atoolbox.installRemotePlugin !== 'function') {
+  if (typeof window.toolzen.installRemotePlugin !== 'function') {
     setStatus('客户端未就绪：请完全重启应用后再安装（软重载不够）')
     return
   }
@@ -2518,7 +2518,7 @@ async function downloadOfficialPluginFromStore(item: StoreCatalogItem): Promise<
       entryUrl,
       official: Boolean(item.official),
       version: String(item.version || '1.0.0'),
-      author: String(item.author || 'AToolBox Official'),
+      author: String(item.author || 'ToolZen Official'),
       icon: item.icon != null ? String(item.icon) : undefined,
       tone: item.tone ? String(item.tone) : undefined,
       keywords: [...(item.keywords || item.tags || [])].map(String),
@@ -2546,9 +2546,9 @@ async function downloadOfficialPluginFromStore(item: StoreCatalogItem): Promise<
         : []
     }
     // 安装载荷（纯数据）。
-    plugins.value = await window.atoolbox.installRemotePlugin(payload)
-    if (typeof window.atoolbox.reportStoreDownload === 'function') {
-      void window.atoolbox.reportStoreDownload(payload.code)
+    plugins.value = await window.toolzen.installRemotePlugin(payload)
+    if (typeof window.toolzen.reportStoreDownload === 'function') {
+      void window.toolzen.reportStoreDownload(payload.code)
       // 上报下载计数（失败静默）。
     }
     setStatus('已安装插件「' + payload.name + '」')
@@ -2599,7 +2599,7 @@ function closePersonalCenter(): void {
   if (isRecordingShortcut.value) void stopShortcutRecording()
   // 独立窗口形态下个人中心就是这个窗口的全部内容，「关闭」只能是关窗，不然会剩一个空壳。
   if (isAccountWindow) {
-    void window.atoolbox.closeAccountWindow()
+    void window.toolzen.closeAccountWindow()
     return
   }
   personalCenterOpen.value = false
@@ -2641,7 +2641,7 @@ async function loadData(options: { keepEditing?: boolean } = {}): Promise<void> 
   // 设置页正开着：settings 直接绑在表单上，这一轮不动它。
   const keepProfileDraft = Boolean(options.keepEditing) && hasUnsavedProfileChanges.value
   // 资料页有未保存草稿：必须在覆盖 currentUser 之前判断，之后这个比较就失真了。
-  const data = await window.atoolbox.getData()
+  const data = await window.toolzen.getData()
   // 应用持久化数据。
   currentUser.value = data.currentUser
   plugins.value = data.plugins
@@ -2679,11 +2679,11 @@ async function handleAppDataChanged(): Promise<void> {
 async function loadAuxiliaryData(): Promise<void> {
   try {
     const [nextApplications, nextLogs, nextSearchHistory, nextRecentLaunchers, nextPinnedLaunchers] = await Promise.all([
-      window.atoolbox.listApplications(),
-      window.atoolbox.listLogs(),
-      window.atoolbox.listSearchHistory(),
-      window.atoolbox.listRecentLaunchers(),
-      window.atoolbox.listPinnedLaunchers()
+      window.toolzen.listApplications(),
+      window.toolzen.listLogs(),
+      window.toolzen.listSearchHistory(),
+      window.toolzen.listRecentLaunchers(),
+      window.toolzen.listPinnedLaunchers()
     ])
     // 并行读取后的启动器辅助数据。
     applications.value = nextApplications
@@ -2704,14 +2704,14 @@ async function performAuthSubmit(): Promise<void> {
   // 本次提交是否为注册。
   try {
     currentUser.value = isRegister
-      ? await window.atoolbox.registerUser({
+      ? await window.toolzen.registerUser({
         username: authForm.username,
         password: authForm.password,
         nickname: authForm.nickname,
         email: authForm.email.trim(),
         emailCode: authForm.emailCode.trim()
       })
-      : await window.atoolbox.loginUser({ username: authForm.username, password: authForm.password })
+      : await window.toolzen.loginUser({ username: authForm.username, password: authForm.password })
     await loadData()
     await loadAuxiliaryData()
     // 登录后静默对齐一次开发者身份，否则侧栏会把已有的开发者也显示成「申请插件开发者」。
@@ -2770,7 +2770,7 @@ async function performSendEmailCode(): Promise<void> {
     return
   }
   try {
-    const result = await window.atoolbox.sendRegisterEmailCode({ email })
+    const result = await window.toolzen.sendRegisterEmailCode({ email })
     // 验证码下发结果。
     startEmailCodeCountdown(result.resendSeconds)
     setStatus(
@@ -2902,7 +2902,7 @@ function toggleAuthMode(): void {
  */
 async function performLogout(): Promise<void> {
   try {
-    await window.atoolbox.logoutUser()
+    await window.toolzen.logoutUser()
     plugins.value = plugins.value.filter((plugin) => plugin.pluginType === 'builtin')
     // 退出后立即移除界面中的非内置插件，避免等待数据重载期间仍可打开。
     await loadData()
@@ -2952,14 +2952,14 @@ function handleSessionExpired(): void {
  * 隐藏主窗口。
  */
 async function minimizeWindow(): Promise<void> {
-  await window.atoolbox.minimizeWindow()
+  await window.toolzen.minimizeWindow()
 }
 
 /**
  * 退出应用。
  */
 async function closeWindow(): Promise<void> {
-  await window.atoolbox.closeWindow()
+  await window.toolzen.closeWindow()
 }
 
 /**
@@ -2976,7 +2976,7 @@ async function runSearchResult(result: SearchResult): Promise<void> {
   // 记账会让同一条记录每点一次就复制一条，把有用的历史挤出上限。
   // 主进程的 addSearchHistoryRecord 有同样的闸门，这里提前挡掉只是为了少发一次 IPC。
   if (result.type !== '应用') return
-  searchHistory.value = await window.atoolbox.addSearchHistory({ keyword: searchKeyword, resultType: result.type, title: result.title, description: result.description })
+  searchHistory.value = await window.toolzen.addSearchHistory({ keyword: searchKeyword, resultType: result.type, title: result.title, description: result.description })
 }
 
 /**
@@ -3021,7 +3021,7 @@ async function openPlugin(code: string, seedText = '', enterAction?: PluginEnter
   if (seed) pluginInput.value = seed
   keyword.value = ''
   // 内容仅用于本次打开，离开搜索页后立即清除搜索框副本。
-  recentLaunchers.value = await window.atoolbox.addRecentLauncher({
+  recentLaunchers.value = await window.toolzen.addRecentLauncher({
     itemKey: 'plugin:' + plugin.code,
     itemType: 'plugin',
     title: plugin.name,
@@ -3097,7 +3097,7 @@ async function recordRecentEncodingOperation(operation: EncodingOperation): Prom
   if (!plugin) return
   const operationDefinition = getEncodingDefinition(operation)
   // 当前运行的编码助手独立功能。
-  recentLaunchers.value = await window.atoolbox.addRecentLauncher({ itemKey: 'encoding:' + operation, itemType: 'plugin', title: operationDefinition.label, description: '编码助手', pluginCode: 'encoding_assistant:' + operation })
+  recentLaunchers.value = await window.toolzen.addRecentLauncher({ itemKey: 'encoding:' + operation, itemType: 'plugin', title: operationDefinition.label, description: '编码助手', pluginCode: 'encoding_assistant:' + operation })
 }
 
 /**
@@ -3137,7 +3137,7 @@ async function detachEncodingAssistant(options: { featureCode: string; initialTe
   const operationDefinition = getEncodingDefinition(encodingOperation.value)
   // 当前编码助手功能定义。
   try {
-    const opened = await window.atoolbox.openPluginWindow({
+    const opened = await window.toolzen.openPluginWindow({
       pluginCode: 'encoding_assistant',
       featureCode: options.featureCode,
       initialText: options.initialText,
@@ -3161,7 +3161,7 @@ async function detachBuiltinPlugin(options: { featureCode: string; initialText: 
   // 当前准备分离的内置插件。
   if (!plugin) return
   try {
-    const opened = await window.atoolbox.openPluginWindow({
+    const opened = await window.toolzen.openPluginWindow({
       pluginCode: plugin.code,
       featureCode: options.featureCode || remotePluginEnterAction.value?.code || 'main',
       initialText: options.initialText,
@@ -3180,7 +3180,7 @@ async function detachBuiltinPlugin(options: { featureCode: string; initialText: 
  * 切换插件启用状态。
  */
 async function togglePlugin(code: string) {
-  plugins.value = await window.atoolbox.togglePlugin(code)
+  plugins.value = await window.toolzen.togglePlugin(code)
   setStatus('插件状态已更新')
 }
 
@@ -3198,7 +3198,7 @@ async function importPlugin() {
   const previousCount = plugins.value.length
   // 导入前插件数量，用于判断是否实际新增。
   try {
-    const nextPlugins = await window.atoolbox.importPlugin()
+    const nextPlugins = await window.toolzen.importPlugin()
     // 主进程返回的最新插件列表（取消对话框时通常仍为原列表）。
     plugins.value = nextPlugins
     // 覆盖同一个编码时总数不变，所以这里只把「确实多了一个」当作新增来报。
@@ -3244,7 +3244,7 @@ const feedbackError = ref('')
 async function refreshFeedbackUnread(): Promise<void> {
   if (!currentUser.value) return
   try {
-    feedbackUnread.value = await window.atoolbox.getFeedbackUnread()
+    feedbackUnread.value = await window.toolzen.getFeedbackUnread()
   } catch {
     // 服务端不可达时保持上一次的数字。
   }
@@ -3273,7 +3273,7 @@ async function loadFeedbackList(silent = false): Promise<void> {
   isFeedbackLoading.value = true
   if (!silent) feedbackError.value = ''
   try {
-    const state = await window.atoolbox.listFeedback()
+    const state = await window.toolzen.listFeedback()
     // 反馈列表与未读条数。
     feedbackItems.value = state.items
     feedbackUnread.value = state.unread
@@ -3294,7 +3294,7 @@ async function openFeedbackDetail(id: number): Promise<void> {
   isFeedbackDetailLoading.value = true
   feedbackError.value = ''
   try {
-    const state = await window.atoolbox.getFeedbackDetail(id)
+    const state = await window.toolzen.getFeedbackDetail(id)
     // 工单详情与未读条数。
     feedbackDetail.value = state.item
     feedbackUnread.value = state.unread
@@ -3320,7 +3320,7 @@ async function submitFeedback(payload: FeedbackInput): Promise<void> {
   isFeedbackSubmitting.value = true
   feedbackError.value = ''
   try {
-    const state = await window.atoolbox.submitFeedback(payload)
+    const state = await window.toolzen.submitFeedback(payload)
     // 新建的工单与未读条数。
     feedbackDetail.value = state.item
     feedbackUnread.value = state.unread
@@ -3342,7 +3342,7 @@ async function replyFeedback(content: string): Promise<void> {
   isFeedbackReplying.value = true
   feedbackError.value = ''
   try {
-    const state = await window.atoolbox.replyFeedback({ id, content })
+    const state = await window.toolzen.replyFeedback({ id, content })
     // 追问后的工单与未读条数。
     feedbackDetail.value = state.item
     feedbackUnread.value = state.unread
@@ -3394,7 +3394,7 @@ async function loadDonationConfig(force = false): Promise<void> {
   isDonationLoading.value = true
   donationError.value = ''
   try {
-    donationConfig.value = await window.atoolbox.getDonationConfig(force)
+    donationConfig.value = await window.toolzen.getDonationConfig(force)
     // 后台把开关关掉了：正停在这一页的人要退回账号页，不能留在一个菜单里已经没有的页面上。
     if (!donationConfig.value.enabled && personalCenterView.value === 'donation') personalCenterView.value = 'account'
   } catch (error) {
@@ -3489,7 +3489,7 @@ async function loadDeveloperState(silent = false): Promise<void> {
   isDeveloperStateLoading.value = true
   developerError.value = ''
   try {
-    const state = await window.atoolbox.getDeveloperApplication()
+    const state = await window.toolzen.getDeveloperApplication()
     // 服务端返回的申请与角色。
     developerApplication.value = state.application
     // 覆盖 currentUser 就等于更新了开发者身份：isDeveloperAccount 从它推导。
@@ -3507,7 +3507,7 @@ async function submitDeveloperApplication(payload: DeveloperApplicationInput): P
   isDeveloperSubmitting.value = true
   developerError.value = ''
   try {
-    const state = await window.atoolbox.submitDeveloperApplication(payload)
+    const state = await window.toolzen.submitDeveloperApplication(payload)
     // 提交结果。角色不会因为提交而改变，这里只更新申请记录。
     developerApplication.value = state.application
     setStatus('申请已提交，请等待审核')
@@ -3527,7 +3527,7 @@ async function submitDeveloperApplication(payload: DeveloperApplicationInput): P
  */
 async function loadDevPlugins(silent = false): Promise<void> {
   try {
-    const result = await window.atoolbox.listDevPlugins()
+    const result = await window.toolzen.listDevPlugins()
     plugins.value = result.plugins
   } catch (error) {
     if (!silent) developerError.value = toErrorMessage(error, '读取调试插件失败')
@@ -3543,7 +3543,7 @@ async function loadDevPlugins(silent = false): Promise<void> {
 async function openDeveloperWindow(): Promise<void> {
   developerError.value = ''
   try {
-    const opened = await window.atoolbox.openDeveloperWindow()
+    const opened = await window.toolzen.openDeveloperWindow()
     // 主进程是否打开了窗口。
     if (!opened) developerError.value = '打开开发者专区失败，请稍后重试'
   } catch (error) {
@@ -3567,10 +3567,10 @@ async function deletePlugin(code: string) {
     return
   }
   try {
-    plugins.value = await window.atoolbox.deletePlugin(code)
-    recentLaunchers.value = await window.atoolbox.listRecentLaunchers()
-    pinnedLaunchers.value = await window.atoolbox.listPinnedLaunchers()
-    searchHistory.value = await window.atoolbox.listSearchHistory()
+    plugins.value = await window.toolzen.deletePlugin(code)
+    recentLaunchers.value = await window.toolzen.listRecentLaunchers()
+    pinnedLaunchers.value = await window.toolzen.listPinnedLaunchers()
+    searchHistory.value = await window.toolzen.listSearchHistory()
     if (selectedPluginCode.value === code) {
       selectedPluginCode.value = plugins.value[0]?.code || 'encoding_assistant'
       remotePluginSeedText.value = ''
@@ -3597,7 +3597,7 @@ async function savePluginConfig() {
   try {
     const config = JSON.parse(pluginConfigText.value || '{}') as Record<string, string | number | boolean>
     // 插件配置对象。
-    plugins.value = await window.atoolbox.savePluginConfig({ code: selectedPlugin.value.code, config })
+    plugins.value = await window.toolzen.savePluginConfig({ code: selectedPlugin.value.code, config })
     setStatus('插件配置已保存')
   } catch {
     setStatus('插件配置不是有效 JSON')
@@ -3608,7 +3608,7 @@ async function savePluginConfig() {
  * 执行编码助手当前操作。
  */
 async function runEncodingAssistant(): Promise<void> {
-  pluginOutput.value = await executeEncodingOperation(encodingOperation.value, pluginInput.value, (payload) => window.atoolbox.hashText(payload))
+  pluginOutput.value = await executeEncodingOperation(encodingOperation.value, pluginInput.value, (payload) => window.toolzen.hashText(payload))
 }
 
 /**
@@ -3630,7 +3630,7 @@ async function runPlugin(): Promise<void> {
  * 复制插件输出。
  */
 async function copyPluginOutput() {
-  await window.atoolbox.copyClipboard(pluginOutput.value)
+  await window.toolzen.copyClipboard(pluginOutput.value)
   setStatus('插件输出已复制')
 }
 
@@ -3658,7 +3658,7 @@ async function recordApplicationLaunch(applicationPath: string, launchCommand?: 
     : undefined)
   // 当前启动的本地应用。
   if (!application) return
-  recentLaunchers.value = await window.atoolbox.addRecentLauncher({ itemKey: getApplicationItemKey(application), itemType: 'app', title: application.name, description: application.path, icon: application.icon, applicationPath: application.path, targetPath: application.targetPath, applicationLaunchCommand: application.launchCommand, applicationLaunchArgs: application.launchArgs })
+  recentLaunchers.value = await window.toolzen.addRecentLauncher({ itemKey: getApplicationItemKey(application), itemType: 'app', title: application.name, description: application.path, icon: application.icon, applicationPath: application.path, targetPath: application.targetPath, applicationLaunchCommand: application.launchCommand, applicationLaunchArgs: application.launchArgs })
 }
 
 /**
@@ -3679,7 +3679,7 @@ async function openApplication(applicationPath: string, launchCommand?: string, 
   const launchPayload: ApplicationLaunchPayload = { path: applicationPath, launchCommand, launchArgs }
   // 本次应用启动载荷。
   try {
-    await window.atoolbox.openApplication(launchPayload)
+    await window.toolzen.openApplication(launchPayload)
     resetSearchAfterApplicationLaunch()
     await recordApplicationLaunch(applicationPath, launchCommand, launchArgs)
   } catch (error) {
@@ -3692,7 +3692,7 @@ async function openApplication(applicationPath: string, launchCommand?: string, 
  */
 async function openWebUrl(url: string): Promise<void> {
   try {
-    await window.atoolbox.openExternalUrl(url)
+    await window.toolzen.openExternalUrl(url)
     resetSearchAfterApplicationLaunch()
   } catch (error) {
     setStatus(error instanceof Error ? error.message : '网址打开失败')
@@ -3704,7 +3704,7 @@ async function openWebUrl(url: string): Promise<void> {
  */
 async function performSaveProfile(): Promise<void> {
   try {
-    currentUser.value = await window.atoolbox.updateUserProfile({ nickname: profileForm.nickname, email: profileForm.email, avatar: profileForm.avatar })
+    currentUser.value = await window.toolzen.updateUserProfile({ nickname: profileForm.nickname, email: profileForm.email, avatar: profileForm.avatar })
     profileForm.avatar = currentUser.value?.avatar || profileForm.avatar
     setStatus('账号资料已保存')
   } catch (error) {
@@ -3724,7 +3724,7 @@ async function performSavePassword(): Promise<void> {
     return
   }
   try {
-    await window.atoolbox.updateUserPassword({ oldPassword: profileForm.oldPassword, newPassword: profileForm.newPassword })
+    await window.toolzen.updateUserPassword({ oldPassword: profileForm.oldPassword, newPassword: profileForm.newPassword })
     profileForm.oldPassword = ''
     profileForm.newPassword = ''
     setStatus('密码已修改')
@@ -3756,7 +3756,7 @@ async function previewWindowOpacity(value: number): Promise<void> {
   const nextValue = normalizeWindowOpacity(value)
   // 预览用透明度。
   settings.opacity = nextValue
-  await window.atoolbox.previewWindowOpacity(nextValue)
+  await window.toolzen.previewWindowOpacity(nextValue)
 }
 
 /**
@@ -3764,7 +3764,7 @@ async function previewWindowOpacity(value: number): Promise<void> {
  */
 async function endWindowOpacityPreview(): Promise<void> {
   settings.opacity = committedWindowOpacity.value
-  await window.atoolbox.previewWindowOpacity(committedWindowOpacity.value)
+  await window.toolzen.previewWindowOpacity(committedWindowOpacity.value)
 }
 
 /**
@@ -3774,7 +3774,7 @@ async function applyWindowOpacity(): Promise<void> {
   try {
     const nextValue = normalizeWindowOpacity(settings.opacity)
     settings.opacity = nextValue
-    Object.assign(settings, await window.atoolbox.saveSettings({ ...settings }))
+    Object.assign(settings, await window.toolzen.saveSettings({ ...settings }))
     committedWindowOpacity.value = nextValue
     setStatus('透明度已应用')
   } catch (error) {
@@ -3816,7 +3816,7 @@ async function confirmResetPreferences(): Promise<void> {
   // 标题栏风格的「出厂值」是本机平台的风格，不是某个写死的值。
   Object.assign(settings, defaultPreferences, { titleBarStyle: defaultTitleBarStyle.value })
   try {
-    Object.assign(settings, await window.atoolbox.saveSettings({ ...settings }))
+    Object.assign(settings, await window.toolzen.saveSettings({ ...settings }))
     committedWindowOpacity.value = normalizeWindowOpacity(settings.opacity)
     setStatus('已恢复默认设置')
   } catch (error) {
@@ -3827,14 +3827,14 @@ async function confirmResetPreferences(): Promise<void> {
 async function saveSettings(): Promise<void> {
   try {
     settings.opacity = normalizeWindowOpacity(settings.opacity)
-    Object.assign(settings, await window.atoolbox.saveSettings({ ...settings }))
+    Object.assign(settings, await window.toolzen.saveSettings({ ...settings }))
     committedWindowOpacity.value = normalizeWindowOpacity(settings.opacity)
     // 保存成功后更新已提交透明度基准。
     if (!settings.autoLaunch) {
       setStatus('设置已保存')
       return
     }
-    const autoLaunchStatus = await window.atoolbox.getAutoLaunchStatus()
+    const autoLaunchStatus = await window.toolzen.getAutoLaunchStatus()
     // 保存后回读的系统开机自启状态。
     if (autoLaunchStatus.openAtLogin || autoLaunchStatus.executableWillLaunchAtLogin) {
       setStatus(autoLaunchStatus.isPackaged ? '设置已保存，开机自启已启用' : '设置已保存，开发模式开机自启已写入（打包版更稳定）')
@@ -3854,7 +3854,7 @@ async function checkUpdate(): Promise<void> {
   setStatus('正在检查更新...')
   applicationUpdateManualCheckPending.value = true
   try {
-    const result = await window.atoolbox.checkUpdate()
+    const result = await window.toolzen.checkUpdate()
     // 更新检查结果。
     applicationUpdateState.value = {
       ...applicationUpdateState.value,
@@ -3897,7 +3897,7 @@ function cancelApplicationUpdate(): void {
 /** 中断正在进行的安装包下载；主进程收尾后阶段会离开 downloading，弹窗自行关闭。 */
 async function cancelApplicationUpdateDownload(): Promise<void> {
   if (!isApplicationUpdateDownloading.value) return
-  const cancelled = await window.atoolbox.cancelUpdate()
+  const cancelled = await window.toolzen.cancelUpdate()
   // 主进程是否受理了本次取消。
   if (cancelled) setStatus('已取消下载', 4000)
 }
@@ -3908,13 +3908,13 @@ async function openApplicationUpdateInBrowser(): Promise<void> {
   // 当前版本的浏览器下载地址。
   if (!downloadUrl) return
   try {
-    const opened = await window.atoolbox.shellOpenExternal(downloadUrl)
+    const opened = await window.toolzen.shellOpenExternal(downloadUrl)
     // 系统浏览器是否成功接收下载地址。
     if (!opened) {
       setStatus('无法打开浏览器下载地址', 5000)
       return
     }
-    if (isApplicationUpdateDownloading.value) await window.atoolbox.cancelUpdate()
+    if (isApplicationUpdateDownloading.value) await window.toolzen.cancelUpdate()
   } catch (error) {
     setStatus(error instanceof Error ? error.message : '无法打开浏览器下载地址', 5000)
   }
@@ -3924,7 +3924,7 @@ async function openApplicationUpdateInBrowser(): Promise<void> {
 async function confirmApplicationUpdate(): Promise<void> {
   applicationUpdateConfirmOpen.value = false
   try {
-    await window.atoolbox.downloadUpdate()
+    await window.toolzen.downloadUpdate()
   } catch (error) {
     setStatus(error instanceof Error ? error.message : '更新安装失败', 6000)
   }
@@ -3934,7 +3934,7 @@ async function confirmApplicationUpdate(): Promise<void> {
  * 导出数据。
  */
 async function exportData(): Promise<void> {
-  const ok = await window.atoolbox.exportData()
+  const ok = await window.toolzen.exportData()
   // 导出结果。
   if (ok) setStatus('数据已导出')
 }
@@ -3943,7 +3943,7 @@ async function exportData(): Promise<void> {
  * 导入数据。
  */
 async function importData(): Promise<void> {
-  const data = await window.atoolbox.importData()
+  const data = await window.toolzen.importData()
   // 导入后的数据。
   plugins.value = data.plugins
   searchHistory.value = data.searchHistory
@@ -3970,7 +3970,7 @@ async function testWebDav(): Promise<void> {
   isWebDavBusy.value = true
   setStatus('正在连接 WebDAV...')
   try {
-    const result = await window.atoolbox.testWebDavConnection(getWebDavConnectionSettings())
+    const result = await window.toolzen.testWebDavConnection(getWebDavConnectionSettings())
     // WebDAV 连接测试结果。
     setStatus('连接正常：' + result.remotePath, 5000)
   } catch (error) {
@@ -3988,9 +3988,9 @@ async function backupToWebDav(): Promise<void> {
   isWebDavBusy.value = true
   setStatus('正在压缩并上传备份...')
   try {
-    const result = await window.atoolbox.backupToWebDav(getWebDavConnectionSettings())
+    const result = await window.toolzen.backupToWebDav(getWebDavConnectionSettings())
     // WebDAV 备份上传结果。
-    webDavBackups.value = await window.atoolbox.listWebDavBackups(getWebDavConnectionSettings())
+    webDavBackups.value = await window.toolzen.listWebDavBackups(getWebDavConnectionSettings())
     selectedWebDavBackupPath.value = result.remotePath
     setStatus(`备份完成：${result.fileName}（${Math.max(1, Math.round(result.size / 1024))} KB）`, 6000)
   } catch (error) {
@@ -4008,7 +4008,7 @@ async function loadWebDavBackups(): Promise<void> {
   isWebDavBusy.value = true
   setStatus('正在读取 WebDAV 备份列表...')
   try {
-    webDavBackups.value = await window.atoolbox.listWebDavBackups(getWebDavConnectionSettings())
+    webDavBackups.value = await window.toolzen.listWebDavBackups(getWebDavConnectionSettings())
     const selectedBackupExists = webDavBackups.value.some((item) => item.remotePath === selectedWebDavBackupPath.value)
     // 当前选择的备份是否仍存在。
     if (!selectedBackupExists) selectedWebDavBackupPath.value = webDavBackups.value[0]?.remotePath || ''
@@ -4029,13 +4029,13 @@ async function restoreSelectedWebDavBackup(): Promise<void> {
   // 当前选择的 WebDAV 备份。
   // 这一对是为了「弹原生确认框期间主窗体不许被失焦收起」；独立窗口不需要，而且这两条 IPC
   // 只认主窗体，从这里调等于把启动器强行拽到屏幕上。
-  if (!isAccountWindow) await window.atoolbox.holdWindowVisible()
+  if (!isAccountWindow) await window.toolzen.holdWindowVisible()
   try {
     if (!window.confirm(`确定使用 ${selectedBackup?.fileName || '所选 ZIP 备份'} 覆盖当前应用数据吗？`)) return
     isWebDavBusy.value = true
     setStatus('正在下载并还原 ZIP 备份...')
     try {
-      await window.atoolbox.restoreWebDavBackup({ settings: getWebDavConnectionSettings(), remoteFilePath: selectedWebDavBackupPath.value })
+      await window.toolzen.restoreWebDavBackup({ settings: getWebDavConnectionSettings(), remoteFilePath: selectedWebDavBackupPath.value })
       await loadData()
       if (!isAccountWindow) await loadAuxiliaryData()
       setStatus(`ZIP 备份还原成功：${selectedBackup?.fileName || selectedWebDavBackupPath.value}`, 6000)
@@ -4047,7 +4047,7 @@ async function restoreSelectedWebDavBackup(): Promise<void> {
       isWebDavBusy.value = false
     }
   } finally {
-    if (!isAccountWindow) await window.atoolbox.releaseWindowVisible()
+    if (!isAccountWindow) await window.toolzen.releaseWindowVisible()
   }
 }
 
@@ -4055,14 +4055,14 @@ async function restoreSelectedWebDavBackup(): Promise<void> {
  * 清空日志。
  */
 async function clearLogs(): Promise<void> {
-  logs.value = await window.atoolbox.clearLogs()
+  logs.value = await window.toolzen.clearLogs()
 }
 
 /**
  * 清空搜索历史。
  */
 async function clearSearchHistory(): Promise<void> {
-  searchHistory.value = await window.atoolbox.clearSearchHistory()
+  searchHistory.value = await window.toolzen.clearSearchHistory()
 }
 
 watch([() => recentLauncherTiles.value.length, activeView, shouldShowSearchResults], async () => {
@@ -4110,64 +4110,64 @@ watch(personalCenterOpen, (open) => {
 // 独立窗口不参与：那两头本来就常驻，而这条通道只认主窗体，从那边声明等于强行唤出启动器。
 watch(applicationUpdateHoldsWindow, (held) => {
   if (isAccountWindow) return
-  void window.atoolbox.holdUpdateWindowVisible(held)
+  void window.toolzen.holdUpdateWindowVisible(held)
 }, { immediate: true })
 
 onMounted(async () => {
   themeMediaQuery = window.matchMedia?.('(prefers-color-scheme: light)') || null
   if (themeMediaQuery) themeMediaQuery.addEventListener('change', syncSystemTheme)
-  systemTheme.value = await window.atoolbox.getSystemTheme()
-  defaultTitleBarStyle.value = await window.atoolbox.getDefaultTitleBarStyle()
-  removeSystemThemeChangedListener = window.atoolbox.onSystemThemeChanged((theme) => {
+  systemTheme.value = await window.toolzen.getSystemTheme()
+  defaultTitleBarStyle.value = await window.toolzen.getDefaultTitleBarStyle()
+  removeSystemThemeChangedListener = window.toolzen.onSystemThemeChanged((theme) => {
     systemTheme.value = theme
   })
   window.addEventListener('keydown', handleGlobalKeydown)
   // 两种形态都要的几条：设置页要录快捷键、看更新状态，账号页要接登录态失效，
   // 本地数据被另一个窗口改了两边都得重读。
-  removeShortcutRecordingCapturedListener = window.atoolbox.onShortcutRecordingCaptured(handleShortcutRecordingCaptured)
-  removeApplicationUpdateStateListener = window.atoolbox.onUpdateStateChanged(handleApplicationUpdateState)
-  removeSessionExpiredListener = window.atoolbox.onSessionExpired(handleSessionExpired)
-  removeAppDataChangedListener = window.atoolbox.onAppDataChanged(() => { void handleAppDataChanged() })
+  removeShortcutRecordingCapturedListener = window.toolzen.onShortcutRecordingCaptured(handleShortcutRecordingCaptured)
+  removeApplicationUpdateStateListener = window.toolzen.onUpdateStateChanged(handleApplicationUpdateState)
+  removeSessionExpiredListener = window.toolzen.onSessionExpired(handleSessionExpired)
+  removeAppDataChangedListener = window.toolzen.onAppDataChanged(() => { void handleAppDataChanged() })
   // 反馈未读数由主进程轮询后推送，两种形态都要接：启动器点头像那颗红点和个人中心侧栏那颗是同一个数。
-  removeFeedbackUnreadListener = window.atoolbox.onFeedbackUnreadChanged((unread) => {
+  removeFeedbackUnreadListener = window.toolzen.onFeedbackUnreadChanged((unread) => {
     feedbackUnread.value = unread
   })
   if (isAccountWindow) {
     document.title = '个人中心'
-    removeAccountWindowMaximizedChangedListener = window.atoolbox.onAccountWindowMaximizedChanged((maximized) => {
+    removeAccountWindowMaximizedChangedListener = window.toolzen.onAccountWindowMaximizedChanged((maximized) => {
       isAccountWindowMaximized.value = maximized
     })
     // 窗口已经开着时又被点了头像：切到请求的那个子页（未保存拦截照旧先跑）。
-    removeAccountWindowViewRequestListener = window.atoolbox.onAccountWindowViewRequest((view) => {
+    removeAccountWindowViewRequestListener = window.toolzen.onAccountWindowViewRequest((view) => {
       requestSelectPersonalCenterView(normalizePersonalCenterView(view))
     })
     // 软重载后要把最大化态对回去，否则标题栏图形和实际窗口不一致。
-    isAccountWindowMaximized.value = (await window.atoolbox.getAccountWindowState()).maximized
+    isAccountWindowMaximized.value = (await window.toolzen.getAccountWindowState()).maximized
   } else {
     window.addEventListener('click', hideContextMenu)
     window.addEventListener('resize', updateAllLauncherOverflow)
     window.addEventListener(PLUGIN_REDIRECT_EVENT, handlePluginRedirect)
-    removeShortcutClipboardCandidateListener = window.atoolbox.onShortcutClipboardCandidate(handleShortcutClipboardCandidate)
-    removeShortcutClipboardImageCandidateListener = window.atoolbox.onShortcutClipboardImageCandidate(handleShortcutClipboardImageCandidate)
-    removeWindowHiddenListener = window.atoolbox.onWindowHidden(handleWindowHidden)
-    removeWindowShownListener = window.atoolbox.onWindowShown(handleWindowShown)
-    removeApplicationsChangedListener = window.atoolbox.onApplicationsChanged(handleApplicationsChanged)
-    removeApplicationIconsUpdatedListener = window.atoolbox.onApplicationIconsUpdated(handleApplicationIconsUpdated)
-    removeWindowSessionResetListener = window.atoolbox.onWindowSessionReset(handleWindowSessionReset)
-    removeWindowFocusSearchListener = window.atoolbox.onWindowFocusSearch(handleWindowFocusSearch)
+    removeShortcutClipboardCandidateListener = window.toolzen.onShortcutClipboardCandidate(handleShortcutClipboardCandidate)
+    removeShortcutClipboardImageCandidateListener = window.toolzen.onShortcutClipboardImageCandidate(handleShortcutClipboardImageCandidate)
+    removeWindowHiddenListener = window.toolzen.onWindowHidden(handleWindowHidden)
+    removeWindowShownListener = window.toolzen.onWindowShown(handleWindowShown)
+    removeApplicationsChangedListener = window.toolzen.onApplicationsChanged(handleApplicationsChanged)
+    removeApplicationIconsUpdatedListener = window.toolzen.onApplicationIconsUpdated(handleApplicationIconsUpdated)
+    removeWindowSessionResetListener = window.toolzen.onWindowSessionReset(handleWindowSessionReset)
+    removeWindowFocusSearchListener = window.toolzen.onWindowFocusSearch(handleWindowFocusSearch)
     // 开发者专区窗口里登记 / 移除调试插件后，启动器的插件列表要跟着变，否则磁贴还指着旧的入口。
-    removeDevPluginsChangedListener = window.atoolbox.onDevPluginsChanged(() => { void loadDevPlugins(true) })
-    removePluginOpenRequestListener = window.atoolbox.onPluginOpenRequest(handlePluginOpenRequest)
-    removeAccountWindowChangedListener = window.atoolbox.onAccountWindowChanged((open) => {
+    removeDevPluginsChangedListener = window.toolzen.onDevPluginsChanged(() => { void loadDevPlugins(true) })
+    removePluginOpenRequestListener = window.toolzen.onPluginOpenRequest(handlePluginOpenRequest)
+    removeAccountWindowChangedListener = window.toolzen.onAccountWindowChanged((open) => {
       accountWindowOpen.value = open
     })
-    removePersonalCenterOpenRequestListener = window.atoolbox.onPersonalCenterOpenRequest((view) => {
+    removePersonalCenterOpenRequestListener = window.toolzen.onPersonalCenterOpenRequest((view) => {
       handlePersonalCenterOpenRequest(normalizePersonalCenterView(view))
     })
     // 软重载后仍要知道个人中心是不是已经分离出去了，否则点头像会再开一份。
-    accountWindowOpen.value = (await window.atoolbox.getAccountWindowState()).open
+    accountWindowOpen.value = (await window.toolzen.getAccountWindowState()).open
   }
-  applicationUpdateState.value = await window.atoolbox.getUpdateState()
+  applicationUpdateState.value = await window.toolzen.getUpdateState()
   await loadData()
   if (!isAccountWindow) void loadAuxiliaryData()
   // 已登录时静默对齐一次开发者身份：侧栏那一项的文案取决于它，不能等用户点进去才知道。
@@ -4273,7 +4273,7 @@ onUnmounted(() => {
       :class='{ "personal-center-active": personalCenterOpen, "plugin-store-active": pluginStoreOpen, "plugin-active": isPluginsView() }'>
       <header v-if='!isAccountWindow && !isPluginsView() && !pluginStoreOpen' class='titlebar'>
         <div class='search-box' :class='{ "has-image-candidate": (hasImageCandidate || isImageCandidateLoading) && isSearchView() }'>
-          <div class='launcher-brand' role='img' aria-label='AToolBox'>
+          <div class='launcher-brand' role='img' aria-label='ToolZen'>
             <span class='launcher-brand-mark' aria-hidden='true'>
               <img src='./assets/app-icon.png' alt='' draggable='false' />
             </span>

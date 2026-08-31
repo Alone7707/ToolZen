@@ -54,7 +54,7 @@ export function useAvatarUpload(options: UseAvatarUploadOptions) {
    */
   async function holdAvatarWindowVisible(): Promise<void> {
     if (avatarWindowHoldActive) return
-    await window.atoolbox.holdWindowVisible()
+    await window.toolzen.holdWindowVisible()
     avatarWindowHoldActive = true
   }
 
@@ -64,7 +64,7 @@ export function useAvatarUpload(options: UseAvatarUploadOptions) {
   async function releaseAvatarWindowVisible(): Promise<void> {
     if (!avatarWindowHoldActive) return
     avatarWindowHoldActive = false
-    await window.atoolbox.releaseWindowVisible()
+    await window.toolzen.releaseWindowVisible()
   }
 
   /**
@@ -258,7 +258,7 @@ export function useAvatarUpload(options: UseAvatarUploadOptions) {
     return {
       dataBase64: dataUrl,
       mimeType: 'image/jpeg',
-      fileName: `atoolbox-avatar-${Date.now()}.jpg`
+      fileName: `toolzen-avatar-${Date.now()}.jpg`
     }
   }
 
@@ -289,17 +289,17 @@ export function useAvatarUpload(options: UseAvatarUploadOptions) {
     try {
       const cropped = await exportCroppedAvatarBase64()
       // 裁剪后的头像数据。
-      const uploaded = await window.atoolbox.uploadAvatar(cropped)
+      const uploaded = await window.toolzen.uploadAvatar(cropped)
       // 图床上传结果。
       const remoteUrl = normalizeAvatarSourceUrl(uploaded.url)
       // 稳定远程地址。
-      const cachedUrl = await window.atoolbox.resolveAvatar(remoteUrl)
+      const cachedUrl = await window.toolzen.resolveAvatar(remoteUrl)
       // 优先使用本地缓存 data URL，避免每次进入个人中心重新加载网络图。
       const avatarUrl = cachedUrl || remoteUrl
       // 最终展示地址。
       options.profileForm.avatar = avatarUrl
       if (options.currentUser.value) {
-        options.currentUser.value = await window.atoolbox.updateUserProfile({
+        options.currentUser.value = await window.toolzen.updateUserProfile({
           nickname: options.profileForm.nickname || options.currentUser.value.nickname,
           email: options.profileForm.email || options.currentUser.value.email || undefined,
           avatar: remoteUrl

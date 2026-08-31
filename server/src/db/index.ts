@@ -57,7 +57,13 @@ export function writeRuntimeConfig(patch: RuntimeConfig): RuntimeConfig {
 export function resolveSqliteFile(): string {
   const configured = String(process.env.DB_SQLITE_FILE || '').trim()
   // 自定义库文件路径。
-  if (!configured) return join(getDataDir(), 'atoolbox.db')
+  if (!configured) {
+    const currentFile = join(getDataDir(), 'toolzen.db')
+    // ToolZen 默认数据库文件。
+    const legacyFile = join(getDataDir(), 'atoolbox.db')
+    // AToolBox 旧版数据库文件。
+    return existsSync(currentFile) || !existsSync(legacyFile) ? currentFile : legacyFile
+  }
   return isAbsolute(configured) ? configured : resolve(process.cwd(), configured)
 }
 

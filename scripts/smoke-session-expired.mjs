@@ -48,7 +48,7 @@ const sandboxDir = resolve(process.cwd(), 'data', 'smoke-session-expired')
 // 与真实环境隔离的冒烟沙盒。
 const fakeTempDir = resolve(sandboxDir, 'temp')
 // 冒充系统临时目录：客户端启动时会清一次更新缓存，别让它去动用户真实 temp 里的安装包。
-const smokeDataPath = resolve(sandboxDir, 'atoolbox-data.json')
+const smokeDataPath = resolve(sandboxDir, 'toolzen-data.json')
 // 隔离的应用数据文件。
 const expiredToken = 'smoke-expired-token'
 // 冒烟用的令牌；翻牌之后假服务端见到它一律回 401。
@@ -377,9 +377,9 @@ async function run() {
       TMP: fakeTempDir,
       TEMP: fakeTempDir,
       TMPDIR: fakeTempDir,
-      ATOOLBOX_DATA_PATH: smokeDataPath,
-      ATOOLBOX_API_BASE_URL: apiBaseUrl,
-      ATOOLBOX_SMOKE_SHORTCUT: process.env.SMOKE_SESSION_EXPIRED_SHORTCUT || 'CommandOrControl+Alt+Shift+F9'
+      TOOLZEN_DATA_PATH: smokeDataPath,
+      TOOLZEN_API_BASE_URL: apiBaseUrl,
+      TOOLZEN_SMOKE_SHORTCUT: process.env.SMOKE_SESSION_EXPIRED_SHORTCUT || 'CommandOrControl+Alt+Shift+F9'
     },
     stdio: ['ignore', 'pipe', 'pipe']
   })
@@ -411,7 +411,7 @@ async function run() {
     await evaluate(session, `(() => {
       window.__expiredSmokeCount = 0
       if (window.__expiredSmokeOff) window.__expiredSmokeOff()
-      window.__expiredSmokeOff = window.atoolbox.onSessionExpired(() => { window.__expiredSmokeCount += 1 })
+      window.__expiredSmokeOff = window.toolzen.onSessionExpired(() => { window.__expiredSmokeCount += 1 })
       return true
     })()`)
 
@@ -423,7 +423,7 @@ async function run() {
     log('假服务端已翻脸：两条被测接口开始回 401')
 
     // ---- 第一阶段：开发者身份预热 ----
-    const developerProbe = await probeThroughExpiredToken(session, 'window.atoolbox.getDeveloperApplication()', DEVELOPER_PATH, apiBaseUrl, requests)
+    const developerProbe = await probeThroughExpiredToken(session, 'window.toolzen.getDeveloperApplication()', DEVELOPER_PATH, apiBaseUrl, requests)
     // 令牌过期时开发者身份预热的这一次调用。
     assert(!developerProbe.outcome.rejected, `developer:application 仍然抛错，控制台就会留下那串堆栈：${developerProbe.outcome.message}`)
     const developerValue = developerProbe.outcome.value || {}
@@ -442,7 +442,7 @@ async function run() {
     // ---- 第二阶段：反馈红点预热 ----
     // 上一枪已经把登录态真清了，probeThroughExpiredToken 会先把令牌 seed 回去再调；
     // 不补回去的话 feedback:unread 会在自己的前置判断里直接回 0，401 那条路就白测了。
-    const feedbackProbe = await probeThroughExpiredToken(session, 'window.atoolbox.getFeedbackUnread()', FEEDBACK_PATH, apiBaseUrl, requests)
+    const feedbackProbe = await probeThroughExpiredToken(session, 'window.toolzen.getFeedbackUnread()', FEEDBACK_PATH, apiBaseUrl, requests)
     // 令牌过期时反馈红点预热的这一次调用。
     assert(!feedbackProbe.outcome.rejected, `feedback:unread 仍然抛错，控制台就会留下那串堆栈：${feedbackProbe.outcome.message}`)
     assert(feedbackProbe.outcome.value === 0, 'feedback:unread 没有退回「没登录就没红点」的 0：' + JSON.stringify(feedbackProbe.outcome.value))
@@ -474,7 +474,7 @@ async function run() {
     //
     // 一次调用同时验了探针的两半：callPreload 能把 reject 如实带回来，Electron 也确实会在
     // handler 拒绝时把那行 marker 写进控制台。两半都活着，上面那条静静通过才算数。
-    const detector = await callPreload(session, 'window.atoolbox.getDeveloperApplication()')
+    const detector = await callPreload(session, 'window.toolzen.getDeveloperApplication()')
     // 未登录状态下再调一次开发者身份，用来验探针。
     assert(detector.rejected, '登录态已清空之后 developer:application 竟然还正常返回，探针的一半失灵了：' + JSON.stringify(detector.value))
     assert(detector.message.includes('请先登录账号'), '未登录时的报错文案变了：' + detector.message)

@@ -51,7 +51,7 @@ const roleTag = computed(() => {
   return { color: 'default', label: '普通用户' }
 })
 
-/** 头像上的首字由 UserAvatar 自己算，这里只把名字传过去。 */
+/** 当前账号显示名称，同时作为头像组件的辅助名称。 */
 const displayName = computed(() => session.user?.nickname || session.user?.username || '—')
 
 /** 打开我的信息。 */
