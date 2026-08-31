@@ -6301,8 +6301,8 @@ async function getRendererSmokeStatus(applicationSearchTerm: string): Promise<Re
       // 更新确认框完整文本。
       const manualUpdateConfirmVisible = Boolean(updateConfirm);
       // 手动检查发现新版后是否弹出确认框。
-      const manualUpdateConfirmHasDetails = updateConfirmText.includes('9.9.9') && !updateConfirmText.includes('更新内容');
-      // 更新确认框是否包含目标版本且不再显示更新内容。
+      const manualUpdateConfirmHasDetails = updateConfirmText.includes('9.9.9') && updateConfirmText.includes('桌面冒烟更新内容') && !updateConfirmText.includes('<!--');
+      // 更新确认框是否同时给出目标版本与更新说明，且说明已拍平成纯文本（不残留 Markdown 注释）。
       document.querySelector('.application-update-confirm .confirm-dialog-cancel')?.click();
       await wait(80);
       const settingsThemeSelect = Array.from(document.querySelectorAll('.settings-modal select')).find((node) => Array.from(node.options).some((option) => option.value === 'system'));

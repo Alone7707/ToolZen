@@ -44,6 +44,7 @@
     "smoke:docker-config": "node scripts/smoke-docker-config.mjs",
     "smoke:guest": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/smoke-guest-mode.ps1",
     "release-notes": "node scripts/release-notes.mjs",
+    "smoke:release-notes": "tsx scripts/smoke-release-notes.ts",
     "create-plugin": "node scripts/create-plugin.mjs",
     "publish-plugin": "node scripts/publish-plugin.mjs",
     "package": "pnpm --filter desktop-client package",

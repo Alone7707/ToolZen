@@ -55,6 +55,7 @@ import {
 } from './utils/launcher'
 import { PLUGIN_REDIRECT_EVENT, type PluginRedirectDetail } from './utils/pluginApi'
 import { resolvePluginIconSource } from './utils/pluginIcon'
+import { formatReleaseNotesForPlainText } from './utils/releaseNotes'
 import { detectEncodingOperation, encodingOperations, executeEncodingOperation } from './utils/encoding'
 
 const windowQuery = new URLSearchParams(window.location.search)
@@ -397,8 +398,8 @@ const applicationUpdateDescription = computed(() => {
   // 当前待确认的更新状态。
   const packageText = state.sizeBytes > 0 ? formatApplicationUpdateSize(state.sizeBytes) : '未知大小'
   // 安装包大小文案。
-  const releaseNotes = state.notes.trim() || '暂无更新说明'
-  // 当前目标版本的更新内容。
+  const releaseNotes = formatReleaseNotesForPlainText(state.notes) || '暂无更新说明'
+  // 当前目标版本的更新内容。Release 正文是 Markdown，而这里只能按 pre-wrap 直出，先拍平成纯文本。
   return `当前版本：${state.currentVersion || '未知'}\n目标版本：${state.latestVersion || '未知'}\n安装包：${packageText}\n\n更新内容：\n${releaseNotes}`
 })
 // 新版本确认框的版本信息、安装包大小与更新内容。
