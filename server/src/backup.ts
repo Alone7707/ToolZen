@@ -36,7 +36,7 @@ export function getBackupRetention(): number {
  * 这条正则同时是**下载与删除接口的白名单**：文件名从 URL 参数进来，不匹配就直接当不存在，
  * 所以这里既不能出现路径分隔符，也不能出现 `.`  以外的通配可能。
  */
-const BACKUP_NAME_PATTERN = /^(?:toolzen|atoolbox)-\d{8}-\d{6}(?:-\d+)?\.db$/
+const BACKUP_NAME_PATTERN = /^toolzen-\d{8}-\d{6}(?:-\d+)?\.db$/
 
 /** 一个备份文件。 */
 export type BackupFile = {

@@ -42,7 +42,7 @@ export const ENV_ONLY_KEYS = [
 export type SettingType = 'string' | 'number' | 'boolean' | 'select' | 'list' | 'image'
 
 /** 配置分组，前端按此分区渲染。 */
-export type SettingGroup = 'email' | 'imageBed' | 'rateLimit' | 'network' | 'donation' | 'release' | 'maintenance'
+export type SettingGroup = 'email' | 'imageBed' | 'rateLimit' | 'network' | 'donation' | 'release' | 'maintenance' | 'site'
 
 /** 单个配置项的定义。 */
 export type SettingDefinition = {
@@ -87,6 +87,150 @@ export type SettingDefinition = {
  * 图床 https://img.770733914.xyz、限流 60000ms / 600 / 30、代理层数 0。
  */
 export const SETTING_DEFINITIONS: SettingDefinition[] = [
+  {
+    key: 'SITE_NAME',
+    group: 'site',
+    label: '官网品牌名',
+    type: 'string',
+    envKeys: ['SITE_NAME'],
+    fallback: 'ToolZen',
+    placeholder: 'ToolZen'
+  },
+  {
+    key: 'SITE_HERO_TITLE',
+    group: 'site',
+    label: '首屏主标题',
+    type: 'string',
+    envKeys: ['SITE_HERO_TITLE'],
+    fallback: '把复杂工作，变成顺手的一键',
+    placeholder: '把复杂工作，变成顺手的一键'
+  },
+  {
+    key: 'SITE_HERO_SUBTITLE',
+    group: 'site',
+    label: '首屏副标题',
+    type: 'string',
+    envKeys: ['SITE_HERO_SUBTITLE'],
+    fallback: '一套轻巧、可扩展的桌面工具箱，让编码、格式转换与日常整理都更快完成。',
+    placeholder: '首屏副标题'
+  },
+  {
+    key: 'SITE_HERO_NOTE',
+    group: 'site',
+    label: '首屏提示条',
+    type: 'string',
+    envKeys: ['SITE_HERO_NOTE'],
+    fallback: '为开发者、创作者和效率派打造',
+    placeholder: '为开发者、创作者和效率派打造'
+  },
+  {
+    key: 'SITE_PRIMARY_CTA',
+    group: 'site',
+    label: '主按钮文案',
+    type: 'string',
+    envKeys: ['SITE_PRIMARY_CTA'],
+    fallback: '立即下载',
+    placeholder: '立即下载'
+  },
+  {
+    key: 'SITE_PRIMARY_URL',
+    group: 'site',
+    label: '主按钮链接',
+    type: 'string',
+    envKeys: ['SITE_PRIMARY_URL'],
+    fallback: '/download',
+    placeholder: '/download 或 https://...'
+  },
+  {
+    key: 'SITE_SECONDARY_CTA',
+    group: 'site',
+    label: '次按钮文案',
+    type: 'string',
+    envKeys: ['SITE_SECONDARY_CTA'],
+    fallback: '看看插件',
+    placeholder: '看看插件'
+  },
+  {
+    key: 'SITE_SECONDARY_URL',
+    group: 'site',
+    label: '次按钮链接',
+    type: 'string',
+    envKeys: ['SITE_SECONDARY_URL'],
+    fallback: '#features',
+    placeholder: '#features 或 https://...'
+  },
+  {
+    key: 'SITE_HERO_IMAGE',
+    group: 'site',
+    label: '官网主视觉图片',
+    type: 'image',
+    envKeys: ['SITE_HERO_IMAGE'],
+    fallback: '',
+    hint: '可上传产品截图或品牌主视觉；留空时官网使用内置的产品预览界面'
+  },
+  {
+    key: 'SITE_HERO_IMAGE_LIGHT',
+    group: 'site',
+    label: '浅色产品截图',
+    type: 'image',
+    envKeys: ['SITE_HERO_IMAGE_LIGHT'],
+    fallback: '',
+    hint: '浅色系统主题下展示；留空时使用官网内置的浅色真实截图'
+  },
+  {
+    key: 'SITE_HERO_IMAGE_DARK',
+    group: 'site',
+    label: '深色产品截图',
+    type: 'image',
+    envKeys: ['SITE_HERO_IMAGE_DARK'],
+    fallback: '',
+    hint: '深色系统主题下展示；留空时使用官网内置的深色真实截图'
+  },
+  {
+    key: 'SITE_FEATURE_TITLE',
+    group: 'site',
+    label: '功能区标题',
+    type: 'string',
+    envKeys: ['SITE_FEATURE_TITLE'],
+    fallback: '一个安静但强大的工具工作台',
+    placeholder: '功能区标题'
+  },
+  {
+    key: 'SITE_FEATURE_SUBTITLE',
+    group: 'site',
+    label: '功能区副标题',
+    type: 'string',
+    envKeys: ['SITE_FEATURE_SUBTITLE'],
+    fallback: '把常用能力收进一个顺手的入口，也给每个团队留出继续扩展的空间。',
+    placeholder: '功能区副标题'
+  },
+  {
+    key: 'SITE_DOWNLOAD_TITLE',
+    group: 'site',
+    label: '下载区标题',
+    type: 'string',
+    envKeys: ['SITE_DOWNLOAD_TITLE'],
+    fallback: '把下一件事做得更快',
+    placeholder: '下载区标题'
+  },
+  {
+    key: 'SITE_DOWNLOAD_SUBTITLE',
+    group: 'site',
+    label: '下载区副标题',
+    type: 'string',
+    envKeys: ['SITE_DOWNLOAD_SUBTITLE'],
+    fallback: '下载 ToolZen，打开桌面上的新工作台。',
+    placeholder: '下载区副标题'
+  },
+  {
+    key: 'SITE_FOOTER_TEXT',
+    group: 'site',
+    label: '官网页脚文案',
+    type: 'string',
+    envKeys: ['SITE_FOOTER_TEXT'],
+    fallback: '让每一次点击，都更接近完成。',
+    placeholder: '官网页脚文案'
+  },
   {
     key: 'SMTP_HOST',
     group: 'email',

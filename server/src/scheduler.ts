@@ -44,7 +44,7 @@ function findLastBackupTime(): number {
   // 最新的备份文件（listBackups 已按名倒序，即时间倒序）。
   if (!latest) return 0
 
-  const matched = /^(?:toolzen|atoolbox)-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})/.exec(latest.name)
+  const matched = /^toolzen-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})/.exec(latest.name)
   // 文件名里的时间戳分段。
   if (!matched) return 0
 

@@ -454,5 +454,3 @@ const api = {
 // 渲染进程可访问的安全 API。
 
 contextBridge.exposeInMainWorld('toolzen', api)
-contextBridge.exposeInMainWorld('atoolbox', api)
-// 旧版插件与已有渲染扩展仍可通过 window.atoolbox 调用同一套桥接。

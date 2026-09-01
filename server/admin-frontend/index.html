@@ -18,8 +18,8 @@
        * 隐私模式下 localStorage 可能直接抛异常，读不到就按浅色走。
       */
       try {
-        const storedTheme = localStorage.getItem('toolzen_admin_theme') || localStorage.getItem('atoolbox_admin_theme')
-        // ToolZen 当前主题或 AToolBox 旧版主题。
+        const storedTheme = localStorage.getItem('toolzen_admin_theme')
+        // 当前主题。
         document.documentElement.dataset.theme = storedTheme === 'dark' ? 'dark' : 'light'
       } catch (error) {
         document.documentElement.dataset.theme = 'light'

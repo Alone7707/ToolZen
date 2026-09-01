@@ -591,6 +591,20 @@ app.get('/admin', (_request, response) => {
   response.status(503).type('text/plain; charset=utf-8').send('后台管理前端尚未构建，请先执行 pnpm admin:build')
 })
 
+/** 官网静态资源。 */
+app.use(express.static(join(process.cwd(), 'server/public/site')))
+app.use(express.static(join(__dirname, '../public/site')))
+app.get('/', (_request, response) => {
+  const siteIndex = join(process.cwd(), 'server/public/site/index.html')
+  // 裸机与构建产物的官网入口路径。
+  response.sendFile(existsSync(siteIndex) ? siteIndex : join(__dirname, '../public/site/index.html'))
+})
+app.get('/download', (_request, response) => {
+  const downloadIndex = join(process.cwd(), 'server/public/site/download.html')
+  // 独立下载页入口路径。
+  response.sendFile(existsSync(downloadIndex) ? downloadIndex : join(__dirname, '../public/site/download.html'))
+})
+
 /**
  * 每个 API 请求前从数据库重新加载数据快照，并绑定到该请求的异步作用域。
  * 数据库是唯一数据源，进程内不保留跨请求的陈旧状态——否则外部改动（如清库）在重启前不会生效。
@@ -598,7 +612,7 @@ app.get('/admin', (_request, response) => {
 app.use('/api', (request: Request, _response: Response, next: NextFunction) => {
   // 只放行不碰业务数据的探活与静态清单：前者要在库坏掉时仍能回答，后者是纯常量。
   // 注意别在这里加宽前缀——漏进来的路由拿不到快照，readDatabase() 会抛错并被吞成 401。
-  if (request.path.startsWith('/health') || request.path.startsWith('/base-features')) {
+  if (request.path.startsWith('/health') || request.path.startsWith('/base-features') || request.path.startsWith('/app/site')) {
     next()
     return
   }
@@ -4100,6 +4114,33 @@ app.get('/api/app/donation', (_request, response) => {
       wechatQr: enabled ? getSettingString('DONATION_WECHAT_QR') : ''
     })
   )
+})
+
+/** 官网公开配置：只返回品牌与展示内容，不返回任何后台密钥。 */
+app.get('/api/app/site', (_request, response) => {
+  const keys = [
+    'SITE_NAME',
+    'SITE_HERO_TITLE',
+    'SITE_HERO_SUBTITLE',
+    'SITE_HERO_NOTE',
+    'SITE_PRIMARY_CTA',
+    'SITE_PRIMARY_URL',
+    'SITE_SECONDARY_CTA',
+    'SITE_SECONDARY_URL',
+    'SITE_HERO_IMAGE',
+    'SITE_HERO_IMAGE_LIGHT',
+    'SITE_HERO_IMAGE_DARK',
+    'SITE_FEATURE_TITLE',
+    'SITE_FEATURE_SUBTITLE',
+    'SITE_DOWNLOAD_TITLE',
+    'SITE_DOWNLOAD_SUBTITLE',
+    'SITE_FOOTER_TEXT'
+  ]
+  // 官网允许公开的配置键。
+  const settings: Record<string, string> = {}
+  // 公开配置快照。
+  for (const key of keys) settings[key] = getSettingString(key)
+  response.json(ok({ settings }))
 })
 
 app.get('/api/health/db', async (_request, response) => {

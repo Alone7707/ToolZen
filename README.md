@@ -26,7 +26,7 @@ pnpm admin:dev
 
 ## 数据库
 
-服务端使用 SQLite，默认数据库为 `<DATA_DIR>/toolzen.db`。升级时若只存在旧版 `atoolbox.db`，服务端会继续读取旧库，避免数据丢失。
+服务端使用 SQLite，默认数据库为 `<DATA_DIR>/toolzen.db`。
 
 ```text
 DB_SQLITE_FILE=

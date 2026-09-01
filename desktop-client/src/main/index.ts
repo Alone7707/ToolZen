@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { screen } from 'electron'
 import { nativeTheme } from 'electron'
 import { spawn } from 'node:child_process'
-import { chmodSync, copyFileSync, cpSync, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, watch, writeFileSync, type FSWatcher, type Stats } from 'node:fs'
+import { chmodSync, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, watch, writeFileSync, type FSWatcher, type Stats } from 'node:fs'
 import { readdir } from 'node:fs/promises'
 import { basename, delimiter, dirname, extname, isAbsolute, join } from 'node:path'
 import { Transform } from 'node:stream'
@@ -29,44 +29,9 @@ import {
 
 const toolZenUserDataPath = join(app.getPath('appData'), 'ToolZen')
 // ToolZen 当前用户数据目录。
-const legacyUserDataPaths = [join(app.getPath('appData'), 'AToolBox'), join(app.getPath('appData'), 'desktop-client')]
-// 打包版与开发版曾使用的用户数据目录。
-
-/**
- * 将旧版用户数据复制到 ToolZen 目录，已存在的新文件不覆盖。
- */
-function migrateLegacyUserData(): void {
-  mkdirSync(toolZenUserDataPath, { recursive: true })
-  const fileMappings = [
-    { sources: ['toolzen-data.json', 'atoolbox-data.json'], target: 'toolzen-data.json' },
-    { sources: ['avatar-cache.json'], target: 'avatar-cache.json' },
-    { sources: ['donation-cache.json'], target: 'donation-cache.json' },
-    { sources: ['float-ball-state.json'], target: 'float-ball-state.json' }
-  ]
-  // 需要迁移的独立数据文件。
-  for (const legacyUserDataPath of legacyUserDataPaths) {
-    // 当前检查的旧版用户数据目录。
-    if (!existsSync(legacyUserDataPath) || legacyUserDataPath === toolZenUserDataPath) continue
-    for (const mapping of fileMappings) {
-      // 当前文件迁移规则。
-      const targetPath = join(toolZenUserDataPath, mapping.target)
-      // ToolZen 目标文件路径。
-      if (existsSync(targetPath)) continue
-      const sourceName = mapping.sources.find((name) => existsSync(join(legacyUserDataPath, name)))
-      // 旧目录中实际存在的源文件名。
-      if (sourceName) copyFileSync(join(legacyUserDataPath, sourceName), targetPath)
-    }
-    const legacyIconCachePath = join(legacyUserDataPath, 'icon-cache')
-    // 旧版应用图标缓存目录。
-    const toolZenIconCachePath = join(toolZenUserDataPath, 'icon-cache')
-    // ToolZen 应用图标缓存目录。
-    if (existsSync(legacyIconCachePath) && !existsSync(toolZenIconCachePath)) cpSync(legacyIconCachePath, toolZenIconCachePath, { recursive: true })
-  }
-}
-
 app.setName('ToolZen')
 app.setPath('userData', toolZenUserDataPath)
-migrateLegacyUserData()
+mkdirSync(toolZenUserDataPath, { recursive: true })
 
 type UserRecord = { id: number; username: string; nickname: string; email?: string; avatar?: string; /** 服务端角色。个人中心据此决定显示「申请插件开发者」还是「开发者专区」。 */ role?: UserRole; createdAt: string; lastLoginAt?: string }
 // 服务端账号的本地缓存。账号与密码由服务端权威保管，这里只留展示用的资料，绝不存任何凭据。
@@ -376,7 +341,7 @@ const builtinApiBaseUrls = new Set([
  * 解析内置服务端地址：环境变量优先，其次按是否打包区分开发/生产。
  */
 function resolveDefaultApiBaseUrl(): string {
-  return (process.env.TOOLZEN_API_BASE_URL || process.env.ATOOLBOX_API_BASE_URL || (app.isPackaged ? prodApiBaseUrl : devApiBaseUrl)).replace(/\/+$/, '')
+  return (process.env.TOOLZEN_API_BASE_URL || (app.isPackaged ? prodApiBaseUrl : devApiBaseUrl)).replace(/\/+$/, '')
 }
 
 /**
@@ -798,7 +763,7 @@ async function loginAgainstServer(data: AppData, payload: { username: string; pa
 /**
  * 获取本地数据文件路径。
  */
-function getDataPath(): string { return process.env.TOOLZEN_DATA_PATH || process.env.ATOOLBOX_DATA_PATH || join(app.getPath('userData'), 'toolzen-data.json') }
+function getDataPath(): string { return process.env.TOOLZEN_DATA_PATH || join(app.getPath('userData'), 'toolzen-data.json') }
 /**
  * 合并官方内置插件与用户导入插件，并清理旧版内置插件。
  */
@@ -4708,6 +4673,22 @@ function createWindow(): void {
 }
 
 /**
+ * 在显式指定路径时导出当前工作台画面，用于官网产品预览素材。
+ *
+ * Electron 的透明窗口无法被系统级录屏正确合成，因此从渲染层 capturePage
+ * 可以保留真实的主题、字体和图标；未设置环境变量时不会执行任何捕获。
+ */
+async function captureMainWindowForSite(): Promise<void> {
+  const capturePath = process.env.TOOLZEN_SITE_CAPTURE_PATH
+  // 官网截图输出路径；未设置时保持正常启动行为。
+  if (!capturePath || !mainWindow || mainWindow.isDestroyed()) return
+  await mainWindow.webContents.executeJavaScript('document.fonts?.ready')
+  const image = await mainWindow.webContents.capturePage()
+  // 从渲染层导出的 PNG 二进制数据。
+  writeFileSync(capturePath, image.toPNG())
+}
+
+/**
  * 将插件请求的初始尺寸限制在可用窗口范围内。
  */
 function normalizePluginWindowDimension(value: unknown, minimum: number, maximum: number, fallback: number): number {
@@ -6527,7 +6508,7 @@ function getAutoLaunchExecutablePath(): string {
  */
 function getAutoLaunchArgs(): string[] {
   if (app.isPackaged) return []
-  const appEntry = process.env.TOOLZEN_AUTOLAUNCH_ENTRY || process.env.ATOOLBOX_AUTOLAUNCH_ENTRY || app.getAppPath()
+  const appEntry = process.env.TOOLZEN_AUTOLAUNCH_ENTRY || app.getAppPath()
   // 开发态传给 Electron 的应用入口路径。
   return [appEntry]
 }
@@ -6559,17 +6540,12 @@ function applyLinuxAutoLaunch(enabled: boolean): void {
   // XDG 开机启动目录。
   const desktopEntryPath = join(autostartDirectory, 'toolzen.desktop')
   // ToolZen 开机启动桌面项路径。
-  const legacyDesktopEntryPath = join(autostartDirectory, 'atoolbox.desktop')
-  // AToolBox 旧版开机启动桌面项路径。
   if (!enabled) {
-    for (const removablePath of [desktopEntryPath, legacyDesktopEntryPath]) {
-      // 当前待删除的开机启动项。
-      if (!existsSync(removablePath)) continue
-      try {
-        unlinkSync(removablePath)
-      } catch {
-        // 删除失败时不应阻断设置保存。
-      }
+    if (!existsSync(desktopEntryPath)) return
+    try {
+      unlinkSync(desktopEntryPath)
+    } catch {
+      // 删除失败时不应阻断设置保存。
     }
     return
   }
@@ -6590,13 +6566,6 @@ function applyLinuxAutoLaunch(enabled: boolean): void {
   ].join('\n') + '\n'
   // XDG 桌面启动项内容。
   writeFileSync(desktopEntryPath, desktopEntry, 'utf-8')
-  if (existsSync(legacyDesktopEntryPath)) {
-    try {
-      unlinkSync(legacyDesktopEntryPath)
-    } catch {
-      // 新启动项已写入，旧项清理失败不阻断保存。
-    }
-  }
 }
 
 /**
@@ -8405,6 +8374,15 @@ app.whenReady().then(async () => {
         app.exit(1)
       })
     }, 1500)
+  }
+  if (process.env.TOOLZEN_SITE_CAPTURE_PATH) {
+    showMainWindow()
+    // 等待工作台完成图标与字体渲染后再导出截图。
+    setTimeout(() => {
+      void captureMainWindowForSite().catch((error) => {
+        console.warn('[ToolZen] Failed to capture site preview:', error)
+      })
+    }, 2200)
   }
   if (process.env.TOOLZEN_SMOKE_QUIT_RACE === '1') runQuitRaceSmoke()
 })

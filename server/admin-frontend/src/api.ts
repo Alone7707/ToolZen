@@ -41,18 +41,12 @@ import type {
 
 const TOKEN_KEY = 'toolzen_admin_token'
 // 令牌存储键。与客户端的键分开，避免同域下互相覆盖。
-const LEGACY_TOKEN_KEY = 'atoolbox_admin_token'
-// AToolBox 旧版令牌存储键。
 
 /** 读取本地令牌。 */
 export function getToken(): string {
   const currentToken = localStorage.getItem(TOKEN_KEY)
   // ToolZen 当前令牌。
-  if (currentToken) return currentToken
-  const legacyToken = localStorage.getItem(LEGACY_TOKEN_KEY) || ''
-  // AToolBox 旧版令牌。
-  if (legacyToken) localStorage.setItem(TOKEN_KEY, legacyToken)
-  return legacyToken
+  return currentToken || ''
 }
 
 /** 写入本地令牌。 */
@@ -63,7 +57,6 @@ export function setToken(token: string): void {
 /** 清除本地令牌。 */
 export function clearToken(): void {
   localStorage.removeItem(TOKEN_KEY)
-  localStorage.removeItem(LEGACY_TOKEN_KEY)
 }
 
 /** 接口错误：带上 HTTP 状态码，供调用方区分 401/403。 */

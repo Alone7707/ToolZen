@@ -803,6 +803,4 @@ type ToolZenApi = {
 
 interface Window {
   toolzen: ToolZenApi
-  /** 旧版桥接别名，仅用于兼容现有插件。 */
-  atoolbox?: ToolZenApi
 }

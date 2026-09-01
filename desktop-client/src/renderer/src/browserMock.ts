@@ -1,11 +1,7 @@
 const storageKey = 'toolzen-browser-data'
 // Browser preview storage key.
-const legacyStorageKey = 'atoolbox-browser-data'
-// AToolBox browser preview legacy storage key.
 const donationFixtureKey = 'toolzen-browser-donation'
 // Browser preview donation fixture key（见 readBrowserDonation）。
-const legacyDonationFixtureKey = 'atoolbox-browser-donation'
-// AToolBox browser preview legacy donation fixture key.
 const previewApplicationIcon = 'data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%2264%22 height=%2264%22 viewBox=%220 0 64 64%22%3E%3Crect width=%2264%22 height=%2264%22 rx=%2214%22 fill=%22%231fb6ff%22/%3E%3Cpath d=%22M18 20h28v24H18z%22 fill=%22white%22 opacity=%22.92%22/%3E%3Cpath d=%22M22 24h20v4H22zm0 8h20v4H22z%22 fill=%22%231fb6ff%22/%3E%3C/svg%3E'
 // Browser preview application icon.
 
@@ -185,7 +181,7 @@ function readBrowserDonation(): DonationConfig {
   const empty: DonationConfig = { enabled: false, alipayQr: '', wechatQr: '' }
   // 没有样本时的兜底。
   try {
-    const stored = localStorage.getItem(donationFixtureKey) || localStorage.getItem(legacyDonationFixtureKey)
+    const stored = localStorage.getItem(donationFixtureKey)
     // 序列化的打赏样本。
     if (!stored) return empty
     const parsed = JSON.parse(stored) as Partial<DonationConfig>
@@ -205,7 +201,7 @@ function readBrowserDonation(): DonationConfig {
  * Read browser preview data from localStorage.
  */
 function readBrowserData(): AppData {
-  const storedData = localStorage.getItem(storageKey) || localStorage.getItem(legacyStorageKey)
+  const storedData = localStorage.getItem(storageKey)
   // Serialized local preview data.
   if (!storedData) return structuredClone(initialData)
   const parsedData = JSON.parse(storedData) as Partial<AppData>

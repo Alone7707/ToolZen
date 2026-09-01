@@ -57,6 +57,7 @@ defineOptions({ name: 'System' })
  * 定时周期与保留份数摆在备份列表旁边才看得出「改了它，上面这批文件会怎么变」。
  */
 const GROUPS: { key: SettingGroup; title: string; description: string }[] = [
+  { key: 'site', title: '官网', description: '品牌、首屏文案、按钮链接与主视觉，保存后刷新官网即可生效' },
   { key: 'email', title: '邮件发信', description: '注册验证码走这套 SMTP；主机、账号、密码缺任意一项，验证码都发不出去' },
   { key: 'imageBed', title: '图床', description: '用户头像上传到这里，地址与令牌要配成一对' },
   { key: 'rateLimit', title: '接口限流', description: '按来访 IP 的固定窗口计数，超出即返回 429' },

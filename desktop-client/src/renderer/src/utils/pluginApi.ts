@@ -63,8 +63,6 @@ const PLUGIN_SUBTITLE_MAX_LENGTH = 40
 
 /** 插件本地存储 key 前缀（按插件 code 隔离）。 */
 const PLUGIN_DB_PREFIX = 'toolzen-plugin-db:'
-/** 旧版插件本地存储 key 前缀，用于首次读取时迁移数据。 */
-const LEGACY_PLUGIN_DB_PREFIX = 'atoolbox-plugin-db:'
 
 /** 传给远程插件组件的宿主 API 形态。 */
 export type ToolZenPluginApi = {
@@ -220,36 +218,16 @@ function scopedStorageKey(pluginCode: string, key: string): string {
   return PLUGIN_DB_PREFIX + pluginCode + ':' + String(key || '')
 }
 
-/**
- * 旧版插件隔离存储 key。
- */
-function legacyScopedStorageKey(pluginCode: string, key: string): string {
-  return LEGACY_PLUGIN_DB_PREFIX + pluginCode + ':' + String(key || '')
-}
-
-/**
- * 读取插件隔离存储；新键不存在时迁移旧版数据。
- */
+/** 读取插件隔离存储。 */
 function readScopedStorage(pluginCode: string, key: string): string | null {
   const currentKey = scopedStorageKey(pluginCode, key)
   // ToolZen 当前存储键。
-  const currentValue = localStorage.getItem(currentKey)
-  // 当前存储值。
-  if (currentValue != null) return currentValue
-  const legacyKey = legacyScopedStorageKey(pluginCode, key)
-  // AToolBox 旧版存储键。
-  const legacyValue = localStorage.getItem(legacyKey)
-  // 旧版存储值。
-  if (legacyValue != null) localStorage.setItem(currentKey, legacyValue)
-  return legacyValue
+  return localStorage.getItem(currentKey)
 }
 
-/**
- * 删除当前与旧版插件隔离存储键。
- */
+/** 删除插件隔离存储键。 */
 function removeScopedStorage(pluginCode: string, key: string): void {
   localStorage.removeItem(scopedStorageKey(pluginCode, key))
-  localStorage.removeItem(legacyScopedStorageKey(pluginCode, key))
 }
 
 /**

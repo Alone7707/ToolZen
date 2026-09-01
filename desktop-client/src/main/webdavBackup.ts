@@ -9,11 +9,11 @@ export type WebDavConnectionSettings = {
 }
 
 export type WebDavBackupManifest = {
-  format: 'toolzen-webdav-backup' | 'atoolbox-webdav-backup'
+  format: 'toolzen-webdav-backup'
   version: 1
   appVersion: string
   createdAt: string
-  dataFile: 'toolzen-data.json' | 'atoolbox-data.json'
+  dataFile: 'toolzen-data.json'
 }
 
 export type WebDavBackupResult = {
@@ -156,10 +156,10 @@ export async function readWebDavBackupArchive(archive: Buffer): Promise<unknown>
   } catch {
     throw new Error('ZIP 备份清单格式无效')
   }
-  const supportedFormat = manifest.format === 'toolzen-webdav-backup' || manifest.format === 'atoolbox-webdav-backup'
-  // 当前或旧版 WebDAV 备份格式。
-  const supportedDataFile = manifest.dataFile === 'toolzen-data.json' || manifest.dataFile === 'atoolbox-data.json'
-  // 当前或旧版 WebDAV 数据文件名。
+  const supportedFormat = manifest.format === 'toolzen-webdav-backup'
+  // ToolZen WebDAV 备份格式。
+  const supportedDataFile = manifest.dataFile === 'toolzen-data.json'
+  // ToolZen 应用数据文件名。
   if (!supportedFormat || manifest.version !== 1 || !supportedDataFile) throw new Error('ZIP 备份格式或版本不受支持')
   const dataFile = manifest.dataFile as WebDavBackupManifest['dataFile']
   // 已通过格式校验的应用数据文件名。
@@ -200,7 +200,7 @@ export async function listWebDavBackups(settings: WebDavConnectionSettings): Pro
     throw createWebDavOperationError(error, '读取备份列表')
   }
   return directoryContents
-    .filter((item) => item.type === 'file' && /^(?:ToolZen|AToolBox)-backup-.*\.zip$/i.test(item.basename))
+    .filter((item) => item.type === 'file' && /^ToolZen-backup-.*\.zip$/i.test(item.basename))
     .map((item) => ({ fileName: item.basename, remotePath: normalizeWebDavFilePath(item.filename), size: Number(item.size) || 0, lastModified: item.lastmod || '' }))
     .sort((leftItem, rightItem) => Date.parse(rightItem.lastModified) - Date.parse(leftItem.lastModified) || rightItem.fileName.localeCompare(leftItem.fileName))
 }

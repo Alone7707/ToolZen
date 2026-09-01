@@ -1062,6 +1062,19 @@ export function registerAppReleaseRoutes(app: Express, dependencies: AppReleaseR
     }
   })
 
+  /** 官网读取三个平台与两种架构的最新可下载版本目录。 */
+  app.get('/api/app/releases', async (_request, response, next: NextFunction) => {
+    try {
+      const rows = await getDb().query<AppReleaseRow>(
+        "SELECT * FROM app_releases WHERE status = 'published' AND is_latest = 1 ORDER BY platform, arch"
+      )
+      // 每个平台与架构各自选中的最新发布记录。
+      response.json(ok(rows.map(describeRelease)))
+    } catch (error) {
+      if (!respondWithReleaseError(response, error)) next(error)
+    }
+  })
+
   /** 桌面客户端读取指定平台和架构中由管理员设置的最新版本。 */
   app.get('/api/app/releases/latest', async (request, response, next: NextFunction) => {
     try {
