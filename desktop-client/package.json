@@ -80,11 +80,24 @@
     },
     "nsis": {
       "oneClick": false,
-      "allowToChangeInstallationDirectory": true,
-      "createDesktopShortcut": true,
+      "allowToChangeInstallationDirectory": false,
+      "unicode": true,
+      "language": 2052,
+      "installerLanguages": [
+        "zh_CN"
+      ],
+      "createDesktopShortcut": "always",
       "createStartMenuShortcut": true,
+      "shortcutName": "ToolZen",
+      "menuCategory": "ToolZen",
+      "runAfterFinish": true,
+      "deleteAppDataOnUninstall": false,
+      "include": "build/installer.nsh",
       "installerIcon": "build/icon.ico",
       "uninstallerIcon": "build/icon.ico",
+      "installerSidebar": "build/installer-sidebar.bmp",
+      "uninstallerSidebar": "build/installer-sidebar.bmp",
+      "installerHeader": "build/installer-header.bmp",
       "artifactName": "ToolZen-Setup-${version}-${arch}.${ext}"
     }
   }
