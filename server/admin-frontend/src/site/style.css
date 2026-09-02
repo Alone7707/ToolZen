@@ -1,0 +1,522 @@
+/**
+ * 官网全局样式。
+ *
+ * 从改造前两个页面的内联 <style> 1:1 搬过来，视觉不做改动。两页原本各写了一套变量，
+ * 同名不同值（--bg #eef6ff / #f1f7ff、--ink #10203b / #12203a、--blue #2478dc / #2b79dc……），
+ * 从首页跳到下载页整站色调会轻微漂移。这里统一取首页那套，只有一处例外：
+ * 下载页的卡片阴影比首页浅一档（0 13px 28px vs 0 16px 32px），那是版式需要而不是笔误，
+ * 单独留成 --shadow-soft。
+ *
+ * 类名也做了归并：下载页的 .mark / .nav-center / .start / .theme 与首页的
+ * .brand-mark / .nav-links / .nav-button / .theme-toggle 是同一批东西的两套名字，
+ * 导航和页脚现在是共用组件，只保留首页那套名字。
+ */
+
+:root {
+  color-scheme: light;
+  --bg: #eef6ff;
+  --panel: #fff;
+  --panel-soft: #f7fbff;
+  --ink: #10203b;
+  --muted: #71809a;
+  --line: #dce7f4;
+  --blue: #2478dc;
+  --blue-soft: #e2f0ff;
+  --nav: #62738d;
+  --shadow: 0 16px 32px rgba(57, 92, 140, .10);
+  --shadow-soft: 0 13px 28px rgba(45, 79, 122, .10);
+  --fact-bg: rgba(255, 255, 255, .62);
+}
+
+/**
+ * 深色变量挂在 html[data-theme='dark'] 上。
+ *
+ * 不用 @media (prefers-color-scheme: dark)：站内有手动切换按钮，跟着系统走就没法覆盖了。
+ * data-theme 由 site.html 里的同步内联脚本在首帧之前写好，避免深色偏好的用户先闪一下白底。
+ */
+html[data-theme='dark'] {
+  color-scheme: dark;
+  --bg: #0b1423;
+  --panel: #14233a;
+  --panel-soft: #172a45;
+  --ink: #f1f6ff;
+  --muted: #9eacc3;
+  --line: #2a405d;
+  --blue: #67a6ff;
+  --blue-soft: #203e65;
+  --nav: #aab8cc;
+  --shadow: 0 16px 32px rgba(0, 0, 0, .26);
+  --shadow-soft: 0 13px 28px rgba(0, 0, 0, .25);
+  --fact-bg: rgba(20, 34, 56, .72);
+}
+
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+}
+
+a { color: inherit; text-decoration: none; }
+button { font: inherit; }
+
+/* 只对键盘焦点描边，鼠标点击不出现焦点框。 */
+:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+
+.site { overflow: hidden; min-height: 100vh; }
+.shell { width: min(1104px, calc(100% - 48px)); margin: 0 auto; }
+
+/* ── 导航 ─────────────────────────────────────────────── */
+
+.nav { display: flex; align-items: center; height: 78px; }
+.brand { display: inline-flex; align-items: center; gap: 11px; font-size: 16px; font-weight: 760; }
+
+.brand-mark {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  overflow: hidden;
+  border-radius: 50%;
+  background: var(--blue);
+  color: #fff;
+  box-shadow: 0 7px 16px rgba(36, 120, 220, .24);
+}
+
+.brand-mark img { width: 100%; height: 100%; object-fit: cover; }
+
+.nav-links {
+  display: flex;
+  gap: 33px;
+  margin-left: auto;
+  margin-right: 34px;
+  color: var(--nav);
+  font-size: 13px;
+}
+
+.nav-links a:hover { color: var(--ink); }
+
+.theme-toggle {
+  width: 34px;
+  height: 34px;
+  margin-right: 7px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--nav);
+  cursor: pointer;
+}
+
+/**
+ * 主题按钮的图标用 ::before 的 content 出，不写在模板里。
+ *
+ * 预渲染是在 Node 里跑的，那时候读不到用户的主题，只能按浅色出图标；深色用户 hydrate 时
+ * 图标文本对不上，Vue 会报 hydration mismatch。交给 CSS 就没有这个问题——服务端和浏览器
+ * 拿到的 HTML 完全一样，图标由 data-theme 决定，而 data-theme 在首帧之前就写好了。
+ */
+.theme-toggle::before { content: '\25D0'; }
+html[data-theme='dark'] .theme-toggle::before { content: '\2600'; }
+
+.nav-button,
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 999px;
+  cursor: pointer;
+  font-weight: 740;
+}
+
+.nav-button {
+  min-width: 96px;
+  height: 40px;
+  background: var(--blue);
+  color: #fff;
+  font-size: 13px;
+  box-shadow: 0 7px 16px rgba(36, 120, 220, .2);
+}
+
+/* ── 首屏 ─────────────────────────────────────────────── */
+
+.hero {
+  display: grid;
+  grid-template-columns: .94fr 1.06fr;
+  align-items: center;
+  gap: 47px;
+  min-height: 650px;
+  padding: 62px 0 89px;
+}
+
+.eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 12px;
+  border-radius: 13px;
+  background: var(--blue-soft);
+  color: var(--blue);
+  font-size: 12px;
+  font-weight: 720;
+}
+
+.eyebrow-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+
+h1 {
+  max-width: 550px;
+  margin: 20px 0 19px;
+  font-size: clamp(48px, 6vw, 68px);
+  line-height: 1.02;
+  letter-spacing: -.07em;
+}
+
+h1 em { color: var(--blue); font-style: normal; }
+
+.hero-copy { max-width: 530px; margin: 0; color: var(--muted); font-size: 16px; line-height: 1.75; }
+.actions { display: flex; gap: 12px; margin-top: 31px; }
+.button { min-height: 48px; padding: 0 24px; font-size: 13px; }
+.button-primary { background: var(--blue); color: #fff; box-shadow: 0 9px 20px rgba(36, 120, 220, .22); }
+
+.button-secondary {
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--ink);
+  box-shadow: 0 5px 13px rgba(48, 75, 111, .08);
+}
+
+.metrics {
+  display: flex;
+  gap: 35px;
+  margin-top: 44px;
+  padding-top: 24px;
+  border-top: 1px solid var(--line);
+}
+
+.metric-label { display: block; color: var(--muted); font-size: 11px; }
+.metric-value { display: block; margin-top: 7px; font-size: 19px; font-weight: 760; }
+
+.preview {
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: var(--panel);
+  box-shadow: var(--shadow);
+}
+
+.preview picture { display: block; width: 100%; }
+.product-shot { display: block; width: 100%; height: auto; max-height: 350px; object-fit: contain; }
+
+/* ── 能力区 ───────────────────────────────────────────── */
+
+.section { padding: 77px 0 110px; }
+.section-head { max-width: 720px; }
+
+.kicker {
+  color: var(--blue);
+  font-size: 11px;
+  font-weight: 740;
+  letter-spacing: .18em;
+  text-transform: uppercase;
+}
+
+h2 { margin: 17px 0 14px; font-size: 38px; line-height: 1.1; letter-spacing: -.055em; }
+.section-head p { margin: 0; color: var(--muted); font-size: 15px; line-height: 1.7; }
+.feature-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin-top: 39px; }
+
+.feature {
+  min-height: 207px;
+  padding: 24px;
+  border: 1px solid var(--line);
+  border-radius: 17px;
+  background: var(--panel);
+  box-shadow: var(--shadow);
+}
+
+.feature-icon {
+  display: grid;
+  place-items: center;
+  width: 43px;
+  height: 43px;
+  margin-bottom: 47px;
+  border-radius: 13px;
+  background: var(--blue-soft);
+  color: var(--blue);
+  font-size: 21px;
+}
+
+.feature h3 { margin: 0 0 9px; font-size: 17px; }
+.feature p { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.65; }
+
+/* ── 首页底部转化区 ───────────────────────────────────── */
+
+.download {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 30px;
+  margin: 0 0 80px;
+  padding: 43px 48px;
+  border: 1px solid var(--line);
+  border-radius: 19px;
+  background: var(--panel);
+  box-shadow: var(--shadow);
+}
+
+.download h2 { margin: 14px 0 9px; font-size: 30px; }
+.download p { margin: 0; color: var(--muted); font-size: 14px; }
+
+/* ── 页脚 ─────────────────────────────────────────────── */
+
+footer {
+  display: flex;
+  justify-content: space-between;
+  padding: 24px 0 34px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 11px;
+}
+
+/* ── 下载页 ───────────────────────────────────────────── */
+
+.download-hero {
+  display: grid;
+  grid-template-columns: 1.16fr .84fr;
+  align-items: center;
+  gap: 78px;
+  padding: 66px 0 67px;
+}
+
+.download-hero h1 {
+  margin: 18px 0 18px;
+  font-size: clamp(48px, 6.2vw, 70px);
+  line-height: 1.05;
+  letter-spacing: -.065em;
+}
+
+.intro { max-width: 570px; margin: 0; color: var(--muted); font-size: 16px; line-height: 1.7; }
+.facts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 34px; }
+
+.fact {
+  min-height: 88px;
+  padding: 16px 15px;
+  border: 1px solid var(--line);
+  border-radius: 15px;
+  background: var(--fact-bg);
+  box-shadow: var(--shadow-soft);
+}
+
+.fact-icon {
+  display: grid;
+  place-items: center;
+  width: 19px;
+  height: 19px;
+  margin-bottom: 10px;
+  color: var(--blue);
+}
+
+.fact-icon svg {
+  width: 18px;
+  height: 18px;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.fact strong { display: block; font-size: 13px; }
+.fact span { display: block; margin-top: 4px; color: var(--muted); font-size: 11px; }
+
+.detect-card {
+  min-height: 230px;
+  padding: 25px;
+  border: 1px solid var(--line);
+  border-radius: 19px;
+  background: var(--panel);
+  box-shadow: var(--shadow-soft);
+}
+
+.detect-label { color: var(--muted); font-size: 12px; }
+.detect-title { margin: 23px 0 7px; font-size: 27px; letter-spacing: -.04em; }
+.detect-sub { margin: 0; color: var(--muted); font-size: 12px; }
+.detect-meta { margin-top: 25px; color: var(--muted); font-size: 12px; text-align: center; }
+
+.detect-button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 45px;
+  margin-top: 25px;
+  border: 0;
+  border-radius: 9px;
+  background: var(--blue);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 750;
+  cursor: pointer;
+}
+
+.detect-button[aria-disabled='true'] { background: #9fc4f4; color: #fff; cursor: not-allowed; }
+
+.platform-tabs {
+  display: inline-flex;
+  padding: 5px;
+  border: 1px solid var(--line);
+  border-radius: 23px;
+  background: var(--panel);
+  box-shadow: var(--shadow-soft);
+}
+
+.platform-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-width: 108px;
+  height: 37px;
+  border: 0;
+  border-radius: 19px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.platform-tab[aria-selected='true'] {
+  background: var(--blue);
+  color: #fff;
+  box-shadow: 0 5px 11px rgba(43, 121, 220, .2);
+}
+
+.platform-tab svg {
+  width: 15px;
+  height: 15px;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.panel { padding-bottom: 58px; }
+.panel-heading { display: flex; align-items: baseline; justify-content: space-between; margin: 27px 0 19px; }
+.panel-heading h2 { margin: 0; font-size: 20px; letter-spacing: -.03em; }
+.panel-heading h2 span { margin-left: 9px; color: var(--muted); font-size: 12px; font-weight: 500; }
+.requirements { color: var(--muted); font-size: 12px; }
+
+.release-box {
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  background: var(--panel);
+  box-shadow: var(--shadow-soft);
+}
+
+.release {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  min-height: 101px;
+  padding: 21px 23px;
+}
+
+.release + .release { border-top: 1px solid var(--line); }
+.release.is-detected { background: var(--panel); }
+.release-name { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 760; }
+
+.recommend {
+  padding: 3px 7px;
+  border-radius: 5px;
+  background: var(--blue-soft);
+  color: var(--blue);
+  font-size: 10px;
+}
+
+.release-meta { margin-top: 8px; color: var(--muted); font-size: 12px; }
+.release-status { margin-top: 4px; color: var(--muted); font-size: 11px; }
+
+.release-download {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 92px;
+  height: 40px;
+  padding: 0 15px;
+  box-sizing: border-box;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.release-download.available { border-color: var(--blue); background: var(--blue); color: #fff; }
+.release-download[aria-disabled='true'] { cursor: not-allowed; pointer-events: none; }
+.verify { padding: 21px 0 40px; color: var(--muted); font-size: 11px; }
+
+/* ── 404 ──────────────────────────────────────────────── */
+
+.missing { display: grid; place-items: center; padding: 120px 0 150px; text-align: center; }
+.missing-code { color: var(--blue); font-size: 76px; font-weight: 780; letter-spacing: -.06em; line-height: 1; }
+.missing h1 { max-width: none; margin: 22px 0 14px; font-size: 32px; letter-spacing: -.04em; }
+.missing p { max-width: 420px; margin: 0 0 32px; color: var(--muted); font-size: 14px; line-height: 1.7; }
+
+/* ── 响应式 ───────────────────────────────────────────── */
+
+@media (max-width: 780px) {
+  .shell { width: min(100% - 28px, 1104px); }
+  .nav-links { display: none; }
+  .theme-toggle { margin-left: auto; }
+  .hero { grid-template-columns: 1fr; gap: 40px; padding: 56px 0 65px; }
+  .preview { max-width: 620px; }
+  .download-hero { grid-template-columns: 1fr; gap: 36px; padding: 54px 0 51px; }
+  .detect-card { max-width: 500px; }
+}
+
+@media (max-width: 520px) {
+  h1 { font-size: 48px; }
+  .actions { flex-direction: column; width: min(300px, 100%); }
+  .button { width: 100%; }
+  .metrics { gap: 22px; }
+  .metric-value { font-size: 17px; }
+  .section { padding: 54px 0 75px; }
+  h2 { font-size: 32px; }
+  .feature-grid { grid-template-columns: 1fr; }
+  .feature { min-height: auto; }
+  .feature-icon { margin-bottom: 27px; }
+  .download { flex-direction: column; align-items: flex-start; margin-bottom: 58px; padding: 28px 22px; }
+  footer { flex-direction: column; gap: 8px; }
+  .download-hero h1 { font-size: 48px; }
+  .facts { grid-template-columns: 1fr; }
+  .fact { min-height: 70px; }
+  .fact-icon { display: inline-grid; margin-right: 7px; margin-bottom: 0; }
+  .platform-tab { min-width: 83px; gap: 5px; }
+  .platform-tab svg { width: 14px; height: 14px; }
+  .panel-heading { align-items: flex-start; flex-direction: column; gap: 8px; }
+  .release { padding: 18px; }
+  .release-download { min-width: 82px; }
+  .missing { padding: 84px 0 100px; }
+  .missing-code { font-size: 60px; }
+}
+
+/**
+ * 首屏主标题的两段式排版。
+ *
+ * 改造前是 `lead<br><em>emphasis</em>`。这里换成两个 display:block 的子元素，视觉完全一样
+ * （同一个 h1 的行高、字号、字距，两行之间没有额外间距），但去掉了 <br>——
+ * <br> 的有无取决于标题里有没有换行，而标题在预渲染时是占位符、真值由 Express 替换，
+ * 结构一旦取决于取值，hydrate 就会错位。空的 emphasis 是个空块，不生成行盒，不占高度。
+ */
+.hero-title > span,
+.hero-title > em { display: block; }
+
+/* 404 页的按钮组要跟着文字一起居中。 */
+.missing .actions { justify-content: center; margin-top: 0; }

@@ -102,8 +102,9 @@ export const SETTING_DEFINITIONS: SettingDefinition[] = [
     label: '首屏主标题',
     type: 'string',
     envKeys: ['SITE_HERO_TITLE'],
-    fallback: '把复杂工作，变成顺手的一键',
-    placeholder: '把复杂工作，变成顺手的一键'
+    fallback: '把复杂工作，\n变成顺手的一键',
+    placeholder: '把复杂工作，变成顺手的一键',
+    hint: '换行会把标题拆成两行，第二行用主题色强调。整条不带换行就是普通的单行标题'
   },
   {
     key: 'SITE_HERO_SUBTITLE',
@@ -230,6 +231,84 @@ export const SETTING_DEFINITIONS: SettingDefinition[] = [
     envKeys: ['SITE_FOOTER_TEXT'],
     fallback: '让每一次点击，都更接近完成。',
     placeholder: '官网页脚文案'
+  },
+  {
+    key: 'SITE_PUBLIC_URL',
+    group: 'site',
+    label: '官网公开地址',
+    type: 'string',
+    envKeys: ['SITE_PUBLIC_URL'],
+    fallback: '',
+    placeholder: 'https://toolzen.top',
+    hint: 'canonical、Open Graph 与 sitemap.xml 需要绝对地址；留空时按请求的 Host 头推导，反代未透传 Host 时会推错，正式站建议填死'
+  },
+  {
+    key: 'SITE_SEO_TITLE',
+    group: 'site',
+    label: '首页标题（title）',
+    type: 'string',
+    envKeys: ['SITE_SEO_TITLE'],
+    fallback: '',
+    placeholder: 'ToolZen - 轻巧可扩展的桌面工具箱',
+    hint: '搜索结果里的那行蓝色标题，建议 30 字以内；留空时用「品牌名 - 首屏主标题」拼'
+  },
+  {
+    key: 'SITE_SEO_DESCRIPTION',
+    group: 'site',
+    label: '首页描述（description）',
+    type: 'string',
+    envKeys: ['SITE_SEO_DESCRIPTION'],
+    fallback: 'ToolZen 是一套轻巧、可扩展的桌面工具箱，把编码解码、哈希计算、格式转换等常用能力收进一个入口，并支持用插件继续扩展。配置与数据默认留在本机。',
+    placeholder: '首页描述',
+    hint: '搜索结果里标题下方的那段摘要，建议 80–160 字；留空时用首屏副标题'
+  },
+  {
+    key: 'SITE_SEO_KEYWORDS',
+    group: 'site',
+    label: '首页关键词',
+    type: 'string',
+    envKeys: ['SITE_SEO_KEYWORDS'],
+    fallback: '桌面工具箱,效率工具,插件扩展,编码解码,哈希计算,格式转换,开发者工具',
+    placeholder: '逗号分隔',
+    hint: '主流搜索引擎早已不用它排序，留着只为少数站内搜索与聚合站；不必堆词'
+  },
+  {
+    key: 'SITE_SEO_OG_IMAGE',
+    group: 'site',
+    label: '社交分享图',
+    type: 'image',
+    envKeys: ['SITE_SEO_OG_IMAGE'],
+    fallback: '',
+    placeholder: 'https://…/og.png',
+    hint: '微信、X、Slack 等粘贴链接时展示的大图，建议 1200×630；留空时用官网内置的浅色产品截图'
+  },
+  {
+    key: 'SITE_SEO_INDEXABLE',
+    group: 'site',
+    label: '允许搜索引擎收录',
+    type: 'boolean',
+    envKeys: ['SITE_SEO_INDEXABLE'],
+    fallback: 'true',
+    hint: '关掉后官网返回 noindex 且 robots.txt 全站 Disallow。预发布环境应当关掉，否则测试站会和正式站抢排名'
+  },
+  {
+    key: 'SITE_DOWNLOAD_SEO_TITLE',
+    group: 'site',
+    label: '下载页标题（title）',
+    type: 'string',
+    envKeys: ['SITE_DOWNLOAD_SEO_TITLE'],
+    fallback: '',
+    placeholder: '下载 ToolZen - Windows / macOS / Linux',
+    hint: '留空时用「下载 品牌名 - Windows / macOS / Linux」拼'
+  },
+  {
+    key: 'SITE_DOWNLOAD_SEO_DESCRIPTION',
+    group: 'site',
+    label: '下载页描述（description）',
+    type: 'string',
+    envKeys: ['SITE_DOWNLOAD_SEO_DESCRIPTION'],
+    fallback: '下载 ToolZen 桌面端，支持 Windows、macOS 与 Linux 的 x64 与 ARM64 架构。安装包经过官方签名，内置自动更新。',
+    placeholder: '下载页描述'
   },
   {
     key: 'SMTP_HOST',

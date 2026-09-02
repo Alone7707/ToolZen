@@ -6,7 +6,9 @@
   "scripts": {
     "dev": "vite",
     "build": "vue-tsc --noEmit && vite build",
-    "typecheck": "vue-tsc --noEmit"
+    "typecheck": "vue-tsc --noEmit",
+    "site:dev": "vite --config vite.site.config.ts",
+    "site:build": "vite build --config vite.site.config.ts && vite build --config vite.site.config.ts --ssr src/site/entry-server.ts && node scripts/prerender.mjs"
   },
   "dependencies": {
     "@ant-design/icons-vue": "7.0.1",

@@ -20,9 +20,12 @@ pnpm install
 pnpm dev
 pnpm dev:server
 pnpm admin:dev
+pnpm site:dev
 ```
 
 服务端默认地址：`http://localhost:3000`。桌面端开发环境默认连接 `http://localhost:4392`，可通过 `TOOLZEN_API_BASE_URL` 覆盖。
+
+服务端同时对外提供官网（`/`、`/download`）与后台管理（`/admin`）。官网与后台是同一个包的两次构建，SEO 走「构建期预渲染 + 响应时注入」，改动前先看 [docs/site.md](docs/site.md)。
 
 ## 数据库
 
@@ -39,6 +42,8 @@ DATA_DIR=
 pnpm build
 pnpm package
 ```
+
+`pnpm build` 包含桌面端、服务端、后台管理前端与官网四部分。只部署服务端时按 [docs/server-deployment.md](docs/server-deployment.md) §4.1 分步构建即可。
 
 桌面端安装包名称：
 

@@ -82,6 +82,15 @@ import {
   resolveSetting,
   saveSystemSettings
 } from './settings'
+import {
+  buildRobotsTxt,
+  buildSitemapXml,
+  isSiteBuilt,
+  readSitePublicSettings,
+  renderSitePage,
+  resolveSiteOrigin,
+  type SitePage
+} from './site-render'
 
 /**
  * 按 APP_ENV / NODE_ENV 挑选 .env 文件并加载。
@@ -591,18 +600,55 @@ app.get('/admin', (_request, response) => {
   response.status(503).type('text/plain; charset=utf-8').send('后台管理前端尚未构建，请先执行 pnpm admin:build')
 })
 
-/** 官网静态资源。 */
-app.use(express.static(join(process.cwd(), 'server/public/site')))
-app.use(express.static(join(__dirname, '../public/site')))
-app.get('/', (_request, response) => {
-  const siteIndex = join(process.cwd(), 'server/public/site/index.html')
-  // 裸机与构建产物的官网入口路径。
-  response.sendFile(existsSync(siteIndex) ? siteIndex : join(__dirname, '../public/site/index.html'))
+/**
+ * 官网静态资源（server/admin-frontend 的 site 产物）。
+ *
+ * 两条 static 与 /plugins、/admin 同理：裸机可能从仓库根启动（cwd 相对），Docker 里
+ * __dirname 是 /app/dist。
+ *
+ * index: false 不能省。默认行为下 express.static 会自己用 index.html 回应 /，
+ * 请求根本到不了下面的注入分支，页面就只剩一堆 __SITE_XXX__ 占位符。
+ * 官网产物里其实已经没有 index.html（预渲染脚本把它挪进了 site-templates 并删掉），
+ * 但这个开关是行为约束而不是补丁——别人往 site-public/ 里放个 index.html 也不该破功。
+ */
+app.use(express.static(join(process.cwd(), 'server/public/site'), { index: false }))
+app.use(express.static(join(__dirname, '../public/site'), { index: false }))
+
+/**
+ * 输出一个官网页面。
+ *
+ * 模板缺失时给「尚未构建」提示而不是 404 空白页，与 /admin 的兜底同一口径：
+ * 这种情况几乎只发生在忘了跑构建的开发机上，说清楚下一步比让人对着空页面猜要好。
+ */
+function sendSitePage(page: SitePage, request: Request, response: Response, status = 200): void {
+  const html = renderSitePage(page, resolveSiteOrigin(request))
+  // 注入完成的 HTML。
+  if (!html) {
+    response.status(503).type('text/plain; charset=utf-8').send('官网前端尚未构建，请先执行 pnpm site:build')
+    return
+  }
+  // HTML 随后台文案变化，缓存住会让改完的文案迟迟不生效；带 hash 的 JS/CSS 由 static 长缓存。
+  response.status(status).set('Cache-Control', 'no-cache').type('text/html; charset=utf-8').send(html)
+}
+
+app.get('/', (request, response) => {
+  sendSitePage('home', request, response)
 })
-app.get('/download', (_request, response) => {
-  const downloadIndex = join(process.cwd(), 'server/public/site/download.html')
-  // 独立下载页入口路径。
-  response.sendFile(existsSync(downloadIndex) ? downloadIndex : join(__dirname, '../public/site/download.html'))
+app.get('/download', (request, response) => {
+  sendSitePage('download', request, response)
+})
+
+/**
+ * robots.txt 与 sitemap.xml。
+ *
+ * 动态生成而不是放两个静态文件：内容取决于后台的「允许收录」开关与公开地址，
+ * 静态文件改一次就得重新构建产物，而预发布环境恰恰需要能随时关掉收录。
+ */
+app.get('/robots.txt', (request, response) => {
+  response.type('text/plain; charset=utf-8').send(buildRobotsTxt(resolveSiteOrigin(request)))
+})
+app.get('/sitemap.xml', (request, response) => {
+  response.type('application/xml; charset=utf-8').send(buildSitemapXml(resolveSiteOrigin(request)))
 })
 
 /**
@@ -4116,31 +4162,15 @@ app.get('/api/app/donation', (_request, response) => {
   )
 })
 
-/** 官网公开配置：只返回品牌与展示内容，不返回任何后台密钥。 */
+/**
+ * 官网公开配置：只返回品牌与展示内容，不返回任何后台密钥。
+ *
+ * 键清单来自 site-render.ts 的 SITE_PUBLIC_KEYS，与生产环境注入 window.__SITE__ 的那份
+ * 是同一个数组。两边各写一份的话，vite dev（走这个接口）和生产（走注入）就会拿到不同的配置，
+ * 而这种差异只在部署之后才看得见。
+ */
 app.get('/api/app/site', (_request, response) => {
-  const keys = [
-    'SITE_NAME',
-    'SITE_HERO_TITLE',
-    'SITE_HERO_SUBTITLE',
-    'SITE_HERO_NOTE',
-    'SITE_PRIMARY_CTA',
-    'SITE_PRIMARY_URL',
-    'SITE_SECONDARY_CTA',
-    'SITE_SECONDARY_URL',
-    'SITE_HERO_IMAGE',
-    'SITE_HERO_IMAGE_LIGHT',
-    'SITE_HERO_IMAGE_DARK',
-    'SITE_FEATURE_TITLE',
-    'SITE_FEATURE_SUBTITLE',
-    'SITE_DOWNLOAD_TITLE',
-    'SITE_DOWNLOAD_SUBTITLE',
-    'SITE_FOOTER_TEXT'
-  ]
-  // 官网允许公开的配置键。
-  const settings: Record<string, string> = {}
-  // 公开配置快照。
-  for (const key of keys) settings[key] = getSettingString(key)
-  response.json(ok({ settings }))
+  response.json(ok({ settings: readSitePublicSettings() }))
 })
 
 app.get('/api/health/db', async (_request, response) => {
@@ -4205,6 +4235,34 @@ registerSqliteAdminRoutes(app, {
   }
 })
 
+/**
+ * 非接口路径的兜底 404：返回官网的 404 页面。
+ *
+ * 位置必须在所有路由注册之后。写在官网那一段旁边的话，它会先于后面注册的每一个 /api 路由
+ * 匹配上，整套接口一起变成 HTML 错误页。
+ *
+ * /api、/plugins、/admin 不走这里：接口要的是 JSON，插件包要的是原始 404；给它们一份 HTML
+ * 只会让调用方把错误页当数据解析。非 GET 也不走——对未知路径 POST 却收到一个页面很怪。
+ * 这些情况和模板缺失一样交给 Express 自带的 404。
+ */
+app.use((request: Request, response: Response, next: NextFunction) => {
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    next()
+    return
+  }
+  if (request.path.startsWith('/api') || request.path.startsWith('/plugins') || request.path.startsWith('/admin')) {
+    next()
+    return
+  }
+  const html = renderSitePage('notFound', resolveSiteOrigin(request))
+  // 注入完成的 404 页面。
+  if (!html) {
+    next()
+    return
+  }
+  response.status(404).set('Cache-Control', 'no-cache').type('text/html; charset=utf-8').send(html)
+})
+
 // Unauthorized error handler for getRequestUserId failures.
 app.use((error: unknown, _request: Request, response: Response, next: NextFunction) => {
   if (error instanceof Error && error.message === 'Unauthorized') {
@@ -4236,6 +4294,9 @@ initializeStorage()
       // 排在 listen 回调里而不是 initializeStorage 里：先能对外服务，再开始占用数据库
       // 串行队列的后台活儿。自动备份默认是关的，这一步只是把 tick 挂上去。
       startScheduler(requireDbClient())
+      // 官网是独立的一次构建（pnpm site:build），漏跑时 / 会回 503。启动就说一声，
+      // 免得等到打开首页才发现。
+      if (!isSiteBuilt()) console.warn('[site] 官网前端尚未构建，/ 与 /download 会返回 503；执行 pnpm site:build')
       if (isEmailSendingConfigured()) {
         console.log('[email] SMTP 已配置，注册邮箱验证码将真实发信')
       } else if (isProduction) {

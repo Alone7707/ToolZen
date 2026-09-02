@@ -9,9 +9,14 @@ desktop-client/out/
 desktop-client/release*/
 desktop-client/dist-win-x64/
 desktop-client/electron.vite.config.*.mjs
-# 后台管理前端的 Vite 产物。注意只忽略 admin 一层：
+# 后台管理前端与官网的 Vite 产物。注意逐个目录忽略、不能整个忽略 server/public/：
 # 同级的 server/public/plugins/ 是官方插件源码，必须提交。
 server/public/admin/
+server/public/site/
+# 官网的预渲染模板（site:build 的产物），Express 在响应时往里注入文案。
+server/public/site-templates/
+# 官网预渲染用的 SSR 中间产物，构建完就没用了。
+server/admin-frontend/.site-ssr/
 data/
 backups/
 *.log
