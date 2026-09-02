@@ -2,7 +2,7 @@
  * 官网用到的服务端契约类型。
  *
  * 与 src/types.ts 同一口径：手抄服务端形状、把字符串字段收窄成字面量联合，不做跨包 import。
- * 官网只消费公开接口，所以这里只有发布记录一种类型。
+ * 官网只消费公开接口，所以这里只有发布记录与插件目录两种类型。
  */
 
 /** 发布包所属平台。与服务端 VALID_PLATFORMS 一致。 */
@@ -32,4 +32,29 @@ export type AppRelease = {
    */
   downloadUrl: string | null
   publishedAt: string | null
+}
+
+/**
+ * GET /api/store/plugins 的单条记录，对应服务端 StoreCatalogItem。
+ *
+ * 只用于插件页「社区插件」那一段——官方那四个是静态写死的（见 plugins.ts），
+ * 这里只需要够渲染一张概览卡的字段。服务端那个类型还有 features / clipboardRules /
+ * screenshots / changelog / rating 等十几项，官网不展示，同样不抄进来。
+ */
+export type StorePlugin = {
+  id: string
+  code: string
+  name: string
+  description: string
+  author: string
+  version: string
+  category: string
+  /** 图标字符（emoji 或符号）。第三方也可能给空串。 */
+  icon: string
+  /** 随客户端内置。官方那四个为 true，社区插件为 false / 缺省。 */
+  builtin?: boolean
+  /** 官方出品。 */
+  official?: boolean
+  /** 声明的权限编码，见 docs/plugin-spec.md 的白名单。 */
+  permissions?: string[]
 }

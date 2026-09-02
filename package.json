@@ -29,6 +29,7 @@
     "shot:feedback": "pnpm --filter desktop-client build && electron scripts/shot-feedback-panel.mjs",
     "shot:donation": "pnpm --filter desktop-client build && electron scripts/shot-donation-panel.mjs",
     "shot:app-icons": "pnpm --filter desktop-client build && electron scripts/shot-app-icons.mjs",
+    "shot:site": "pnpm --filter desktop-client build && electron scripts/shot-site-assets.mjs",
     "smoke:desktop": "node scripts/smoke-desktop.mjs",
     "smoke:app-update": "pnpm --filter server build && node scripts/smoke-app-update.mjs",
     "smoke:app-release-github": "pnpm --filter server build && node scripts/smoke-app-release-github.mjs",

@@ -1,4 +1,4 @@
-import type { AppRelease } from './types'
+import type { AppRelease, StorePlugin } from './types'
 import type { SiteSettings } from './settings'
 
 /**
@@ -61,5 +61,18 @@ export async function fetchSiteSettings(): Promise<Partial<SiteSettings>> {
 export async function fetchReleases(): Promise<AppRelease[]> {
   const data = await get<AppRelease[]>('/api/app/releases')
   // 发布目录。
+  return Array.isArray(data) ? data : []
+}
+
+/**
+ * 读插件商店目录（官方种子 ∪ 已发布的第三方插件）。
+ *
+ * 与 fetchReleases 同一份契约：这条路由也不在服务端「免加载数据库快照」的豁免名单里，
+ * 库不可用时返回 503。**调用方必须吞掉失败**——插件页上官方那四个是静态写死的，
+ * 接口挂了只是少了社区插件那一段，页面本身仍然完整，不能因此弹错或卡在加载态。
+ */
+export async function fetchStorePlugins(): Promise<StorePlugin[]> {
+  const data = await get<StorePlugin[]>('/api/store/plugins')
+  // 插件目录。
   return Array.isArray(data) ? data : []
 }

@@ -583,6 +583,20 @@ function createRateLimiter(scope: string, maxKey: string) {
 app.use('/api', createRateLimiter('api', 'API_RATE_LIMIT_MAX'))
 app.use('/api/auth', createRateLimiter('auth', 'AUTH_RATE_LIMIT_MAX'))
 app.use('/api/admin/auth', createRateLimiter('auth', 'AUTH_RATE_LIMIT_MAX'))
+/**
+ * 官网插件页。**必须注册在下面那两条 /plugins 静态挂载之前**，这个顺序是行为约束而不是巧合：
+ * app.use 是前缀挂载（/plugins 连同它下面所有路径都归它），app.get 只精确匹配 /plugins
+ * 这一个路径，两者按这个先后叠起来才同时成立——访问 /plugins 出官网页面，
+ * /plugins/<code>/<version>/index.js 照旧落到插件包目录，插件的远程 ESM 入口不受影响。
+ * 反过来放到 static 后面就得指望 server/public/plugins/ 里永远不出现 index.html，
+ * 那是运气不是设计。
+ *
+ * 处理函数 sendSitePage 声明在下面（函数声明会提升，且这里只是登记回调、请求进来才执行）。
+ */
+app.get('/plugins', (request, response) => {
+  sendSitePage('plugins', request, response)
+})
+
 /** 官方插件包静态资源（远程 ESM 入口）。 */
 app.use('/plugins', express.static(join(process.cwd(), 'server/public/plugins')))
 app.use('/plugins', express.static(join(__dirname, '../public/plugins')))
@@ -631,6 +645,7 @@ function sendSitePage(page: SitePage, request: Request, response: Response, stat
   response.status(status).set('Cache-Control', 'no-cache').type('text/html; charset=utf-8').send(html)
 }
 
+// 插件页那一条不在这里，被 /plugins 的静态挂载逼到上面去了（见那边的注释）。
 app.get('/', (request, response) => {
   sendSitePage('home', request, response)
 })
@@ -4296,7 +4311,7 @@ initializeStorage()
       startScheduler(requireDbClient())
       // 官网是独立的一次构建（pnpm site:build），漏跑时 / 会回 503。启动就说一声，
       // 免得等到打开首页才发现。
-      if (!isSiteBuilt()) console.warn('[site] 官网前端尚未构建，/ 与 /download 会返回 503；执行 pnpm site:build')
+      if (!isSiteBuilt()) console.warn('[site] 官网前端尚未构建，/、/plugins 与 /download 会返回 503；执行 pnpm site:build')
       if (isEmailSendingConfigured()) {
         console.log('[email] SMTP 已配置，注册邮箱验证码将真实发信')
       } else if (isProduction) {

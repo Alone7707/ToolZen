@@ -66,12 +66,91 @@ button { font: inherit; }
 /* 只对键盘焦点描边，鼠标点击不出现焦点框。 */
 :focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
 
-.site { overflow: hidden; min-height: 100vh; }
+/**
+ * overflow 用 overflow-x: clip 而不是 hidden：hidden 会让 .site 变成滚动容器，里面的
+ * position: sticky 就改成对着这个不滚动的容器生效，导航永远粘不住。clip 只裁剪、不建
+ * 滚动容器，原来那点「窄屏下负字距大标题溢出一两像素」的裁剪需求照旧。
+ */
+.site { overflow-x: clip; min-height: 100vh; }
 .shell { width: min(1104px, calc(100% - 48px)); margin: 0 auto; }
 
 /* ── 导航 ─────────────────────────────────────────────── */
 
-.nav { display: flex; align-items: center; height: 78px; }
+/**
+ * 导航全程 position: sticky，页面滚过阈值之后由 .nav-stuck 换成「浮起来」的形态。
+ *
+ * 为什么不是滚动后才从 static 改成 fixed：fixed 会把导航从文档流里摘出去，底下整页内容
+ * 会往上跳 78px。sticky 全程占着位，切换前后没有任何位移。top 也必须是 0——导航的静态
+ * 位置本来就在文档顶端，给一个非 0 的 top，它在滚动之前就被推下去了，首屏那一帧就和
+ * 改造前不一样了。
+ *
+ * --nav-grow 是「要比内容列宽出多少」。粘住时取 calc(100vw - 100%)——正好是内容列到视口
+ * 两边的距离之和，于是 width: auto 自己等于 100vw，满宽且左右对称，任何视口宽度都成立，
+ * 不需要给窄屏另加封顶。
+ *
+ * 加宽靠一对负外边距而不是写 width：margin-inline: calc(var(--nav-grow) / -2) 让盒子左右
+ * 各长出一半。别写成 width: calc(100% + …) 配 margin-inline: auto——width 超过包含块时，
+ * 规范要求把两侧的 auto 外边距按 0 处理，盒子只会往右边长，这个坑踩过一次。
+ *
+ * 100vw 含竖向滚动条那十来个像素，所以满宽时左右各溢出一半，由 .site 的 overflow-x: clip
+ * 吃掉：两边溢出相同，看着仍然对称，也不会多出横向滚动条。正因为两边各被裁掉一点，圆角
+ * 就不要了——满宽的条本来也不该有圆角。
+ *
+ * 长出来的部分里只留 24px 当内边距（和 .shell 的左右空档同值），剩下的让内容跟着往外挪。
+ * 写成 min(24px, 长出来的一半) 是为了基态：那时长出来的是 0，内边距也必须是 0，
+ * 否则首屏那一帧的内容会比改造前朝里挤 24px。
+ *
+ * 变量一变，margin / padding 的计算值就变，过渡照样跑，两个状态只维护一个数字。
+ *
+ * 背景和阴影不画在 nav 上，而是交给 ::after，动画只跑 opacity——这是为了不掉帧。
+ * background-color 每帧要重绘，box-shadow 更贵：模糊半径每帧都得在 CPU 上重算一遍。
+ * 滚动本身已经在占主线程，再叠上这两样就掉帧。opacity 是合成器属性，把「背景 + 阴影」
+ * 作为独立一层只画一次，之后由 GPU 做淡入合成，主线程不参与。
+ *
+ * margin / padding 触发重排，同样不便宜，但它们是「变宽」这件事本身，换不掉——
+ * transform: scaleX() 会把里面的文字一起拉变形。好在重排范围只有 nav 这一行，
+ * 且 nav 是 sticky + z-index，自成一个 stacking context，不会波及页面其余部分。
+ *
+ * ::after 用 position: absolute + inset: 0 铺满 nav，nav 随 --nav-grow 变宽时它跟着走，
+ * 但不参与 flex 布局，动起来不牵动内容。z-index: -1 把它压到内容底下，仍在 nav 自己的
+ * stacking context 之内，不会盖住页面别处。
+ *
+ * nav 本体因此没有背景色：基态 ::after 的 opacity 是 0，透出来的是 body 的 --bg，
+ * 和改造前逐像素一致。这只在页面顶端成立，那时 nav 底下还没有滚上来的内容；
+ * 一旦开始滚动，opacity 已经是 1 了。
+ */
+.nav {
+  --nav-grow: 0px;
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  height: 78px;
+  margin-inline: calc(var(--nav-grow) / -2);
+  padding-inline: min(24px, calc(var(--nav-grow) / 2));
+  transition:
+    margin .32s cubic-bezier(.4, 0, .2, 1),
+    padding .32s cubic-bezier(.4, 0, .2, 1);
+}
+
+.nav::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: var(--panel);
+  box-shadow: var(--shadow-soft);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .32s ease;
+}
+
+.nav-stuck { --nav-grow: calc(100vw - 100%); }
+.nav-stuck::after { opacity: 1; }
+
+/* 锚点目标要给粘性导航让出位置，否则 #features 的标题正好压在导航底下。 */
+section[id] { scroll-margin-top: 94px; }
 .brand { display: inline-flex; align-items: center; gap: 11px; font-size: 16px; font-weight: 760; }
 
 .brand-mark {
@@ -469,6 +548,274 @@ footer {
 .missing h1 { max-width: none; margin: 22px 0 14px; font-size: 32px; letter-spacing: -.04em; }
 .missing p { max-width: 420px; margin: 0 0 32px; color: var(--muted); font-size: 14px; line-height: 1.7; }
 
+/* ── 插件页（兼首页的插件导流区） ────────────────────── */
+
+/**
+ * 应用截图容器（components/ThemedShot.vue）。
+ *
+ * 比首屏的 .preview 多一圈内衬：这几张是窗口截图，透明背景带 CSS 圆角（拍的时候窗口就是
+ * transparent + frame: false），直接贴在页面底色上会露出四个直角缺口。垫一层 --panel-soft
+ * 再给图自己一个圆角，深浅两套主题下都是一张完整的卡片。
+ */
+.shot {
+  margin: 34px 0 0;
+  padding: 22px;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: var(--panel-soft);
+  box-shadow: var(--shadow-soft);
+}
+
+.shot picture { display: block; }
+.shot img { display: block; width: 100%; height: auto; border-radius: 12px; }
+
+.shot figcaption {
+  max-width: 660px;
+  margin: 18px auto 2px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.7;
+  text-align: center;
+}
+
+/* 等宽字体只有插件页用到（关键字、匹配类型、示例），列在一处免得四个地方各写一遍。 */
+.plugin-cmd,
+.rule-type,
+.rule-line code,
+.spec code,
+.subhead-copy code,
+.flow-step code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+/* ── 插件卡片 ── */
+
+/**
+ * 瀑布流走多列，不走 grid。
+ *
+ * grid 的 masonry 至今没有能用的浏览器支持；JS 测高再定位会让 DOM 结构取决于运行期
+ * 测量值，预渲染那一帧根本对不上（见 docs/site.md §2）。多列是纯 CSS，服务端渲染出来的
+ * DOM 与浏览器里逐字一致，不需要为 hydrate 写任何特例。
+ *
+ * 代价是阅读顺序变成列优先——第一列填满才轮到第二列。这一段是并列的四个插件、
+ * 彼此没有先后依赖，可以接受；换成有序步骤的地方就不能这么排。
+ */
+.plugin-grid { columns: 2; column-gap: 14px; margin-top: 39px; }
+
+.plugin-card {
+  display: flex;
+  flex-direction: column;
+  /* 多列没有 row-gap，列内间距只能靠卡片自己的下边距；不 avoid 的话高卡片会被拦腰切到下一列。 */
+  break-inside: avoid;
+  margin-bottom: 14px;
+  padding: 24px;
+  border: 1px solid var(--line);
+  border-radius: 17px;
+  background: var(--panel);
+  box-shadow: var(--shadow);
+}
+
+.plugin-card-head { display: flex; align-items: center; gap: 14px; }
+
+/**
+ * 图标底板。与 .feature-icon 同一个尺寸和配色，但不带那 47px 的下边距——
+ * .feature 卡里图标和标题是上下分开的，这里两者并排，留白会把它们拆散。
+ */
+.plugin-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 43px;
+  height: 43px;
+  border-radius: 13px;
+  background: var(--blue-soft);
+  color: var(--blue);
+  font-size: 19px;
+}
+
+.plugin-card-meta h3 { margin: 0 0 4px; font-size: 17px; }
+.plugin-card-meta span { color: var(--muted); font-size: 12px; }
+.plugin-card-desc { margin: 17px 0 0; color: var(--muted); font-size: 13px; line-height: 1.7; }
+
+.plugin-perms { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 14px; }
+
+.plugin-perm {
+  padding: 4px 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--nav);
+  font-size: 11px;
+  font-weight: 640;
+}
+
+/* 「不申请任何权限」是个卖点，给蓝色，不跟权限项一个灰。 */
+.plugin-perm-none { border-color: var(--blue-soft); background: var(--blue-soft); color: var(--blue); }
+
+.plugin-features { margin: 20px 0 0; padding: 0; list-style: none; }
+
+.plugin-feature { padding: 11px 0; border-top: 1px solid var(--line); }
+.plugin-feature-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.plugin-feature-head strong { font-size: 13px; }
+.plugin-feature-desc { display: block; margin-top: 4px; color: var(--muted); font-size: 12px; line-height: 1.6; }
+
+.plugin-cmds { display: inline-flex; flex-wrap: wrap; gap: 5px; }
+
+.plugin-cmd {
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--blue-soft);
+  color: var(--blue);
+  font-size: 11px;
+}
+
+/* ── 段内小标题 ── */
+
+.subhead { margin: 54px 0 12px; font-size: 22px; letter-spacing: -.03em; }
+.subhead-copy { max-width: 720px; margin: 0; color: var(--muted); font-size: 14px; line-height: 1.8; }
+
+.subhead-copy code {
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--blue-soft);
+  color: var(--blue);
+  font-size: 12px;
+}
+
+/* ── 规格卡（指令形态 / 宿主提供什么） ── */
+
+.spec-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px; margin-top: 26px; }
+
+.spec {
+  padding: 21px 22px;
+  border: 1px solid var(--line);
+  border-radius: 15px;
+  background: var(--panel);
+  box-shadow: var(--shadow-soft);
+}
+
+.spec h3 { margin: 0 0 9px; font-size: 15px; }
+.spec p { margin: 10px 0 0; color: var(--muted); font-size: 13px; line-height: 1.7; }
+.spec p code { color: var(--blue); font-size: 12px; }
+
+.spec > code {
+  display: inline-block;
+  padding: 3px 9px;
+  border-radius: 7px;
+  background: var(--blue-soft);
+  color: var(--blue);
+  font-size: 12px;
+}
+
+/* ── 剪贴板规则表 ── */
+
+.rules { margin: 24px 0 0; padding: 0; list-style: none; }
+
+.rule {
+  display: grid;
+  grid-template-columns: 168px 1fr;
+  gap: 18px;
+  padding: 16px 20px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--panel);
+  box-shadow: var(--shadow-soft);
+}
+
+.rule + .rule { margin-top: 9px; }
+.rule-name strong { display: block; font-size: 14px; }
+
+.rule-type {
+  display: inline-block;
+  margin-top: 6px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--blue-soft);
+  color: var(--blue);
+  font-size: 11px;
+}
+
+.rule-body { display: grid; gap: 5px; }
+.rule-line { color: var(--muted); font-size: 12px; line-height: 1.65; }
+
+/* 「匹配 / 示例 / 行为」三个字头对齐成一列，右边的值才读得下来。 */
+.rule-line i {
+  display: inline-block;
+  width: 38px;
+  color: var(--nav);
+  font-style: normal;
+  font-weight: 640;
+}
+
+.rule-line code { color: var(--ink); font-size: 12px; word-break: break-all; }
+
+/* ── 上架流程 ── */
+
+.flow {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 12px;
+  margin: 26px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.flow-step {
+  padding: 20px 20px 22px;
+  border: 1px solid var(--line);
+  border-radius: 15px;
+  background: var(--panel);
+  box-shadow: var(--shadow-soft);
+}
+
+.flow-index {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  margin-bottom: 14px;
+  border-radius: 9px;
+  background: var(--blue);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 720;
+}
+
+.flow-step strong { display: block; margin-bottom: 7px; font-size: 14px; }
+.flow-step span:not(.flow-index) { display: block; color: var(--muted); font-size: 12px; line-height: 1.7; }
+.flow-step code { color: var(--blue); font-size: 12px; }
+
+/* ── 打包限制 ── */
+
+.limit-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 24px; }
+
+.limit {
+  padding: 17px 18px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--fact-bg);
+  box-shadow: var(--shadow-soft);
+}
+
+.limit-value { display: block; font-size: 21px; font-weight: 760; letter-spacing: -.03em; }
+.limit-label { display: block; margin-top: 6px; color: var(--muted); font-size: 12px; }
+
+/* ── 插件页首屏 ── */
+
+.plugin-hero { padding: 62px 0 0; }
+.plugin-hero h1 { max-width: 760px; font-size: clamp(44px, 5.2vw, 60px); }
+
+/* ── 首页的插件导流区 ── */
+
+.funnel { display: grid; grid-template-columns: 1.02fr .98fr; align-items: center; gap: 44px; margin-top: 39px; }
+/* 截图与右侧文字要在同一条基线上，.shot 自带的上边距会把图压下去。 */
+.funnel .shot { margin: 0; }
+.funnel-points { margin: 0; padding: 0; list-style: none; }
+.funnel-points li { padding: 15px 0; border-top: 1px solid var(--line); }
+.funnel-points li:first-child { padding-top: 0; border-top: 0; }
+.funnel-points strong { display: block; margin-bottom: 6px; font-size: 15px; }
+.funnel-points span { display: block; color: var(--muted); font-size: 13px; line-height: 1.7; }
+.funnel-cta { display: inline-flex; align-items: center; margin-top: 22px; }
+
 /* ── 响应式 ───────────────────────────────────────────── */
 
 @media (max-width: 780px) {
@@ -479,6 +826,11 @@ footer {
   .preview { max-width: 620px; }
   .download-hero { grid-template-columns: 1fr; gap: 36px; padding: 54px 0 51px; }
   .detect-card { max-width: 500px; }
+  .plugin-grid { columns: 1; }
+  .spec-grid { grid-template-columns: 1fr; }
+  .flow { grid-template-columns: repeat(2, 1fr); }
+  .funnel { grid-template-columns: 1fr; gap: 30px; }
+  .funnel .shot { max-width: 620px; }
 }
 
 @media (max-width: 520px) {
@@ -505,6 +857,14 @@ footer {
   .release-download { min-width: 82px; }
   .missing { padding: 84px 0 100px; }
   .missing-code { font-size: 60px; }
+  .plugin-hero { padding: 46px 0 0; }
+  .plugin-hero h1 { font-size: 40px; }
+  .shot { padding: 13px; }
+  .shot figcaption { margin-top: 13px; }
+  .subhead { margin-top: 40px; font-size: 19px; }
+  .rule { grid-template-columns: 1fr; gap: 11px; padding: 16px; }
+  .flow { grid-template-columns: 1fr; }
+  .limit-grid { grid-template-columns: repeat(2, 1fr); }
 }
 
 /**

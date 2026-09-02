@@ -19,6 +19,11 @@ const routes: RouteRecordRaw[] = [
     component: () => import('./views/Home.vue')
   },
   {
+    path: '/plugins',
+    name: 'Plugins',
+    component: () => import('./views/Plugins.vue')
+  },
+  {
     path: '/download',
     name: 'Download',
     component: () => import('./views/Download.vue')
@@ -52,6 +57,7 @@ const routes: RouteRecordRaw[] = [
  */
 export const PRERENDER_ROUTES = [
   { path: '/', file: 'index.html' },
+  { path: '/plugins', file: 'plugins.html' },
   { path: '/download', file: 'download.html' },
   { path: '/404', file: '404.html' }
 ]
@@ -59,8 +65,8 @@ export const PRERENDER_ROUTES = [
 /**
  * 建一个路由实例。浏览器里用 history，预渲染时用内存路由。
  *
- * 滚动行为：带锚点就平滑滚到锚点，前进后退恢复原位置，其余回到顶部。首屏那个「看看插件」
- * 按钮指向 #features，不处理的话点了没有任何反应。
+ * 滚动行为：带锚点就平滑滚到锚点，前进后退恢复原位置，其余回到顶部。首屏那个副按钮的地址
+ * 是后台配的（SITE_SECONDARY_URL），填成 #features 这类站内锚点时不处理就点了没有任何反应。
  */
 export function createSiteRouter(): Router {
   return createRouter({

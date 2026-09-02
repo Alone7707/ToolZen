@@ -185,7 +185,7 @@ pnpm site:build                   # 官网 → server/public/site/ + server/publ
 **三条都要跑。** 漏掉 `admin:build` 则 `/admin` 404；漏掉 `site:build` 则 `/` 与 `/download` 返回 503，启动日志里会有一行提示：
 
 ```text
-[site] 官网前端尚未构建，/ 与 /download 会返回 503；执行 pnpm site:build
+[site] 官网前端尚未构建，/、/plugins 与 /download 会返回 503；执行 pnpm site:build
 ```
 
 只想装服务端运行期依赖（不构建前端、产物从别处拷过来）时，仍可以用 npm：

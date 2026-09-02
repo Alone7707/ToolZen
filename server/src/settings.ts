@@ -157,8 +157,10 @@ export const SETTING_DEFINITIONS: SettingDefinition[] = [
     label: '次按钮链接',
     type: 'string',
     envKeys: ['SITE_SECONDARY_URL'],
-    fallback: '#features',
-    placeholder: '#features 或 https://...'
+    // 原来是 #features（滚到首页那几张能力卡）。现在插件页有真实内容了，
+    // 「看看插件」应该真的去插件页。已经手工配过这一项的安装不受影响，锚点写法也仍然认。
+    fallback: '/plugins',
+    placeholder: '/plugins、#features 或 https://...'
   },
   {
     key: 'SITE_HERO_IMAGE',
@@ -309,6 +311,28 @@ export const SETTING_DEFINITIONS: SettingDefinition[] = [
     envKeys: ['SITE_DOWNLOAD_SEO_DESCRIPTION'],
     fallback: '下载 ToolZen 桌面端，支持 Windows、macOS 与 Linux 的 x64 与 ARM64 架构。安装包经过官方签名，内置自动更新。',
     placeholder: '下载页描述'
+  },
+  {
+    key: 'SITE_PLUGIN_SEO_TITLE',
+    group: 'site',
+    label: '插件页标题（title）',
+    type: 'string',
+    envKeys: ['SITE_PLUGIN_SEO_TITLE'],
+    fallback: '',
+    placeholder: 'ToolZen 插件 - 官方插件与插件开发',
+    hint: '留空时用「品牌名 插件 - 官方插件与插件开发」拼'
+  },
+  {
+    key: 'SITE_PLUGIN_SEO_DESCRIPTION',
+    group: 'site',
+    label: '插件页描述（description）',
+    type: 'string',
+    envKeys: ['SITE_PLUGIN_SEO_DESCRIPTION'],
+    // 与下载页那条不同，这里留空：插件页正文是写死在前端的，兜底描述也写死在
+    // site-render.ts 的 resolveMeta 里，两处保持一份来源。
+    fallback: '',
+    placeholder: '插件页描述',
+    hint: '留空时用内置的一段介绍（官方插件、唤起方式、开发上架流程）'
   },
   {
     key: 'SMTP_HOST',

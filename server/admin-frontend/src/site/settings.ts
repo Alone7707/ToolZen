@@ -45,7 +45,7 @@ export const DEFAULT_SETTINGS: SiteSettings = {
   SITE_PRIMARY_CTA: '立即下载',
   SITE_PRIMARY_URL: '/download',
   SITE_SECONDARY_CTA: '看看插件',
-  SITE_SECONDARY_URL: '#features',
+  SITE_SECONDARY_URL: '/plugins',
   SITE_HERO_IMAGE: '',
   SITE_HERO_IMAGE_LIGHT: '',
   SITE_HERO_IMAGE_DARK: '',

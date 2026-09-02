@@ -22,11 +22,12 @@ import { getSettingBoolean, getSettingString } from './settings'
  */
 
 /** 官网页面。与 admin-frontend/src/site/router.ts 的 PRERENDER_ROUTES 一一对应。 */
-export type SitePage = 'home' | 'download' | 'notFound'
+export type SitePage = 'home' | 'plugins' | 'download' | 'notFound'
 
 /** 页面到预渲染模板文件名的映射。 */
 const TEMPLATE_FILES: Record<SitePage, string> = {
   home: 'index.html',
+  plugins: 'plugins.html',
   download: 'download.html',
   notFound: '404.html'
 }
@@ -197,6 +198,7 @@ function absoluteUrl(origin: string, value: string): string {
 /** 页面的规范路径。noindex 的 404 也给一个，只是不会输出 canonical。 */
 const PAGE_PATHS: Record<SitePage, string> = {
   home: '/',
+  plugins: '/plugins',
   download: '/download',
   notFound: '/404'
 }
@@ -218,6 +220,17 @@ function resolveMeta(page: SitePage, settings: SitePublicSettings, origin: strin
     return {
       title: getSettingString('SITE_DOWNLOAD_SEO_TITLE') || `下载 ${brand} - Windows / macOS / Linux`,
       description: getSettingString('SITE_DOWNLOAD_SEO_DESCRIPTION') || settings.SITE_DOWNLOAD_SUBTITLE,
+      image: absoluteUrl(origin, ogImage)
+    }
+  }
+  if (page === 'plugins') {
+    return {
+      title: getSettingString('SITE_PLUGIN_SEO_TITLE') || `${brand} 插件 - 官方插件与插件开发`,
+      // 兜底描述写死在这里而不是回落到某条正文配置：插件页的正文是写死在
+      // admin-frontend/src/site/views/Plugins.vue 里的，没有对应的后台文案可借。
+      description:
+        getSettingString('SITE_PLUGIN_SEO_DESCRIPTION') ||
+        `${brand} 的四个官方插件（编解码、JSON、取色、悬浮图片）、插件的四种唤起方式与剪贴板自动识别规则，以及用 Vue 3 写一个插件并上架到插件商店的完整流程。`,
       image: absoluteUrl(origin, ogImage)
     }
   }
@@ -258,7 +271,9 @@ function buildStructuredData(page: SitePage, settings: SitePublicSettings, origi
     downloadUrl: origin + '/download'
   }
   // 应用本体。
-  if (page === 'download') {
+  if (page === 'download' || page === 'plugins') {
+    const leaf = page === 'download' ? { name: '下载', path: '/download' } : { name: '插件', path: '/plugins' }
+    // 面包屑末级。两页同构，只差这一项。
     return [
       application,
       {
@@ -266,7 +281,7 @@ function buildStructuredData(page: SitePage, settings: SitePublicSettings, origi
         '@type': 'BreadcrumbList',
         itemListElement: [
           { '@type': 'ListItem', position: 1, name: '首页', item: origin + '/' },
-          { '@type': 'ListItem', position: 2, name: '下载', item: origin + '/download' }
+          { '@type': 'ListItem', position: 2, name: leaf.name, item: origin + leaf.path }
         ]
       }
     ]
@@ -425,12 +440,14 @@ export function buildRobotsTxt(origin: string): string {
 /**
  * sitemap.xml。
  *
- * 只有首页和下载页两条——官网就这两个可收录页面，404 不进。不写 lastmod：
+ * 首页、插件页、下载页三条——404 不进。新增可收录页面时要回来补一条，
+ * 这里没法从 PAGE_PATHS 直接推：那份映射里含着不该被收录的 404。不写 lastmod：
  * 内容随后台配置变化，服务端没有可信的「上次修改时间」，填个假的比不填更糟。
  */
 export function buildSitemapXml(origin: string): string {
   const urls = [
     { loc: origin + '/', priority: '1.0' },
+    { loc: origin + '/plugins', priority: '0.8' },
     { loc: origin + '/download', priority: '0.8' }
   ]
   // 可收录页面。
