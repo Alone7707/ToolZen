@@ -254,6 +254,10 @@ const mainWindowSkipsTaskbar = true
 // 主窗口是否从系统任务栏隐藏。
 const applicationIconPath = join(__dirname, '../../build', process.platform === 'win32' ? 'icon.ico' : 'icon.png')
 // 开发与打包运行时统一使用的应用图标资源路径。
+const mainWindowWidth = 860
+// 主窗口宽度（固定，窗口不可缩放）。
+const mainWindowInitialHeight = 580
+// 主窗口初始高度；实际高度随内容自适应。
 const mainWindowMinimumWidth = 680
 // 主窗口最小宽度。
 const mainWindowMinimumHeight = 140
@@ -4043,6 +4047,8 @@ function createFloatBallWindow(): void {
   if (floatBallWindow && !floatBallWindow.isDestroyed()) return
   const position = clampFloatBallPosition(readFloatBallPosition() || getDefaultFloatBallPosition())
   // 上次记住的落点，没有就用默认位置；两种都要夹一遍，显示器可能已经换了。
+  const windowType = process.platform === 'win32' ? 'toolbar' : undefined
+  // Windows 工具窗口类型；别的平台不传，交给 Electron 走默认。为什么要它见下面 skipTaskbar 那段。
   floatBallWindow = new BrowserWindow({
     x: position.x,
     y: position.y,
@@ -4057,6 +4063,13 @@ function createFloatBallWindow(): void {
     fullscreenable: false,
     focusable: false,
     skipTaskbar: true,
+    // skipTaskbar 单用按不住。它在 Windows 上是 ITaskbarList::DeleteTab——一次性地把按钮摘掉，
+    // 不是窗口样式；而右键菜单那条兼容路径要 setFocusable(true) + focus()（见 showFloatBallMenu），
+    // 改完扩展样式再激活窗口，shell 会重新评估这个 HWND：顶层、无 owner、可激活，于是当场补一个
+    // 任务栏按钮出来（开发态下取的是宿主 electron.exe 的图标，冒出来一个原子标）。
+    // type: 'toolbar' 打的是 WS_EX_TOOLWINDOW，持久样式位，shell 从此不再考虑它，
+    // 顺带也从 Alt+Tab 里消失——对悬浮球正合适。
+    type: windowType,
     hasShadow: false,
     roundedCorners: false,
     title: 'ToolZen 悬浮球',
@@ -4067,6 +4080,12 @@ function createFloatBallWindow(): void {
   // 悬浮球窗口。
   const ballWindow = floatBallWindow
   // 供回调闭包使用的引用（floatBallWindow 随时可能被置空）。
+  // 构造函数给的宽高在高 DPI 下不作数：缩放 175% 时 60 会被算成 63（60 DIP × 1.75 = 105 物理像素，
+  // 一来一回取整就成了 110 物理 = 63 DIP），窗口横着宽出 3px。而页面里的圆是 inset 撑满窗口画的，
+  // 窗口一宽，border-radius:50% 出来的就是个横向拉长的椭圆。显式摆一次尺寸能纠正，
+  // 之后 hide/show 也不会再被顶回去。原先只有 endFloatBallDrag 里那次 setBounds 会顺手摆正，
+  // 所以现象是「球一开始有点扁，拖一下就圆了」。
+  ballWindow.setBounds({ x: position.x, y: position.y, width: FLOAT_BALL_SIZE, height: FLOAT_BALL_SIZE }, false)
   ballWindow.setAlwaysOnTop(true, 'screen-saver')
   ballWindow.on('closed', () => {
     if (floatBallWindow === ballWindow) floatBallWindow = null
@@ -4245,6 +4264,10 @@ function buildFloatBallMenuTemplate(): Electron.MenuItemConstructorOptions[] {
  * 而悬浮球常态是 focusable: false（否则单击球就会让主窗体失焦自动隐藏，球也就没法呼出窗口了）。
  * 不给它焦点的话，菜单弹出来之后点应用外面的任何地方都不算数，菜单一直挂在屏幕上。
  * macOS 与 Linux 不需要这层处理，强制聚焦反而会让透明窗口被系统重新绘制成白底。
+ *
+ * 借焦点这一下会顺手把球送进任务栏：setFocusable 动了扩展样式、focus() 又把窗口激活，
+ * shell 就按可激活的顶层窗口给它补了个按钮。根治靠建窗时的 type: 'toolbar'，
+ * 这里菜单收场时再删一次按钮兜底，免得哪天那个样式位没拦住就一路漏到界面上。
  */
 function showFloatBallMenu(contentsId: number): Menu | null {
   if (!isFloatBallContents(contentsId) || !floatBallWindow) return null
@@ -4263,7 +4286,11 @@ function showFloatBallMenu(contentsId: number): Menu | null {
     window: ballWindow,
     callback: () => {
       if (!needsFocusWorkaround) return
-      if (!ballWindow.isDestroyed()) ballWindow.setFocusable(false)
+      if (!ballWindow.isDestroyed()) {
+        ballWindow.setFocusable(false)
+        // 顺序不能反：setFocusable 还要再动一次扩展样式，先删按钮的话会被它当场带回来。
+        ballWindow.setSkipTaskbar(true)
+      }
       releaseMainWindowBlurHide()
     }
   })
@@ -4655,7 +4682,13 @@ function disableWindowReloadShortcuts(window: BrowserWindow): void {
  */
 function createWindow(): void {
   // backgroundThrottling 必须关闭：主窗口原生隐藏时，重置计时仍需准时执行。
-  mainWindow = new BrowserWindow({ width: 860, height: 580, minWidth: mainWindowMinimumWidth, minHeight: mainWindowMinimumHeight, resizable: false, maximizable: false, show: false, skipTaskbar: mainWindowSkipsTaskbar, frame: false, transparent: true, roundedCorners: false, title: 'ToolZen', icon: applicationIconPath, backgroundColor: '#00000000', webPreferences: { preload: join(__dirname, '../preload/index.js'), contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } })
+  mainWindow = new BrowserWindow({ width: mainWindowWidth, height: mainWindowInitialHeight, minWidth: mainWindowMinimumWidth, minHeight: mainWindowMinimumHeight, resizable: false, maximizable: false, show: false, skipTaskbar: mainWindowSkipsTaskbar, frame: false, transparent: true, roundedCorners: false, title: 'ToolZen', icon: applicationIconPath, backgroundColor: '#00000000', webPreferences: { preload: join(__dirname, '../preload/index.js'), contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } })
+  const initialBounds = mainWindow.getBounds()
+  // 构造函数给的宽高在非整数缩放下不作数：缩放 175% 时 860 会被算成 862（包住取整，见
+  // mainWindowAppliedSize 那段），窗口横着宽出 2px。而 readMainWindowSize 首次开账取的正是
+  // getBounds()，脏值一旦进账就被后面的记账机制忠实地守一辈子——那套机制防的是「越写越大」，
+  // 不防「起点就是歪的」。所以这里先显式摆一次尺寸把账开正，之后 hide/show 也不会再被顶回去。
+  applyMainWindowBounds({ x: initialBounds.x, y: initialBounds.y, width: mainWindowWidth, height: mainWindowInitialHeight })
   const data = readData()
   // 当前窗口设置数据。
   mainWindowTargetOpacity = data.settings.opacity / 100
@@ -5700,6 +5733,7 @@ async function runFloatBallSmoke(): Promise<{
   offscreenClamped: boolean
   snappedToEdge: boolean
   menuFocusHandoff: boolean
+  menuKeepsTaskbarClean: boolean
   menuOffersRestart: boolean
   menuRestartRelaunches: boolean
   hiddenByMenu: boolean
@@ -5708,7 +5742,7 @@ async function runFloatBallSmoke(): Promise<{
   autoStartPersisted: boolean
   passed: boolean
 }> {
-  const failed = { visible: false, round: false, iconLoaded: false, dotVisible: false, hoverFits: false, hiddenBeforeClick: false, clickShownWindow: false, offscreenClamped: false, snappedToEdge: false, menuFocusHandoff: false, menuOffersRestart: false, menuRestartRelaunches: false, hiddenByMenu: false, restoredByTray: false, trayLabelFollowsState: false, autoStartPersisted: false, passed: false }
+  const failed = { visible: false, round: false, iconLoaded: false, dotVisible: false, hoverFits: false, hiddenBeforeClick: false, clickShownWindow: false, offscreenClamped: false, snappedToEdge: false, menuFocusHandoff: false, menuKeepsTaskbarClean: false, menuOffersRestart: false, menuRestartRelaunches: false, hiddenByMenu: false, restoredByTray: false, trayLabelFollowsState: false, autoStartPersisted: false, passed: false }
   // 悬浮球或主窗口缺失时的失败态。
   if (!floatBallWindow || floatBallWindow.isDestroyed() || !mainWindow) return failed
   const ballWindow = floatBallWindow
@@ -5717,8 +5751,12 @@ async function runFloatBallSmoke(): Promise<{
   // 悬浮球窗口边界。
   const visible = ballWindow.isVisible()
   // 悬浮球是否真的显示出来了。
-  const round = bounds.width === bounds.height && bounds.width === FLOAT_BALL_SIZE
-  // 宽高相等才可能是个圆（圆角是页面画的，窗口本身必须是正方形）。
+  const round = bounds.width === bounds.height && Math.abs(bounds.width - FLOAT_BALL_SIZE) <= 2
+  // 宽高相等才可能是个圆（圆角是页面画的，窗口本身必须是正方形）——这一条是真正的判据。
+  // 边长不能要求严格等于 FLOAT_BALL_SIZE：Chromium 的 DIP↔物理换算是「包住取整」，而且作用在整个
+  // 矩形上而不只是尺寸。缩放 175%、球停在 x=1515 时，1515×1.75=2651.25，左边界向下取整、右边界
+  // 向上取整，物理宽度成了 106，回到 DIP 就是 61。落点的小数部分决定这 1px，非整数缩放下任何
+  // 坐标都不保证凑出 60，所以按主窗口边界那条断言的成例给 ±2 的容差。
   const shadowReach = FLOAT_BALL_SHADOW_OFFSET_Y + FLOAT_BALL_SHADOW_BLUR
   // 投影向下画出去的最远距离（向上少偏移那一点，两侧就是模糊半径）。
   const measureScript = `(() => {
@@ -5782,6 +5820,14 @@ async function runFloatBallSmoke(): Promise<{
   const lockBaseline = windowVisibilityLockCount
   // 弹菜单之前的活动锁数量。
   const focusableBeforeMenu = ballWindow.isFocusable()
+  const skipTaskbarCalls: boolean[] = []
+  // 这一轮里 setSkipTaskbar 收到的实参。Electron 没有「现在在不在任务栏上」的 getter，
+  // 按钮到底删没删只能从有没有补这一刀上反推，所以照 relaunch/quit 那套换成记账的桩。
+  const originalSetSkipTaskbar = ballWindow.setSkipTaskbar
+  ballWindow.setSkipTaskbar = (skip: boolean) => {
+    skipTaskbarCalls.push(skip)
+    originalSetSkipTaskbar.call(ballWindow, skip)
+  }
   const menu = showFloatBallMenu(contentsId)
   // 本轮弹出的右键菜单（拿回来是为了能在这儿把它关掉，不留一个挂在屏幕上的菜单）。
   const focusableDuringMenu = Boolean(menu) && !focusableBeforeMenu && ballWindow.isFocusable()
@@ -5794,10 +5840,15 @@ async function runFloatBallSmoke(): Promise<{
   // 用户是在球上点了右键，不是要收起窗口。
   menu?.closePopup(ballWindow)
   await new Promise((resolve) => setTimeout(resolve, smokeFocusGuardSettleMs))
+  ballWindow.setSkipTaskbar = originalSetSkipTaskbar
   const menuFocusHandoff = focusableDuringMenu && heldDuringMenu && mainStayedDuringMenu
     && !ballWindow.isFocusable() && windowVisibilityLockCount === lockBaseline
   // 关掉之后两样都得还回去：球重新变成不可聚焦（否则单击球就会让主窗体失焦自动隐藏，
   // 球从此呼不出窗口），锁也得回到弹之前的数量（漏一把等于失焦隐藏彻底失效）。
+  const menuKeepsTaskbarClean = skipTaskbarCalls.length > 0 && skipTaskbarCalls.every((skip) => skip)
+  // 菜单收场时还得把任务栏按钮再删一次。借焦点那一下动了窗口扩展样式又激活了窗口，
+  // shell 会当场给球补一个任务栏按钮；建窗时的 type: 'toolbar' 是拦它的正主，这一刀是兜底。
+  // 两道都没有的话，右键一次任务栏上就多一个图标，菜单关了它也不走。
 
   const floatBallMenuLabels = buildFloatBallMenuTemplate()
     .map((item) => item.label || '')
@@ -5866,13 +5917,14 @@ async function runFloatBallSmoke(): Promise<{
     offscreenClamped,
     snappedToEdge,
     menuFocusHandoff,
+    menuKeepsTaskbarClean,
     menuOffersRestart,
     menuRestartRelaunches,
     hiddenByMenu,
     restoredByTray,
     trayLabelFollowsState,
     autoStartPersisted,
-    passed: visible && round && Boolean(painted?.icon) && Boolean(painted?.dot) && Boolean(painted?.fits) && clickShownWindow && offscreenClamped && snappedToEdge && menuFocusHandoff && menuOffersRestart && menuRestartRelaunches && hiddenByMenu && restoredByTray && trayLabelFollowsState && autoStartPersisted
+    passed: visible && round && Boolean(painted?.icon) && Boolean(painted?.dot) && Boolean(painted?.fits) && clickShownWindow && offscreenClamped && snappedToEdge && menuFocusHandoff && menuKeepsTaskbarClean && menuOffersRestart && menuRestartRelaunches && hiddenByMenu && restoredByTray && trayLabelFollowsState && autoStartPersisted
   }
 }
 
@@ -5953,7 +6005,10 @@ async function runLocalDataSmoke(): Promise<boolean> {
     currentUserId: smokeUser.id,
     logs: [],
     recentLaunchers: existingRecentLaunchers,
-    settings: { ...defaultSettings, maxSearchHistory: 2 }
+    // serverToken 必须给。readData 见到「有 currentUserId 却没有令牌」就判定未认证，
+    // normalizeUnauthenticatedPluginState 会把非内置插件连带清掉——下面那条本地插件断言
+    // 于是永远红，而且红的原因跟它想测的持久化毫无关系。
+    settings: { ...defaultSettings, maxSearchHistory: 2, serverToken: 'local-smoke-token' }
   }
   // 本地烟测数据。
   nextData.users[0].nickname = 'Local Smoke Updated'
@@ -6297,20 +6352,21 @@ async function getRendererSmokeStatus(applicationSearchTerm: string): Promise<Re
       // 设置页面按钮文本。
       const legacySyncButtonsAbsent = !settingsButtonTexts.includes('登录同步') && !settingsButtonTexts.includes('拉取远程');
       // 旧 REST 同步操作是否已从设置页面移除。
-      const settingsToggleHeights = Array.from(document.querySelectorAll('.settings-preferences-view .toggle-setting')).map((node) => node.getBoundingClientRect().height);
+      const settingsPreferenceCard = document.querySelector('.settings-preferences-view .settings-card');
+      // 设置页面偏好设置卡片。
+      const settingsToggleRows = Array.from(document.querySelectorAll('.settings-preferences-view .settings-toggle-row'));
+      // 设置页面里的开关行。查的类名从 .toggle-setting 换成 .settings-toggle-row：偏好设置早先是「输入控件
+      // 一组、复选框另起一个 .settings-toggle-group」的两段式，后来改成一张卡片内用 .settings-row-divider
+      // 隔开的平铺列表，旧类名只剩 style.css 里的孤儿规则，模板一个也不发了——两条断言因此长期恒假。
+      const settingsToggleHeights = settingsToggleRows.map((node) => node.getBoundingClientRect().height);
       // 设置页面所有开关项高度。
       const settingsToggleHeightsUniform = settingsToggleHeights.length > 0 && Math.max(...settingsToggleHeights) - Math.min(...settingsToggleHeights) <= 1;
       // 设置页面所有开关项高度是否一致。
-      const settingsPreferenceCard = document.querySelector('.settings-preferences-view .settings-card');
-      // 设置页面偏好设置卡片。
-      const settingsToggleGroup = document.querySelector('.settings-toggle-group');
-      // 设置页面复选框分组。
-      const settingsToggleItems = settingsToggleGroup ? Array.from(settingsToggleGroup.querySelectorAll('.toggle-setting')) : [];
-      // 功能开关分组中的开关项。
       const settingsInputControls = settingsPreferenceCard ? Array.from(settingsPreferenceCard.querySelectorAll('input:not([type="checkbox"]), select')) : [];
       // 偏好设置卡片中的非复选框控件。
-      const settingsControlTypesGrouped = Boolean(settingsPreferenceCard && settingsToggleGroup && settingsInputControls.length > 0 && !settingsToggleGroup.querySelector('input:not([type="checkbox"])') && settingsToggleItems.length > 0 && settingsToggleItems.every((node) => Boolean(node.querySelector('input[type="checkbox"]'))));
-      // 输入控件和复选框是否分别归入独立分组。
+      const settingsControlTypesGrouped = Boolean(settingsPreferenceCard && settingsInputControls.length > 0 && settingsToggleRows.length > 0 && settingsToggleRows.every((node) => Boolean(node.querySelector('input[type="checkbox"]')) && !node.querySelector('input:not([type="checkbox"]), select')));
+      // 开关行与输入行是否各司其职。平铺之后没有「分组」容器可查了，能查的是每一行类型纯不纯：开关行里只有
+      // 复选框，滑块/下拉/数字框一个也不混进开关行。
       const settingsUpdateCheckButton = document.querySelector('.settings-update-check');
       // 设置页检查更新按钮。
       const settingsUpdateCheckDotVisible = Boolean(settingsUpdateCheckButton?.querySelector('.application-update-dot'));

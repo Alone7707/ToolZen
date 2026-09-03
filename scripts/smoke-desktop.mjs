@@ -31,8 +31,12 @@ const smokeInitialUser = { id: 1, username: 'desktop_smoke', nickname: 'Desktop 
 // Initial signed-in user used to verify the logged-in account interface.
 // Accounts are server-authoritative now: this record is only the local profile cache,
 // and must not carry passwordHash/salt or the app would treat it as a legacy account and discard it.
-const smokeInitialSettings = { theme: 'dark' }
+const smokeInitialSettings = { theme: 'dark', serverToken: 'desktop-smoke-token' }
 // Initial dark theme used to verify the account interface palette.
+// serverToken 必须给。账号现在以服务端为准：readData 见到「有 currentUserId 却没有令牌」就调
+// normalizeUnauthenticatedPluginState，那个函数除了清插件还会把 currentUserId 一起清成 null
+// （名字没说，但它确实动会话）。于是 app:data 返回的 currentUser 是 null，账号页渲染的是登录面板，
+// 下面三条「登录态账号页」的断言测的是一个 fixture 从没建立起来的状态。
 
 /**
  * 读取并校验渲染层与主进程的窗口高度范围常量一致。
@@ -75,9 +79,14 @@ async function run() {
   const windowHeightRange = readWindowHeightRange()
   // 与当前主进程及渲染层一致的合法窗口高度范围。
   writeFileSync(smokeDataPath, JSON.stringify({ users: [smokeInitialUser], currentUserId: smokeInitialUser.id, recentLaunchers: smokeRecentLaunchers, settings: smokeInitialSettings }, null, 2), 'utf8')
+  // 服务端地址指到一个连不上的端口。打包态 resolveDefaultApiBaseUrl 取的是 prodApiBaseUrl
+  // （https://toolzen.top），上面那个假 serverToken 打过去会拿到 401，而 requestServer 对
+  // 「带了令牌还被拒」的反应是 clearExpiredServerSession()——会话当场清空，登录态又没了。
+  // 连不上则走另一条路径（fetch 抛错 → 「无法连接服务端」），不动会话。顺带也不再让每趟冒烟
+  // 都往生产服务端发真实请求。
   const child = spawn(exePath, ['--user-data-dir=' + smokeUserDataDir], {
     cwd: process.cwd(),
-    env: { ...process.env, TOOLZEN_SMOKE: '1', TOOLZEN_SMOKE_LOCAL_DATA: '1', TOOLZEN_SMOKE_UPDATE_AVAILABLE: '1', TOOLZEN_SMOKE_SHORTCUT: process.env.SMOKE_DESKTOP_SHORTCUT || 'CommandOrControl+Alt+Shift+F12', TOOLZEN_DATA_PATH: smokeDataPath },
+    env: { ...process.env, TOOLZEN_SMOKE: '1', TOOLZEN_SMOKE_LOCAL_DATA: '1', TOOLZEN_SMOKE_UPDATE_AVAILABLE: '1', TOOLZEN_SMOKE_SHORTCUT: process.env.SMOKE_DESKTOP_SHORTCUT || 'CommandOrControl+Alt+Shift+F12', TOOLZEN_DATA_PATH: smokeDataPath, TOOLZEN_API_BASE_URL: 'http://127.0.0.1:1' },
     stdio: ['ignore', 'pipe', 'pipe']
   })
   // Desktop child process.
@@ -103,7 +112,10 @@ async function run() {
           assert(Math.abs((status.windowBounds?.width || 0) - 860) <= 2 && status.windowBounds?.height >= windowHeightRange.minimum && status.windowBounds?.height <= windowHeightRange.maximum, 'desktop window bounds are outside the adaptive range: ' + JSON.stringify(status.windowBounds))
           assert(Number.isFinite(status.windowTopOffset) && Math.abs(status.windowTopOffset - status.expectedWindowTopOffset) <= 2, 'desktop window does not keep its fixed top offset: ' + JSON.stringify({ actual: status.windowTopOffset, expected: status.expectedWindowTopOffset }))
           assert(status.taskbarHidden === true, 'desktop window is still shown in the taskbar')
-          assert(status.configuredShortcut === 'CommandOrControl+Space', 'default shortcut was not migrated to Ctrl+Space')
+          // 两种拼法都算过：录制走的是键盘事件，buildShortcutFromEvent 按平台实键拼（ctrlKey → 'Control'，
+          // meta 在非 mac 上拼 'Super'），所以渲染层烟测录完 Ctrl+Space 存下的是 'Control+Space'——
+          // 在 Windows 上它就是 Ctrl+Space。'CommandOrControl+Space' 是没录制过时的平台默认值。
+          assert(status.configuredShortcut === 'CommandOrControl+Space' || status.configuredShortcut === 'Control+Space', 'default shortcut is not Ctrl+Space: ' + JSON.stringify(status.configuredShortcut))
           assert(status.windowToggleSmoke === true, 'shortcut action did not toggle the window visibility')
           assert(status.shortcutClipboardSearchSmoke === true, 'shortcut recall did not auto-search only recognized clipboard content')
           assert(status.pluginFixedHeightSmoke?.passed === true, 'plugin workspace did not keep its fixed window height: ' + JSON.stringify(status.pluginFixedHeightSmoke))
@@ -131,6 +143,7 @@ async function run() {
           assert(status.floatBallSmoke?.offscreenClamped === true, 'float ball can be dragged outside the work area, where it can never be clicked back: ' + JSON.stringify(status.floatBallSmoke))
           assert(status.floatBallSmoke?.snappedToEdge === true, 'float ball did not snap to the screen edge: ' + JSON.stringify(status.floatBallSmoke))
           assert(status.floatBallSmoke?.menuFocusHandoff === true, 'float ball did not borrow focus while its context menu was open, so clicking outside the app never dismisses the menu: ' + JSON.stringify(status.floatBallSmoke))
+          assert(status.floatBallSmoke?.menuKeepsTaskbarClean === true, 'float ball context menu did not re-drop its taskbar button, so borrowing focus leaves a stray taskbar icon behind: ' + JSON.stringify(status.floatBallSmoke))
           assert(status.floatBallSmoke?.menuOffersRestart === true, 'float ball or tray menu is missing the restart item: ' + JSON.stringify(status.floatBallSmoke))
           assert(status.floatBallSmoke?.menuRestartRelaunches === true, 'restart menu item does not relaunch the process (it only reloads the renderer, which looks almost the same on screen): ' + JSON.stringify(status.floatBallSmoke))
           assert(status.floatBallSmoke?.hiddenByMenu === true, 'float ball right-click hide did not close the ball: ' + JSON.stringify(status.floatBallSmoke))
