@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { ChevronDown, Clock3, Pin } from 'lucide-vue-next'
 import type { ComponentPublicInstance } from 'vue'
-import type { LauncherTile } from '../../types/ui'
+import type { LauncherLayout, LauncherTile } from '../../types/ui'
 import LauncherTileButton from './LauncherTileButton.vue'
 
 defineProps<{
+  layout: LauncherLayout
   recentTiles: LauncherTile[]
   pinnedTiles: LauncherTile[]
   showPinned: boolean
@@ -65,7 +66,7 @@ function setPinnedGridElement(element: Element | ComponentPublicInstance | null)
     <section class="launcher-section recent-section">
       <div
         class="tile-grid recent-grid"
-        :class="{ expanded: isRecentExpanded }"
+        :class="[layout === 'list' ? 'tile-grid-list' : null, { expanded: isRecentExpanded }]"
         :ref="setRecentGridElement"
       >
         <LauncherTileButton
@@ -74,6 +75,7 @@ function setPinnedGridElement(element: Element | ComponentPublicInstance | null)
           :tile="tile"
           :selected="index === selectedIndex"
           variant="launcher"
+          :layout="layout"
           @click="emit('run-tile', tile)"
           @contextmenu="emit('context-menu', $event, tile)"
         />
@@ -101,7 +103,7 @@ function setPinnedGridElement(element: Element | ComponentPublicInstance | null)
       </div>
       <div
         class="tile-grid compact pinned-grid"
-        :class="{ expanded: isPinnedExpanded }"
+        :class="[layout === 'list' ? 'tile-grid-list' : null, { expanded: isPinnedExpanded }]"
         :ref="setPinnedGridElement"
       >
         <LauncherTileButton
@@ -110,6 +112,7 @@ function setPinnedGridElement(element: Element | ComponentPublicInstance | null)
           :tile="tile"
           :selected="(recentTiles.length + index) === selectedIndex"
           variant="launcher"
+          :layout="layout"
           @click="emit('run-tile', tile)"
           @contextmenu="emit('context-menu', $event, tile)"
         />

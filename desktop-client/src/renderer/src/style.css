@@ -1793,8 +1793,8 @@ body {
 }
 
 /* 展开且内容超过行数上限：网格内滚动，不再拉高窗口。
-   滚动条已隐藏且不占宽度，因此过渡一开始就可以切到可滚动，
-   不必等动画结束（等到结束反而会在收尾帧多一次重排）。 */
+   切换时机放在过渡一开始而不是动画结束：图标网格的滚动条是隐藏的、不占宽度，
+   列表排布占那 6px 也只影响自己这一列，等到结束反而会在收尾帧多一次重排。 */
 .recent-grid.scrollable,
 .pinned-grid.scrollable {
   overflow-y: auto;
@@ -1803,19 +1803,22 @@ body {
 
 /* 主窗体纵向滚动条不占宽度。
    窗口高度本就跟着内容自适应，工作区滚动条只会在高度过渡的中间帧一闪而过；
-   网格滚动条则会吃掉 6px 让 8 列 1fr 在「是否可滚动」切换时整体重排。
-   隐藏后滚轮/触摸板滚动照常可用。 */
+   图标网格的滚动条则会吃掉 6px，让 8 列 1fr 在「是否可滚动」切换时整体重排。
+   隐藏后滚轮/触摸板滚动照常可用。
+   列表排布（.tile-grid-list）特意排除在外：单列被吃掉 6px 只是这一行窄一点，
+   不牵动别的列；而它展开到 10 行上限后下面还有内容，没有滚动条就完全看不出还能往下——
+   图标网格靠「一行 8 个、行高 95px」本身就看得出被裁了半行，列表看不出。 */
 .panel,
 .grid-page,
-.recent-grid.scrollable,
-.pinned-grid.scrollable {
+.recent-grid.scrollable:not(.tile-grid-list),
+.pinned-grid.scrollable:not(.tile-grid-list) {
   scrollbar-width: none;
 }
 
 .panel::-webkit-scrollbar,
 .grid-page::-webkit-scrollbar,
-.recent-grid.scrollable::-webkit-scrollbar,
-.pinned-grid.scrollable::-webkit-scrollbar {
+.recent-grid.scrollable:not(.tile-grid-list)::-webkit-scrollbar,
+.pinned-grid.scrollable:not(.tile-grid-list)::-webkit-scrollbar {
   display: none;
   width: 0;
   height: 0;
@@ -8767,7 +8770,12 @@ body,
   .app-shell.dark .icon-result-tile.selected:hover:not(:focus-visible) {
     background: var(--launcher-selected);
     border-color: transparent;
-    box-shadow: 0 0 0 1px color-mix(in srgb, var(--launcher-primary) 25%, transparent);
+    /* inset 是必须的，不能写成外扩的 0 0 0 1px。.recent-grid / .pinned-grid 带 overflow: hidden
+       （收起/展开的 max-height 过渡靠它裁），列表排布下瓦片又是 1fr 占满整行、首行顶着容器上沿，
+       外扩的那 1px 于是被容器裁掉上、左、右三边，只剩下沿那一道——就是「hover 边框被容器挡住」。
+       网格排布下瓦片四周有 6/8px 的 gap，外扩的环有地方待，所以一直没露出来。
+       顺带对齐了未悬停的 .selected（它本来就是 inset 1px），悬停时环不再往外跳一像素。 */
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--launcher-primary) 25%, transparent);
   }
 }
 
@@ -11915,4 +11923,109 @@ body,
 
 .donation-preview-overlay .donation-preview-close:hover {
   background: rgba(255, 255, 255, 0.28) !important;
+}
+
+
+/* ==========================================================================
+   主界面启动项：列表排布（设置 → 应用列表样式 = 列表）。
+   默认的 grid 排布不受这里影响，一条规则都不动它——所有选择器都带 .tile-grid-list。
+   放在文件末尾靠位置取胜，与本表其余分层同一路数（前面已有三处重复定义 .tile-grid /
+   .launcher-tile，最终生效的是最后那份）。
+   ========================================================================== */
+
+/* 单列。行数由 App.vue 的 measureLauncherGridHeights 从 computed gridTemplateColumns
+   数出来，列数改成 1 之后它自然算对，展开/收起与窗口自适应高度那套逻辑不用改。 */
+.tile-grid.tile-grid-list,
+.tile-grid.compact.tile-grid-list,
+.icon-result-grid.tile-grid-list {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px 0;
+}
+
+/* 图标在左、标题居中偏左、路径贴右，整行左对齐。竖排换横排只改 grid-auto-flow 与两个对齐轴，
+   瓦片的背景/选中/悬停/圆角全部继续沿用 grid 那套，免得两种排布各有一套皮肤。
+   三条轨道：图标按内容、标题 minmax(0, auto)、路径 minmax(0, 1fr)。
+   标题写 minmax(0, auto) 而不是 auto——两者在空间够时都取内容宽度，但 auto 的下限是
+   min-content（最长的那个词），标题特别长时轨道压不下去，整行会被顶出容器；
+   写 0 才允许它继续收窄，交给 strong 自己的 ellipsis 截断。
+   路径那条 1fr 吃掉剩余宽度，元素再用 justify-self: end 贴到右边缘：
+   没有路径的条目（第三个元素根本不渲染）轨道空着，观感与只有两列时一致。 */
+.launcher-tile.tile-list-item,
+.icon-result-tile.tile-list-item {
+  grid-auto-flow: column;
+  grid-template-columns: auto minmax(0, auto) minmax(0, 1fr);
+  gap: 12px;
+  /* 行高必须由 min-height 钉住，不能交给内容。瓦片基础规则带 overflow: hidden，
+     于是它作为网格项的「自动最小尺寸」是 0，行轨道的基准尺寸也就是 0——轨道能不能长到
+     内容需要的 46px，要看容器剩多少余量，而容器的 max-height 恰恰是 JS 按实测行高写的，
+     两边互为因果，最后一起塌到十几像素。grid 排布那条 min-height: 95px 是同一个作用。
+     值 = 图标 30 + 上下内边距 8×2。 */
+  min-height: 46px;
+  padding: 8px 12px;
+  text-align: left;
+  justify-items: start;
+  align-items: center;
+  border-radius: 12px;
+}
+
+/* 列表行里的图标收一号：一行只有一件事，48px 会把行高顶到跟网格一样，就白切了。 */
+.launcher-tile.tile-list-item .tile-icon,
+.launcher-tile.tile-list-item .tile-image,
+.icon-result-tile.tile-list-item .tile-icon,
+.icon-result-tile.tile-list-item .tile-image {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+}
+
+.launcher-tile.tile-list-item .tile-icon,
+.icon-result-tile.tile-list-item .tile-icon {
+  font-size: 13px;
+}
+
+/* 标签左对齐并吃掉剩余宽度。网格里它是居中的定宽块，列表里要靠左顶格。 */
+.launcher-tile.tile-list-item strong,
+.icon-result-tile.tile-list-item strong {
+  min-height: 0;
+  font-size: 13px;
+  line-height: 18px;
+  text-align: left;
+}
+
+/* 右侧路径/描述：贴右边缘、单行截断、比标题弱一号。
+   必须保持单行（nowrap + ellipsis）：行高是 min-height: 46px 钉住的，这里一换行
+   就把行轨道顶高，收起 5 行、展开 10 行那两个按行高算出来的高度会一起错位。 */
+.launcher-tile.tile-list-item .tile-list-detail,
+.icon-result-tile.tile-list-item .tile-list-detail {
+  justify-self: end;
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--launcher-muted);
+  font-size: 11px;
+  line-height: 16px;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 列表行不做悬停弹跳：横排下图标一跳就把整行文字带得晃，观感比网格里差。 */
+.launcher-tile.tile-list-item:hover .tile-icon,
+.launcher-tile.tile-list-item:hover .tile-image,
+.icon-result-tile.tile-list-item:hover .tile-icon,
+.icon-result-tile.tile-list-item:hover .tile-image {
+  animation: none;
+  transform: none;
+}
+
+/* 收起态的高度。运行时 syncLauncherGridHeight 会按实测行高写内联 max-height，
+   这里这个值管两件事：首帧（JS 还没量）不要露出小半行，以及
+   measureLauncherGridHeights 在网格空掉、量不到瓦片时读的那个 CSS 回退值。
+   列表排布收起 5 行（App.vue 的 collapsedLauncherListRows）：5 × 47 + 4 × 4 = 251。
+   47 取 .launcher-tile.tile-list-item 的 min-height 46 加 1 —— 运行时 measureLauncherGridHeights
+   对实测行高做 Math.ceil，量出来正是 47，两边对齐才不会在首帧与首次同步之间抖一下；
+   4 是上面那条 gap: 4px 0 的行间距。
+   grid 排布那条 95px 留着不动。 */
+.recent-grid.tile-grid-list,
+.pinned-grid.tile-grid-list {
+  max-height: 251px;
 }

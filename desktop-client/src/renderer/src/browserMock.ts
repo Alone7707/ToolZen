@@ -49,6 +49,7 @@ const initialData: AppData = {
     shortcut: getBrowserPlatformDefaultShortcut(),
     theme: 'system',
     titleBarStyle: 'win',
+    launcherLayout: 'grid',
     searchHistoryEnabled: true,
     maxSearchHistory: 100,
     opacity: 96,

@@ -1,6 +1,6 @@
 ﻿<script setup lang="ts">
 import { computed } from 'vue'
-import type { LauncherTile, SearchResult } from '../../types/ui'
+import type { LauncherLayout, LauncherTile, SearchResult } from '../../types/ui'
 import { getLauncherIcon, getLauncherTone } from '../../utils/launcher'
 
 const props = defineProps<{
@@ -9,6 +9,7 @@ const props = defineProps<{
   index?: number
   selected?: boolean
   variant?: 'launcher' | 'result'
+  layout?: LauncherLayout
 }>()
 
 const emit = defineEmits<{
@@ -22,20 +23,37 @@ const itemKey = computed(() => props.tile?.itemKey || props.result?.itemKey || '
 const tone = computed(() => props.tile?.tone || getLauncherTone(props.index || 0))
 const letterIcon = computed(() => props.tile?.icon || getLauncherIcon(title.value))
 // 磁贴字符图标：优先用启动项解析出的插件图标（{} / 🎨 等），回退标题首字符。
+const listDetail = computed(() => {
+  if (props.layout !== 'list') return ''
+  const detail = (props.tile?.applicationPath || props.result?.applicationPath || props.tile?.description || props.result?.description || '').trim()
+  // 右侧要显示的文本。
+  return detail === title.value.trim() ? '' : detail
+})
+// 列表排布右侧的补充信息，只在列表排布下取值（网格排布的瓦片一个字都不多渲染）。
+// 本机应用取可执行文件路径：buildApplicationContextBase 与 addRecentLauncher 存的
+// description 本来就是同一个 item.path，这里先读 applicationPath 是为了老记录——
+// 描述字段被别的东西占了时，路径仍然是路径。插件/历史/网址没有路径，退回各自的描述，
+// 免得右半边整片空着（列表排布下一行只有左侧一个标题，右边空得最扎眼）。
+// 与标题一模一样时干脆不显示：插件的 description 偶尔就是它自己的名字（这类记录
+// 一行里会出现两个「编码助手」），左右各写一遍比空着更难看。
+const tooltip = computed(() => (listDetail.value ? title.value + '\n' + listDetail.value : title.value))
+// 原生 tooltip：右侧那行被容器宽度裁掉时，完整路径还能靠悬停看到。
 </script>
 
 <template>
   <button
     :class="[
       variant === 'result' ? 'icon-result-tile' : 'launcher-tile',
+      layout === 'list' ? 'tile-list-item' : null,
       { selected }
     ]"
-    :title="title"
+    :title="tooltip"
     @click="emit('click')"
     @contextmenu.prevent.stop="emit('contextmenu', $event)"
   >
     <img v-if="iconUrl" class="tile-image" :src="iconUrl" alt="" draggable="false" decoding="async" />
     <span v-else class="tile-icon" :class="tone">{{ letterIcon }}</span>
     <strong>{{ title }}</strong>
+    <span v-if="listDetail" class="tile-list-detail">{{ listDetail }}</span>
   </button>
 </template>

@@ -65,6 +65,118 @@ function readWindowHeightRange() {
 }
 
 /**
+ * 挑出瓦片上所有往外扩的 box-shadow。
+ * 列表排布下瓦片是 1fr 占满整行、首行顶着容器上沿，而 .recent-grid / .pinned-grid 为了
+ * 收起展开的 max-height 过渡带着 overflow: hidden，外扩的选中环会被裁掉上、左、右三边，
+ * 只剩下沿那一道；网格排布下瓦片四周有 gap，同一条规则看不出问题。所以这里要的不是
+ * 「某条规则写对了」，而是「瓦片上一条外扩阴影都不许有」。
+ * 这件事只能在样式表文本上做：打包态渲染层是 file:// 加载的，读 cssRules 会抛 SecurityError，
+ * 在渲染层里遍历 document.styleSheets 永远只能挑出一个空数组。
+ */
+function readTileOutsetShadowSelectors() {
+  const styleSource = readFileSync(resolve(process.cwd(), 'desktop-client', 'src', 'renderer', 'src', 'style.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, ' ')
+  // 渲染层样式表，注释先剥掉：注释里出现花括号会把下面的块匹配整段带偏。
+  const splitTopLevel = (value) => {
+    const parts = ['']
+    // 拆出的分段。
+    let depth = 0
+    // 当前括号深度。
+    for (const character of value) {
+      if (character === '(') depth += 1
+      if (character === ')') depth -= 1
+      if (character === ',' && depth === 0) { parts.push(''); continue }
+      parts[parts.length - 1] += character
+    }
+    return parts.map((part) => part.trim()).filter((part) => part.length > 0)
+  }
+  // 按顶层逗号拆分。不能直接 split(',')：color-mix(in srgb, …, transparent) 里的逗号会把
+  // 一层阴影拆成三段，后两段自然不以 inset 开头，inset 的规则会被当成外扩的误报。
+  const outsetSelectors = []
+  // 声明了外扩阴影的选择器。
+  let shadowRuleCount = 0
+  // 瓦片自身声明了 box-shadow 的规则数，用作探针自检。
+  // 只匹配最内层的声明块：选择器与声明里都不许再出现花括号，@media 这类外层包装自然被跳过。
+  for (const block of styleSource.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    const selector = block[1].trim().replace(/\s+/g, ' ')
+    // 规则选择器。
+    // 主语必须是瓦片本身。.launcher-tile .tile-icon 那种落在子元素上的外扩阴影画在瓦片内部，
+    // 不受容器裁切影响，按主语取每个逗号分段的最后一节来判。
+    const targetsTile = splitTopLevel(selector).some((single) => /\.launcher-tile|\.icon-result-tile/.test(single.split(/[\s>+~]+/).filter((part) => part.length > 0).pop() || ''))
+    if (!targetsTile) continue
+    const declaration = block[2].match(/(?:^|;)\s*box-shadow\s*:\s*([^;]+)/)
+    // 该规则里的 box-shadow 声明。
+    if (!declaration) continue
+    const shadow = declaration[1].trim().replace(/\s*!important$/, '')
+    // 阴影值。
+    if (shadow === 'none') continue
+    shadowRuleCount += 1
+    if (splitTopLevel(shadow).every((layer) => layer.startsWith('inset'))) continue
+    outsetSelectors.push(selector)
+  }
+  return { outsetSelectors, shadowRuleCount }
+}
+
+/**
+ * 读取列表排布的收起行数与展开行数上限。
+ * 这两个数字决定「默认露几行、展开到几行」，冒烟拿它们跟实测行数对着量，
+ * 免得改了常量却没人发现渲染层其实没跟上（或者反过来，行数被窗口高度悄悄夹掉）。
+ */
+function readLauncherListRowCounts() {
+  const rendererSource = readFileSync(resolve(process.cwd(), 'desktop-client', 'src', 'renderer', 'src', 'App.vue'), 'utf8')
+  // 渲染层源码。
+  const collapsedMatch = rendererSource.match(/const collapsedLauncherListRows\s*=\s*(\d+)/)
+  // 收起行数常量。
+  const expandedMatch = rendererSource.match(/const maxExpandedLauncherListRows\s*=\s*(\d+)/)
+  // 展开行数上限常量。
+  assert(collapsedMatch, 'renderer collapsedLauncherListRows not found')
+  assert(expandedMatch, 'renderer maxExpandedLauncherListRows not found')
+  const collapsedRows = Number(collapsedMatch[1])
+  // 收起行数。
+  const maxExpandedRows = Number(expandedMatch[1])
+  // 展开行数上限。
+  assert(maxExpandedRows > collapsedRows, `maxExpandedLauncherListRows must exceed collapsedLauncherListRows: ${maxExpandedRows} vs ${collapsedRows}`)
+  return { collapsedRows, maxExpandedRows }
+}
+
+/**
+ * 读取列表排布收起态的 CSS 回退高度。
+ * 运行时 syncLauncherGridHeight 会按实测行高写内联 max-height，但首帧（JS 还没量）
+ * 用的是样式表里这个值；它跟收起行数脱钩时，界面会在首帧与首次同步之间抖一下。
+ */
+function readLauncherListCollapsedFallback() {
+  const styleSource = readFileSync(resolve(process.cwd(), 'desktop-client', 'src', 'renderer', 'src', 'style.css'), 'utf8')
+  // 渲染层样式表。
+  const match = styleSource.match(/\.recent-grid\.tile-grid-list,\s*\.pinned-grid\.tile-grid-list\s*\{\s*max-height:\s*(\d+)px/)
+  // 列表排布收起高度回退值。
+  assert(match, 'stylesheet .tile-grid-list collapsed max-height not found')
+  return Number(match[1])
+}
+
+/**
+ * 读取悬浮球 logo 占圆比例常量。
+ * 这个百分比只有在图标满幅无透明边时才等于实际留白，冒烟拿它跟主进程实测的覆盖率对着量。
+ */
+function readFloatBallLogoRatio() {
+  const mainSource = readFileSync(resolve(process.cwd(), 'desktop-client', 'src', 'main', 'index.ts'), 'utf8')
+  // 主进程源码。
+  const match = mainSource.match(/const FLOAT_BALL_LOGO_RATIO\s*=\s*([\d.]+)/)
+  // 悬浮球 logo 比例常量。
+  assert(match, 'main process FLOAT_BALL_LOGO_RATIO not found')
+  return Number(match[1])
+}
+
+/**
+ * 读取打包配置里的 appId。
+ * NSIS 安装器把它当作 AppUserModelID 写进快捷方式，任务栏按钮就靠这个 ID 找那份快捷方式取图标。
+ */
+function readPackagedApplicationId() {
+  const manifest = JSON.parse(readFileSync(resolve(process.cwd(), 'desktop-client', 'package.json'), 'utf8'))
+  // 桌面端打包清单。
+  assert(typeof manifest.build?.appId === 'string' && manifest.build.appId.length > 0, 'desktop package.json does not declare build.appId')
+  return manifest.build.appId
+}
+
+/**
  * Assert smoke condition and stop execution with readable failure message.
  */
 function assert(condition, message) {
@@ -78,6 +190,16 @@ async function run() {
   assert(existsSync(exePath), 'packaged executable does not exist: ' + exePath)
   const windowHeightRange = readWindowHeightRange()
   // 与当前主进程及渲染层一致的合法窗口高度范围。
+  const packagedApplicationId = readPackagedApplicationId()
+  // 安装器写进快捷方式的 AppUserModelID。
+  const floatBallLogoRatio = readFloatBallLogoRatio()
+  // 样式表里写的 logo 占圆比例。
+  const launcherListRowCounts = readLauncherListRowCounts()
+  // 列表排布的收起行数与展开行数上限。
+  const launcherListCollapsedFallback = readLauncherListCollapsedFallback()
+  // 列表排布收起态的 CSS 首帧回退高度。
+  const tileShadows = readTileOutsetShadowSelectors()
+  // 瓦片上的 box-shadow 声明统计。
   writeFileSync(smokeDataPath, JSON.stringify({ users: [smokeInitialUser], currentUserId: smokeInitialUser.id, recentLaunchers: smokeRecentLaunchers, settings: smokeInitialSettings }, null, 2), 'utf8')
   // 服务端地址指到一个连不上的端口。打包态 resolveDefaultApiBaseUrl 取的是 prodApiBaseUrl
   // （https://toolzen.top），上面那个假 serverToken 打过去会拿到 401，而 requestServer 对
@@ -112,6 +234,14 @@ async function run() {
           assert(Math.abs((status.windowBounds?.width || 0) - 860) <= 2 && status.windowBounds?.height >= windowHeightRange.minimum && status.windowBounds?.height <= windowHeightRange.maximum, 'desktop window bounds are outside the adaptive range: ' + JSON.stringify(status.windowBounds))
           assert(Number.isFinite(status.windowTopOffset) && Math.abs(status.windowTopOffset - status.expectedWindowTopOffset) <= 2, 'desktop window does not keep its fixed top offset: ' + JSON.stringify({ actual: status.windowTopOffset, expected: status.expectedWindowTopOffset }))
           assert(status.taskbarHidden === true, 'desktop window is still shown in the taskbar')
+          // 任务栏分组身份。主进程报的 ID 跟安装器写进快捷方式的 appId 不一致时，shell 找不到
+          // 对应快捷方式，就把进程单独归一组、图标退回宿主 exe——开发态下就是 electron.exe 那个原子标。
+          // 两处各写一份字符串，这条把它们钉在一起。
+          if (process.platform === 'win32') assert(status.appUserModelId === packagedApplicationId, 'main process AppUserModelID drifted from the installer appId, so the taskbar falls back to the host exe icon: ' + JSON.stringify({ reported: status.appUserModelId, appId: packagedApplicationId }))
+          // 应用图标在打包运行时真解出来了。托盘图标、独立窗口和任务栏按钮共用这一份资源，
+          // 漏进 files 白名单或者导出成 Electron 解不了的格式时它是 0×0，界面上只是静悄悄地
+          // 退回宿主 exe 的图标。
+          assert(status.applicationIconSize?.width >= 16 && status.applicationIconSize?.height >= 16, 'packaged runtime could not decode the application icon, so the tray and taskbar fall back to the host exe icon: ' + JSON.stringify(status.applicationIconSize))
           // 两种拼法都算过：录制走的是键盘事件，buildShortcutFromEvent 按平台实键拼（ctrlKey → 'Control'，
           // meta 在非 mac 上拼 'Super'），所以渲染层烟测录完 Ctrl+Space 存下的是 'Control+Space'——
           // 在 Windows 上它就是 Ctrl+Space。'CommandOrControl+Space' 是没录制过时的平台默认值。
@@ -136,6 +266,10 @@ async function run() {
           assert(status.floatBallSmoke?.visible === true, 'float ball window is not visible: ' + JSON.stringify(status.floatBallSmoke))
           assert(status.floatBallSmoke?.round === true, 'float ball window is not a square, so it cannot render as a circle: ' + JSON.stringify(status.floatBallSmoke))
           assert(status.floatBallSmoke?.iconLoaded === true, 'float ball did not paint the application logo: ' + JSON.stringify(status.floatBallSmoke))
+          // logo 占可见圆的比例，图标自带的透明边也算进去了。样式表里的百分比只有在图标满幅时
+          // 才等于实际留白：重新导出图标很容易带回一圈透明边，两层留白一乘，白圈会悄悄变厚一圈
+          // 而样式表一个字都没改。所以这里量的是「实测覆盖率有没有掉出常量的 4%」。
+          assert(status.floatBallSmoke?.logoCoverage >= floatBallLogoRatio * 0.96, 'float ball icon carries a transparent margin, so the white ring is thicker than the stylesheet says: ' + JSON.stringify({ logoCoverage: status.floatBallSmoke?.logoCoverage, styleRatio: floatBallLogoRatio }))
           assert(status.floatBallSmoke?.dotVisible === true, 'float ball did not light the update dot even though an update was seeded: ' + JSON.stringify(status.floatBallSmoke))
           assert(status.floatBallSmoke?.hoverFits === true, 'float ball hover scale and shadow spill outside the window, so the circle gets clipped into an octagon: ' + JSON.stringify(status.floatBallSmoke))
           assert(status.floatBallSmoke?.hiddenBeforeClick === true, 'main window was already visible, so the float ball click probe ran vacuously: ' + JSON.stringify(status.floatBallSmoke))
@@ -210,7 +344,7 @@ async function run() {
           assert(status.rendererSmoke.updateConfirmClosedAfterLeaving, 'update confirm dialog is still on screen after leaving the personal center')
           assert(status.rendererSmoke.updateConfirmAbsentOnReopen, 'stale update confirm dialog popped up again when the personal center was reopened')
           assert(status.rendererSmoke.settingsWindowHeight >= Math.min(580, status.rendererSmoke.availableWindowHeight), 'settings modal did not use the largest available height: ' + JSON.stringify({ settingsWindowHeight: status.rendererSmoke.settingsWindowHeight, availableWindowHeight: status.rendererSmoke.availableWindowHeight }))
-          assert(status.rendererSmoke.adaptiveWindowHeight >= windowHeightRange.minimum && status.rendererSmoke.adaptiveWindowHeight < status.rendererSmoke.settingsWindowHeight, 'main window height did not adapt after closing settings')
+          assert(status.rendererSmoke.adaptiveWindowHeight >= windowHeightRange.minimum && status.rendererSmoke.adaptiveWindowHeight < status.rendererSmoke.settingsWindowHeight, 'main window height did not adapt after closing settings: ' + JSON.stringify({ adaptiveWindowHeight: status.rendererSmoke.adaptiveWindowHeight, settingsWindowHeight: status.rendererSmoke.settingsWindowHeight, minimum: windowHeightRange.minimum }))
           assert(status.rendererSmoke.shortcutRerecordCtrlSpace, 'shortcut could not be recorded back to Ctrl+Space')
           assert(status.rendererSmoke.shortcutRecordingResetAfterViewChange, 'shortcut recording state was not reset after leaving settings')
           assert(status.rendererSmoke.webDavUrlInputPresent, 'WebDAV URL input is missing from settings')
@@ -251,6 +385,57 @@ async function run() {
           assert(status.rendererSmoke.recentExpandedHeight <= status.rendererSmoke.recentFirstRowHeight * 3 + 20 + 1, 'expanded recent list exceeds the three-row cap')
           assert(status.rendererSmoke.recentCollapseText === '收起最近使用', 'recent toggle did not change its accessible name after expanding')
           assert(status.rendererSmoke.recentCollapsedAfterToggle, 'recent list did not collapse after the second toggle')
+          // 应用列表样式切换。默认仍是图标网格，切到列表后网格降为单列、瓦片变成一行一个的横向条目。
+          assert(status.rendererSmoke.launcherLayoutSelectPresent, 'settings page does not offer the launcher layout selector')
+          assert(status.rendererSmoke.launcherLayoutDefaultsToGrid, 'launcher layout does not default to the icon grid')
+          assert(status.rendererSmoke.gridLayoutColumnCount > 1, 'default launcher layout is not a multi-column grid: ' + status.rendererSmoke.gridLayoutColumnCount)
+          assert(status.rendererSmoke.gridLayoutRowHeight > 60, 'default launcher layout lost its tall icon tiles: ' + status.rendererSmoke.gridLayoutRowHeight)
+          assert(status.rendererSmoke.listLayoutApplied, 'switching to the list layout did not tag the grid and its tiles')
+          assert(status.rendererSmoke.listLayoutColumnCount === 1, 'list layout is not a single column: ' + status.rendererSmoke.listLayoutColumnCount)
+          // 行高由 .tile-list-item 的 min-height: 46px 钉住（图标 30 + 内边距 8×2）。瓦片带
+          // overflow: hidden，作为网格项的自动最小尺寸是 0，不钉的话行轨道会跟着容器 max-height
+          // 一起塌到十几像素——这条就是那个塌陷的回归。
+          assert(Math.abs(status.rendererSmoke.listLayoutRowHeight - 46) <= 1, 'list layout row height does not match the compact reference size: ' + status.rendererSmoke.listLayoutRowHeight)
+          assert(status.rendererSmoke.listLayoutRowHeight < status.rendererSmoke.gridLayoutRowHeight, 'list layout rows are not shorter than the grid tiles')
+          assert(status.rendererSmoke.listLayoutGridWidth > 0 && status.rendererSmoke.listLayoutRowWidth >= status.rendererSmoke.listLayoutGridWidth - 8, 'list layout rows do not span the full grid width: ' + JSON.stringify({ rowWidth: status.rendererSmoke.listLayoutRowWidth, gridWidth: status.rendererSmoke.listLayoutGridWidth }))
+          assert(status.rendererSmoke.listLayoutIconLeftOfLabel, 'list layout does not place the icon to the left of the title')
+          // 列表行右半边要有内容：本机应用是可执行文件路径，插件/历史没有路径就退回描述。
+          // 冒烟种的最近使用全是插件记录（description = 'Desktop smoke recent launcher'），
+          // 所以这里量到的是退回那一支；两支取的是同一个字段，应用记录存进去的 description
+          // 本来就是 item.path。
+          assert(status.rendererSmoke.listLayoutDetailText.length > 0, 'list layout rows show nothing on the right, so the row is still mostly empty')
+          assert(status.rendererSmoke.listLayoutDetailRightOfLabel, 'the list layout detail text is not laid out to the right of the title: ' + JSON.stringify({ text: status.rendererSmoke.listLayoutDetailText }))
+          // 还要真贴住右边缘（12px 内边距以内）。只判「在标题右边」的话，它紧跟标题、
+          // 右侧照旧空着一大片也能通过——而那正是这次要改掉的样子。
+          assert(status.rendererSmoke.listLayoutDetailRightInset >= 0 && status.rendererSmoke.listLayoutDetailRightInset <= 16, 'the list layout detail text does not reach the right edge of the row: ' + JSON.stringify({ inset: status.rendererSmoke.listLayoutDetailRightInset }))
+          // 列表排布收起露 5 行、展开露 10 行，余下的交给网格自己滚动。行数是按实测高度反推的：
+          // 图标网格一行 95px，列表一行只有 46px，收起同样只露一行就只剩一个条目，
+          // 展开也按网格那 3 行算的话跟没展开差不多——所以列表有自己的一套行数。
+          // 塌行的老毛病也在这里露出来：瓦片带 overflow: hidden，作为网格项的自动最小尺寸是 0，
+          // 行轨道量不到内容高度时收起高度会掉到十几像素，行数直接算成 0。
+          assert(status.rendererSmoke.listLayoutCollapsedRows === launcherListRowCounts.collapsedRows, 'list layout does not collapse to the configured row count: ' + JSON.stringify({ measuredRows: status.rendererSmoke.listLayoutCollapsedRows, expectedRows: launcherListRowCounts.collapsedRows, collapsedHeight: status.rendererSmoke.listLayoutCollapsedHeight, rowHeight: status.rendererSmoke.listLayoutRowHeight }))
+          // 首帧回退值要跟收起行数算得出来的高度一致，否则 JS 量出来之前会先露出别的行数再跳一下。
+          assert(Math.abs(launcherListCollapsedFallback - (Math.ceil(status.rendererSmoke.listLayoutRowHeight) * launcherListRowCounts.collapsedRows + status.rendererSmoke.listLayoutRowGap * (launcherListRowCounts.collapsedRows - 1))) <= 1, 'stylesheet collapsed fallback height drifted from the configured row count: ' + JSON.stringify({ fallback: launcherListCollapsedFallback, rows: launcherListRowCounts.collapsedRows, rowHeight: status.rendererSmoke.listLayoutRowHeight, rowGap: status.rendererSmoke.listLayoutRowGap }))
+          // 下面三条的自检：种子 12 项、收起 5 行，展开按钮必须仍在，不然点不到，
+          // 展开高度与可滚动两条都会在「什么都没发生」的前提下变成废话。
+          assert(status.rendererSmoke.listLayoutToggleVisible, 'the list layout hid the expand button, so the expanded-height assertions ran vacuously')
+          assert(status.rendererSmoke.listLayoutExpandedRows === launcherListRowCounts.maxExpandedRows, 'list layout does not expand to the configured row count: ' + JSON.stringify({ measuredRows: status.rendererSmoke.listLayoutExpandedRows, expectedRows: launcherListRowCounts.maxExpandedRows, expandedHeight: status.rendererSmoke.listLayoutExpandedHeight, rowHeight: status.rendererSmoke.listLayoutRowHeight }))
+          assert(status.rendererSmoke.listLayoutExpandedScrollHeight > status.rendererSmoke.listLayoutExpandedHeight + 1, 'the list layout probe fed fewer launchers than the expanded row cap, so the scroll assertion ran vacuously: ' + JSON.stringify({ scrollHeight: status.rendererSmoke.listLayoutExpandedScrollHeight, expandedHeight: status.rendererSmoke.listLayoutExpandedHeight }))
+          assert(status.rendererSmoke.listLayoutScrollableWhenExpanded, 'list layout stops at the expanded row cap without letting the grid scroll, so the remaining launchers are unreachable')
+          // 滚动条必须看得见。能滚不等于看得出能滚：样式表里那条为图标网格准备的「隐藏滚动条」
+          // 规则（8 列 1fr 会因为那 6px 整体重排）会顺手盖住列表排布，滚轮照样能滚，但界面上
+          // 没有任何提示，看着就是「到第 10 行就没有了」。量的是滚动条实际吃掉的宽度。
+          assert(status.rendererSmoke.listLayoutScrollbarGutter > 0, 'the expanded list grid scrolls without showing a scrollbar, so nothing hints that more launchers follow: ' + JSON.stringify({ gutter: status.rendererSmoke.listLayoutScrollbarGutter }))
+          assert(status.rendererSmoke.layoutRestoredToGrid, 'switching back to the icon grid left the list layout in place')
+          // 那段路径是列表排布独有的：网格瓦片只有 95×95，图标下面就一行标题，多塞一段
+          // 要么把行顶高、要么盖住标题。这条守住「默认排布一个字都没多」。
+          assert(status.rendererSmoke.gridLayoutDetailAbsent, 'the icon grid layout also renders the list-only path text, which does not fit a 95px tile')
+          // 瓦片上不许有往外扩的 box-shadow：列表排布下它会被 overflow: hidden 的容器裁掉上、左、右
+          // 三边，只剩下沿一道（就是「hover 边框被容器挡住」）。第一条是探针自检——样式表里瓦片
+          // 本来就有几条 inset 阴影（选中环、focus 环），一条都数不到就是选择器或正则没对上，
+          // 后一条会在空数组上白白通过。
+          assert(tileShadows.shadowRuleCount > 0, 'the tile box-shadow scan matched no rule at all, so the outset-ring assertion ran vacuously')
+          assert(tileShadows.outsetSelectors.length === 0, 'launcher tiles carry an outward box-shadow that the overflow-hidden grid clips on three sides: ' + JSON.stringify(tileShadows.outsetSelectors))
           assert(status.localDataSmoke === true, 'local data smoke did not pass')
           resolvePromise()
         } catch (error) {

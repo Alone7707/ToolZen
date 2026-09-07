@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { Search } from 'lucide-vue-next'
-import type { SearchResult } from '../../types/ui'
+import type { LauncherLayout, SearchResult } from '../../types/ui'
 import LauncherTileButton from './LauncherTileButton.vue'
 
 defineProps<{
+  layout: LauncherLayout
   results: SearchResult[]
   selectedIndex: number
   title: string
@@ -25,7 +26,7 @@ const emit = defineEmits<{
         <span v-if="results.length > 0" class="launcher-section-count">{{ results.length }}</span>
       </div>
     </div>
-    <div v-if="results.length > 0" class="icon-result-grid">
+    <div v-if="results.length > 0" class="icon-result-grid" :class="layout === 'list' ? 'tile-grid-list' : null">
       <LauncherTileButton
         v-for="(result, index) in results"
         :key="result.id"
@@ -33,6 +34,7 @@ const emit = defineEmits<{
         :index="index"
         :selected="index === selectedIndex"
         variant="result"
+        :layout="layout"
         @click="emit('run', result)"
         @contextmenu="emit('contextmenu', $event, result)"
       />

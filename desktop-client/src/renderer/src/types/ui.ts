@@ -42,6 +42,9 @@ export type SearchRankSource<T> = {
 }
 
 /** 最近使用/固定启动图标卡片。 */
+/** 主界面启动项排布方式：grid 为多列图标网格（默认），list 为单列列表。 */
+export type LauncherLayout = 'grid' | 'list'
+
 export type LauncherTile = LauncherContextItem & {
   id: string
   detail: string

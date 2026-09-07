@@ -242,7 +242,7 @@ const selectedWebDavBackupPath = ref('')
 // 当前选择的 WebDAV 备份文件路径。
 const isRecordingShortcut = ref(false)
 // 快捷键录制状态。
-const settings = reactive<Settings>({ shortcut: getPlatformDefaultShortcut(), theme: 'system', titleBarStyle: 'win', searchHistoryEnabled: true, maxSearchHistory: 100, opacity: 96, sessionResetSeconds: 30, autoLaunch: false, autoUpdate: true, floatBallEnabled: true, floatBallAutoStart: true, apiBaseUrl: import.meta.env.DEV ? 'http://localhost:4392' : 'https://toolzen.top', syncEnabled: false, serverToken: '', webdavUrl: '', webdavUsername: '', webdavPassword: '', webdavRemotePath: '/ToolZen/backups' })
+const settings = reactive<Settings>({ shortcut: getPlatformDefaultShortcut(), theme: 'system', titleBarStyle: 'win', launcherLayout: 'grid', searchHistoryEnabled: true, maxSearchHistory: 100, opacity: 96, sessionResetSeconds: 30, autoLaunch: false, autoUpdate: true, floatBallEnabled: true, floatBallAutoStart: true, apiBaseUrl: import.meta.env.DEV ? 'http://localhost:4392' : 'https://toolzen.top', syncEnabled: false, serverToken: '', webdavUrl: '', webdavUsername: '', webdavPassword: '', webdavRemotePath: '/ToolZen/backups' })
 // 应用设置。首屏占位值，主进程 loadData 后会被真实设置覆盖，这里也按环境区分免得闪一下错地址。
 const defaultTitleBarStyle = ref<'mac' | 'win'>('win')
 // 本机平台默认的标题栏风格。标题栏风格没有「跟随系统」这一档，恢复默认与选项标注都得靠它。
@@ -592,6 +592,24 @@ async function runLauncherTile(tile: LauncherTile): Promise<void> {
 
 /** 最近使用/已固定网格展开后最多显示的行数，超出则在网格内滚动。 */
 const maxExpandedLauncherRows = 3
+/** 列表排布展开后最多显示的行数。一行只有 46px，按图标网格那 3 行算只有 150px 上下，
+ *  展开跟没展开差不多；10 行约 500px，正好用满窗口高度上限，再多的交给网格自身滚动。 */
+const maxExpandedLauncherListRows = 10
+/** 列表排布收起时显示的行数。图标网格收起是 1 行 8 列共 8 项，列表一行只装 1 项，
+ *  同样收成 1 行就只剩一个条目，收起态给 5 行才有可比的信息量。 */
+const collapsedLauncherListRows = 5
+/** 图标网格收起时显示的行数。 */
+const collapsedLauncherGridRows = 1
+
+/**
+ * 读取某个网格在当前排布下的收起行数与展开行数上限。
+ * 判定看的是元素上的 .tile-grid-list，而不是 settings.launcherLayout：CSS 的列数、行高
+ * 全跟着这个类走，读同一个来源才不会在切换那一拍按旧排布的行数量新排布的行高。
+ */
+function resolveLauncherRowCounts(gridElement: HTMLElement): { collapsedRows: number; maxExpandedRows: number } {
+  if (gridElement.classList.contains('tile-grid-list')) return { collapsedRows: collapsedLauncherListRows, maxExpandedRows: maxExpandedLauncherListRows }
+  return { collapsedRows: collapsedLauncherGridRows, maxExpandedRows: maxExpandedLauncherRows }
+}
 /** 网格高度过渡时长（毫秒），与 style.css 中的 transition 保持同一来源。 */
 const launcherGridTransitionMs = 200
 /** 网格高度过渡曲线。 */
@@ -620,12 +638,14 @@ function getAvailableWindowMaximumHeight(): number {
  * padding，以及另一个同时展开的网格）先扣掉，再换算成还能放下几整行。
  */
 function resolveExpandedRowLimit(gridElement: HTMLElement, rowHeight: number, rowGap: number): number {
-  if (rowHeight <= 0) return maxExpandedLauncherRows
+  const maxRows = resolveLauncherRowCounts(gridElement).maxExpandedRows
+  // 当前排布允许的行数上限。
+  if (rowHeight <= 0) return maxRows
   const panelElement = document.querySelector<HTMLElement>('.workspace > .panel')
   // 工作区内容容器。
   const titlebarHeight = document.querySelector<HTMLElement>('.titlebar')?.getBoundingClientRect().height || 76
   // 标题与搜索区高度。
-  if (!panelElement) return maxExpandedLauncherRows
+  if (!panelElement) return maxRows
   const panelBounds = panelElement.getBoundingClientRect()
   // 内容容器边界。
   const paddingBottom = Number.parseFloat(getComputedStyle(panelElement).paddingBottom) || 0
@@ -645,13 +665,14 @@ function resolveExpandedRowLimit(gridElement: HTMLElement, rowHeight: number, ro
   // 留给本网格的可用高度。
   const fittableRows = Math.floor((availableForGrid + rowGap) / (rowHeight + rowGap))
   // 可用高度能容纳的整行数。
-  return Math.max(1, Math.min(maxExpandedLauncherRows, fittableRows))
+  return Math.max(1, Math.min(maxRows, fittableRows))
 }
 
 /**
  * 读取网格收起/展开高度（不改写当前 max-height，避免打断过渡）。
- * 展开高度按整行封顶：既不超过 maxExpandedLauncherRows，也不超过主窗口
- * 高度上限允许的行数，避免最后一行被窗口裁剪从标签中间切断；
+ * 收起高度与展开高度都按整行算，行数由 resolveLauncherRowCounts 按当前排布给出
+ * （图标网格 1 行 / 3 行，列表 5 行 / 10 行）。
+ * 展开高度还要再受主窗口高度上限允许的行数约束，避免最后一行被窗口裁剪从标签中间切断；
  * 超出部分交给网格自身滚动。
  */
 function measureLauncherGridHeights(gridElement: HTMLElement): { collapsed: number; expanded: number; scrollable: boolean } {
@@ -662,7 +683,7 @@ function measureLauncherGridHeights(gridElement: HTMLElement): { collapsed: numb
   const collapsedFallback = Number.parseFloat(styles.maxHeight) || collapsedLauncherRowFallback
   // 收起高度回退值。
   if (!firstTile) return { collapsed: collapsedFallback, expanded: collapsedFallback, scrollable: false }
-  const collapsed = Math.ceil(firstTile.getBoundingClientRect().height)
+  const rowHeight = Math.ceil(firstTile.getBoundingClientRect().height)
   // 单行高度。
   const rowGap = Number.parseFloat(styles.rowGap) || 0
   // 行间距。
@@ -672,16 +693,24 @@ function measureLauncherGridHeights(gridElement: HTMLElement): { collapsed: numb
   // 网格列数（computed 值已解析为具体像素列表）。
   const rowCount = Math.max(1, Math.ceil(gridElement.children.length / columnCount))
   // 内容实际占用行数。
-  const fullHeight = collapsed * rowCount + rowGap * (rowCount - 1)
+  const rowCounts = resolveLauncherRowCounts(gridElement)
+  // 当前排布的收起行数与展开行数上限。
+  const wholeRowsHeight = (rows: number): number => rowHeight * rows + rowGap * (rows - 1)
+  // N 整行的高度：行高 ×N + 行间距 ×(N-1)，保证收起与展开后都不出现半行。
+  const fullHeight = wholeRowsHeight(rowCount)
   // 完整内容高度。
-  const rowLimit = resolveExpandedRowLimit(gridElement, collapsed, rowGap)
+  // 收起行数不能超过实际行数：列表排布收起给 5 行，但只有 2 项时按 5 行留高度
+  // 会在下面空出 3 行的白，收起态反而比内容还高。
+  const collapsed = wholeRowsHeight(Math.min(rowCounts.collapsedRows, rowCount))
+  // 收起高度。
+  const rowLimit = resolveExpandedRowLimit(gridElement, rowHeight, rowGap)
   // 受窗口高度上限约束后的行数上限。
-  // 整行高：行高 ×N + 行间距 ×(N-1)，保证展开后不出现半行。
-  const maxExpanded = collapsed * rowLimit + rowGap * (rowLimit - 1)
+  const maxExpanded = wholeRowsHeight(rowLimit)
   // 展开高度上限。
-  const expanded = Math.min(Math.max(collapsed, fullHeight), maxExpanded)
-  // 实际展开高度。
-  return { collapsed: Math.max(1, collapsed), expanded, scrollable: fullHeight > maxExpanded + 1 }
+  const expanded = Math.min(Math.max(collapsed, fullHeight), Math.max(collapsed, maxExpanded))
+  // 实际展开高度。收起行数可能比窗口能放下的行数还多（矮屏 + 列表排布），
+  // 那时展开高度取收起高度，展开按钮由 hasOverflow 自己判掉。
+  return { collapsed: Math.max(1, collapsed), expanded, scrollable: fullHeight > Math.max(collapsed, maxExpanded) + 1 }
 }
 
 /**
@@ -3786,6 +3815,7 @@ async function applyWindowOpacity(): Promise<void> {
 const defaultPreferences = {
   shortcut: getPlatformDefaultShortcut(),
   theme: 'system' as const,
+  launcherLayout: 'grid' as const,
   opacity: 96,
   sessionResetSeconds: 30,
   autoLaunch: false,
@@ -4073,6 +4103,13 @@ watch([() => recentLauncherTiles.value.length, activeView, shouldShowSearchResul
 watch([() => pinnedLauncherTiles.value.length, activeView, shouldShowSearchResults, showPinnedSection], async () => {
   await nextTick()
   updateLauncherOverflow(pinnedGridSection)
+  scheduleAdaptiveWindowHeight()
+})
+// 切换应用列表样式后重测两个网格：列数（8 → 1）和行高（95 → 48）同时变了，
+// 溢出判定与收起高度都得重算，否则收起态会按旧行高裁，露出小半行或空出一片。
+watch(() => settings.launcherLayout, async () => {
+  await nextTick()
+  updateAllLauncherOverflow()
   scheduleAdaptiveWindowHeight()
 })
 // 展开状态是过渡的唯一触发点：按钮只翻状态，网格动画与窗口高度都由这里同帧发起。
@@ -4364,6 +4401,7 @@ onUnmounted(() => {
       <section v-if='!isAccountWindow && isSearchView()' class='panel'>
         <LauncherHomeBoard
           v-if='!shouldShowSearchResults'
+          :layout='settings.launcherLayout'
           :recent-tiles='recentLauncherTiles'
           :pinned-tiles='pinnedLauncherTiles'
           :show-pinned='showPinnedSection'
@@ -4383,6 +4421,7 @@ onUnmounted(() => {
         />
         <SearchResultsGrid
           v-else
+          :layout='settings.launcherLayout'
           :results='searchResults'
           :selected-index='selectedLauncherIndex'
           :title='searchResultsTitle'

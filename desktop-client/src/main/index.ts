@@ -59,7 +59,7 @@ type RecentLauncherRecord = { id: number; itemKey: string; itemType: RecentLaunc
 type RecentLauncherPayload = Omit<RecentLauncherRecord, 'id' | 'lastUsedAt'>
 type PinnedLauncherRecord = { id: number; userId: number; itemKey: string; itemType: LauncherItemType; title: string; description: string; icon?: string; keyword?: string; applicationPath?: string; targetPath?: string; applicationLaunchCommand?: string; applicationLaunchArgs?: string[]; createdAt: string }
 type PinnedLauncherPayload = Omit<PinnedLauncherRecord, 'id' | 'userId' | 'createdAt'>
-type Settings = { shortcut: string; theme: 'light' | 'dark' | 'system'; /** 独立窗口自绘标题栏的风格；缺失或非法时按本机平台补默认。 */ titleBarStyle: 'mac' | 'win'; searchHistoryEnabled: boolean; maxSearchHistory: number; opacity: number; sessionResetSeconds: number; autoLaunch: boolean; autoUpdate: boolean; /** 是否显示桌面悬浮球。 */ floatBallEnabled: boolean; /** 启动时是否自动打开悬浮球。 */ floatBallAutoStart: boolean; apiBaseUrl: string; syncEnabled: boolean; serverToken: string; webdavUrl: string; webdavUsername: string; webdavPassword: string; webdavRemotePath: string }
+type Settings = { shortcut: string; theme: 'light' | 'dark' | 'system'; /** 独立窗口自绘标题栏的风格；缺失或非法时按本机平台补默认。 */ titleBarStyle: 'mac' | 'win'; /** 主界面启动项的排布方式：grid 为多列图标网格，list 为单列列表。 */ launcherLayout: 'grid' | 'list'; searchHistoryEnabled: boolean; maxSearchHistory: number; opacity: number; sessionResetSeconds: number; autoLaunch: boolean; autoUpdate: boolean; /** 是否显示桌面悬浮球。 */ floatBallEnabled: boolean; /** 启动时是否自动打开悬浮球。 */ floatBallAutoStart: boolean; apiBaseUrl: string; syncEnabled: boolean; serverToken: string; webdavUrl: string; webdavUsername: string; webdavPassword: string; webdavRemotePath: string }
 type AppData = { users: UserRecord[]; currentUserId: number | null; plugins: PluginRecord[]; devPlugins: DevPluginRecord[]; logs: OperationLog[]; searchHistory: SearchHistoryRecord[]; recentLaunchers: RecentLauncherRecord[]; pinnedLaunchers: PinnedLauncherRecord[]; settings: Settings }
 /**
  * 本地调试插件的登记信息。
@@ -82,7 +82,7 @@ type FeedbackTicketDetail = FeedbackTicketRecord & { replies: FeedbackReplyRecor
 type FeedbackDetailPayload = { item: FeedbackTicketDetail; unread: number }
 type ServerResponse<T> = { code: number; message: string; data: T }
 type PluginManifest = { name: string; code: string; description?: string; keywords?: string[]; entry?: string; icon?: string; version?: string; author?: string; permissions?: string[]; config?: Record<string, string | number | boolean> }
-type RendererSmokeStatus = { prefersReducedMotion: boolean; applicationImageCount: number; applicationLetterIconCount: number; qqImageCount: number; qqLetterIconCount: number; iconTitleWhiteSpace: string; launcherTitleWhiteSpace: string; navigationControlCount: number; profileButtonCount: number; profileButtonIsCircular: boolean; profileOpensSettings: boolean; shortcutRerecordCtrlSpace: boolean; shortcutRecordingResetAfterViewChange: boolean; webDavUrlInputPresent: boolean; webDavRemotePathDefault: boolean; webDavTestButtonPresent: boolean; webDavBackupButtonPresent: boolean; webDavBackupSelectPresent: boolean; webDavRefreshButtonPresent: boolean; webDavRestoreButtonPresent: boolean; legacySyncButtonsAbsent: boolean; bodyFontSize: number; searchInputFontSize: number; searchBoxHeight: number; recentTileCount: number; recentTitles: string[]; recentToggleVisible: boolean; recentToggleText: string; recentInitiallyExpanded: boolean; recentCollapsedHeight: number; recentScrollHeight: number; recentFirstRowHeight: number; recentTileWidth: number; recentIconWidth: number; recentColumnGap: number; recentHeightTransitionSmooth: boolean; recentExpanded: boolean; recentExpandedHeight: number; recentExpandedScrollHeight: number; recentCollapseText: string; recentCollapsedAfterToggle: boolean } & PersonalCenterSmokeStatus
+type RendererSmokeStatus = { prefersReducedMotion: boolean; applicationImageCount: number; applicationLetterIconCount: number; qqImageCount: number; qqLetterIconCount: number; iconTitleWhiteSpace: string; launcherTitleWhiteSpace: string; navigationControlCount: number; profileButtonCount: number; profileButtonIsCircular: boolean; profileOpensSettings: boolean; shortcutRerecordCtrlSpace: boolean; shortcutRecordingResetAfterViewChange: boolean; webDavUrlInputPresent: boolean; webDavRemotePathDefault: boolean; webDavTestButtonPresent: boolean; webDavBackupButtonPresent: boolean; webDavBackupSelectPresent: boolean; webDavRefreshButtonPresent: boolean; webDavRestoreButtonPresent: boolean; legacySyncButtonsAbsent: boolean; bodyFontSize: number; searchInputFontSize: number; searchBoxHeight: number; recentTileCount: number; recentTitles: string[]; recentToggleVisible: boolean; recentToggleText: string; recentInitiallyExpanded: boolean; recentCollapsedHeight: number; recentScrollHeight: number; recentFirstRowHeight: number; recentTileWidth: number; recentIconWidth: number; recentColumnGap: number; recentHeightTransitionSmooth: boolean; recentExpanded: boolean; recentExpandedHeight: number; recentExpandedScrollHeight: number; recentCollapseText: string; recentCollapsedAfterToggle: boolean; launcherLayoutSelectPresent: boolean; launcherLayoutDefaultsToGrid: boolean; listLayoutApplied: boolean; listLayoutColumnCount: number; listLayoutRowHeight: number; listLayoutRowWidth: number; listLayoutGridWidth: number; listLayoutIconLeftOfLabel: boolean; listLayoutDetailText: string; listLayoutDetailRightOfLabel: boolean; listLayoutDetailRightInset: number; gridLayoutDetailAbsent: boolean; listLayoutCollapsedHeight: number; listLayoutRowGap: number; listLayoutCollapsedRows: number; listLayoutToggleVisible: boolean; listLayoutExpandedHeight: number; listLayoutExpandedRows: number; listLayoutExpandedScrollHeight: number; listLayoutScrollableWhenExpanded: boolean; listLayoutScrollbarGutter: number; layoutRestoredToGrid: boolean; gridLayoutRowHeight: number; gridLayoutColumnCount: number } & PersonalCenterSmokeStatus
 
 type PersonalCenterSmokeStatus = { personalCenterFillsWorkspace: boolean; personalCenterHasNoModalOverlay: boolean; personalCenterScrollable: boolean; personalCenterHeightTransitionSmooth: boolean; personalCenterOffsetLeft: number; personalCenterOffsetTop: number; personalCenterWidthDelta: number; personalCenterHeightDelta: number; settingsAccountDefaultVisible: boolean; accountPanelSingleColumn: boolean; accountSectionCount: number; accountSectionsDoNotOverlap: boolean; settingsSidebarNavigationWorks: boolean; settingsControlTypesGrouped: boolean; settingsToggleHeightsUniform: boolean; settingsSystemThemeFollowsOs: boolean; settingsUpdateEntryDotVisible: boolean; settingsUpdateCheckDotVisible: boolean; manualUpdateConfirmVisible: boolean; manualUpdateConfirmHasDetails: boolean; updateConfirmOpenBeforeLeaving: boolean; updateConfirmClosedAfterLeaving: boolean; updateConfirmAbsentOnReopen: boolean; availableWindowHeight: number; settingsWindowHeight: number; adaptiveWindowHeight: number }
 type WindowHeightPayload = { height: number; minimumHeight?: number; animate?: boolean; durationMs?: number }
@@ -254,6 +254,12 @@ const mainWindowSkipsTaskbar = true
 // 主窗口是否从系统任务栏隐藏。
 const applicationIconPath = join(__dirname, '../../build', process.platform === 'win32' ? 'icon.ico' : 'icon.png')
 // 开发与打包运行时统一使用的应用图标资源路径。
+const applicationUserModelId = 'com.alone.toolzen'
+// Windows 任务栏分组身份，必须与 package.json 里 build.appId 一字不差。
+// NSIS 安装器把 appId 当作 AppUserModelID 写进开始菜单/桌面快捷方式，任务栏按钮的图标、
+// 固定（pin）、跳转列表都按这个 ID 找那份快捷方式。这里报另一个 ID（原来写的是 'ToolZen'），
+// shell 找不到对应快捷方式，就把这个进程单独归一组、图标退回宿主 exe——
+// 开发态下宿主是 electron.exe，任务栏上于是冒出一个 Electron 原子标。
 const mainWindowWidth = 860
 // 主窗口宽度（固定，窗口不可缩放）。
 const mainWindowInitialHeight = 580
@@ -367,7 +373,7 @@ function getPlatformDefaultShortcut(): string {
   return 'CommandOrControl+Space'
 }
 
-const defaultSettings: Settings = { shortcut: getPlatformDefaultShortcut(), theme: 'system', titleBarStyle: getPlatformTitleBarStyle(), searchHistoryEnabled: true, maxSearchHistory: 100, opacity: 96, sessionResetSeconds: 30, autoLaunch: false, autoUpdate: true, floatBallEnabled: true, floatBallAutoStart: true, apiBaseUrl: resolveDefaultApiBaseUrl(), syncEnabled: false, serverToken: '', webdavUrl: '', webdavUsername: '', webdavPassword: '', webdavRemotePath: '/ToolZen/backups' }
+const defaultSettings: Settings = { shortcut: getPlatformDefaultShortcut(), theme: 'system', titleBarStyle: getPlatformTitleBarStyle(), launcherLayout: 'grid', searchHistoryEnabled: true, maxSearchHistory: 100, opacity: 96, sessionResetSeconds: 30, autoLaunch: false, autoUpdate: true, floatBallEnabled: true, floatBallAutoStart: true, apiBaseUrl: resolveDefaultApiBaseUrl(), syncEnabled: false, serverToken: '', webdavUrl: '', webdavUsername: '', webdavPassword: '', webdavRemotePath: '/ToolZen/backups' }
 // 默认设置。
 const defaultData: AppData = { users: [], currentUserId: null, plugins: defaultPlugins, devPlugins: [], logs: [], searchHistory: [], recentLaunchers: [], pinnedLaunchers: [], settings: defaultSettings }
 // 默认应用数据。
@@ -410,6 +416,14 @@ function normalizeTitleBarStyle(value?: unknown): Settings['titleBarStyle'] {
 }
 
 /**
+ * 规范化启动项排布方式：只认 grid / list，其余（老配置没有这个字段、或被改坏）
+ * 一律回落到 grid，也就是这个设置项加进来之前的唯一形态。
+ */
+function normalizeLauncherLayout(value?: unknown): Settings['launcherLayout'] {
+  return value === 'grid' || value === 'list' ? value : 'grid'
+}
+
+/**
  * 规范化设置对象，补齐缺失字段并校正合法范围。
  */
 function normalizeSettings(settings?: Partial<Settings> & Record<string, unknown>): Settings {
@@ -427,6 +441,7 @@ function normalizeSettings(settings?: Partial<Settings> & Record<string, unknown
     shortcut: merged.shortcut,
     theme: merged.theme,
     titleBarStyle: normalizeTitleBarStyle(merged.titleBarStyle),
+    launcherLayout: normalizeLauncherLayout(merged.launcherLayout),
     searchHistoryEnabled: merged.searchHistoryEnabled,
     maxSearchHistory: merged.maxSearchHistory,
     opacity: merged.opacity,
@@ -3863,6 +3878,10 @@ const FLOAT_BALL_SIZE = FLOAT_BALL_DIAMETER + FLOAT_BALL_PADDING * 2
 // 悬浮球窗口边长（正方形，圆角由页面画）。
 const FLOAT_BALL_HOVER_SCALE = 1.06
 // 悬停时的放大倍数，放大出来的部分必须落在 FLOAT_BALL_PADDING 之内。
+const FLOAT_BALL_LOGO_RATIO = 0.79
+// logo 直径占可见圆直径的比例，也就是白圈留多厚：44 ×（1 - 0.79）÷ 2 ≈ 4.6px，
+// 加上图标自带那 2% 的抗锯齿边，实际约 5px——正好是改之前那圈 10px 的一半。
+// 前提是 build/float-ball-icon.png 满幅无透明边，冒烟里拿这个常量跟实测覆盖率对着量。
 const FLOAT_BALL_SHADOW_OFFSET_Y = 1
 // 投影向下偏移。
 const FLOAT_BALL_SHADOW_BLUR = 4
@@ -3964,6 +3983,49 @@ function getFloatBallIconDataUrl(): string {
   return floatBallIconDataUrl
 }
 
+/**
+ * 量一遍悬浮球上 logo 实际占可见圆的比例：#logo 那个百分比，乘上图标自身不透明区域占整张图的比例。
+ * 两者要一起量。图标一旦又带上一圈透明边（重新导出时很容易带回来），
+ * CSS 里的百分比就管不住实际留白了——白圈会悄悄变厚一圈，而 CSS 那一侧一个字都没改，
+ * 只盯着样式表永远看不出来。这就是「白色部分离 logo 太远」那次的成因。
+ */
+function measureFloatBallLogoCoverage(): number {
+  try {
+    const icon = nativeImage.createFromPath(join(__dirname, '../../build/float-ball-icon.png'))
+    if (icon.isEmpty()) return 0
+    const size = icon.getSize()
+    // 图标的逻辑尺寸（DIP）。
+    const bitmap = icon.toBitmap()
+    // 逐像素的 BGRA 缓冲，第四个字节是 alpha。
+    if (size.width <= 0 || size.height <= 0 || bitmap.length < 4) return 0
+    const scale = Math.sqrt(bitmap.length / 4 / (size.width * size.height))
+    // 位图是按图片的缩放因子给的，未必等于逻辑尺寸，按面积反推一遍。
+    const pixelWidth = Math.round(size.width * scale)
+    const pixelHeight = Math.round(size.height * scale)
+    if (pixelWidth <= 0 || pixelHeight <= 0 || bitmap.length < pixelWidth * pixelHeight * 4) return 0
+    let minX = pixelWidth
+    let minY = pixelHeight
+    let maxX = -1
+    let maxY = -1
+    // 不透明区域的包围盒。阈值取 8，把圆边那圈抗锯齿的羽化也算进来。
+    for (let y = 0; y < pixelHeight; y += 1) {
+      for (let x = 0; x < pixelWidth; x += 1) {
+        if (bitmap[(y * pixelWidth + x) * 4 + 3] <= 8) continue
+        if (x < minX) minX = x
+        if (x > maxX) maxX = x
+        if (y < minY) minY = y
+        if (y > maxY) maxY = y
+      }
+    }
+    if (maxX < 0) return 0
+    const opaqueRatio = Math.max(maxX - minX + 1, maxY - minY + 1) / Math.max(pixelWidth, pixelHeight)
+    // 不透明区域占整张图的比例。满幅图是 1，带一圈透明边就小于 1。
+    return FLOAT_BALL_LOGO_RATIO * opaqueRatio
+  } catch {
+    return 0
+  }
+}
+
 /** 判断消息是否来自悬浮球窗口：preload 对所有窗口都开着，别让别的页面借道搬悬浮球。 */
 function isFloatBallContents(contentsId: number): boolean {
   return Boolean(floatBallWindow && !floatBallWindow.isDestroyed() && floatBallWindow.webContents.id === contentsId)
@@ -4028,8 +4090,12 @@ function buildFloatBallHtml(): string {
     `#ball:hover{opacity:1;transform:scale(${FLOAT_BALL_HOVER_SCALE});}`,
     '#ball:active{transform:scale(0.96);}',
     '#ball.fallback{background:#111;}',
-    '#logo{width:72%;height:72%;border-radius:50%;object-fit:contain;-webkit-user-drag:none;pointer-events:none;}',
-    // 角标压在圆的右上，尺寸跟着 44px 的圆收过：再大一点就把 logo 盖掉了。
+    // logo 占圆的比例。build/float-ball-icon.png 已裁成满幅（黑圆顶到图片四边），
+    // 所以这个百分比就是实际的：白圈厚度 = 44 ×（1 - 0.79）÷ 2 ≈ 4.6px。
+    // 图标以前自带一圈 22% 的透明边，两层留白叠起来，白圈实际有 10px 宽——
+    // 也就是「白色部分离 logo 太远」的来处，光调这里的百分比治不了。
+    `#logo{width:${FLOAT_BALL_LOGO_RATIO * 100}%;height:${FLOAT_BALL_LOGO_RATIO * 100}%;border-radius:50%;object-fit:contain;-webkit-user-drag:none;pointer-events:none;}`,
+    // 角标压在圆的右上，尺寸跟着 44px 的圆收过。
     '#dot{position:absolute;top:4px;right:4px;width:9px;height:9px;border-radius:50%;',
     'background:#ff4d4f;border:2px solid rgba(255,255,255,0.95);display:none;pointer-events:none;}',
     '</style></head><body>',
@@ -5710,6 +5776,9 @@ async function runTrayClickToggleSmoke(): Promise<{ shown: boolean; hidden: bool
  * 红点算进 passed 是因为冒烟环境在模块加载时就固定播了一个可用版本
  * （seedSmokeApplicationUpdate，早于建窗），页面拉状态时那面必然已经是 true。
  *
+ * logoCoverage 量的是 logo 实际占可见圆的比例，图标自带的透明边也算进去：
+ * 重新导出图标时很容易带回一圈透明边，那时 CSS 里的百分比就管不住实际留白，白圈会悄悄变厚。
+ *
  * hoverFits 量的是「悬停放大之后连投影一起还留在窗口里」。窗口边缘就是硬裁剪线，
  * 圆一旦贴着窗口画，放大时四条边先被切平，用户看到的就是个八边形——这一位专门钉住这件事。
  *
@@ -5726,6 +5795,7 @@ async function runFloatBallSmoke(): Promise<{
   visible: boolean
   round: boolean
   iconLoaded: boolean
+  logoCoverage: number
   dotVisible: boolean
   hoverFits: boolean
   hiddenBeforeClick: boolean
@@ -5742,7 +5812,7 @@ async function runFloatBallSmoke(): Promise<{
   autoStartPersisted: boolean
   passed: boolean
 }> {
-  const failed = { visible: false, round: false, iconLoaded: false, dotVisible: false, hoverFits: false, hiddenBeforeClick: false, clickShownWindow: false, offscreenClamped: false, snappedToEdge: false, menuFocusHandoff: false, menuKeepsTaskbarClean: false, menuOffersRestart: false, menuRestartRelaunches: false, hiddenByMenu: false, restoredByTray: false, trayLabelFollowsState: false, autoStartPersisted: false, passed: false }
+  const failed = { visible: false, round: false, iconLoaded: false, logoCoverage: 0, dotVisible: false, hoverFits: false, hiddenBeforeClick: false, clickShownWindow: false, offscreenClamped: false, snappedToEdge: false, menuFocusHandoff: false, menuKeepsTaskbarClean: false, menuOffersRestart: false, menuRestartRelaunches: false, hiddenByMenu: false, restoredByTray: false, trayLabelFollowsState: false, autoStartPersisted: false, passed: false }
   // 悬浮球或主窗口缺失时的失败态。
   if (!floatBallWindow || floatBallWindow.isDestroyed() || !mainWindow) return failed
   const ballWindow = floatBallWindow
@@ -5910,6 +5980,7 @@ async function runFloatBallSmoke(): Promise<{
     visible,
     round,
     iconLoaded: Boolean(painted?.icon),
+    logoCoverage: measureFloatBallLogoCoverage(),
     dotVisible: Boolean(painted?.dot),
     hoverFits: Boolean(painted?.fits),
     hiddenBeforeClick,
@@ -6176,7 +6247,10 @@ async function emitSmokeStatus(): Promise<void> {
   // 当前显示器尺寸下预期使用的固定顶部距离。
   const configuredShortcut = readData().settings.shortcut
   // 当前配置的全局快捷键。
-  const status = { windowVisible: isMainWindowPresented(), windowBounds, windowVerticalCenterOffset, windowTopOffset, expectedWindowTopOffset, taskbarHidden: mainWindowSkipsTaskbar, configuredShortcut, windowToggleSmoke, shortcutClipboardSearchSmoke, pluginFixedHeightSmoke, applicationLaunchHideSmoke, windowRecallAfterBlurSmoke, trayClickToggleSmoke, floatBallSmoke, nativeDialogVisibilitySmoke, restoreVisibilitySmoke, updateDialogVisibilitySmoke, updateVisibilityHandoffSmoke, trayReady: Boolean(tray), trayMenuLabels, shortcutRegistered, applicationCount: applications.length, applicationIconCount, qqApplicationCount, qqApplicationIconCount, qqApplicationPngIconCount, uninstallApplicationCount, rendererSmoke, localDataSmoke }
+  const applicationIconSize = nativeImage.createFromPath(applicationIconPath).getSize()
+  // 打包运行时实际解出的应用图标尺寸。图标资源没进 files 白名单、或者导出成了 Electron 解不了的
+  // 格式时，这里会是 0×0——那时任务栏和托盘都会退回宿主 exe 的图标，界面上看不出报错。
+  const status = { appUserModelId: process.platform === 'win32' ? applicationUserModelId : '', applicationIconSize, windowVisible: isMainWindowPresented(), windowBounds, windowVerticalCenterOffset, windowTopOffset, expectedWindowTopOffset, taskbarHidden: mainWindowSkipsTaskbar, configuredShortcut, windowToggleSmoke, shortcutClipboardSearchSmoke, pluginFixedHeightSmoke, applicationLaunchHideSmoke, windowRecallAfterBlurSmoke, trayClickToggleSmoke, floatBallSmoke, nativeDialogVisibilitySmoke, restoreVisibilitySmoke, updateDialogVisibilitySmoke, updateVisibilityHandoffSmoke, trayReady: Boolean(tray), trayMenuLabels, shortcutRegistered, applicationCount: applications.length, applicationIconCount, qqApplicationCount, qqApplicationIconCount, qqApplicationPngIconCount, uninstallApplicationCount, rendererSmoke, localDataSmoke }
   // 桌面烟测状态。
   const serializedStatus = JSON.stringify(status)
   // 序列化后的烟测状态。
@@ -6212,6 +6286,17 @@ async function getRendererSmokeStatus(applicationSearchTerm: string): Promise<Re
         input.dispatchEvent(new Event('input', { bubbles: true }));
       };
       // 输入框值更新方法。
+      /**
+       * 设置下拉框值并触发 Vue change 事件。
+       * v-model 在 <select> 上听的是 change 而不是 input，所以不能套用 setInputValue。
+       */
+      const setSelectValue = (select, value) => {
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, 'value').set;
+        // 原生下拉框值设置器。
+        setter.call(select, value);
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+      };
+      // 下拉框值更新方法。
       /**
        * 等待渲染层完成响应式更新。
        */
@@ -6547,7 +6632,121 @@ async function getRendererSmokeStatus(applicationSearchTerm: string): Promise<Re
       // 最近使用启动项标题。
       const launcherTitleWhiteSpace = launcherTitle ? getComputedStyle(launcherTitle).whiteSpace : '';
       // 最近使用标题换行方式。
-      return { applicationImageCount, applicationLetterIconCount, qqImageCount, qqLetterIconCount, iconTitleWhiteSpace, launcherTitleWhiteSpace, navigationControlCount, profileButtonCount, profileButtonIsCircular, profileOpensSettings, prefersReducedMotion, personalCenterFillsWorkspace, personalCenterHasNoModalOverlay, personalCenterScrollable, personalCenterHeightTransitionSmooth, personalCenterOffsetLeft, personalCenterOffsetTop, personalCenterWidthDelta, personalCenterHeightDelta, settingsAccountDefaultVisible, accountPanelSingleColumn, accountSectionCount, accountSectionsDoNotOverlap, settingsSidebarNavigationWorks, settingsControlTypesGrouped, settingsToggleHeightsUniform, settingsSystemThemeFollowsOs, settingsUpdateEntryDotVisible, settingsUpdateCheckDotVisible, manualUpdateConfirmVisible, manualUpdateConfirmHasDetails, updateConfirmOpenBeforeLeaving, updateConfirmClosedAfterLeaving, updateConfirmAbsentOnReopen, availableWindowHeight, settingsWindowHeight, adaptiveWindowHeight, shortcutRerecordCtrlSpace, shortcutRecordingResetAfterViewChange, webDavUrlInputPresent, webDavRemotePathDefault, webDavTestButtonPresent, webDavBackupButtonPresent, webDavBackupSelectPresent, webDavRefreshButtonPresent, webDavRestoreButtonPresent, legacySyncButtonsAbsent, bodyFontSize, searchInputFontSize, searchBoxHeight, recentTileCount, recentTitles, recentToggleVisible, recentToggleText, recentInitiallyExpanded, recentCollapsedHeight, recentScrollHeight, recentFirstRowHeight, recentTileWidth, recentIconWidth, recentColumnGap, recentHeightTransitionSmooth, recentExpanded, recentExpandedHeight, recentExpandedScrollHeight, recentCollapseText, recentCollapsedAfterToggle };
+      const gridLayoutRowHeight = recentTiles[0]?.getBoundingClientRect().height || 0;
+      // 切换之前（图标网格）的单行高度，作为列表排布的对照。
+      const gridLayoutColumnCount = recentGrid ? getComputedStyle(recentGrid).gridTemplateColumns.split(' ').filter((column) => column.trim().length > 0).length : 0;
+      // 图标网格的列数。
+      profileButton?.click();
+      await wait(220);
+      document.querySelector('.settings-sidebar-settings')?.click();
+      await wait(220);
+      const launcherLayoutSelect = document.querySelector('[data-testid="launcher-layout-select"]');
+      // 应用列表样式下拉框。
+      const launcherLayoutSelectPresent = Boolean(launcherLayoutSelect);
+      // 设置页是否有应用列表样式这一项。
+      const launcherLayoutDefaultsToGrid = launcherLayoutSelect?.value === 'grid';
+      // 默认值是否为图标网格，也就是这个设置项加进来之前的唯一形态。
+      if (launcherLayoutSelect) setSelectValue(launcherLayoutSelect, 'list');
+      await wait(240);
+      document.querySelector('.settings-modal-close')?.click();
+      await waitForPersonalCenterClosed(settingsWindowHeight);
+      await wait(360);
+      // 等网格重测：切换样式后 App.vue 的 watch 会重跑 updateAllLauncherOverflow 与窗口高度同步。
+      const listGrid = document.querySelector('.recent-grid');
+      // 列表排布下的最近使用网格。
+      const listTiles = Array.from(document.querySelectorAll('.recent-grid .launcher-tile'));
+      // 列表排布下的启动项。
+      const listLayoutApplied = Boolean(listGrid?.classList.contains('tile-grid-list')) && listTiles.length > 0 && listTiles.every((node) => node.classList.contains('tile-list-item'));
+      // 列表修饰类是否落到网格与每一项上。
+      const listLayoutColumnCount = listGrid ? getComputedStyle(listGrid).gridTemplateColumns.split(' ').filter((column) => column.trim().length > 0).length : 0;
+      // 列表排布的列数，应为单列。
+      const listLayoutRowHeight = listTiles[0]?.getBoundingClientRect().height || 0;
+      // 列表排布的单行高度，应明显低于图标网格。
+      const listLayoutRowWidth = listTiles[0]?.getBoundingClientRect().width || 0;
+      // 列表排布的单行宽度，单列时应铺满网格。
+      const listLayoutGridWidth = listGrid?.getBoundingClientRect().width || 0;
+      // 列表排布下网格自身宽度。
+      const listLayoutIconLeftOfLabel = (() => {
+        const icon = listTiles[0]?.querySelector('.tile-image, .tile-icon');
+        // 首项图标。
+        const label = listTiles[0]?.querySelector('strong');
+        // 首项标题。
+        if (!icon || !label) return false;
+        return icon.getBoundingClientRect().right <= label.getBoundingClientRect().left + 1;
+      })();
+      // 图标是否横排在标题左侧（网格里是竖排，图标在上）。
+      const listDetailElement = listTiles[0]?.querySelector('.tile-list-detail');
+      // 首项右侧的路径/描述。
+      const listLayoutDetailText = listDetailElement?.textContent?.trim() || '';
+      // 右侧文本内容。
+      const listLayoutDetailRightOfLabel = (() => {
+        const label = listTiles[0]?.querySelector('strong');
+        // 首项标题。
+        if (!listDetailElement || !label) return false;
+        return listDetailElement.getBoundingClientRect().left >= label.getBoundingClientRect().right - 1;
+      })();
+      // 右侧文本是否排在标题右边（而不是挤在标题下面或压在标题上）。
+      const listLayoutDetailRightInset = (() => {
+        const rowBounds = listTiles[0]?.getBoundingClientRect();
+        // 首行边界。
+        if (!listDetailElement || !rowBounds) return -1;
+        return rowBounds.right - listDetailElement.getBoundingClientRect().right;
+      })();
+      // 右侧文本离行右边缘还差多少。加这段就是为了填掉右半边那片空白，
+      // 只判「在标题右边」不够——它待在标题右边一点点、右侧照旧空着，也算通过。
+      const listLayoutCollapsedHeight = listGrid?.clientHeight || 0;
+      // 列表排布收起高度。
+      const listLayoutRowGap = listGrid ? Number.parseFloat(getComputedStyle(listGrid).rowGap) || 0 : 0;
+      // 列表排布的行间距。
+      const listLayoutRowsFromHeight = (height) => (listLayoutRowHeight > 0 ? Math.round((height + listLayoutRowGap) / (Math.ceil(listLayoutRowHeight) + listLayoutRowGap)) : 0);
+      // 由可见高度反推露出的整行数。行高取 Math.ceil，跟 App.vue 写 max-height 时的取整方式对齐，
+      // 否则 46.4 这种小数行高攒到第十行就差出小半行，10 行会被算成 9 行。
+      const listLayoutCollapsedClientWidth = listGrid?.clientWidth || 0;
+      // 收起态（overflow: hidden，没有滚动条）的可视宽度，作为下面量滚动条占宽的基准。
+      const listLayoutCollapsedRows = listLayoutRowsFromHeight(listLayoutCollapsedHeight);
+      // 列表排布收起时露出的行数。塌行的老毛病也在这里露出来：瓦片带 overflow:hidden，
+      // 作为网格项的自动最小尺寸是 0，行轨道量不到内容高度，收起高度会掉到十几像素、行数算成 0。
+      const listToggle = document.querySelector('.launcher-toolbar .launcher-expand-button');
+      // 列表排布下最近使用的展开按钮（切换排布后重新查，节点可能已被替换）。
+      const listLayoutToggleVisible = Boolean(listToggle);
+      // 展开按钮是否还在。收起 5 行、种子 12 项，仍必须判定为溢出，否则下面的展开根本没入口，
+      // 高度与滚动两条断言会一起变成废话。
+      listToggle?.click();
+      await wait(460);
+      const listLayoutExpandedHeight = listGrid?.clientHeight || 0;
+      // 列表排布展开高度。
+      const listLayoutExpandedRows = listLayoutRowsFromHeight(listLayoutExpandedHeight);
+      // 列表排布展开后露出的行数。
+      const listLayoutExpandedScrollHeight = listGrid?.scrollHeight || 0;
+      // 展开后的内容总高度。种子 12 项 > 上限 10 行，它必须仍高于可见高度，
+      // 也就是确实还有内容被裁在外面——不然「可滚动」无从谈起。
+      const listLayoutScrollableWhenExpanded = Boolean(listGrid?.classList.contains('scrollable'));
+      // 展开到上限后是否把余下的行交给网格自身滚动。
+      const listLayoutScrollbarGutter = listLayoutCollapsedClientWidth - (listGrid?.clientWidth || 0);
+      // 滚动条实际吃掉的宽度。样式表里有一条给图标网格用的「隐藏滚动条」规则
+      //（8 列 1fr 会因为那 6px 整体重排），它会顺手把列表排布的滚动条也藏掉：
+      // 那时 overflow-y: auto 照样能滚，但界面上一点提示都没有，看着就是「到 10 行就没了」。
+      // 所以这里不看类名，直接量宽度差——藏起来的滚动条量出来是 0。
+      listToggle?.click();
+      await wait(400);
+      // 收回去。后面还要切回图标网格，展开态带过去会让窗口高度同步按列表的行数跑一遍。
+      profileButton?.click();
+      await wait(220);
+      document.querySelector('.settings-sidebar-settings')?.click();
+      await wait(220);
+      const restoreLayoutSelect = document.querySelector('[data-testid="launcher-layout-select"]');
+      // 复位用的下拉框（重新进设置页后是新的节点）。
+      if (restoreLayoutSelect) setSelectValue(restoreLayoutSelect, 'grid');
+      await wait(240);
+      document.querySelector('.settings-modal-close')?.click();
+      await waitForPersonalCenterClosed(settingsWindowHeight);
+      await wait(360);
+      const layoutRestoredToGrid = !document.querySelector('.recent-grid')?.classList.contains('tile-grid-list');
+      // 是否能切回图标网格。切换必须是双向的，不然改完就回不去了。
+      const gridLayoutDetailAbsent = !document.querySelector('.recent-grid .tile-list-detail');
+      // 图标网格下不该渲染那段路径。网格瓦片只有 95×95，图标下面就一行标题，
+      // 多塞一段路径要么把行顶高、要么盖住标题——所以它是列表排布独有的。
+      return { launcherLayoutSelectPresent, launcherLayoutDefaultsToGrid, listLayoutApplied, listLayoutColumnCount, listLayoutRowHeight, listLayoutRowWidth, listLayoutGridWidth, listLayoutIconLeftOfLabel, listLayoutDetailText, listLayoutDetailRightOfLabel, listLayoutDetailRightInset, gridLayoutDetailAbsent, listLayoutCollapsedHeight, listLayoutRowGap, listLayoutCollapsedRows, listLayoutToggleVisible, listLayoutExpandedHeight, listLayoutExpandedRows, listLayoutExpandedScrollHeight, listLayoutScrollableWhenExpanded, listLayoutScrollbarGutter, layoutRestoredToGrid, gridLayoutRowHeight, gridLayoutColumnCount, applicationImageCount, applicationLetterIconCount, qqImageCount, qqLetterIconCount, iconTitleWhiteSpace, launcherTitleWhiteSpace, navigationControlCount, profileButtonCount, profileButtonIsCircular, profileOpensSettings, prefersReducedMotion, personalCenterFillsWorkspace, personalCenterHasNoModalOverlay, personalCenterScrollable, personalCenterHeightTransitionSmooth, personalCenterOffsetLeft, personalCenterOffsetTop, personalCenterWidthDelta, personalCenterHeightDelta, settingsAccountDefaultVisible, accountPanelSingleColumn, accountSectionCount, accountSectionsDoNotOverlap, settingsSidebarNavigationWorks, settingsControlTypesGrouped, settingsToggleHeightsUniform, settingsSystemThemeFollowsOs, settingsUpdateEntryDotVisible, settingsUpdateCheckDotVisible, manualUpdateConfirmVisible, manualUpdateConfirmHasDetails, updateConfirmOpenBeforeLeaving, updateConfirmClosedAfterLeaving, updateConfirmAbsentOnReopen, availableWindowHeight, settingsWindowHeight, adaptiveWindowHeight, shortcutRerecordCtrlSpace, shortcutRecordingResetAfterViewChange, webDavUrlInputPresent, webDavRemotePathDefault, webDavTestButtonPresent, webDavBackupButtonPresent, webDavBackupSelectPresent, webDavRefreshButtonPresent, webDavRestoreButtonPresent, legacySyncButtonsAbsent, bodyFontSize, searchInputFontSize, searchBoxHeight, recentTileCount, recentTitles, recentToggleVisible, recentToggleText, recentInitiallyExpanded, recentCollapsedHeight, recentScrollHeight, recentFirstRowHeight, recentTileWidth, recentIconWidth, recentColumnGap, recentHeightTransitionSmooth, recentExpanded, recentExpandedHeight, recentExpandedScrollHeight, recentCollapseText, recentCollapsedAfterToggle };
     })()
   `) as Promise<RendererSmokeStatus>
 }
@@ -8165,7 +8364,6 @@ function registerIpc(): void {
     syncTitleBarStyleSetting(data.settings.titleBarStyle)
     broadcastAppDataChanged('settings', event.sender.id)
     startApplicationUpdateScheduler()
-    if (data.settings.syncEnabled && data.settings.serverToken) await requestServer(data.settings, '/api/user/settings', { method: 'PUT', body: JSON.stringify({ settings: data.settings }) })
     return data.settings
   })
   ipcMain.handle('settings:auto-launch-status', () => {
@@ -8364,7 +8562,8 @@ function runQuitRaceSmoke(): void {
 }
 
 app.whenReady().then(async () => {
-  if (process.platform === 'win32') app.setAppUserModelId('ToolZen')
+  if (process.platform === 'win32') app.setAppUserModelId(applicationUserModelId)
+  // 任务栏分组身份。必须与安装器写进快捷方式的 AppUserModelID 一致，见 applicationUserModelId。
   // 图标缓存要在任何一次应用扫描之前就位，否则首屏会白白错过所有已落盘的图标。
   initializeApplicationIconCache(app.getPath('userData'))
   // 冒烟的 userData 是隔离的空目录，先热一小批图标再建窗（为什么必须在建窗之前，见函数注释）。

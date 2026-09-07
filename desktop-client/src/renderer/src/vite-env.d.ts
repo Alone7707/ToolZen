@@ -429,6 +429,8 @@ type Settings = {
   theme: 'light' | 'dark' | 'system'
   /** 独立窗口自绘标题栏的风格；缺失或非法时由主进程按本机平台补默认。 */
   titleBarStyle: 'mac' | 'win'
+  /** 主界面启动项的排布方式：grid 为多列图标网格，list 为单列列表。缺失或非法时由主进程补 grid。 */
+  launcherLayout: 'grid' | 'list'
   searchHistoryEnabled: boolean
   maxSearchHistory: number
   opacity: number

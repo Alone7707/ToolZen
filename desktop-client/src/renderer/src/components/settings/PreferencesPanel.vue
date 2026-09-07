@@ -134,6 +134,16 @@ function cancelOpacity(): void {
 
         <div class="settings-row-divider" aria-hidden="true"></div>
 
+        <label class="settings-row">
+          <span class="settings-row-label">应用列表样式</span>
+          <select v-model="settings.launcherLayout" class="settings-inline-select" data-testid="launcher-layout-select">
+            <option value="grid">图标网格</option>
+            <option value="list">列表</option>
+          </select>
+        </label>
+
+        <div class="settings-row-divider" aria-hidden="true"></div>
+
         <!-- 只影响插件独立窗口与开发者专区窗口的自绘标题栏；主窗体没有这套标题栏。 -->
         <label class="settings-row">
           <span class="settings-row-label">窗口标题栏</span>
