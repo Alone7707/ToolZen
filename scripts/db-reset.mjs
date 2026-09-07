@@ -12,7 +12,6 @@ dotenv.config()
 
 const KNOWN_TABLES = [
   'users',
-  'user_settings',
   'plugins',
   'plugin_settings',
   'user_plugins',

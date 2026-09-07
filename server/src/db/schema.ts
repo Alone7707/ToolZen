@@ -149,20 +149,6 @@ const usersTable: TableDefinition = {
   ]
 }
 
-/** 用户设置表。 */
-const userSettingsTable: TableDefinition = {
-  name: 'user_settings',
-  comment: '用户设置表',
-  columns: [
-    { name: 'id', kind: 'pk', comment: '设置ID' },
-    { name: 'user_id', kind: 'bigint', default: 1, comment: '用户ID' },
-    { name: 'settings_json', kind: 'text', nullable: true, comment: '设置JSON' },
-    { name: 'created_at', kind: 'datetime', defaultNow: true, comment: '创建时间' },
-    { name: 'updated_at', kind: 'datetime', defaultNow: true, onUpdateNow: true, comment: '更新时间' }
-  ],
-  indexes: [{ name: 'uk_user_id', columns: ['user_id'], unique: true }]
-}
-
 /** 插件表。 */
 const pluginsTable: TableDefinition = {
   name: 'plugins',
@@ -512,7 +498,6 @@ const appReleasesTable: TableDefinition = {
 /** 全部表定义，顺序即建表顺序。 */
 export const TABLES: TableDefinition[] = [
   usersTable,
-  userSettingsTable,
   pluginsTable,
   pluginSettingsTable,
   userPluginsTable,

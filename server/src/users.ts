@@ -156,7 +156,6 @@ export async function purgeUser(db: DbClient, userId: number): Promise<boolean> 
     const result = await connection.exec('DELETE FROM users WHERE id = ? AND deleted_at IS NOT NULL', [userId])
     purged = Number(result.affectedRows || 0) > 0
     if (!purged) return
-    await connection.exec('DELETE FROM user_settings WHERE user_id = ?', [userId])
     await connection.exec('DELETE FROM plugin_settings WHERE user_id = ?', [userId])
     await connection.exec('DELETE FROM user_plugins WHERE user_id = ?', [userId])
     await connection.exec('DELETE FROM plugins WHERE user_id = ?', [userId])
