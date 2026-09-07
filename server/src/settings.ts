@@ -42,7 +42,7 @@ export const ENV_ONLY_KEYS = [
 export type SettingType = 'string' | 'number' | 'boolean' | 'select' | 'list' | 'image'
 
 /** 配置分组，前端按此分区渲染。 */
-export type SettingGroup = 'email' | 'imageBed' | 'rateLimit' | 'network' | 'donation' | 'release' | 'maintenance' | 'site'
+export type SettingGroup = 'email' | 'imageBed' | 'rateLimit' | 'security' | 'network' | 'donation' | 'release' | 'maintenance' | 'site'
 
 /** 单个配置项的定义。 */
 export type SettingDefinition = {
@@ -476,6 +476,27 @@ export const SETTING_DEFINITIONS: SettingDefinition[] = [
     // 下限刻意不设成 1：设成 1 意味着一个窗口只能试一次登录，自己也进不来。
     min: 3,
     max: 100000
+  },
+
+  {
+    key: 'LOGIN_CAPTCHA_ENABLED',
+    group: 'security',
+    label: '后台登录滑块验证码',
+    type: 'boolean',
+    envKeys: ['LOGIN_CAPTCHA_ENABLED'],
+    fallback: 'true',
+    hint: '开：登录前需拖动拼图对齐缺口，服务端校验通过才放行。只影响后台管理，桌面客户端登录不受影响'
+  },
+  {
+    key: 'LOGIN_CAPTCHA_TOLERANCE',
+    group: 'security',
+    label: '拼图对齐容差（像素）',
+    type: 'number',
+    envKeys: ['LOGIN_CAPTCHA_TOLERANCE'],
+    fallback: '6',
+    min: 2,
+    max: 20,
+    hint: '把拼图块拖到离缺口多近算对齐。过小人手难拖，过大会放进来一截对不准的'
   },
 
   {

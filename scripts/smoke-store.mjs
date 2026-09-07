@@ -195,7 +195,10 @@ async function run() {
       ADMIN_USERNAME: 'smoke_store_founder',
       ADMIN_PASSWORD: 'founder123456',
       API_RATE_LIMIT_MAX: '5000',
-      AUTH_RATE_LIMIT_MAX: '500'
+      AUTH_RATE_LIMIT_MAX: '500',
+      // 关掉后台登录的滑块验证码：这组用例探的是商店与权限闸门，不该被三步验证流程挡住。
+      // 验证码自己的回归在 pnpm smoke:login-captcha。
+      LOGIN_CAPTCHA_ENABLED: 'false'
     },
     stdio: ['ignore', 'pipe', 'pipe']
   })

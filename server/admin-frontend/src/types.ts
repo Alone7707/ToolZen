@@ -404,7 +404,7 @@ export type LoginLogsResponse = Paged<LoginLog> & {
 export type SettingType = 'string' | 'number' | 'boolean' | 'select' | 'list' | 'image'
 
 /** 配置分组，页面按此分区。maintenance 归到备份 tab 而不是配置 tab。 */
-export type SettingGroup = 'email' | 'imageBed' | 'rateLimit' | 'network' | 'donation' | 'release' | 'maintenance' | 'site'
+export type SettingGroup = 'email' | 'imageBed' | 'rateLimit' | 'security' | 'network' | 'donation' | 'release' | 'maintenance' | 'site'
 
 /** 配置值的来源：库里配的 / 环境变量 / 兜底默认值。 */
 export type SettingSource = 'db' | 'env' | 'default'
@@ -602,4 +602,33 @@ export type ImportedAppRelease = AppRelease & {
   prunedReleases: { id: number; version: string }[]
   tag: string
   prerelease: boolean
+}
+
+/**
+ * 后台登录滑块验证码的题面（GET /api/admin/auth/captcha）。
+ *
+ * 缺口的横坐标不在里面，那是答案，只存在服务端。pieceY 必须给：前端要靠它
+ * 把拼图块摆到与缺口同一行，只留横向一个自由度。
+ */
+export type LoginCaptcha = {
+  /** 关掉验证码时只回这一项，其余字段都不带。 */
+  enabled: boolean
+  id?: string
+  /** 挖了缺口的底图，data URL。 */
+  background?: string
+  /** 抠出来的拼图块，data URL，带 alpha。 */
+  piece?: string
+  /** 底图的像素宽高。前端按容器宽度等比缩放，提交前要按缩放比折算回来。 */
+  width?: number
+  height?: number
+  /** 拼图块精灵图的边长。 */
+  pieceSize?: number
+  pieceY?: number
+  expiresIn?: number
+}
+
+/** 判题通过后拿到的一次性通行票（POST /api/admin/auth/captcha/verify）。 */
+export type LoginCaptchaTicket = {
+  token: string
+  expiresIn: number
 }

@@ -164,7 +164,10 @@ async function run() {
       ADMIN_PASSWORD: founderPassword,
       ADMIN_EMAIL: 'smoke_fb_founder@example.com',
       API_RATE_LIMIT_MAX: '5000',
-      AUTH_RATE_LIMIT_MAX: '500'
+      AUTH_RATE_LIMIT_MAX: '500',
+      // 关掉后台登录的滑块验证码：这组用例探的是反馈流转，不该被三步验证流程挡住。
+      // 验证码自己的回归在 pnpm smoke:login-captcha。
+      LOGIN_CAPTCHA_ENABLED: 'false'
     },
     stdio: ['ignore', 'pipe', 'pipe']
   })

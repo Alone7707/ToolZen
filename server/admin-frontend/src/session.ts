@@ -37,9 +37,9 @@ export function hasAdminPermission(permission: AdminPermission): boolean {
   return Boolean(state.user?.adminPermissions?.includes(permission))
 }
 
-/** 登录并载入身份。 */
-export async function login(username: string, password: string): Promise<UserProfile> {
-  const result = await loginRequest(username, password)
+/** 登录并载入身份。开启滑块验证码时先判题拿通行票，作为第三个参数传入。 */
+export async function login(username: string, password: string, captchaToken?: string): Promise<UserProfile> {
+  const result = await loginRequest(username, password, captchaToken)
   // 登录结果。
   setToken(result.token)
   state.user = result.userInfo

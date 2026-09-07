@@ -68,6 +68,13 @@ import { countPendingFeedback } from './feedback'
 import { registerFeedbackRoutes } from './feedback-routes'
 import { registerSqliteAdminRoutes } from './sqlite-admin'
 import {
+  consumeCaptchaTicket,
+  isLoginCaptchaEnabled,
+  issueSliderCaptcha,
+  verifySliderCaptcha,
+  type SliderCaptchaChallenge
+} from './captcha'
+import {
   ENV_ONLY_KEYS,
   SETTING_DEFINITIONS,
   getSettingBoolean,
@@ -233,10 +240,6 @@ type SearchResultItem = {
   recentAt: string
 }
 
-type UserSettingsSnapshot = Record<string, string | number | boolean>
-
-type UserSettingsByUser = Record<string, UserSettingsSnapshot>
-
 type PluginConfigValue = string | number | boolean
 
 type PluginConfigSnapshot = Record<string, PluginConfigValue>
@@ -248,8 +251,6 @@ type Database = {
   plugins: Plugin[]
   userPlugins: UserPluginItem[]
   logs: OperationLog[]
-  userSettings: UserSettingsSnapshot
-  userSettingsByUser: UserSettingsByUser
   userPluginConfigs: UserPluginConfigs
 }
 
@@ -320,8 +321,6 @@ const defaultDatabase: Database = {
   ],
   userPlugins: [],
   logs: [],
-  userSettings: {},
-  userSettingsByUser: {},
   userPluginConfigs: {}
 }
 // 默认开发数据。
@@ -447,8 +446,6 @@ function normalizeOwnedData(database: Database): Database {
     userId: plugin.pluginType === 'builtin' ? undefined : plugin.userId || 1
   }))
   database.logs = database.logs.map((item) => ({ ...item, userId: item.userId || 1 }))
-  database.userSettingsByUser = database.userSettingsByUser || {}
-  database.userSettingsByUser['1'] = database.userSettingsByUser['1'] || database.userSettings || {}
   database.userPluginConfigs = database.userPluginConfigs || {}
   database.userPluginConfigs['1'] = database.userPluginConfigs['1'] || {}
   for (const plugin of database.plugins) {
@@ -1016,6 +1013,9 @@ async function initializeDatabase(): Promise<void> {
   // 自定义命令功能已下线：清理旧库遗留表及其历史数据。
   await dropTable(db, 'clipboard_histories')
   // 服务端剪贴板历史功能已下线：清理旧库遗留表及其历史数据。
+  await dropTable(db, 'user_settings')
+  // 客户端设置回归纯本地：快捷键、主题、透明度这些只描述这一台机器上的偏好，
+  // 存到服务端只会在多设备之间互相覆盖，客户端也不再上传，连表带数据一起清掉。
   await seedOfficialStorePlugins(db)
   // 官方插件种子入库：元数据以代码内种子为准，保留库内下载量等运行时数据。
   await seedDeveloperGuide(db)
@@ -1048,7 +1048,6 @@ async function readDatabaseSnapshot(): Promise<Database> {
   // 软删除的账号不进快照：进来了就等于没删——列表、鉴权、统计全都走这一份数据。
   // 回收站与恢复因此看不到它们，那两条路由必须自己走直接 SQL。
   const userRows = await db.query<any>('SELECT * FROM users WHERE deleted_at IS NULL ORDER BY id ASC')
-  const userSettingRows = await db.query<any>('SELECT * FROM user_settings ORDER BY id ASC')
   const pluginRows = await db.query<any>('SELECT * FROM plugins ORDER BY id ASC')
   const pluginSettingRows = await db.query<any>('SELECT * FROM plugin_settings ORDER BY user_id ASC, plugin_id ASC, id ASC')
   const userPluginRows = await db.query<any>('SELECT * FROM user_plugins ORDER BY sort_order ASC, id ASC')
@@ -1070,13 +1069,6 @@ async function readDatabaseSnapshot(): Promise<Database> {
     createdAt: row.created_at ? toIsoString(row.created_at) : undefined
   }))
   // 用户数据。
-  const userSettingsByUser = (userSettingRows as any[]).reduce<UserSettingsByUser>((settingsMap, row) => {
-    settingsMap[String(row.user_id || 1)] = parseJsonValue<UserSettingsSnapshot>(row.settings_json, {})
-    return settingsMap
-  }, {})
-  // 按用户保存的设置快照。
-  const userSettings = userSettingsByUser['1'] || {}
-  // 用户设置快照。
   const plugins = (pluginRows as any[]).map((row) => ({
     id: Number(row.id),
     userId: row.user_id ? Number(row.user_id) : undefined,
@@ -1127,7 +1119,7 @@ async function readDatabaseSnapshot(): Promise<Database> {
     createdAt: toIsoString(row.created_at)
   }))
   // 操作日志数据。
-  const mergedDatabase = normalizeOwnedData({ ...defaultDatabase, users, userSettings, userSettingsByUser, userPluginConfigs, plugins: applyUserPluginStates(mergedPlugins, userPlugins), userPlugins, logs })
+  const mergedDatabase = normalizeOwnedData({ ...defaultDatabase, users, userPluginConfigs, plugins: applyUserPluginStates(mergedPlugins, userPlugins), userPlugins, logs })
   // 合并后的数据库快照。
   return {
     ...mergedDatabase,
@@ -1209,7 +1201,6 @@ async function loadRequestScope(request?: Request): Promise<RequestScope> {
 /** 快照基线：记录读取快照时各表存在的主键，写回时据此判断哪些行是被本次请求删掉的。 */
 type SnapshotBaseline = {
   users: Set<number>
-  userSettings: Set<number>
   plugins: Set<number>
   pluginSettings: Set<string>
   userPlugins: Set<number>
@@ -1232,7 +1223,6 @@ function collectPluginSettingKeys(database: Database): string[] {
 function captureBaseline(database: Database): SnapshotBaseline {
   return {
     users: new Set(database.users.map((item) => item.id)),
-    userSettings: new Set(Object.keys(database.userSettingsByUser || {}).map(Number)),
     plugins: new Set(database.plugins.map((item) => item.id)),
     pluginSettings: new Set(collectPluginSettingKeys(database)),
     userPlugins: new Set(database.userPlugins.map((item) => item.id)),
@@ -1310,18 +1300,6 @@ async function persistDatabase(scope: RequestScope): Promise<void> {
         )
       }
       await deleteRemovedRows(connection, 'users', 'id', baseline.users, new Set(database.users.map((item) => item.id)))
-
-      const userSettingsByUser = database.userSettingsByUser || { '1': database.userSettings || {} }
-      // 按用户保存的设置快照。
-      for (const [userId, settings] of Object.entries(userSettingsByUser)) {
-        await upsert(
-          connection,
-          'user_settings',
-          { user_id: Number(userId), settings_json: JSON.stringify(settings || {}) },
-          { conflicts: [['user_id']], update: ['settings_json'] }
-        )
-      }
-      await deleteRemovedRows(connection, 'user_settings', 'user_id', baseline.userSettings, new Set(Object.keys(userSettingsByUser).map(Number)))
 
       const userPlugins = normalizeUserPlugins(database.plugins, database.userPlugins, database.users)
       // 标准化后的用户插件状态。
@@ -1864,10 +1842,46 @@ app.post('/api/auth/login', async (request, response) => {
 })
 
 /**
+ * 后台登录滑块验证码：出一题。
+ *
+ * 关闭时也照常回包，只带 enabled: false，前端据此隐藏滑块、不再发判题请求——
+ * 登录页只有这一个探配置的入口，专门开一个接口给「是否启用」这种小事不值当。
+ */
+app.get('/api/admin/auth/captcha', async (_request, response) => {
+  const origin = requireRequestScope()
+  // 本次请求来源，用于把题绑到发起者身上。
+  if (!isLoginCaptchaEnabled()) {
+    response.json(ok({ enabled: false } as Partial<SliderCaptchaChallenge> & { enabled: boolean }))
+    return
+  }
+  response.json(ok({ enabled: true, ...issueSliderCaptcha(origin.ip) }))
+})
+
+/**
+ * 后台登录滑块验证码：判题，通过则签发一次性通行票。
+ *
+ * 判题本身不记登录日志：它还没有身份可言，记了只会刷屏。账要记在登录接口上，
+ * 票没核销掉或核销失败都在那里记一条。
+ */
+app.post('/api/admin/auth/captcha/verify', async (request, response) => {
+  const origin = requireRequestScope()
+  // 本次请求来源。
+  const result = verifySliderCaptcha((request.body || {}) as { id?: unknown; x?: unknown; duration?: unknown; points?: unknown }, origin.ip)
+  if (!result.ok) {
+    response.status(400).json({ code: 400, message: result.message, data: null })
+    return
+  }
+  response.json(ok({ token: result.token, expiresIn: result.expiresIn }))
+})
+
+/**
  * 后台专用登录入口。
  *
  * 账号密码校验与客户端登录保持一致，但只向创始人、管理员和开发者签发后台会话。
  * 普通用户即使拥有有效的客户端账号，也不能进入后台外壳。
+ *
+ * 开启滑块验证码（LOGIN_CAPTCHA_ENABLED，默认开）时，请求体里必须带一张
+ * 未用过的通行票——来自 /api/admin/auth/captcha 判题通过后的 token。
  */
 app.post('/api/admin/auth/login', async (request, response) => {
   const credentials = assertAuthCredentials(request.body || {})
@@ -1876,6 +1890,22 @@ app.post('/api/admin/auth/login', async (request, response) => {
   // 本次请求来源，用于后台登录审计。
   const attempted = String((request.body || {}).username || '').trim().slice(0, 50)
   // 用户输入的用户名原值。
+
+  if (isLoginCaptchaEnabled()) {
+    const ticketError = consumeCaptchaTicket((request.body || {}).captchaToken, origin.ip)
+    // 通行票核销结果，null 表示通过。
+    if (ticketError) {
+      await appendLoginLog(requireDbClient(), {
+        username: attempted,
+        success: false,
+        reason: ticketError,
+        ip: origin.ip,
+        userAgent: origin.userAgent
+      })
+      response.status(400).json({ code: 400, message: ticketError, data: null })
+      return
+    }
+  }
 
   if (typeof credentials === 'string') {
     await appendLoginLog(requireDbClient(), {
@@ -3048,13 +3078,9 @@ app.delete('/api/admin/users/:id/purge', async (request, response) => {
     database.userPlugins = database.userPlugins.filter((item) => item.userId !== targetId)
     for (const id of orphanUserPlugins) scope.baseline.userPlugins.delete(id)
   }
-  // 两份设置同理：它们在快照里是以 userId 为键的对象，留着会被 upsert 回写。
+  // 插件配置同理：它在快照里是以 userId 为键的对象，留着会被 upsert 回写。
   const settingsKey = String(targetId)
-  // 设置表在快照里的键。
-  if (database.userSettingsByUser?.[settingsKey]) {
-    delete database.userSettingsByUser[settingsKey]
-    scope.baseline.userSettings.delete(targetId)
-  }
+  // 插件配置在快照里的键。
   if (database.userPluginConfigs?.[settingsKey]) {
     for (const key of collectPluginSettingKeys(database)) {
       if (key.startsWith(`${settingsKey}:`)) scope.baseline.pluginSettings.delete(key)
@@ -3736,41 +3762,6 @@ app.delete('/api/admin/system/backups/:name', async (request, response) => {
   await writeDatabase(database)
 
   response.json(ok(describeBackups(admin), `已删除 ${name}`))
-})
-
-app.get('/api/user/settings', async (request, response) => {
-  const user = getAuthenticatedUser(request.headers.authorization)
-  // 当前认证用户。
-  if (!user) {
-    response.status(401).json({ code: 401, message: '未登录或登录状态已过期', data: null })
-    return
-  }
-
-  const database = readDatabase()
-  // 当前数据库。
-  response.json(ok(database.userSettingsByUser[String(user.id)] || (user.id === 1 ? database.userSettings : {}) || {}))
-})
-
-app.put('/api/user/settings', async (request, response) => {
-  const user = getAuthenticatedUser(request.headers.authorization)
-  // 当前认证用户。
-  if (!user) {
-    response.status(401).json({ code: 401, message: '未登录或登录状态已过期', data: null })
-    return
-  }
-
-  const database = readDatabase()
-  // 当前数据库。
-  const settings = request.body.settings || request.body || {}
-  // 待保存设置。
-  database.userSettingsByUser[String(user.id)] = settings
-  if (user.id === 1) {
-    database.userSettings = settings
-  }
-
-  appendLog(database, 'settings', 'user_settings', '保存用户设置', user.id)
-  await writeDatabase(database)
-  response.json(ok(settings, '保存成功'))
 })
 
 app.post('/api/auth/logout', async (request, response) => {

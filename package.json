@@ -18,6 +18,7 @@
     "smoke:store-roles": "pnpm --filter server build && node scripts/smoke-store-roles.mjs",
     "smoke:developer-application": "pnpm --filter server build && node scripts/smoke-developer-application.mjs",
     "smoke:feedback": "pnpm --filter server build && node scripts/smoke-feedback.mjs",
+    "smoke:login-captcha": "pnpm --filter server build && tsx scripts/smoke-login-captcha.ts",
     "smoke:dev-plugin-server": "tsx scripts/smoke-dev-plugin-server.ts",
     "smoke:developer-window": "pnpm --filter desktop-client build && node scripts/smoke-developer-window.mjs",
     "smoke:account-window": "pnpm --filter desktop-client build && node scripts/smoke-account-window.mjs",

@@ -61,6 +61,7 @@ const GROUPS: { key: SettingGroup; title: string; description: string }[] = [
   { key: 'email', title: '邮件发信', description: '注册验证码走这套 SMTP；主机、账号、密码缺任意一项，验证码都发不出去' },
   { key: 'imageBed', title: '图床', description: '用户头像上传到这里，地址与令牌要配成一对' },
   { key: 'rateLimit', title: '接口限流', description: '按来访 IP 的固定窗口计数，超出即返回 429' },
+  { key: 'security', title: '登录安全', description: '后台登录页的滑块拼图验证码：关掉之后登录接口不再校验通行票' },
   { key: 'network', title: '网络与代理', description: '跨域白名单与前置反向代理层数' },
   { key: 'donation', title: '打赏', description: '客户端个人中心的打赏页：开关加两张收款码，图片存到上面那个图床' },
   { key: 'release', title: '应用发布', description: '配好仓库与令牌后，「应用版本」页就能直接从私有仓库的 Release 导入安装包' }

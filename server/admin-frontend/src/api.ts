@@ -18,6 +18,8 @@ import type {
   ImportedAppRelease,
   LoginLogsResponse,
   LogsResponse,
+  LoginCaptcha,
+  LoginCaptchaTicket,
   PermissionAdministrator,
   PermissionsConfig,
   PruneAppReleasesResult,
@@ -108,9 +110,19 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   return payload?.data as T
 }
 
-/** 登录后台，返回令牌与用户资料。 */
-export async function login(username: string, password: string): Promise<{ token: string; userInfo: UserProfile }> {
-  return request('POST', '/api/admin/auth/login', { username, password })
+/** 拉取后台登录的滑块验证码题面。关闭时返回 { enabled: false }。 */
+export async function fetchLoginCaptcha(): Promise<LoginCaptcha> {
+  return request('GET', '/api/admin/auth/captcha')
+}
+
+/** 提交滑块位置判题，通过则拿到一次性通行票。 */
+export async function verifyLoginCaptcha(input: { id: string; x: number; duration: number; points: number }): Promise<LoginCaptchaTicket> {
+  return request('POST', '/api/admin/auth/captcha/verify', input)
+}
+
+/** 登录后台，返回令牌与用户资料。开启滑块验证码时必须先判题拿通行票。 */
+export async function login(username: string, password: string, captchaToken?: string): Promise<{ token: string; userInfo: UserProfile }> {
+  return request('POST', '/api/admin/auth/login', { username, password, captchaToken })
 }
 
 /** 读取当前后台登录者资料（用于刷新页面后恢复会话）。 */

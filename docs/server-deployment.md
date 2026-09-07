@@ -261,7 +261,7 @@ sudo journalctl -u toolzen -f
 
 | 能在后台改 | 只认环境变量 |
 | --- | --- |
-| 5.3 限流全部、5.4 邮件全部、5.5 图床全部、5.7 应用发布全部、5.8 官网全部、`CORS_ORIGINS`、`TRUST_PROXY_HOPS` | `JWT_SECRET`、`PORT`、`NODE_ENV`、`DATA_DIR`、`DB_SQLITE_FILE`、`ADMIN_*` |
+| 5.3 限流全部、5.4 邮件全部、5.5 图床全部、5.7 应用发布全部、5.8 官网全部、5.9 登录验证码全部、`CORS_ORIGINS`、`TRUST_PROXY_HOPS` | `JWT_SECRET`、`PORT`、`NODE_ENV`、`DATA_DIR`、`DB_SQLITE_FILE`、`ADMIN_*` |
 
 后一列不是漏了，是刻意的：
 
@@ -439,6 +439,36 @@ CI 只把安装包传到 GitHub Release。要让客户端看见新版本，得�
 `/robots.txt` 与 `/sitemap.xml` 都是**动态生成**的，不是静态文件——内容取决于 `SITE_SEO_INDEXABLE` 与上面那个 origin，所以别在反代里给这两条路径加长缓存。
 
 `SITE_HERO_IMAGE_*` 与 `SITE_SEO_OG_IMAGE` 是 `type: 'image'`，后台上传走图床（§5.5）；图床没配时只能填外链地址。
+
+### 5.9 后台登录验证码（整节可在后台改）
+
+后台登录页的滑块拼图验证码，后台「系统设置 → 登录安全」里改。只管 `/api/admin/auth/login`，桌面客户端那条 `/api/auth/login` 不受影响。
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `LOGIN_CAPTCHA_ENABLED` | `true` | 关掉后登录接口不再校验通行票，登录页点「登录」直接提交、不弹验证窗 |
+| `LOGIN_CAPTCHA_TOLERANCE` | `6` | 拼图对齐的容差，单位是底图像素（底图 300×150）。**下限 2 上限 20**：调到 2~3 触屏用户会反复失败，调到 15 以上等于随手一拖就过 |
+
+登录变成三步：`GET /api/admin/auth/captcha` 出题 → `POST /api/admin/auth/captcha/verify` 判题并换一张一次性通行票 → `POST /api/admin/auth/login` 带票登录。缺口的横坐标是答案，**只存在服务端进程内存里**；下发给前端的只有挖了缺口的底图、抠出来的拼图块，和拼图块的纵坐标。
+
+界面上是：填好账号密码点「登录」→ 弹出滑块窗 → 拖对了自动登录进后台，窗里没有确认按钮。那次出题请求同时就是开关探测，回一句「没开」就直接提交账号密码、不弹窗——所以页面加载时不会预先出题，省下的是和撞库共用的那份限流额度。登录失败（密码错）会直接收掉窗：票在服务端已经核销，留着它只能拿一张废票再撞一次。
+
+挡脚本靠的是服务端这几条，不是前端那个滑块（前端那层只负责让真人顺手过，它本来就能被绕开）：
+
+- **一题只判一次**，判过就摘掉，无论对错。留着的话同一张图可以按容差步长扫一遍，二十来次必中。
+- **判错要重新出题**，而出题走的是 `AUTH_RATE_LIMIT_MAX` 管着的那条限流，代价落在攻击方身上。
+- **最短拖动时长 150ms、轨迹采样点不少于 3 个**，不碰界面直接 POST 判题接口的脚本过不了这两条。
+- **通行票用后即焚**，密码填错也照样烧掉——所以一张票只够一次登录尝试，拿着它在有效期里无限试密码是不行的。
+- 题面（120 秒）与通行票（180 秒）都**绑发起者 IP**，换 IP 即失效。
+
+两个部署注意：
+
+- 题面和通行票都在**进程内存**里，与限流计数同理，是单实例实现。扩到多副本必须换成 Redis：出题落在 A 副本、判题打到 B 副本会一直报「验证已失效」。
+- 一次登录尝试要走三个请求，都算在 `AUTH_RATE_LIMIT_MAX`（默认 30 次/分钟）里，即一分钟约 10 次尝试。撞库成本涨了三倍，但反代后面没设 `TRUST_PROXY_HOPS ≥ 1` 时所有人共用一个代理 IP 的额度，正常用户也会互相挤掉——这一项要和 §5.2、§5.3 一起看。
+
+验证码不引任何图形库：PNG 由 `server/src/captcha.ts` 用 `node:zlib` 现编，底图也是程序化生成的渐变加噪点。所以镜像里不需要 canvas / sharp 那套要编译的原生依赖。
+
+改过这一节的任何东西（含登录路由的接线顺序）之后跑 `pnpm smoke:login-captcha`。它分两段：先在进程内探模块规则，再起一个真服务端把三步流程走完——包括「密码填错也照样烧票」和「后台改完开关立刻生效」这两条。答案不出服务端，所以脚本是自己解 PNG 反推缺口位置的，没有留任何测试后门。
 
 ---
 
@@ -732,6 +762,8 @@ docker compose exec server sh -c "sqlite3 /app/data/toolzen.db 'SELECT setting_k
 | `server/src/backup.ts` | 数据库全量备份：`VACUUM INTO`、文件名与保留策略（见 §9.1） |
 | `server/src/store.ts` | 插件商店与管理员校验 |
 | `server/src/email.ts` | SMTP 与验证码 |
+| `server/src/captcha.ts` | 后台登录滑块拼图：出题、判题、通行票，PNG 自己编（见 §5.9） |
 | `scripts/db-reset.mjs` | `pnpm db:check` / `pnpm db:reset` |
 | `scripts/smoke-docker-config.mjs` | `pnpm smoke:docker-config` |
 | `scripts/smoke-store-roles.mjs` | `pnpm smoke:store-roles`，权限闸门回归护栏 |
+| `scripts/smoke-login-captcha.ts` | `pnpm smoke:login-captcha`，滑块验证码全链回归（答案从底图反推，不走服务端后门） |
