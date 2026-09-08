@@ -1177,6 +1177,7 @@ html[data-theme='dark'] .site:has(.download-page) {
 @media (max-width: 780px) {
   .download-page .download-hero { grid-template-columns: 1fr; gap: 36px; padding: 54px 0 48px; }
   .download-page .detect-card { display: none; }
+  .download-page .platform-tab-label { display: none; }
 }
 
 /* iOS Safari 开启「请求桌面网站」时会把 CSS 视口扩大到约 980px，宽度断点不会触发；
@@ -1198,6 +1199,7 @@ html[data-theme='dark'] .site:has(.download-page) {
   .funnel .shot { max-width: 620px; }
   .download-page .download-hero { grid-template-columns: 1fr; gap: 36px; padding: 54px 0 48px; }
   .download-page .detect-card { display: none; }
+  .download-page .platform-tab-label { display: none; }
 }
 
 @media (hover: none) and (pointer: coarse) and (max-width: 520px) {

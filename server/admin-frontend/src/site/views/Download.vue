@@ -240,11 +240,13 @@ onBeforeUnmount(() => {
         class="platform-tab"
         type="button"
         role="tab"
+        :aria-label="platform.name"
         :aria-selected="platform.key === activePlatform"
+        :title="platform.name"
         @click="activePlatform = platform.key"
       >
         <PlatformIcon :platform="platform.key" />
-        <span>{{ platform.name }}</span>
+        <span class="platform-tab-label">{{ platform.name }}</span>
       </button>
     </div>
     <div class="panel-heading">
