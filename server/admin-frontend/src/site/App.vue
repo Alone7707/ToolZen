@@ -12,7 +12,7 @@ import SiteNav from './components/SiteNav.vue'
 
 <template>
   <main class="site">
-    <div class="shell">
+    <div class="site-shell">
       <SiteNav />
       <RouterView />
       <SiteFooter />

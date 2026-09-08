@@ -74,7 +74,7 @@ button { font: inherit; }
  * 滚动容器，原来那点「窄屏下负字距大标题溢出一两像素」的裁剪需求照旧。
  */
 .site { overflow-x: clip; min-height: 100vh; }
-.shell { width: min(1104px, calc(100% - 48px)); margin: 0 auto; }
+.site-shell { width: min(1104px, calc(100% - 48px)); margin: 0 auto; }
 
 /* ── 导航 ─────────────────────────────────────────────── */
 
@@ -1095,7 +1095,7 @@ html[data-theme='dark'] .download-page {
 /* ── 响应式 ───────────────────────────────────────────── */
 
 @media (max-width: 780px) {
-  .shell { width: min(100% - 28px, 1104px); }
+  .site-shell { width: min(100% - 28px, 1104px); }
   .nav-links { display: none; }
   .theme-toggle { margin-left: auto; }
   .nav-menu-toggle { display: inline-flex; flex: none; }
@@ -1183,7 +1183,7 @@ html[data-theme='dark'] .site:has(.download-page) {
 /* iOS Safari 开启「请求桌面网站」时会把 CSS 视口扩大到约 980px，宽度断点不会触发；
    触屏兜底让这种情况下仍保持移动端布局。 */
 @media (hover: none) and (pointer: coarse) {
-  .shell { width: min(100% - 28px, 1104px); }
+  .site-shell { width: min(100% - 28px, 1104px); }
   .nav-links { display: none; }
   .theme-toggle { margin-left: auto; }
   .nav-menu-toggle { display: inline-flex; flex: none; }

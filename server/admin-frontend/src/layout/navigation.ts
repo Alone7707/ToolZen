@@ -70,7 +70,7 @@ type ShellChild = { name?: unknown; path: string; meta?: RouteMeta }
  * 所以排除它只能另加一个标记，不能靠「不给标题」来实现。
  */
 
-const shellChildren = (router.options.routes.find((record) => record.path === '/') as
+const shellChildren = (router.options.routes.find((record) => record.path === '/admin') as
   | { children?: ShellChild[] }
   | undefined)?.children || []
 // 外壳下的业务子路由。
@@ -81,7 +81,7 @@ export const navigationRoutes: NavigationItem[] = shellChildren
   .map((child) => ({
     name: String(child.name),
     // 子路由的 path 是相对的（'users'），拼成绝对路径才能直接 push。
-    path: '/' + child.path.replace(/^\//, ''),
+    path: '/admin/' + child.path.replace(/^\//, ''),
     title: String(child.meta?.title),
     icon: String(child.meta?.icon || ''),
     keepAlive: Boolean(child.meta?.keepAlive),
