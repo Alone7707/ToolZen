@@ -34,14 +34,14 @@ ToolZen 第三方插件源码使用 Vue 3 + Vite 开发，交付形态是一个*
 # 仓库根目录
 pnpm install
 
-# 终端 1：启动后端（商店接口 + 插件静态托管，默认 3000 端口）
+# 终端 1：启动后端 API（商店接口，默认 3000 端口）
 pnpm dev:server
 
 # 终端 2：启动桌面端（Electron dev）
 pnpm dev
 ```
 
-本地开发时，`server/public/plugins/` 下的目录会被静态托管为 `http://localhost:3000/plugins/<目录名>/...`，这是最方便的调试入口。
+本地插件由桌面端开发者专区提供临时静态服务，客户端会为选中的 `dist` 目录生成入口地址；后端 API 不负责托管本地插件目录。
 
 ---
 

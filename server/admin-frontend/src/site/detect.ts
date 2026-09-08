@@ -16,8 +16,8 @@ type UserAgentData = {
 /**
  * 识别当前设备的平台与架构。
  *
- * **只能在浏览器里调用**。预渲染跑在 Node 里，没有 navigator，碰了直接抛；下载页因此把
- * 这个调用放在 onMounted 里，首帧渲染的是「正在识别…」，与预渲染出的 HTML 对得上。
+ * **只能在浏览器里调用**。下载页在组件挂载后读取 navigator，首帧先展示「正在识别…」，
+ * 避免在浏览器环境尚未准备好时访问设备信息。
  *
  * 架构判断有个绕不过去的坑：Windows / Linux 的 UA 里根本不含架构信息，而 Apple Silicon 的
  * Safari 会谎报成 Intel。所以优先要 Client Hints 的 architecture，拿不到才退回正则猜，

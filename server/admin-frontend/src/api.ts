@@ -38,7 +38,7 @@ import type {
  * 后台接口客户端。
  *
  * 不引 axios：只用到 fetch 能力，少一个依赖少一份打包体积。
- * 路径一律用相对的 /api——生产是同源（server 托管 /admin），开发靠 vite 代理，两边都不用配置基址。
+ * 默认使用相对 /api；前后端分开部署时可通过 VITE_API_BASE_URL 指定 API 地址。
  */
 
 const TOKEN_KEY = 'toolzen_admin_token'
@@ -74,6 +74,14 @@ export class ApiError extends Error {
 /** 令牌失效时的回调，由路由层注册（此处不 import router，避免循环依赖）。 */
 let onUnauthorized: (() => void) | null = null
 
+/** 把接口路径解析为当前部署对应的 API 地址。 */
+export function resolveApiUrl(path: string): string {
+  const baseUrl = String(import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '')
+  // 前端部署时配置的 API 根地址。
+  if (/^https?:\/\//i.test(path)) return path
+  return baseUrl + (path.startsWith('/') ? path : '/' + path)
+}
+
 /** 注册 401 处理器。 */
 export function setUnauthorizedHandler(handler: () => void): void {
   onUnauthorized = handler
@@ -87,7 +95,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   // 当前令牌。
   if (token) headers.Authorization = 'Bearer ' + token
 
-  const response = await fetch(path, {
+  const response = await fetch(resolveApiUrl(path), {
     method,
     headers,
     body: body === undefined ? undefined : JSON.stringify(body)
@@ -409,7 +417,7 @@ export async function downloadUsersCsv(): Promise<Blob> {
   // 当前令牌。
   if (token) headers.Authorization = 'Bearer ' + token
 
-  const response = await fetch('/api/admin/users/export', { headers })
+  const response = await fetch(resolveApiUrl('/api/admin/users/export'), { headers })
   // HTTP 响应。
 
   if (!response.ok) {
@@ -596,7 +604,7 @@ export async function fetchDbHealth(): Promise<{ connected: boolean; driver: str
   // 当前令牌。
   if (token) headers.Authorization = 'Bearer ' + token
 
-  const response = await fetch('/api/health/db', { headers })
+  const response = await fetch(resolveApiUrl('/api/health/db'), { headers })
   // HTTP 响应。
   if (response.status === 401) {
     clearToken()
@@ -652,7 +660,7 @@ export async function downloadBackup(name: string): Promise<Blob> {
   // 当前令牌。
   if (token) headers.Authorization = 'Bearer ' + token
 
-  const response = await fetch(`/api/admin/system/backups/${encodeURIComponent(name)}/download`, { headers })
+  const response = await fetch(resolveApiUrl(`/api/admin/system/backups/${encodeURIComponent(name)}/download`), { headers })
   // HTTP 响应。
 
   if (!response.ok) {

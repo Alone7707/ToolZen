@@ -44,6 +44,39 @@ export type SettingType = 'string' | 'number' | 'boolean' | 'select' | 'list' | 
 /** 配置分组，前端按此分区渲染。 */
 export type SettingGroup = 'email' | 'imageBed' | 'rateLimit' | 'security' | 'network' | 'donation' | 'release' | 'maintenance' | 'site'
 
+/** 官网允许通过公开接口返回的配置键。 */
+export const SITE_PUBLIC_KEYS = [
+  'SITE_NAME',
+  'SITE_HERO_TITLE',
+  'SITE_HERO_SUBTITLE',
+  'SITE_HERO_NOTE',
+  'SITE_PRIMARY_CTA',
+  'SITE_PRIMARY_URL',
+  'SITE_SECONDARY_CTA',
+  'SITE_SECONDARY_URL',
+  'SITE_HERO_IMAGE',
+  'SITE_HERO_IMAGE_LIGHT',
+  'SITE_HERO_IMAGE_DARK',
+  'SITE_FEATURE_TITLE',
+  'SITE_FEATURE_SUBTITLE',
+  'SITE_DOWNLOAD_TITLE',
+  'SITE_DOWNLOAD_SUBTITLE',
+  'SITE_FOOTER_TEXT',
+  'SITE_PUBLIC_URL',
+  'SITE_SEO_TITLE',
+  'SITE_SEO_DESCRIPTION',
+  'SITE_SEO_KEYWORDS',
+  'SITE_SEO_OG_IMAGE',
+  'SITE_SEO_INDEXABLE',
+  'SITE_DOWNLOAD_SEO_TITLE',
+  'SITE_DOWNLOAD_SEO_DESCRIPTION',
+  'SITE_PLUGIN_SEO_TITLE',
+  'SITE_PLUGIN_SEO_DESCRIPTION'
+] as const
+
+/** 官网公开配置快照类型。 */
+export type SitePublicSettings = Record<(typeof SITE_PUBLIC_KEYS)[number], string>
+
 /** 单个配置项的定义。 */
 export type SettingDefinition = {
   /** 配置键，与环境变量同名。 */
@@ -309,7 +342,7 @@ export const SETTING_DEFINITIONS: SettingDefinition[] = [
     label: '下载页描述（description）',
     type: 'string',
     envKeys: ['SITE_DOWNLOAD_SEO_DESCRIPTION'],
-    fallback: '下载 ToolZen 桌面端，支持 Windows、macOS 与 Linux 的 x64 与 ARM64 架构。安装包经过官方签名，内置自动更新。',
+    fallback: '下载 ToolZen 桌面端，支持 Windows、macOS 与 Linux 的 x64 与 ARM64 架构，并内置自动更新。',
     placeholder: '下载页描述'
   },
   {
@@ -329,7 +362,7 @@ export const SETTING_DEFINITIONS: SettingDefinition[] = [
     type: 'string',
     envKeys: ['SITE_PLUGIN_SEO_DESCRIPTION'],
     // 与下载页那条不同，这里留空：插件页正文是写死在前端的，兜底描述也写死在
-    // site-render.ts 的 resolveMeta 里，两处保持一份来源。
+    // 官网前端的页面描述由组件维护，配置项保留用于兼容已有后台数据。
     fallback: '',
     placeholder: '插件页描述',
     hint: '留空时用内置的一段介绍（官方插件、唤起方式、开发上架流程）'
@@ -681,6 +714,14 @@ export function resolveSetting(key: string): { value: string; source: SettingSou
 /** 读字符串配置。 */
 export function getSettingString(key: string): string {
   return resolveSetting(key).value.trim()
+}
+
+/** 读取官网公开配置，不返回后台密钥或管理配置。 */
+export function readSitePublicSettings(): SitePublicSettings {
+  const settings = {} as SitePublicSettings
+  // 官网配置快照。
+  for (const key of SITE_PUBLIC_KEYS) settings[key] = getSettingString(key)
+  return settings
 }
 
 /**

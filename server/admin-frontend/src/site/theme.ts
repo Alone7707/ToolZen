@@ -11,13 +11,11 @@ import { computed, reactive, readonly } from 'vue'
  *    改造前官网首页和下载页各用一个键（toolzen-home-theme / toolzen-download-theme），
  *    在两页之间跳转主题会跳回去，这里合成了一个。
  *
- * 2. **模块顶层不读 document、不读 localStorage**。官网要预渲染，这个模块会在 Node 里被求值，
- *    碰 document 直接抛。所以初始值恒为 light，浏览器侧靠 syncFromDocument() 校准——真实主题
- *    在首帧之前就由 site.html 的内联脚本写到 data-theme 上了，这里读的是那个结果。
+ * 2. 模块顶层不读 document、不读 localStorage，进入官网路由后再激活官网主题。
  */
 export type ThemeMode = 'light' | 'dark'
 
-/** 与 site.html 内联脚本里的字面量是同一个键，改名要一起改。 */
+/** 与 index.html 内联脚本里的字面量是同一个键，改名要一起改。 */
 const STORAGE_KEY = 'toolzen_site_theme'
 
 const state = reactive({ mode: 'light' as ThemeMode })
@@ -25,6 +23,14 @@ const state = reactive({ mode: 'light' as ThemeMode })
 
 export const themeState = readonly(state)
 export const isDark = computed(() => state.mode === 'dark')
+
+/** 激活官网主题，读取官网独立的本地设置并同步到 HTML 根节点。 */
+export function activateSiteTheme(): void {
+  const mode = readStoredMode() || matchInitialPreference()
+  // 官网当前主题模式。
+  state.mode = mode
+  document.documentElement.dataset.theme = mode
+}
 
 /** 读本地保存的主题。只认字面量 'dark'，读不到或是脏值都按浅色。 */
 function readStoredMode(): ThemeMode | null {
@@ -36,18 +42,6 @@ function readStoredMode(): ThemeMode | null {
     // 隐私模式下 localStorage 会直接抛，读不到就当没存过。
     return null
   }
-}
-
-/**
- * 把状态校准到 document 上已经生效的主题。
- *
- * hydrate 之后调用一次。不能反过来让状态去覆盖 document：内联脚本已经按存储值画了首帧，
- * 这里再写一次同样的值没有意义，写错了反而会闪。
- */
-export function syncFromDocument(): void {
-  const applied = document.documentElement.dataset.theme
-  // 首帧已经生效的主题。
-  state.mode = applied === 'dark' ? 'dark' : readStoredMode() || matchInitialPreference()
 }
 
 /** 没有存储值时按系统偏好定初始主题。 */

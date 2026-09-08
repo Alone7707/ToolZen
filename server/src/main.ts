@@ -67,6 +67,7 @@ import {
 import { countPendingFeedback } from './feedback'
 import { registerFeedbackRoutes } from './feedback-routes'
 import { registerSqliteAdminRoutes } from './sqlite-admin'
+import { buildRobotsTxt, buildSitemapXml } from './site-seo'
 import {
   consumeCaptchaTicket,
   isLoginCaptchaEnabled,
@@ -86,18 +87,10 @@ import {
   isFounderOnlySetting,
   isSettingsOverrideDisabled,
   loadSystemSettings,
+  readSitePublicSettings,
   resolveSetting,
   saveSystemSettings
 } from './settings'
-import {
-  buildRobotsTxt,
-  buildSitemapXml,
-  isSiteBuilt,
-  readSitePublicSettings,
-  renderSitePage,
-  resolveSiteOrigin,
-  type SitePage
-} from './site-render'
 
 /**
  * 按 APP_ENV / NODE_ENV 挑选 .env 文件并加载。
@@ -580,97 +573,15 @@ function createRateLimiter(scope: string, maxKey: string) {
 app.use('/api', createRateLimiter('api', 'API_RATE_LIMIT_MAX'))
 app.use('/api/auth', createRateLimiter('auth', 'AUTH_RATE_LIMIT_MAX'))
 app.use('/api/admin/auth', createRateLimiter('auth', 'AUTH_RATE_LIMIT_MAX'))
-/**
- * 官网插件页。**必须注册在下面那两条 /plugins 静态挂载之前**，这个顺序是行为约束而不是巧合：
- * app.use 是前缀挂载（/plugins 连同它下面所有路径都归它），app.get 只精确匹配 /plugins
- * 这一个路径，两者按这个先后叠起来才同时成立——访问 /plugins 出官网页面，
- * /plugins/<code>/<version>/index.js 照旧落到插件包目录，插件的远程 ESM 入口不受影响。
- * 反过来放到 static 后面就得指望 server/public/plugins/ 里永远不出现 index.html，
- * 那是运气不是设计。
- *
- * 处理函数 sendSitePage 声明在下面（函数声明会提升，且这里只是登记回调、请求进来才执行）。
- */
-app.get('/plugins', (request, response) => {
-  sendSitePage('plugins', request, response)
-})
-
-/** 官方插件包静态资源（远程 ESM 入口）。 */
-app.use('/plugins', express.static(join(process.cwd(), 'server/public/plugins')))
-app.use('/plugins', express.static(join(__dirname, '../public/plugins')))
-
-/**
- * 后台管理前端（server/admin-frontend 的 Vite 产物）。
- *
- * 两条 static 与 /plugins 同理：裸机可能从仓库根启动（cwd 相对），Docker 里 __dirname 是 /app/dist。
- * 路由用 hash 模式，所以不需要 SPA 回退——/admin/ 一个 index.html 就够，子路径都在 # 后面。
- * 目录不存在时 express.static 直接 next()，下面的兜底会给出「未构建」提示而不是 404 空白页。
- */
-app.use('/admin', express.static(join(process.cwd(), 'server/public/admin')))
-app.use('/admin', express.static(join(__dirname, '../public/admin')))
-app.get('/admin', (_request, response) => {
-  response.status(503).type('text/plain; charset=utf-8').send('后台管理前端尚未构建，请先执行 pnpm admin:build')
-})
-
-/**
- * 官网静态资源（server/admin-frontend 的 site 产物）。
- *
- * 两条 static 与 /plugins、/admin 同理：裸机可能从仓库根启动（cwd 相对），Docker 里
- * __dirname 是 /app/dist。
- *
- * index: false 不能省。默认行为下 express.static 会自己用 index.html 回应 /，
- * 请求根本到不了下面的注入分支，页面就只剩一堆 __SITE_XXX__ 占位符。
- * 官网产物里其实已经没有 index.html（预渲染脚本把它挪进了 site-templates 并删掉），
- * 但这个开关是行为约束而不是补丁——别人往 site-public/ 里放个 index.html 也不该破功。
- */
-app.use(express.static(join(process.cwd(), 'server/public/site'), { index: false }))
-app.use(express.static(join(__dirname, '../public/site'), { index: false }))
-
-/**
- * 输出一个官网页面。
- *
- * 模板缺失时给「尚未构建」提示而不是 404 空白页，与 /admin 的兜底同一口径：
- * 这种情况几乎只发生在忘了跑构建的开发机上，说清楚下一步比让人对着空页面猜要好。
- */
-function sendSitePage(page: SitePage, request: Request, response: Response, status = 200): void {
-  const html = renderSitePage(page, resolveSiteOrigin(request))
-  // 注入完成的 HTML。
-  if (!html) {
-    response.status(503).type('text/plain; charset=utf-8').send('官网前端尚未构建，请先执行 pnpm site:build')
-    return
-  }
-  // HTML 随后台文案变化，缓存住会让改完的文案迟迟不生效；带 hash 的 JS/CSS 由 static 长缓存。
-  response.status(status).set('Cache-Control', 'no-cache').type('text/html; charset=utf-8').send(html)
-}
-
-// 插件页那一条不在这里，被 /plugins 的静态挂载逼到上面去了（见那边的注释）。
-app.get('/', (request, response) => {
-  sendSitePage('home', request, response)
-})
-app.get('/download', (request, response) => {
-  sendSitePage('download', request, response)
-})
-
-/**
- * robots.txt 与 sitemap.xml。
- *
- * 动态生成而不是放两个静态文件：内容取决于后台的「允许收录」开关与公开地址，
- * 静态文件改一次就得重新构建产物，而预发布环境恰恰需要能随时关掉收录。
- */
-app.get('/robots.txt', (request, response) => {
-  response.type('text/plain; charset=utf-8').send(buildRobotsTxt(resolveSiteOrigin(request)))
-})
-app.get('/sitemap.xml', (request, response) => {
-  response.type('application/xml; charset=utf-8').send(buildSitemapXml(resolveSiteOrigin(request)))
-})
 
 /**
  * 每个 API 请求前从数据库重新加载数据快照，并绑定到该请求的异步作用域。
  * 数据库是唯一数据源，进程内不保留跨请求的陈旧状态——否则外部改动（如清库）在重启前不会生效。
  */
 app.use('/api', (request: Request, _response: Response, next: NextFunction) => {
-  // 只放行不碰业务数据的探活与静态清单：前者要在库坏掉时仍能回答，后者是纯常量。
+  // 只放行不需要业务快照的探活、公开站点配置和 SEO 文本接口。
   // 注意别在这里加宽前缀——漏进来的路由拿不到快照，readDatabase() 会抛错并被吞成 401。
-  if (request.path.startsWith('/health') || request.path.startsWith('/base-features') || request.path.startsWith('/app/site')) {
+  if (request.path.startsWith('/health') || request.path.startsWith('/base-features') || request.path.startsWith('/app/site') || request.path.startsWith('/app/robots.txt') || request.path.startsWith('/app/sitemap.xml')) {
     next()
     return
   }
@@ -938,7 +849,7 @@ async function seedFounderUser(db: DbClient): Promise<void> {
     '  ============================================================',
     '   已创建系统创始人账号',
     '  ------------------------------------------------------------',
-    `   后台地址：http://<服务器地址>:${port}/admin`,
+    '   后台路径：/admin（由统一前端站点提供）',
     `   用户名：${username}`,
     `   密码：${generated ? password : '（由 ADMIN_PASSWORD 指定）'}`,
     `   用户 ID：${result.insertId}`,
@@ -4169,14 +4080,22 @@ app.get('/api/app/donation', (_request, response) => {
 })
 
 /**
- * 官网公开配置：只返回品牌与展示内容，不返回任何后台密钥。
+ * 官网公开配置：只返回品牌、展示内容与 SEO 元信息，不返回任何后台密钥。
  *
- * 键清单来自 site-render.ts 的 SITE_PUBLIC_KEYS，与生产环境注入 window.__SITE__ 的那份
- * 是同一个数组。两边各写一份的话，vite dev（走这个接口）和生产（走注入）就会拿到不同的配置，
- * 而这种差异只在部署之后才看得见。
+ * 键清单来自 settings.ts 的 SITE_PUBLIC_KEYS，官网前端启动时通过该接口获取配置。
  */
 app.get('/api/app/site', (_request, response) => {
   response.json(ok({ settings: readSitePublicSettings() }))
+})
+
+/** 搜索引擎规则：由前端站点反代到 API，配置变化后立即生效。 */
+app.get('/api/app/robots.txt', (request, response) => {
+  response.type('text/plain; charset=utf-8').send(buildRobotsTxt(request))
+})
+
+/** 官网站点地图：由前端站点反代到 API，避免静态文件与后台配置脱节。 */
+app.get('/api/app/sitemap.xml', (request, response) => {
+  response.type('application/xml; charset=utf-8').send(buildSitemapXml(request))
 })
 
 app.get('/api/health/db', async (_request, response) => {
@@ -4241,34 +4160,6 @@ registerSqliteAdminRoutes(app, {
   }
 })
 
-/**
- * 非接口路径的兜底 404：返回官网的 404 页面。
- *
- * 位置必须在所有路由注册之后。写在官网那一段旁边的话，它会先于后面注册的每一个 /api 路由
- * 匹配上，整套接口一起变成 HTML 错误页。
- *
- * /api、/plugins、/admin 不走这里：接口要的是 JSON，插件包要的是原始 404；给它们一份 HTML
- * 只会让调用方把错误页当数据解析。非 GET 也不走——对未知路径 POST 却收到一个页面很怪。
- * 这些情况和模板缺失一样交给 Express 自带的 404。
- */
-app.use((request: Request, response: Response, next: NextFunction) => {
-  if (request.method !== 'GET' && request.method !== 'HEAD') {
-    next()
-    return
-  }
-  if (request.path.startsWith('/api') || request.path.startsWith('/plugins') || request.path.startsWith('/admin')) {
-    next()
-    return
-  }
-  const html = renderSitePage('notFound', resolveSiteOrigin(request))
-  // 注入完成的 404 页面。
-  if (!html) {
-    next()
-    return
-  }
-  response.status(404).set('Cache-Control', 'no-cache').type('text/html; charset=utf-8').send(html)
-})
-
 // Unauthorized error handler for getRequestUserId failures.
 app.use((error: unknown, _request: Request, response: Response, next: NextFunction) => {
   if (error instanceof Error && error.message === 'Unauthorized') {
@@ -4300,9 +4191,6 @@ initializeStorage()
       // 排在 listen 回调里而不是 initializeStorage 里：先能对外服务，再开始占用数据库
       // 串行队列的后台活儿。自动备份默认是关的，这一步只是把 tick 挂上去。
       startScheduler(requireDbClient())
-      // 官网是独立的一次构建（pnpm site:build），漏跑时 / 会回 503。启动就说一声，
-      // 免得等到打开首页才发现。
-      if (!isSiteBuilt()) console.warn('[site] 官网前端尚未构建，/、/plugins 与 /download 会返回 503；执行 pnpm site:build')
       if (isEmailSendingConfigured()) {
         console.log('[email] SMTP 已配置，注册邮箱验证码将真实发信')
       } else if (isProduction) {
@@ -4324,6 +4212,3 @@ initializeStorage()
     }
     process.exit(1)
   })
-
-
-

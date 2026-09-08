@@ -4,53 +4,63 @@ import { RouterLink } from 'vue-router'
 import SiteLink from '../components/SiteLink.vue'
 import ThemedShot from '../components/ThemedShot.vue'
 import { fetchStorePlugins } from '../api'
-import { OFFICIAL_PLUGINS, OFFICIAL_PLUGIN_CODES, PERMISSION_LABELS } from '../plugins'
 import { siteSettings } from '../settings'
-import type { StorePlugin } from '../types'
+import type { StoreFeatureCommand, StorePlugin } from '../types'
 
 /**
  * 插件页。
  *
  * 官网上唯一讲插件实质内容的一页：官方插件逐个详解、插件怎么被唤起、怎么自己写一个并上架。
  *
- * **正文一律写死**，不进后台「系统设置 → 官网」——这一页讲的是产品事实（有哪几个插件、
- * 指令有几种形态、包不能超过多大），改这些的前提是代码先改，那时候顺手改这里比隔着一张
- * 配置表改更不容易忘。后台只多了 SITE_PLUGIN_SEO_TITLE / _DESCRIPTION 两项，
- * 见 server/src/site-render.ts 的 resolveMeta。
- *
- * hydrate 纪律（docs/site.md §2）：所有 v-for 跑的都是静态数组，唯一的例外是下面那个
- * 初始为空的 thirdParty——构建期与浏览器首帧都是空数组，渲染出来的 HTML 一致，
- * 数据是挂载之后才追加的。
+ * 官方与社区插件均来自公开商店接口，官网不再维护一份官方插件静态镜像。
  */
-const thirdParty = ref<StorePlugin[]>([])
-// 商店里的社区插件。预渲染与首帧都是空数组，onMounted 之后才可能有值。
+const plugins = ref<StorePlugin[]>([])
+// 公开商店目录。
+const loading = ref(false)
+// 商店目录加载状态。
 
 /**
- * 拉一遍插件商店目录，把社区插件追加到官方四个后面。
- *
- * 接口返回的是「官方种子 ∪ 已发布的第三方」，官方那几条要滤掉：它们上面已经用静态数据
- * 展开讲过一遍了，不滤就是重复两次。判断用 builtin 与 code 双保险——builtin 是服务端
- * 给内置插件打的标，OFFICIAL_PLUGIN_CODES 兜住「以后官方插件不再标 builtin」这种改动。
+ * 读取商店目录并按官方标记拆分展示数据。
  */
 onMounted(async () => {
+  loading.value = true
   try {
-    const list = await fetchStorePlugins()
-    // 商店目录。
-    thirdParty.value = list.filter((item) => !item?.builtin && !OFFICIAL_PLUGIN_CODES.has(item?.code))
+    plugins.value = await fetchStorePlugins()
   } catch {
-    // 接口不可用（数据库快照没加载好会返回 503）时什么都不做：
-    // 官方那四个是静态的，页面本身仍然完整，不值得为此弹一个错误条。
+    plugins.value = []
+  } finally {
+    loading.value = false
   }
 })
 
-/**
- * 官方插件的剪贴板识别规则，摊平成一张表并带上来源插件名。
- *
- * 静态数据的 computed，构建期与浏览器里结果完全一样，不影响 hydrate。
- */
+const officialPlugins = computed(() => plugins.value.filter((plugin) => plugin.builtin || plugin.official))
+// API 返回的官方插件。
+const communityPlugins = computed(() => plugins.value.filter((plugin) => !plugin.builtin && !plugin.official))
+// API 返回的社区插件。
+const PERMISSION_LABELS: Record<string, string> = {
+  'clipboard:read': '读剪贴板',
+  'clipboard:write': '写剪贴板',
+  'network:fetch': '访问网络',
+  'file:dialog': '文件对话框'
+}
+// 权限编码到中文说明的映射。
 const clipboardRules = computed(() =>
-  OFFICIAL_PLUGINS.flatMap((plugin) => plugin.clipboardRules.map((rule) => ({ ...rule, from: plugin.name })))
+  plugins.value.flatMap((plugin) => (plugin.clipboardRules || []).map((rule) => ({ ...rule, from: plugin.name })))
 )
+// API 返回的全部插件剪贴板识别规则。
+
+/** 将 API 返回的复杂触发指令转为页面上的可读文本。 */
+function commandText(command: StoreFeatureCommand): string {
+  if (typeof command === 'string') return command
+  if (command.type === 'regex') return `regex: ${command.match}`
+  if (command.type === 'over') return '长文本'
+  return '图片'
+}
+
+/** 返回功能点触发指令的稳定渲染键。 */
+function commandKey(command: StoreFeatureCommand): string {
+  return typeof command === 'string' ? command : `${command.type}:${commandText(command)}`
+}
 
 /** 权限编码转中文。白名单外的值原样显示，免得静默吞掉一个新权限。 */
 function permissionLabel(code: string): string {
@@ -60,11 +70,12 @@ function permissionLabel(code: string): string {
 /** 主按钮文案。与首页一致：文案后面缀一个全角空格加箭头。 */
 const primaryLabel = computed(() => `${siteSettings.SITE_PRIMARY_CTA}　→`)
 
-/** 卡片副标题：分类 · 版本 · 交付方式。 */
-function officialMeta(category: string, version: string, detachable?: boolean): string {
-  const parts = [category, `v${version}`, '随客户端内置']
-  // 副标题的各段。
-  if (detachable) parts.push('可独立成窗')
+/** 将公开目录条目转换为官网卡片副标题。 */
+function pluginMeta(plugin: StorePlugin): string {
+  const parts = [plugin.category, `v${plugin.version}`]
+  // 卡片副标题的各段。
+  if (plugin.builtin) parts.push('随客户端内置')
+  else if (plugin.author) parts.push(plugin.author)
   return parts.join(' · ')
 }
 </script>
@@ -95,37 +106,39 @@ function officialMeta(category: string, version: string, detachable?: boolean): 
   <section id="official" class="section">
     <div class="section-head">
       <span class="kicker">Built in</span>
-      <h2>四个官方插件，装好就在</h2>
+      <h2>官方插件，装好就在</h2>
       <p>
         随客户端交付，不需要下载。下面每一条功能点都是启动器里可以直接搜到的一项，标成代码片的就是能敲的关键字——敲前缀也算命中，输入「js」就能找到 JSON。
       </p>
     </div>
 
-    <div class="plugin-grid">
-      <article v-for="plugin in OFFICIAL_PLUGINS" :key="plugin.code" class="plugin-card">
+    <div v-if="loading" class="plugin-loading">正在读取插件目录...</div>
+    <div v-else-if="!officialPlugins.length" class="plugin-loading">暂无官方插件</div>
+    <div v-else class="plugin-grid">
+      <article v-for="plugin in officialPlugins" :key="plugin.code" class="plugin-card">
         <header class="plugin-card-head">
           <span class="plugin-icon">{{ plugin.icon }}</span>
           <div class="plugin-card-meta">
             <h3>{{ plugin.name }}</h3>
-            <span>{{ officialMeta(plugin.category, plugin.version, plugin.detachable) }}</span>
+            <span>{{ pluginMeta(plugin) }}</span>
           </div>
         </header>
 
         <p class="plugin-card-desc">{{ plugin.description }}</p>
 
         <div class="plugin-perms">
-          <span v-if="!plugin.permissions.length" class="plugin-perm plugin-perm-none">不申请任何权限</span>
-          <span v-for="code in plugin.permissions" :key="code" class="plugin-perm">
+          <span v-if="!plugin.permissions?.length" class="plugin-perm plugin-perm-none">不申请任何权限</span>
+          <span v-for="code in plugin.permissions || []" :key="code" class="plugin-perm">
             {{ permissionLabel(code) }}
           </span>
         </div>
 
-        <ul class="plugin-features">
-          <li v-for="feature in plugin.features" :key="feature.name" class="plugin-feature">
+        <ul v-if="plugin.features?.length" class="plugin-features">
+          <li v-for="feature in plugin.features" :key="feature.code || feature.name" class="plugin-feature">
             <div class="plugin-feature-head">
               <strong>{{ feature.name }}</strong>
-              <span v-if="feature.cmds" class="plugin-cmds">
-                <code v-for="cmd in feature.cmds" :key="cmd" class="plugin-cmd">{{ cmd }}</code>
+              <span v-if="feature.cmds?.length" class="plugin-cmds">
+                <code v-for="cmd in feature.cmds" :key="commandKey(cmd)" class="plugin-cmd">{{ commandText(cmd) }}</code>
               </span>
             </div>
             <span class="plugin-feature-desc">{{ feature.description }}</span>
@@ -144,7 +157,7 @@ function officialMeta(category: string, version: string, detachable?: boolean): 
     />
   </section>
 
-  <section v-if="thirdParty.length" id="community" class="section">
+  <section v-if="communityPlugins.length" id="community" class="section">
     <div class="section-head">
       <span class="kicker">From the store</span>
       <h2>来自开发者的插件</h2>
@@ -152,20 +165,31 @@ function officialMeta(category: string, version: string, detachable?: boolean): 
     </div>
 
     <div class="plugin-grid">
-      <article v-for="plugin in thirdParty" :key="plugin.id" class="plugin-card plugin-card-compact">
+      <article v-for="plugin in communityPlugins" :key="plugin.id" class="plugin-card plugin-card-compact">
         <header class="plugin-card-head">
           <span class="plugin-icon">{{ plugin.icon || '◆' }}</span>
           <div class="plugin-card-meta">
             <h3>{{ plugin.name }}</h3>
-            <span>{{ plugin.category }} · v{{ plugin.version }} · {{ plugin.author }}</span>
+            <span>{{ pluginMeta(plugin) }}</span>
           </div>
         </header>
         <p class="plugin-card-desc">{{ plugin.description }}</p>
-        <div v-if="plugin.permissions && plugin.permissions.length" class="plugin-perms">
+        <div v-if="plugin.permissions?.length" class="plugin-perms">
           <span v-for="code in plugin.permissions" :key="code" class="plugin-perm">
             {{ permissionLabel(code) }}
           </span>
         </div>
+        <ul v-if="plugin.features?.length" class="plugin-features">
+          <li v-for="feature in plugin.features" :key="feature.code || feature.name" class="plugin-feature">
+            <div class="plugin-feature-head">
+              <strong>{{ feature.name }}</strong>
+              <span v-if="feature.cmds?.length" class="plugin-cmds">
+                <code v-for="cmd in feature.cmds" :key="commandKey(cmd)" class="plugin-cmd">{{ commandText(cmd) }}</code>
+              </span>
+            </div>
+            <span class="plugin-feature-desc">{{ feature.description }}</span>
+          </li>
+        </ul>
       </article>
     </div>
   </section>

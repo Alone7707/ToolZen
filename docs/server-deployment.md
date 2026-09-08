@@ -13,8 +13,8 @@ ToolZen 服务端（`server/`）的部署说明。涵盖 Docker Compose 与裸�
 | 监听 | `0.0.0.0:${PORT}`，默认 3000 |
 | 数据目录 | `DATA_DIR`，默认 `<启动目录>/data` |
 | 健康检查 | `GET /api/health/db` |
-| 页面 | `/` 与 `/download`（官网，见 [site.md](site.md)）、`/admin`（后台管理） |
-| 静态资源 | `/plugins/*`（官方内置插件）、`/store-packages/*`（商店上传的插件包） |
+| 前端页面 | 由统一前端站点托管 `server/admin-frontend/dist`，提供 `/`、`/plugins`、`/download` 与 `/admin` |
+| API 静态资源 | `/store-packages/*`（商店上传的插件包） |
 
 **关键设计：本服务没有降级存储。** 库文件打不开时进程直接 `exit(1)`，不会以"半可用"状态对外提供服务。因此容器的 `restart: always` 配合数据卷挂载是必需的，不是可选优化。
 
@@ -64,8 +64,9 @@ ADMIN_USERNAME=admin
 ADMIN_PASSWORD=
 ADMIN_EMAIL=admin@example.com
 
-# 浏览器跨域来源白名单；桌面客户端不带 Origin，留空不影响它
-CORS_ORIGINS=
+# 浏览器跨域来源白名单；官网和后台部署在 https://www.toolzen.top，API 部署在 https://api.toolzen.top
+# 这里填写前端来源，不填写 API 地址本身；桌面客户端不带 Origin，不受影响
+CORS_ORIGINS=https://www.toolzen.top
 
 # Nginx 等反代后面填 1，否则限流只能看到代理 IP，形同虚设
 TRUST_PROXY_HOPS=1
@@ -149,10 +150,7 @@ docker compose up -d               # 改代码或改根 .env 后重新部署
   node_modules                 # 宿主机是 pnpm 符号链接结构，拷进去全是断链；
   admin-frontend/node_modules  # 且 better-sqlite3 按宿主机 ABI 编的，Alpine（musl）加载不了
   dist                         # 服务端 tsc 产物，镜像内重新构建
-  public/admin                 # 后台前端 Vite 产物，镜像内重新构建
-  public/site                  # 官网 Vite 产物，镜像内重新构建
-  public/site-templates        # 官网预渲染模板，同上
-  admin-frontend/.site-ssr     # 官网 SSR 中间产物，只在构建期用一次
+  admin-frontend               # 前端源码不进入 API 镜像
   data                         # 运行期数据（SQLite 库、插件包、备份），挂载卷提供
   .env
   .env.*                       # .env.development / .env.production 里是真密钥
@@ -162,8 +160,8 @@ docker compose up -d               # 改代码或改根 .env 后重新部署
 
   `.env.*` 这一行是必需的：裸 `.env` 匹配不到带后缀的分档文件。虽然 Dockerfile 本来就不 `COPY` 它们，但构建上下文是整份打包发给 docker daemon 的，密钥不该进那个包。同样的规则也写在根 `.gitignore` 里。
 
-- **前端阶段跑的是两次构建**：`npm run build`（后台管理 → `public/admin`）和 `npm run site:build`（官网 → `public/site` + `public/site-templates`）。两者同一个包、两份 Vite 配置，缺一个对应的页面就上不来（官网缺失时 `/` 与 `/download` 返回 503）。详见 [site.md](site.md)。
-- **`node:18-alpine` 把 admin-frontend 钉在 Vite 5。** Vite 6 起要求 Node 20，升级前端构建工具前得先换基础镜像。
+- **API 镜像不构建前端。** 官网与后台在统一前端项目中通过一次 Vite 构建输出，详见 [site.md](site.md)。
+- **前端与 API 分开部署。** 前端构建产物位于 `server/admin-frontend/dist`，API 镜像不复制前端源码或产物。
 
 ---
 
@@ -171,22 +169,14 @@ docker compose up -d               # 改代码或改根 .env 后重新部署
 
 ### 4.1 构建
 
-服务端与两份前端产物都要有。仓库根用 pnpm 一次装齐依赖，再分别构建：
+API 服务使用以下构建步骤：
 
 ```bash
 pnpm install
 pnpm --filter server build        # tsc → server/dist/
-pnpm admin:build                  # 后台管理 → server/public/admin/
-pnpm site:build                   # 官网 → server/public/site/ + server/public/site-templates/
 ```
 
-`pnpm build`（根）也包含这三步，但会连桌面客户端一起构建——只部署服务端时按上面三条跑更快。
-
-**三条都要跑。** 漏掉 `admin:build` 则 `/admin` 404；漏掉 `site:build` 则 `/` 与 `/download` 返回 503，启动日志里会有一行提示：
-
-```text
-[site] 官网前端尚未构建，/、/plugins 与 /download 会返回 503；执行 pnpm site:build
-```
+`pnpm build`（根）额外构建桌面端和统一前端；API Docker 构建只处理 `server`。
 
 只想装服务端运行期依赖（不构建前端、产物从别处拷过来）时，仍可以用 npm：
 
@@ -289,7 +279,7 @@ sudo journalctl -u toolzen -f
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `JWT_SECRET` | `personal_tools_secret` | **生产环境为空或等于 `change_me` / `personal_tools_secret` 时进程直接抛错退出**。后台不可改 |
-| `CORS_ORIGINS` | 空 | 浏览器跨域白名单，含协议与端口，逗号分隔。生产环境留空 → 拒绝所有带 Origin 的跨域请求（桌面客户端不带 Origin，不受影响） |
+| `CORS_ORIGINS` | `https://www.toolzen.top` | 浏览器跨域白名单，填写前端来源，含协议与端口，逗号分隔。当前官网和后台来源为 `https://www.toolzen.top`，API 地址为 `https://api.toolzen.top`；不要把 API 地址作为来源填写 |
 | `TRUST_PROXY_HOPS` | `0` | 前置反代层数。反代后面不设为 ≥1，限流只会看到代理 IP |
 
 ### 5.3 限流（整节可在后台改）
@@ -423,12 +413,12 @@ CI 只把安装包传到 GitHub Release。要让客户端看见新版本，得�
 
 ### 5.8 官网与 SEO（整节可在后台改）
 
-`group: 'site'` 共 24 条，后台「系统设置 → 官网」里一屏改完，改完下一个请求就生效（HTML 带 `Cache-Control: no-cache`）。文案项（品牌名、首屏、功能区、下载区、页脚）见 [site.md](site.md)，这里只列部署时真正要过一遍的几项：
+`group: 'site'` 共 26 条，后台「系统设置 → 官网」里一屏改完，官网通过 `/api/app/site` 获取并在路由切换时更新页面元信息。文案项（品牌名、首屏、功能区、下载区、页脚）见 [site.md](site.md)，这里只列部署时真正要过一遍的几项：
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `SITE_PUBLIC_URL` | 空 | canonical / `og:url` / `sitemap.xml` 用的绝对地址。**正式站建议填死**：留空时按请求的 `Host` 头推导，反代没透传 `Host` 与 `X-Forwarded-Proto`（见 §7）就会推出一个 `http://内网地址` 的 canonical，等于把搜索权重指给一个打不开的地址 |
-| `SITE_SEO_INDEXABLE` | `true` | 关掉后全站输出 `noindex, nofollow`，且 `robots.txt` 变成全站 `Disallow`。**预发布 / 测试环境必须关掉**，否则测试站会和正式站抢同一批关键词 |
+| `SITE_SEO_INDEXABLE` | `true` | 关掉后官网前端写入 `noindex, nofollow`，且 API 生成的 `robots.txt` 变成全站 `Disallow`。**预发布 / 测试环境必须关掉**，否则测试站会和正式站抢同一批关键词 |
 | `SITE_SEO_TITLE` | 空 | 首页 `<title>`；留空时用「品牌名 - 首屏主标题」拼 |
 | `SITE_SEO_DESCRIPTION` | 内置一段 | 首页描述，建议 80–160 字 |
 | `SITE_SEO_KEYWORDS` | 内置一串 | `<meta name="keywords">`。主流搜索引擎早已不用它排序，不必堆词 |
@@ -436,7 +426,7 @@ CI 只把安装包传到 GitHub Release。要让客户端看见新版本，得�
 | `SITE_DOWNLOAD_SEO_TITLE` | 空 | 下载页 `<title>`；留空时用「下载 品牌名 - Windows / macOS / Linux」拼 |
 | `SITE_DOWNLOAD_SEO_DESCRIPTION` | 内置一段 | 下载页描述 |
 
-`/robots.txt` 与 `/sitemap.xml` 都是**动态生成**的，不是静态文件——内容取决于 `SITE_SEO_INDEXABLE` 与上面那个 origin，所以别在反代里给这两条路径加长缓存。
+`/robots.txt` 与 `/sitemap.xml` 由 API 动态生成，统一前端站点应按 §7 的 Nginx 配置反代到 `/api/app/robots.txt` 与 `/api/app/sitemap.xml`，不要将这两条路径回退到 `index.html`。
 
 `SITE_HERO_IMAGE_*` 与 `SITE_SEO_OG_IMAGE` 是 `type: 'image'`，后台上传走图床（§5.5）；图床没配时只能填外链地址。
 
@@ -483,7 +473,8 @@ CI 只把安装包传到 GitHub Release。要让客户端看见新版本，得�
 - [ ] 有把 `data/` 同步到另一台机器的手段：后台备份与主库同盘同卷，只防误删数据不防坏盘（见 §9.1）
 - [ ] `server/.env` 及 `.env.development` / `.env.production` 未提交（`.gitignore` 的 `.env` + `.env.*` + `!.env.example` 三行一起才挡得住——裸 `.env` 匹配不到带后缀的分档文件）
 - [ ] 已跑 `pnpm smoke:docker-config` 校验编排与 Dockerfile 未被改坏
-- [ ] 官网已构建（`/` 与 `/download` 不是 503），且后台「系统设置 → 官网」里 `SITE_PUBLIC_URL` 填了正式域名（见 §5.8）
+- [ ] 统一前端已部署 `server/admin-frontend/dist`，并为 history 路由配置入口回退；`/`、`/plugins`、`/download` 与 `/admin` 均可打开
+- [ ] 后台「系统设置 → 官网」里 `SITE_PUBLIC_URL` 填了正式域名（见 §5.8）
 - [ ] **预发布 / 测试环境已关掉 `SITE_SEO_INDEXABLE`**，否则测试站会和正式站抢同一批关键词的排名
 
 启动日志里出现下面任一行，说明还有配置没做完：
@@ -503,6 +494,9 @@ server {
     listen 443 ssl http2;
     server_name toolzen.example.com;
 
+    # 统一前端构建产物目录，包含官网与后台 SPA 的 index.html、JS、CSS 和图片。
+    root /var/www/toolzen;
+
     ssl_certificate     /etc/letsencrypt/live/toolzen.example.com/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/toolzen.example.com/privkey.pem;
 
@@ -513,7 +507,8 @@ server {
     # 不缓冲请求体：否则 nginx 要先把整个安装包落到自己的临时目录再转发，既慢又多占一份磁盘。
     proxy_request_buffering off;
 
-    location / {
+    # API 接口与安装包下载交给 API 容器。
+    location /api/ {
         proxy_pass http://127.0.0.1:3000;
         proxy_http_version 1.1;
         proxy_set_header Host              $host;
@@ -526,6 +521,36 @@ server {
         proxy_send_timeout 600s;
         proxy_read_timeout 600s;
     }
+
+    location /store-packages/ {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_http_version 1.1;
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 600s;
+    }
+
+    # SEO 文件由 API 根据后台配置动态生成。
+    location = /robots.txt {
+        proxy_pass http://127.0.0.1:3000/api/app/robots.txt;
+        proxy_set_header Host              $host;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    location = /sitemap.xml {
+        proxy_pass http://127.0.0.1:3000/api/app/sitemap.xml;
+        proxy_set_header Host              $host;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    # history 路由统一回到入口，官网和后台的子路径才能直接刷新访问。
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
 }
 
 server {
@@ -537,7 +562,7 @@ server {
 
 配套把 `TRUST_PROXY_HOPS` 设为 `1`（多层代理则为实际层数），否则 `X-Forwarded-For` 不被信任，限流会把所有请求算到代理 IP 头上。
 
-上面那两行 `Host` 与 `X-Forwarded-Proto` 还有第二个用处：`SITE_PUBLIC_URL` 留空时，官网的 canonical / `og:url` / `sitemap.xml` 就是从它们推出来的（`X-Forwarded-Proto` 同样要 `TRUST_PROXY_HOPS ≥ 1` 才被采信）。少一行就会推出 `http://127.0.0.1:3000` 这种地址——所以正式站更稳的做法是直接把 `SITE_PUBLIC_URL` 填死（见 §5.8）。
+上面那两行 `Host` 与 `X-Forwarded-Proto` 还有第二个用处：`SITE_PUBLIC_URL` 留空时，API 生成的 `sitemap.xml` 会从它们推导公开地址（`X-Forwarded-Proto` 同样要 `TRUST_PROXY_HOPS ≥ 1` 才被采信）。官网前端的 canonical / `og:url` 会从浏览器当前地址推导。正式站更稳的做法是直接把 `SITE_PUBLIC_URL` 填死（见 §5.8）。
 
 ---
 
@@ -568,7 +593,7 @@ server {
 
 Compose 默认的 `pull_policy: missing` 意思是「本地已有这个镜像就直接用」。`build:` 只在镜像不存在时才触发，所以 `git pull` 完直接 `docker compose up -d`，跑起来的仍是上一次构建的镜像，**没有任何警告**。
 
-典型症状：访问 `/admin` 返回 `Cannot GET /admin/`。这个报错本身就是证据——现在的 `main.ts` 即便后台前端没构建，`app.get('/admin', …)` 也会兜底返回 503「后台管理前端尚未构建」，只有**路由压根不存在**的旧版本才会落到 Express 默认的 `Cannot GET`。
+当前部署结构中，访问 `/admin` 应由统一前端站点的 history fallback 返回 SPA 入口；API 服务本身只提供接口和插件包静态资源。
 
 本仓库已在 `docker-compose.yml` 里配了 `pull_policy: build`（`pnpm smoke:docker-config` 有对应断言），`up -d` 每次都会重新构建，这个坑默认已经堵上。仍需留意的是：
 
@@ -649,11 +674,10 @@ pnpm smoke:docker-config          # 编排与 Dockerfile 未被改坏
 pnpm --filter server typecheck    # 类型检查
 docker compose up -d              # pull_policy: build 会重新构建并滚动起来
 docker compose logs -f server     # 盯启动日志
-curl http://localhost:3000/api/health/db
-curl -sI http://localhost:3000/ | head -1   # 官网：期望 200，503 说明 site:build 没跑到
+  curl http://localhost:3000/api/health/db
 ```
 
-裸机升级要记得**重跑前端的两次构建**（`pnpm admin:build` + `pnpm site:build`，见 §4.1）；Docker 走 `up -d` 时 Dockerfile 里已经串好，不用额外操作。
+统一前端站点部署在 `https://www.toolzen.top`，构建时将 `VITE_API_BASE_URL` 设置为 `https://api.toolzen.top`。API 升级只需重新构建 API 镜像。
 
 回滚：
 
@@ -719,14 +743,11 @@ docker compose up -d
 | 上传插件包返回 403 | 需要 `developer` 或 `admin` 角色，让管理员调 `PUT /api/admin/users/:id/role` 授予 |
 | 浏览器调 API 报 CORS | `CORS_ORIGINS` 未包含来源，注意要带协议和端口且结尾不加 `/` |
 | 限流误伤，所有人共用配额 | 反代后面没设 `TRUST_PROXY_HOPS` |
-| 官方插件加载 404 | 镜像是旧的，重新 `docker compose up -d` 让它重建（§8.3）。Dockerfile 现在会拷 `public/plugins` |
+| 插件包加载 404 | 检查 `DATA_DIR` 中的商店插件包是否存在，以及 API 服务的 `/store-packages/*` 路由 |
 | 改了代码部署上去没生效 | 同上，旧镜像被复用（§8.3） |
 | 构建时 `better-sqlite3` 编译失败 | Alpine 缺工具链。确认 Dockerfile 里 `python3 / make / g++` 那行没被删 |
-| `/` 与 `/download` 返回 503 | 官网没构建。裸机跑 `pnpm site:build`（§4.1）；Docker 则是旧镜像被复用（§8.3）。启动日志里有 `[site] 官网前端尚未构建` 那一行 |
-| 官网页面上出现一堆 `__SITE_XXX__` | 占位符没被替换：请求绕过了注入分支。检查 `main.ts` 里两条 `express.static` 是否都还带 `index: false`（见 [site.md](site.md) §3） |
-| 官网文案改了不生效 | 反代或 CDN 缓存了 HTML。服务端发的是 `Cache-Control: no-cache`，别在代理层给 `/`、`/download`、`/robots.txt`、`/sitemap.xml` 加缓存 |
-| 搜索结果里 canonical 是内网地址 | `SITE_PUBLIC_URL` 留空且反代没透传 `Host` / `X-Forwarded-Proto`（§5.8、§7） |
-| 所有 `/api` 请求都返回 HTML 错误页 | 兜底 404 中间件被挪到了 `/api` 路由注册之前。它必须留在 `main.ts` 最末尾（见 [site.md](site.md) §3） |
+| 官网或后台页面无法加载 | 检查统一前端站点是否部署了 `server/admin-frontend/dist`、history 回退是否生效，以及 `VITE_API_BASE_URL` 是否指向 API |
+| 官网文案未更新 | 刷新前端页面；官网配置由 `/api/app/site` 返回，浏览器缓存由前端部署策略控制 |
 
 查看实际生效的配置：**去后台「系统设置」页**。每一项都标了它当前来自哪一层（后台配置 / 环境变量 / 默认值），这是唯一能看到最终生效值的地方。
 
@@ -757,8 +778,8 @@ docker compose exec server sh -c "sqlite3 /app/data/toolzen.db 'SELECT setting_k
 | `server/src/db/index.ts` | 数据目录与库文件路径解析 |
 | `server/src/db/schema.ts` | 表结构定义（`ensureSchema`） |
 | `server/src/settings.ts` | 配置三层解析：后台配置 → 环境变量 → 默认值（见 §5.0） |
-| `server/src/site-render.ts` | 官网模板注入、`robots.txt` / `sitemap.xml`（见 [site.md](site.md)） |
-| `server/admin-frontend/vite.site.config.ts` | 官网构建配置；`scripts/prerender.mjs` 生成预渲染模板 |
+| `server/src/site-seo.ts` | robots.txt 与 sitemap.xml API 输出 |
+| `server/admin-frontend/vite.config.ts` | 官网与后台统一前端构建配置 |
 | `server/src/backup.ts` | 数据库全量备份：`VACUUM INTO`、文件名与保留策略（见 §9.1） |
 | `server/src/store.ts` | 插件商店与管理员校验 |
 | `server/src/email.ts` | SMTP 与验证码 |

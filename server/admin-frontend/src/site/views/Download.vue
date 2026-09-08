@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import PlatformIcon from '../components/PlatformIcon.vue'
 import { fetchReleases } from '../api'
 import { ARCH_SHORT_LABELS, formatBytes } from '../format'
@@ -10,26 +10,26 @@ import type { AppRelease, ReleaseArch, ReleasePlatform } from '../types'
 /**
  * 下载页。
  *
- * 与首页不同，这页的主体内容来自接口而不是配置，预渲染时拿不到——构建期没有数据库。所以
- * 预渲染出的是「结构齐全、数据待填」的骨架：三个平台标签页、每个平台两行架构、状态一律
- * 「等待发布」。浏览器拿到 HTML 后再补真实版本号和下载地址。
+ * 与首页不同，这页的主体内容来自接口而不是配置。页面先展示三个平台标签页、每个平台两行
+ * 架构和等待状态，组件挂载后再补真实版本号与下载地址。
  *
  * 这比改造前是往前一步的：改造前整个版本列表是 JS 拼 innerHTML，禁用脚本或脚本没跑完的时候
  * 页面上是一片空白；现在骨架和系统要求这些静态信息在 HTML 里就有。
  */
 const detected = ref<{ platform: ReleasePlatform; arch: ReleaseArch } | null>(null)
-// 识别到的设备。预渲染与首帧都是 null，onMounted 之后才有值。
+// 识别到的设备。组件挂载后才有值。
 const releases = ref(new Map<string, AppRelease>())
 // 发布目录，键是 `平台:架构`。
 const activePlatform = ref<ReleasePlatform>('win32')
 // 当前选中的平台标签页。
+const macDownloadUrl = ref<string | null>(null)
+// 等待用户确认的 macOS 安装包地址。
 
 /**
  * 首帧默认选中 Windows 而不是「识别出的平台」。
  *
- * 预渲染在 Node 里跑，那时候不知道访客用什么系统，只能挑一个；挑覆盖面最大的 Windows。
- * onMounted 识别完会切到真实平台，Mac / Linux 访客会看到标签页跳一次。要消掉这一跳，
- * 就得在服务端按 User-Agent 分别渲染三份 HTML 再按请求挑，代价远大于收益。
+ * 初始默认选中 Windows，组件挂载后再切换到实际平台。Mac / Linux 访客会在设备识别完成后
+ * 切换标签页，避免把设备判断阻塞在首屏渲染阶段。
  */
 onMounted(async () => {
   const { detectDevice } = await import('../detect')
@@ -92,25 +92,48 @@ function releaseMeta(platform: ReleasePlatform, arch: ReleaseArch): string {
   if (!release) return `${findPlatform(platform).installer} · 等待发布`
   return `版本 v${release.version} · ${release.fileName} · ${formatBytes(release.sizeBytes)}`
 }
+
+/** 处理官网下载点击：macOS 安装包先展示未签名提示，其他平台保持原生链接跳转。 */
+function handleDownload(event: MouseEvent, url?: string | null, platform: ReleasePlatform = activePlatform.value): void {
+  if (!url) {
+    event.preventDefault()
+    return
+  }
+  if (platform !== 'darwin') return
+  event.preventDefault()
+  macDownloadUrl.value = url
+}
+
+/** 关闭 macOS 下载提示弹窗，不触发安装包下载。 */
+function closeMacDownloadModal(): void {
+  macDownloadUrl.value = null
+}
+
+/** 用户确认已了解 macOS 提示后，继续打开待下载的安装包地址。 */
+function confirmMacDownload(): void {
+  const url = macDownloadUrl.value
+  // 用户确认前暂存的安装包地址。
+  macDownloadUrl.value = null
+  if (url) window.location.href = url
+}
+
+/** 监听弹窗键盘操作，按 Esc 关闭 macOS 下载提示。 */
+function handleModalKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Escape' && macDownloadUrl.value) closeMacDownloadModal()
+}
+
+onMounted(() => window.addEventListener('keydown', handleModalKeydown))
+onBeforeUnmount(() => window.removeEventListener('keydown', handleModalKeydown))
 </script>
 
 <template>
-  <section class="download-hero">
+  <div class="download-page">
+    <section class="download-hero">
     <div>
       <div class="eyebrow"><i class="eyebrow-dot"></i>适用于你的工作台</div>
       <h1>下载 {{ siteSettings.SITE_NAME }}</h1>
       <p class="intro">选择适合你设备的安装包。我们会自动识别当前系统与架构，并优先推荐最匹配的版本。</p>
       <div class="facts">
-        <div class="fact">
-          <span class="fact-icon">
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M12 3 5 6v5c0 4.7 2.9 8.8 7 10 4.1-1.2 7-5.3 7-10V6l-7-3Z" />
-              <path d="m9 12 2 2 4-4" />
-            </svg>
-          </span>
-          <strong>签名校验</strong>
-          <span>官方证书</span>
-        </div>
         <div class="fact">
           <span class="fact-icon">
             <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -144,13 +167,14 @@ function releaseMeta(platform: ReleasePlatform, arch: ReleaseArch): string {
         :href="recommended?.downloadUrl || '#'"
         :aria-disabled="!recommended"
         :tabindex="recommended ? undefined : -1"
+        @click="handleDownload($event, recommended?.downloadUrl, detected?.platform)"
       >
-        {{ recommended ? '立即下载' : '敬请期待' }}
+        {{ recommended ? '立即下载' : '暂未发布' }}
       </a>
     </section>
-  </section>
+    </section>
 
-  <section class="panel" aria-live="polite">
+    <section class="panel" aria-live="polite">
     <div class="platform-tabs" role="tablist">
       <button
         v-for="platform in PLATFORMS"
@@ -169,6 +193,25 @@ function releaseMeta(platform: ReleasePlatform, arch: ReleaseArch): string {
       <h2>{{ activeDefinition.name }}<span>桌面端</span></h2>
       <span class="requirements">{{ activeDefinition.requirement }}</span>
     </div>
+    <aside v-if="activePlatform === 'darwin'" class="mac-notice" aria-label="macOS 安装提示">
+      <span class="mac-notice-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24">
+          <circle cx="12" cy="12" r="9" />
+          <path d="M12 10v6" />
+          <path d="M12 7h.01" />
+        </svg>
+      </span>
+      <div class="mac-notice-content">
+        <strong>macOS 温馨提示</strong>
+        <p>
+          当前安装包暂未配置 Apple 开发者证书。首次打开前，请在终端执行以下任一操作；建议优先使用第二种，仅解除当前应用的隔离属性。
+        </p>
+        <div class="mac-commands">
+          <code>sudo spctl --master-disable</code>
+          <code>sudo xattr -rd com.apple.quarantine App路径/拖入App</code>
+        </div>
+      </div>
+    </aside>
     <div class="release-box">
       <article
         v-for="arch in ARCHITECTURES"
@@ -194,12 +237,46 @@ function releaseMeta(platform: ReleasePlatform, arch: ReleaseArch): string {
           :href="releaseFor(activePlatform, arch.key)?.downloadUrl || '#'"
           :aria-disabled="!releaseFor(activePlatform, arch.key)"
           :tabindex="releaseFor(activePlatform, arch.key) ? undefined : -1"
+          @click="handleDownload($event, releaseFor(activePlatform, arch.key)?.downloadUrl)"
         >
-          {{ releaseFor(activePlatform, arch.key) ? '下载' : '敬请期待' }}
+          {{ releaseFor(activePlatform, arch.key) ? '下载' : '暂未发布' }}
         </a>
       </article>
     </div>
-  </section>
+    </section>
 
-  <div class="verify">所有安装包均经过官方签名。若下载后校验失败，请勿运行并重新从本页面获取。</div>
+    <Transition name="download-modal">
+      <div
+    v-if="macDownloadUrl"
+    class="download-modal-backdrop"
+    role="presentation"
+    @click.self="closeMacDownloadModal"
+      >
+        <section class="download-modal" role="dialog" aria-modal="true" aria-labelledby="mac-download-title">
+          <button class="download-modal-close" type="button" aria-label="关闭提示" title="关闭提示" @click="closeMacDownloadModal">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="m6 6 12 12M18 6 6 18" />
+            </svg>
+          </button>
+          <span class="download-modal-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24">
+              <circle cx="12" cy="12" r="9" />
+              <path d="M12 10v6" />
+              <path d="M12 7h.01" />
+            </svg>
+          </span>
+          <h2 id="mac-download-title">下载前请先处理 macOS 提示</h2>
+          <p>当前安装包暂未配置 Apple 开发者证书。请先在终端执行以下任一命令，再打开下载的应用。</p>
+          <div class="mac-commands">
+            <code>sudo spctl --master-disable</code>
+            <code>sudo xattr -rd com.apple.quarantine App路径/拖入App</code>
+          </div>
+          <div class="download-modal-actions">
+            <button class="download-modal-cancel" type="button" @click="closeMacDownloadModal">取消</button>
+            <button class="download-modal-confirm" type="button" @click="confirmMacDownload">我已了解，继续下载</button>
+          </div>
+        </section>
+      </div>
+    </Transition>
+  </div>
 </template>

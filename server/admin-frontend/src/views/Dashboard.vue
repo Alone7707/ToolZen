@@ -97,18 +97,18 @@ const cards = computed(() => [
     key: 'pending',
     label: '待审核插件',
     value: stats.value.pending,
-    to: hasAdminPermission('plugins.view') ? '/plugins' : undefined,
+    to: hasAdminPermission('plugins.view') ? '/admin/plugins' : undefined,
     highlight: stats.value.pending > 0
   },
   {
     key: 'pendingFeedback',
     label: '待处理反馈',
     value: stats.value.pendingFeedback,
-    to: hasAdminPermission('feedback.view') ? '/feedback' : undefined,
+    to: hasAdminPermission('feedback.view') ? '/admin/feedback' : undefined,
     highlight: stats.value.pendingFeedback > 0
   },
   { key: 'published', label: '已发布插件', value: stats.value.published },
-  { key: 'users', label: '用户总数', value: stats.value.users, to: hasAdminPermission('users.view') ? '/users' : undefined },
+  { key: 'users', label: '用户总数', value: stats.value.users, to: hasAdminPermission('users.view') ? '/admin/users' : undefined },
   { key: 'admins', label: '管理员 / 插件开发者', value: `${stats.value.admins} / ${stats.value.developers}` }
 ])
 
@@ -188,7 +188,7 @@ onMounted(load)
     <section class="queue">
       <header class="queue-head">
         <h2>下载量排行</h2>
-        <a v-if="hasAdminPermission('plugins.view')" class="more" @click="router.push('/plugins')">插件管理 →</a>
+        <a v-if="hasAdminPermission('plugins.view')" class="more" @click="router.push('/admin/plugins')">插件管理 →</a>
       </header>
 
       <!-- 只列已发布的前十。条形长度按榜首归一，看的是相对差距而不是绝对值。 -->
@@ -217,7 +217,7 @@ onMounted(load)
     <section class="queue">
       <header class="queue-head">
         <h2>待审队列</h2>
-        <a v-if="hasAdminPermission('plugins.view')" class="more" @click="router.push('/plugins')">前往审核 →</a>
+        <a v-if="hasAdminPermission('plugins.view')" class="more" @click="router.push('/admin/plugins')">前往审核 →</a>
       </header>
 
       <a-table

@@ -5,13 +5,13 @@ import Components from 'unplugin-vue-components/vite'
 import { AntDesignVueResolver } from 'unplugin-vue-components/resolvers'
 
 /**
- * 后台管理前端构建配置。
+ * 官网与后台共用的前端构建配置。
  *
- * base 必须是 '/admin/'：产物由 server 托管在 /admin 子路径下，
- * 默认的 '/' 会让 index.html 里的资源引用指向站点根目录而 404。
+ * 产物由统一前端站点部署，使用根路径资源；后台路由本身通过 /admin 前缀区分。
  */
 export default defineConfig(({ command }) => ({
-  base: '/admin/',
+  base: '/',
+  publicDir: fileURLToPath(new URL('./site-public', import.meta.url)),
   plugins: [
     vue(),
     Components({
@@ -29,8 +29,8 @@ export default defineConfig(({ command }) => ({
     }
   },
   build: {
-    // 产物直接落到 server 的静态目录，Dockerfile 与裸机部署都从这里取。
-    outDir: fileURLToPath(new URL('../public/admin', import.meta.url)),
+    // 前端产物留在本项目 dist，部署时由前端站点托管，API 镜像不包含它。
+    outDir: fileURLToPath(new URL('./dist', import.meta.url)),
     emptyOutDir: true,
     rollupOptions: {
       output: {

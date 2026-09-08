@@ -53,6 +53,7 @@ declare module 'vue' {
     RouterLink: typeof import('vue-router')['RouterLink']
     RouterView: typeof import('vue-router')['RouterView']
     SettingFields: typeof import('./src/components/SettingFields.vue')['default']
+    SliderCaptcha: typeof import('./src/components/SliderCaptcha.vue')['default']
     UserAvatar: typeof import('./src/components/UserAvatar.vue')['default']
   }
 }

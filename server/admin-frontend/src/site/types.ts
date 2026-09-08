@@ -37,9 +37,7 @@ export type AppRelease = {
 /**
  * GET /api/store/plugins 的单条记录，对应服务端 StoreCatalogItem。
  *
- * 只用于插件页「社区插件」那一段——官方那四个是静态写死的（见 plugins.ts），
- * 这里只需要够渲染一张概览卡的字段。服务端那个类型还有 features / clipboardRules /
- * screenshots / changelog / rating 等十几项，官网不展示，同样不抄进来。
+ * 官网插件页直接展示官方与社区目录，因此保留功能点和剪贴板规则等公开字段。
  */
 export type StorePlugin = {
   id: string
@@ -55,6 +53,38 @@ export type StorePlugin = {
   builtin?: boolean
   /** 官方出品。 */
   official?: boolean
+  /** 平台推荐。 */
+  featured?: boolean
+  /** 插件运行时。 */
+  runtime?: 'vue' | 'builtin'
+  /** 功能点及其触发指令。 */
+  features?: StoreFeature[]
+  /** 剪贴板自动识别规则。 */
+  clipboardRules?: StoreClipboardRule[]
+  /** 插件包提示。 */
+  packageHint?: string
   /** 声明的权限编码，见 docs/plugin-spec.md 的白名单。 */
   permissions?: string[]
+}
+
+/** 插件功能点。 */
+export type StoreFeature = {
+  name: string
+  description: string
+  code?: string
+  cmds?: StoreFeatureCommand[]
+}
+
+/** 功能点的触发指令。 */
+export type StoreFeatureCommand = string | { type: 'regex'; match: string; flags?: string } | { type: 'over'; minLength?: number; maxLength?: number } | { type: 'img' }
+
+/** 剪贴板自动识别规则。 */
+export type StoreClipboardRule = {
+  name: string
+  pattern: string
+  example: string
+  action: string
+  matchType?: 'json' | 'regex' | 'url' | 'timestamp' | 'color' | 'image'
+  regex?: string
+  regexFlags?: string
 }

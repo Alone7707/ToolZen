@@ -1,18 +1,13 @@
-import { createRouter, createWebHashHistory, type RouteRecordRaw } from 'vue-router'
+import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 import { getToken } from './api'
 import { hasAdminPermission, restore, session } from './session'
 import type { AdminPermission, UserRole } from './types'
 
 /**
- * 后台路由配置。
+ * 官网与后台共用的前端路由配置。
  *
- * 用 hash 模式：生产部署时 server 托管在 /admin，history 模式需要让 Express
- * 把 /admin/* 所有子路径都回退到 index.html，配起来多一步且容易漏；hash 模式
- * 自带回退，server 只管托管 /admin 目录即可。
- *
- * 结构是「外壳父路由 + 业务子路由」：侧边栏、页签、顶栏都挂在 layout/index.vue 上，
- * 切页时只重渲染子路由，外壳自身不重建，页签状态才能跨页存活。登录页留在顶层，
- * 它是整屏布局，不该套外壳。
+ * 官网使用根路径，后台使用 /admin 前缀；所有页面由一次 Vite 构建输出为同一份 SPA。
+ * 后台外壳仍然使用父子路由，确保侧边栏、页签和顶栏在业务页面切换时保持状态。
  */
 
 /** 路由 meta 的形状。集中声明一次，各处（侧边栏 / 面包屑 / 页签）读同一份定义。 */
@@ -44,14 +39,40 @@ declare module 'vue-router' {
 
 const routes: RouteRecordRaw[] = [
   {
-    path: '/login',
+    path: '/',
+    component: () => import('./site/App.vue'),
+    children: [
+      {
+        path: '',
+        name: 'SiteHome',
+        component: () => import('./site/views/Home.vue')
+      },
+      {
+        path: 'plugins',
+        name: 'SitePlugins',
+        component: () => import('./site/views/Plugins.vue')
+      },
+      {
+        path: 'download',
+        name: 'SiteDownload',
+        component: () => import('./site/views/Download.vue')
+      },
+      {
+        path: ':pathMatch(.*)*',
+        name: 'SiteNotFound',
+        component: () => import('./site/views/NotFound.vue')
+      }
+    ]
+  },
+  {
+    path: '/admin/login',
     name: 'Login',
     component: () => import('./views/Login.vue')
   },
   {
-    path: '/',
+    path: '/admin',
     component: () => import('./layout/index.vue'),
-    redirect: '/dashboard',
+    redirect: '/admin/dashboard',
     children: [
       {
         path: 'dashboard',
@@ -142,7 +163,7 @@ const routes: RouteRecordRaw[] = [
 ]
 
 const router = createRouter({
-  history: createWebHashHistory(import.meta.env.BASE_URL),
+  history: createWebHistory(import.meta.env.BASE_URL),
   routes
 })
 
@@ -155,7 +176,7 @@ function hasAllowedRole(meta: { roles?: UserRole[] }): boolean {
 
 /** 返回当前账号有权访问的首个业务页面，均无权限时回到个人资料。 */
 function firstAuthorizedRouteName(): string {
-  const shell = routes.find((record) => record.path === '/')
+  const shell = routes.find((record) => record.path === '/admin')
   // 后台外壳路由。
   const children = 'children' in (shell || {}) ? shell?.children || [] : []
   // 外壳下的业务子路由。

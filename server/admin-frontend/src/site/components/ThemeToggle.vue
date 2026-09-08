@@ -4,8 +4,7 @@ import { toggleTheme } from '../theme'
 /**
  * 深浅色切换按钮。
  *
- * 按钮里刻意不放任何内容——图标是 style.css 里 .theme-toggle::before 的 content，
- * 由 html[data-theme] 决定。理由见那条 CSS 规则上方的注释（避免预渲染的 hydration mismatch）。
+ * 按钮里不放文本，图标由 style.css 里 .theme-toggle::before 按主题生成。
  */
 </script>
 

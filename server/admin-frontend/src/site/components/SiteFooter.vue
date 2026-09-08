@@ -3,7 +3,7 @@ import { currentYear, siteSettings } from '../settings'
 
 /** 站点页脚。左侧是后台可配的一句话，右侧是版权年份与品牌名。 */
 const year = currentYear()
-// 版权年份，预渲染阶段是占位符。
+// 当前版权年份。
 </script>
 
 <template>
