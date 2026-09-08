@@ -5,6 +5,7 @@ import { fetchReleases } from '../api'
 import { ARCH_SHORT_LABELS, formatBytes } from '../format'
 import { ARCHITECTURES, PLATFORMS, findPlatform } from '../platforms'
 import { siteSettings } from '../settings'
+import type { DetectedDevice } from '../detect'
 import type { AppRelease, ReleaseArch, ReleasePlatform } from '../types'
 
 /**
@@ -16,7 +17,7 @@ import type { AppRelease, ReleaseArch, ReleasePlatform } from '../types'
  * 这比改造前是往前一步的：改造前整个版本列表是 JS 拼 innerHTML，禁用脚本或脚本没跑完的时候
  * 页面上是一片空白；现在骨架和系统要求这些静态信息在 HTML 里就有。
  */
-const detected = ref<{ platform: ReleasePlatform; arch: ReleaseArch } | null>(null)
+const detected = ref<DetectedDevice | null>(null)
 // 识别到的设备。组件挂载后才有值。
 const releases = ref(new Map<string, AppRelease>())
 // 发布目录，键是 `平台:架构`。
@@ -24,6 +25,15 @@ const activePlatform = ref<ReleasePlatform>('win32')
 // 当前选中的平台标签页。
 const macDownloadUrl = ref<string | null>(null)
 // 等待用户确认的 macOS 安装包地址。
+const MAC_COMMANDS = [
+  { key: 'disable', text: 'sudo spctl --master-disable' },
+  { key: 'quarantine', text: 'sudo xattr -rd com.apple.quarantine App路径/拖入App' },
+] as const
+// macOS 安装提示中可直接复制的命令。
+const copiedCommand = ref<string | null>(null)
+// 最近一次复制成功的命令标识。
+let copyResetTimer: ReturnType<typeof setTimeout> | null = null
+// 清理复制状态的定时器。
 
 /**
  * 首帧默认选中 Windows 而不是「识别出的平台」。
@@ -36,8 +46,10 @@ onMounted(async () => {
   // 识别逻辑按需加载：它只在浏览器里有意义，没必要进首屏的包。
   const device = await detectDevice()
   // 识别结果。
-  detected.value = device
-  activePlatform.value = device.platform
+  if (!device.mobile) {
+    detected.value = device
+    activePlatform.value = device.platform
+  }
   try {
     const list = await fetchReleases()
     // 后台发布目录。
@@ -122,8 +134,54 @@ function handleModalKeydown(event: KeyboardEvent): void {
   if (event.key === 'Escape' && macDownloadUrl.value) closeMacDownloadModal()
 }
 
+/** 将文本写入剪贴板，并兼容非安全地址或权限受限环境。 */
+async function writeClipboardText(value: string): Promise<void> {
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(value)
+      return
+    } catch {
+      // Clipboard API 不可用时继续使用浏览器兼容复制方式。
+    }
+  }
+
+  const fallbackInput = document.createElement('textarea')
+  // 兼容复制使用的隐藏文本输入框。
+  fallbackInput.value = value
+  fallbackInput.setAttribute('readonly', '')
+  fallbackInput.style.position = 'fixed'
+  fallbackInput.style.opacity = '0'
+  document.body.appendChild(fallbackInput)
+  try {
+    fallbackInput.select()
+    const copied = document.execCommand('copy')
+    // 浏览器兼容复制命令的执行结果。
+    if (!copied) throw new Error('浏览器拒绝访问剪贴板')
+  } finally {
+    fallbackInput.remove()
+  }
+}
+
+/** 将 macOS 命令写入剪贴板，并短暂反馈复制成功状态。 */
+async function copyCommand(key: string, command: string): Promise<void> {
+  try {
+    await writeClipboardText(command)
+    copiedCommand.value = key
+    if (copyResetTimer) window.clearTimeout(copyResetTimer)
+    copyResetTimer = window.setTimeout(() => {
+      copiedCommand.value = null
+      copyResetTimer = null
+    }, 1800)
+  } catch {
+    copiedCommand.value = null
+  }
+}
+
 onMounted(() => window.addEventListener('keydown', handleModalKeydown))
-onBeforeUnmount(() => window.removeEventListener('keydown', handleModalKeydown))
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', handleModalKeydown)
+  if (copyResetTimer) window.clearTimeout(copyResetTimer)
+})
 </script>
 
 <template>
@@ -207,8 +265,25 @@ onBeforeUnmount(() => window.removeEventListener('keydown', handleModalKeydown))
           当前安装包暂未配置 Apple 开发者证书。首次打开前，请在终端执行以下任一操作；建议优先使用第二种，仅解除当前应用的隔离属性。
         </p>
         <div class="mac-commands">
-          <code>sudo spctl --master-disable</code>
-          <code>sudo xattr -rd com.apple.quarantine App路径/拖入App</code>
+          <div v-for="command in MAC_COMMANDS" :key="command.key" class="mac-command">
+            <code>{{ command.text }}</code>
+            <button
+              class="mac-command-copy"
+              type="button"
+              :aria-label="copiedCommand === command.key ? '已复制命令' : '复制命令'"
+              :title="copiedCommand === command.key ? '已复制' : '复制命令'"
+              @click="copyCommand(command.key, command.text)"
+            >
+              <svg v-if="copiedCommand === command.key" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="m5 12 4 4L19 6" />
+              </svg>
+              <svg v-else viewBox="0 0 24 24" aria-hidden="true">
+                <rect x="8" y="8" width="11" height="12" rx="2" />
+                <path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h2" />
+              </svg>
+              <span>{{ copiedCommand === command.key ? '已复制' : '复制' }}</span>
+            </button>
+          </div>
         </div>
       </div>
     </aside>
@@ -268,8 +343,25 @@ onBeforeUnmount(() => window.removeEventListener('keydown', handleModalKeydown))
           <h2 id="mac-download-title">下载前请先处理 macOS 提示</h2>
           <p>当前安装包暂未配置 Apple 开发者证书。请先在终端执行以下任一命令，再打开下载的应用。</p>
           <div class="mac-commands">
-            <code>sudo spctl --master-disable</code>
-            <code>sudo xattr -rd com.apple.quarantine App路径/拖入App</code>
+            <div v-for="command in MAC_COMMANDS" :key="command.key" class="mac-command">
+              <code>{{ command.text }}</code>
+              <button
+                class="mac-command-copy"
+                type="button"
+                :aria-label="copiedCommand === command.key ? '已复制命令' : '复制命令'"
+                :title="copiedCommand === command.key ? '已复制' : '复制命令'"
+                @click="copyCommand(command.key, command.text)"
+              >
+                <svg v-if="copiedCommand === command.key" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="m5 12 4 4L19 6" />
+                </svg>
+                <svg v-else viewBox="0 0 24 24" aria-hidden="true">
+                  <rect x="8" y="8" width="11" height="12" rx="2" />
+                  <path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h2" />
+                </svg>
+                <span>{{ copiedCommand === command.key ? '已复制' : '复制' }}</span>
+              </button>
+            </div>
           </div>
           <div class="download-modal-actions">
             <button class="download-modal-cancel" type="button" @click="closeMacDownloadModal">取消</button>

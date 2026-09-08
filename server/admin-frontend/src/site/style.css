@@ -7,6 +7,8 @@
  * 下载页的卡片阴影比首页浅一档（0 13px 28px vs 0 16px 32px），那是版式需要而不是笔误，
  * 单独留成 --shadow-soft。
  *
+ * 官网样式只在 site/App.vue 挂载时加载，因此这里不再用 @scope 包裹整份样式。
+ * iOS Safari 的旧版本遇到不支持的 @scope 时会丢弃整个规则块，页面会退化成无样式 HTML。
  * 类名也做了归并：下载页的 .mark / .nav-center / .start / .theme 与首页的
  * .brand-mark / .nav-links / .nav-button / .theme-toggle 是同一批东西的两套名字，
  * 导航和页脚现在是共用组件，只保留首页那套名字。
@@ -50,12 +52,10 @@ html[data-theme='dark'] .site {
   --fact-bg: rgba(20, 34, 56, .72);
 }
 
-@scope (.site) {
-
 * { box-sizing: border-box; }
-:scope { scroll-behavior: smooth; }
+html { scroll-behavior: smooth; }
 
-:scope {
+.site {
   margin: 0;
   background: var(--bg);
   color: var(--ink);
@@ -73,7 +73,7 @@ button { font: inherit; }
  * position: sticky 就改成对着这个不滚动的容器生效，导航永远粘不住。clip 只裁剪、不建
  * 滚动容器，原来那点「窄屏下负字距大标题溢出一两像素」的裁剪需求照旧。
  */
-:scope { overflow-x: clip; min-height: 100vh; }
+.site { overflow-x: clip; min-height: 100vh; }
 .shell { width: min(1104px, calc(100% - 48px)); margin: 0 auto; }
 
 /* ── 导航 ─────────────────────────────────────────────── */
@@ -217,6 +217,67 @@ html[data-theme='dark'] .theme-toggle::before { content: '\2600'; }
   color: #fff;
   font-size: 13px;
   box-shadow: 0 7px 16px rgba(36, 120, 220, .2);
+}
+
+.nav-menu-toggle,
+.mobile-menu { display: none; }
+
+.nav-menu-toggle {
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  margin-left: 8px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: var(--panel);
+  color: var(--nav);
+  cursor: pointer;
+}
+
+.nav-menu-toggle:hover {
+  background: var(--blue-soft);
+  color: var(--ink);
+}
+
+.nav-menu-toggle svg {
+  width: 19px;
+  height: 19px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.8;
+}
+
+.mobile-menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 21;
+  width: min(280px, calc(100vw - 28px));
+  padding: 8px;
+  border: 1px solid var(--download-line, var(--line));
+  border-radius: 14px;
+  background: var(--panel);
+  box-shadow: var(--shadow-soft);
+}
+
+.mobile-menu a {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 12px;
+  border-radius: 9px;
+  color: var(--nav);
+  font-size: 13px;
+}
+
+.mobile-menu a:hover,
+.mobile-menu a.router-link-exact-active {
+  background: var(--blue-soft);
+  color: var(--ink);
 }
 
 /* ── 首屏 ─────────────────────────────────────────────── */
@@ -435,6 +496,7 @@ html[data-theme='dark'] .download-page {
 }
 
 .fact-icon svg {
+  display: block;
   width: 17px;
   height: 17px;
   stroke: currentColor;
@@ -445,7 +507,7 @@ html[data-theme='dark'] .download-page {
 }
 
 .fact strong { display: block; font-size: 13px; text-align: center; }
-.fact span { display: block; margin-top: 0; color: var(--download-muted); font-size: 11px; text-align: center; }
+.fact > span:not(.fact-icon) { display: block; margin-top: 0; color: var(--download-muted); font-size: 11px; text-align: center; }
 
 .detect-card {
   min-height: 246px;
@@ -627,17 +689,62 @@ html[data-theme='dark'] .download-page {
 .mac-notice-content p { margin: 6px 0 13px; color: var(--download-muted); font-size: 12px; line-height: 1.7; }
 .mac-commands { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 
-.mac-commands code {
-  overflow-x: auto;
-  padding: 10px 12px;
+.mac-command {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 8px;
+  padding: 7px 8px 7px 12px;
   border: 1px solid var(--download-line);
   border-radius: 8px;
   background: var(--download-panel-solid);
   color: var(--download-ink);
+}
+
+.mac-command code {
+  min-width: 0;
+  flex: 1;
+  overflow-x: auto;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 11px;
   line-height: 1.5;
   white-space: nowrap;
+}
+
+.mac-command-copy {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 58px;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--download-line);
+  border-radius: 7px;
+  background: var(--download-panel);
+  color: var(--download-muted);
+  font-size: 11px;
+  cursor: pointer;
+  transition: background 160ms ease, color 160ms ease, border-color 160ms ease, transform 160ms ease;
+}
+
+.mac-command-copy:hover {
+  border-color: color-mix(in srgb, var(--download-blue) 55%, var(--download-line));
+  background: var(--download-blue-soft);
+  color: var(--download-blue);
+}
+
+.mac-command-copy:active { transform: scale(.96); }
+
+.mac-command-copy svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.8;
 }
 
 .download-modal-backdrop {
@@ -991,6 +1098,8 @@ html[data-theme='dark'] .download-page {
   .shell { width: min(100% - 28px, 1104px); }
   .nav-links { display: none; }
   .theme-toggle { margin-left: auto; }
+  .nav-menu-toggle { display: inline-flex; flex: none; }
+  .mobile-menu { display: grid; }
   .hero { grid-template-columns: 1fr; gap: 40px; padding: 56px 0 65px; }
   .preview { max-width: 620px; }
   .download-hero { grid-template-columns: 1fr; gap: 36px; padding: 54px 0 51px; }
@@ -1054,8 +1163,6 @@ html[data-theme='dark'] .download-page {
 /* 404 页的按钮组要跟着文字一起居中。 */
 .missing .actions { justify-content: center; margin-top: 0; }
 
-}
-
 /* 下载页使用更接近系统设置的中性画布，让内容层级而不是整页蓝色成为视觉重点。 */
 .site:has(.download-page) {
   --bg: #eef6ff;
@@ -1069,7 +1176,63 @@ html[data-theme='dark'] .site:has(.download-page) {
 
 @media (max-width: 780px) {
   .download-page .download-hero { grid-template-columns: 1fr; gap: 36px; padding: 54px 0 48px; }
-  .download-page .detect-card { max-width: 520px; }
+  .download-page .detect-card { display: none; }
+}
+
+/* iOS Safari 开启「请求桌面网站」时会把 CSS 视口扩大到约 980px，宽度断点不会触发；
+   触屏兜底让这种情况下仍保持移动端布局。 */
+@media (hover: none) and (pointer: coarse) {
+  .shell { width: min(100% - 28px, 1104px); }
+  .nav-links { display: none; }
+  .theme-toggle { margin-left: auto; }
+  .nav-menu-toggle { display: inline-flex; flex: none; }
+  .mobile-menu { display: grid; }
+  .hero { grid-template-columns: 1fr; gap: 40px; padding: 56px 0 65px; }
+  .preview { max-width: 620px; }
+  .download-hero { grid-template-columns: 1fr; gap: 36px; padding: 54px 0 51px; }
+  .detect-card { max-width: 520px; }
+  .plugin-grid { columns: 1; }
+  .spec-grid { grid-template-columns: 1fr; }
+  .flow { grid-template-columns: repeat(2, 1fr); }
+  .funnel { grid-template-columns: 1fr; gap: 30px; }
+  .funnel .shot { max-width: 620px; }
+  .download-page .download-hero { grid-template-columns: 1fr; gap: 36px; padding: 54px 0 48px; }
+  .download-page .detect-card { display: none; }
+}
+
+@media (hover: none) and (pointer: coarse) and (max-width: 520px) {
+  h1 { font-size: 48px; }
+  .actions { flex-direction: column; width: min(300px, 100%); }
+  .button { width: 100%; }
+  .metrics { gap: 22px; }
+  .metric-value { font-size: 17px; }
+  .section { padding: 54px 0 75px; }
+  h2 { font-size: 32px; }
+  .feature-grid { grid-template-columns: 1fr; }
+  .feature { min-height: auto; }
+  .download-page .facts { grid-template-columns: 1fr; }
+  .download-page .fact { min-height: 66px; }
+  .platform-tab { min-width: 83px; gap: 5px; }
+  .platform-tab svg { width: 14px; height: 14px; }
+  .panel-heading { align-items: flex-start; flex-direction: column; gap: 8px; }
+  .release { padding: 18px; }
+  .release-download { min-width: 82px; }
+  .mac-notice { padding: 16px; }
+  .mac-notice-icon { width: 28px; height: 28px; }
+  .download-modal { padding: 25px 20px 20px; }
+  .download-modal-actions { flex-direction: column-reverse; }
+  .download-modal-actions button { width: 100%; }
+  .missing { padding: 84px 0 100px; }
+  .missing-code { font-size: 60px; }
+  .plugin-hero { padding: 46px 0 0; }
+  .plugin-hero h1 { font-size: 40px; }
+  .shot { padding: 13px; }
+  .shot figcaption { margin-top: 13px; }
+  .subhead { margin-top: 40px; font-size: 19px; }
+  .rule { grid-template-columns: 1fr; gap: 11px; padding: 16px; }
+  .flow { grid-template-columns: 1fr; }
+  .limit-grid { grid-template-columns: repeat(2, 1fr); }
+  .download-page .mac-commands { grid-template-columns: 1fr; }
 }
 
 @media (max-width: 520px) {
@@ -1077,6 +1240,169 @@ html[data-theme='dark'] .site:has(.download-page) {
   .download-page .fact { min-height: 66px; }
   .download-page .fact-icon { display: grid; margin: 0; }
   .download-page .mac-commands { grid-template-columns: 1fr; }
+}
+
+/* 下载页手机布局：保持信息密度，同时为窄屏内容预留可换行空间。 */
+@media (max-width: 520px) {
+  .download-page .download-hero {
+    gap: 28px;
+    padding: 42px 0 40px;
+  }
+
+  .download-page .download-hero h1 {
+    font-size: 42px;
+  }
+
+  .download-page .intro {
+    font-size: 14px;
+  }
+
+  .download-page .facts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    margin-top: 24px;
+  }
+
+  .download-page .fact {
+    min-width: 0;
+    min-height: 92px;
+    padding: 10px 8px;
+  }
+
+  .download-page .detect-card {
+    min-height: 0;
+    padding: 22px 18px 20px;
+    border-radius: 18px;
+  }
+
+  .download-page .download-modal-backdrop {
+    align-items: flex-start;
+    overflow-y: auto;
+    padding: 16px;
+  }
+
+  .download-page .download-modal {
+    max-height: calc(100dvh - 32px);
+    margin-block: auto;
+    overflow-y: auto;
+  }
+
+  .download-page .detect-sub,
+  .download-page .release-meta,
+  .download-page .release-status {
+    overflow-wrap: anywhere;
+  }
+
+  .download-page .platform-tabs {
+    max-width: 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .download-page .platform-tabs::-webkit-scrollbar {
+    display: none;
+  }
+
+  .download-page .platform-tab {
+    flex: 0 0 auto;
+    min-height: 44px;
+  }
+
+  .download-page .release {
+    gap: 12px;
+    padding: 16px 14px;
+  }
+
+  .download-page .release > div {
+    min-width: 0;
+  }
+
+  .download-page .release-download {
+    min-width: 78px;
+    padding-inline: 10px;
+  }
+
+  .download-page .mac-notice {
+    align-items: flex-start;
+    gap: 10px;
+  }
+}
+
+@media (max-width: 360px) {
+  .nav-button {
+    min-width: 84px;
+    height: 38px;
+    padding-inline: 10px;
+    font-size: 12px;
+  }
+
+  .nav-menu-toggle {
+    margin-left: 4px;
+  }
+
+  .download-page .platform-tabs {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    width: 100%;
+    overflow: visible;
+  }
+
+  .download-page .platform-tab {
+    min-width: 0;
+    padding-inline: 3px;
+    gap: 3px;
+    font-size: 11px;
+  }
+
+  .download-page .platform-tab svg {
+    width: 13px;
+    height: 13px;
+  }
+
+  .download-page .release {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .download-page .release-download {
+    width: 100%;
+  }
+
+  .download-page .mac-notice {
+    flex-direction: column;
+  }
+}
+
+@media (max-width: 300px) {
+  .download-page .facts {
+    grid-template-columns: 1fr;
+  }
+
+  .nav {
+    height: 68px;
+  }
+
+  .brand {
+    gap: 8px;
+    font-size: 14px;
+  }
+
+  .brand > span:last-child {
+    display: none;
+  }
+
+  .theme-toggle {
+    width: 32px;
+    height: 32px;
+    margin-right: 0;
+  }
+
+  .nav-menu-toggle {
+    width: 36px;
+    height: 36px;
+    margin-left: 5px;
+  }
+
 }
 
 @media (prefers-reduced-motion: reduce) {

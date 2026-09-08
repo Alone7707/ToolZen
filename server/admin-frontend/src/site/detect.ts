@@ -1,7 +1,7 @@
 import type { ReleaseArch, ReleasePlatform } from './types'
 
-/** 识别出的设备平台与架构。 */
-export type DetectedDevice = { platform: ReleasePlatform; arch: ReleaseArch }
+/** 识别出的设备平台、架构与设备形态。 */
+export type DetectedDevice = { platform: ReleasePlatform; arch: ReleaseArch; mobile: boolean }
 
 /**
  * User-Agent Client Hints 的高熵字段。
@@ -44,6 +44,10 @@ export async function detectDevice(): Promise<DetectedDevice> {
   // 提示里的平台。
   const hintedArch = String(hints?.architecture || '').toLowerCase()
   // 提示里的架构。
+  const mobile =
+    /android|iphone|ipad|ipod|mobile/.test(ua) ||
+    (navPlatform === 'macintel' && navigator.maxTouchPoints > 1)
+  // 当前设备是否为不提供安装包的手机或平板。
   const platform: ReleasePlatform =
     /mac/.test(hintedPlatform) || /mac/.test(navPlatform) || /mac os/.test(ua)
       ? 'darwin'
@@ -54,5 +58,5 @@ export async function detectDevice(): Promise<DetectedDevice> {
   const arch: ReleaseArch =
     /arm|aarch64/.test(hintedArch) || /arm64|aarch64/.test(ua) || /arm/.test(navPlatform) ? 'arm64' : 'x64'
   // 归一化架构。
-  return { platform, arch }
+  return { platform, arch, mobile }
 }
