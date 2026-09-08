@@ -22,7 +22,7 @@ pnpm dev:server
 pnpm admin:dev
 ```
 
-服务端默认地址：`http://localhost:3000`。桌面端开发环境默认连接 `http://localhost:4392`，可通过 `TOOLZEN_API_BASE_URL` 覆盖。
+服务端默认地址：`http://localhost:3000`。桌面端开发环境默认连接 `http://localhost:4392`，打包版默认连接 `https://api.toolzen.top`，可通过 `TOOLZEN_API_BASE_URL` 覆盖。
 
 官网与后台在 `server/admin-frontend/` 中共用一个 Vue SPA：`/`、`/plugins`、`/download` 为官网，`/admin` 为后台，数据统一通过 API 获取。前后端分开部署时设置 `VITE_API_BASE_URL`。
 

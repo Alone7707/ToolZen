@@ -242,7 +242,7 @@ const selectedWebDavBackupPath = ref('')
 // 当前选择的 WebDAV 备份文件路径。
 const isRecordingShortcut = ref(false)
 // 快捷键录制状态。
-const settings = reactive<Settings>({ shortcut: getPlatformDefaultShortcut(), theme: 'system', titleBarStyle: 'win', launcherLayout: 'grid', searchHistoryEnabled: true, maxSearchHistory: 100, opacity: 96, sessionResetSeconds: 30, autoLaunch: false, autoUpdate: true, floatBallEnabled: true, floatBallAutoStart: true, apiBaseUrl: import.meta.env.DEV ? 'http://localhost:4392' : 'https://toolzen.top', syncEnabled: false, serverToken: '', webdavUrl: '', webdavUsername: '', webdavPassword: '', webdavRemotePath: '/ToolZen/backups' })
+const settings = reactive<Settings>({ shortcut: getPlatformDefaultShortcut(), theme: 'system', titleBarStyle: 'win', launcherLayout: 'grid', searchHistoryEnabled: true, maxSearchHistory: 100, opacity: 96, sessionResetSeconds: 30, autoLaunch: false, autoUpdate: true, floatBallEnabled: true, floatBallAutoStart: true, apiBaseUrl: import.meta.env.DEV ? 'http://localhost:4392' : 'https://api.toolzen.top', syncEnabled: false, serverToken: '', webdavUrl: '', webdavUsername: '', webdavPassword: '', webdavRemotePath: '/ToolZen/backups' })
 // 应用设置。首屏占位值，主进程 loadData 后会被真实设置覆盖，这里也按环境区分免得闪一下错地址。
 const defaultTitleBarStyle = ref<'mac' | 'win'>('win')
 // 本机平台默认的标题栏风格。标题栏风格没有「跟随系统」这一档，恢复默认与选项标注都得靠它。
@@ -408,7 +408,7 @@ const applicationUpdateBrowserDownloadUrl = computed(() => {
   // 服务端返回的安装包相对或绝对地址。
   if (!downloadPath) return ''
   try {
-    const baseUrl = new URL((settings.apiBaseUrl || 'https://toolzen.top').replace(/\/+$/, '') + '/')
+    const baseUrl = new URL((settings.apiBaseUrl || 'https://api.toolzen.top').replace(/\/+$/, '') + '/')
     // 当前客户端使用的业务服务地址。
     const downloadUrl = new URL(downloadPath, baseUrl)
     // 可交给系统浏览器的完整安装包地址。

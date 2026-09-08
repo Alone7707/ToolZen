@@ -697,7 +697,7 @@ docker compose up -d
 | 环境 | 判定依据 | 默认地址 |
 | --- | --- | --- |
 | 开发（`pnpm dev`） | `app.isPackaged === false` | `http://127.0.0.1:3000` |
-| 生产（打包版） | `app.isPackaged === true` | `http://192.3.90.246:3000` |
+| 生产（打包客户端） | `app.isPackaged === true` | `https://api.toolzen.top` |
 
 优先级：`TOOLZEN_API_BASE_URL` > 环境默认值。所以开发时想连线上，用
 `TOOLZEN_API_BASE_URL=http://192.3.90.246:3000 pnpm dev` 即可。
