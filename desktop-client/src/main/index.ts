@@ -1234,6 +1234,29 @@ function nextId<T extends { id: number }>(items: T[]): number { return items.red
  * 写入操作日志。
  */
 function appendLog(data: AppData, type: string, target: string, detail: string): void { data.logs = [{ id: nextId(data.logs), type, target, detail, createdAt: new Date().toISOString() }, ...data.logs].slice(0, 500) }
+
+/**
+ * 把异常转换成适合写入应用日志的单行消息，避免把异常对象或过长响应直接写入本地数据。
+ */
+function formatErrorLogMessage(error: unknown, fallback: string): string {
+  const message = error instanceof Error ? error.message : String(error || '')
+  // 异常原始消息。
+  return (message.replace(/\s+/g, ' ').trim() || fallback).slice(0, 500)
+}
+
+/**
+ * 记录一次远程请求失败；日志只包含接口地址和错误，不包含请求体中的密码或令牌。
+ */
+function appendServerRequestError(settings: Settings, path: string, error: unknown): void {
+  const data = readData()
+  // 当前应用数据。
+  const baseUrl = (settings.apiBaseUrl || defaultSettings.apiBaseUrl).replace(/\/+$/, '')
+  // 失败请求使用的服务端地址。
+  const detail = `${baseUrl}${path}：${formatErrorLogMessage(error, '远程请求失败')}`
+  // 可读的错误详情。
+  appendLog(data, 'server_error', path, detail)
+  writeData(data)
+}
 /**
  * 令牌失效时清掉本地登录态，并通知渲染层退回未登录。
  *
@@ -1307,7 +1330,10 @@ async function requestServer<T>(settings: Settings, path: string, init: RequestI
   try {
     response = await fetch(baseUrl + path, { ...init, headers })
   } catch {
-    throw new Error('无法连接服务端 ' + baseUrl + '，请检查网络与「设置 - 服务端地址」')
+    const error = new Error('无法连接服务端 ' + baseUrl + '，请检查网络与「设置 - 服务端地址」')
+    // 网络连接错误。
+    appendServerRequestError(settings, path, error)
+    throw error
   }
 
   // 判据是「带了令牌还被拒」而不是单看 401：登录密码打错同样返回 401，
@@ -1320,7 +1346,10 @@ async function requestServer<T>(settings: Settings, path: string, init: RequestI
   const payload = await response.json().catch(() => null) as ServerResponse<T> | null
   // 后端统一响应体。
   if (!response.ok || !payload || payload.code >= 400) {
-    throw new Error(payload?.message || '服务端返回异常（HTTP ' + response.status + '）')
+    const error = new Error(payload?.message || '服务端返回异常（HTTP ' + response.status + '）')
+    // HTTP 或响应格式错误。
+    appendServerRequestError(settings, path, error)
+    throw error
   }
   return payload.data
 }
@@ -8249,9 +8278,9 @@ function registerIpc(): void {
    * 拉取官方商店目录（服务端种子 / 后续开发者后台）。
    */
   ipcMain.handle('store:list-plugins', async (_event, query?: { keyword?: string; category?: string; sort?: string }) => {
+    const data = readData()
+    // 当前应用数据，用于记录商店请求失败。
     try {
-      const data = readData()
-      // 当前设置（API 基址）。
       const baseUrl = String(data.settings.apiBaseUrl || defaultSettings.apiBaseUrl).replace(/\/$/, '')
       // 后端地址。
       const params = new URLSearchParams()
@@ -8272,9 +8301,15 @@ function registerIpc(): void {
       const message = error instanceof Error ? error.message : '商店目录加载失败'
       // 错误文案。
       if (/fetch failed|ECONNREFUSED|ENOTFOUND|network/i.test(message)) {
-        throw new Error('无法连接商店，请检查网络后重试')
+        const networkError = new Error('无法连接商店，请检查网络后重试')
+        // 商店网络错误。
+        appendServerRequestError(data.settings, '/api/store/plugins', networkError)
+        throw networkError
       }
-      throw new Error(message)
+      const storeError = new Error(message)
+      // 商店接口或响应格式错误。
+      appendServerRequestError(data.settings, '/api/store/plugins', storeError)
+      throw storeError
     }
   })
   /**
