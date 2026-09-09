@@ -66,6 +66,7 @@ import {
 } from './developer-applications'
 import { countPendingFeedback } from './feedback'
 import { registerFeedbackRoutes } from './feedback-routes'
+import { registerClientLogRoutes } from './client-log-reports'
 import { registerSqliteAdminRoutes } from './sqlite-admin'
 import { buildRobotsTxt, buildSitemapXml } from './site-seo'
 import {
@@ -4143,6 +4144,14 @@ registerFeedbackRoutes(app, {
     appendLog(database, 'feedback', target, detail, userId)
     await writeDatabase(database)
   }
+})
+
+/** 客户端日志：桌面端上报、后台查看（见 server/src/client-log-reports.ts）。 */
+registerClientLogRoutes(app, {
+  ok,
+  getDb,
+  getAuthenticatedUser,
+  requireAdminPermission
 })
 
 /** SQLite 数据管理：仅创始人可查看和修改全部业务表。 */

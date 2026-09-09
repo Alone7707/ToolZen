@@ -42,6 +42,8 @@ const api = {
   /** 注册前请求邮箱验证码。 */
   sendRegisterEmailCode: (payload: unknown) => invoke('auth:send-email-code', payload),
   loginUser: (payload: unknown) => invoke('auth:login', payload),
+  /** 上报本地客户端日志；登录页可匿名提交，已登录时自动绑定当前账号。 */
+  uploadClientLogs: (payload?: { username?: string }) => invoke('client-logs:upload', payload),
   logoutUser: () => invoke('auth:logout'),
   /** 服务端拒绝了本地令牌（过期 / 账号被停用）时触发，此时本地登录态已被清空。 */
   onSessionExpired: (callback: () => void) => {

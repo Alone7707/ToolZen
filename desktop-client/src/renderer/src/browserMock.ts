@@ -912,6 +912,24 @@ function createBrowserApi(): ToolZenApi {
       return data.pinnedLaunchers.filter((item) => item.userId === data.currentUser?.id)
     },
     listLogs: async () => readBrowserData().logs,
+    /** Browser preview simulates a successful client-log upload locally. */
+    uploadClientLogs: async () => {
+      const data = readBrowserData()
+      // 当前预览数据。
+      const logCount = data.logs.length
+      // 本次上报前的本地日志条数。
+      const reportId = nextBrowserId(data.logs)
+      // 浏览器预览生成的上报编号。
+      data.logs = [{
+        id: reportId,
+        type: 'client_log_report',
+        target: String(reportId),
+        detail: `已模拟上报 ${logCount} 条应用日志`,
+        createdAt: new Date().toISOString()
+      }, ...data.logs].slice(0, 500)
+      writeBrowserData(data)
+      return { id: reportId, logCount }
+    },
     clearLogs: async () => {
       const data = readBrowserData()
       // Current preview data.

@@ -4,6 +4,8 @@ import type {
   AppReleaseDraft,
   BackupsInfo,
   BatchStatusResult,
+  ClientLogReportDetail,
+  ClientLogReportsResponse,
   CreateBackupResult,
   DeletedUser,
   DeveloperApplicationReviewResult,
@@ -500,6 +502,24 @@ export type LoginLogQuery = {
 /** 登录日志（管理员）。成功与失败都记，失败的账号可能并不存在。 */
 export async function fetchLoginLogs(query: LoginLogQuery = {}): Promise<LoginLogsResponse> {
   return request('GET', `/api/admin/login-logs${buildQuery(query)}`)
+}
+
+/** 客户端日志上报列表。 */
+export type ClientLogReportQuery = {
+  userId?: number
+  keyword?: string
+  limit?: number
+  offset?: number
+}
+
+/** 分页读取客户端日志上报记录。 */
+export async function fetchClientLogReports(query: ClientLogReportQuery = {}): Promise<ClientLogReportsResponse> {
+  return request('GET', `/api/admin/client-log-reports${buildQuery(query)}`)
+}
+
+/** 读取单次客户端日志上报详情。 */
+export async function fetchClientLogReport(id: number): Promise<ClientLogReportDetail> {
+  return request('GET', `/api/admin/client-log-reports/${encodeURIComponent(id)}`)
 }
 
 /** 插件列表。管理员可见全部，其余只见自己的。 */

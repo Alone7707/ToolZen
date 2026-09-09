@@ -4,17 +4,17 @@ import { message } from 'ant-design-vue'
 import DataCard from '../components/DataCard.vue'
 import IpAddressCell from '../components/IpAddressCell.vue'
 import PageHeader from '../components/PageHeader.vue'
-import { clearLogs, fetchLoginLogs, fetchLogs } from '../api'
+import { clearLogs, fetchClientLogReport, fetchClientLogReports, fetchLoginLogs, fetchLogs } from '../api'
 import { formatTime, loginStatusLabel, logTypeLabel } from '../format'
 import { hasAdminPermission } from '../session'
 import { isMobile } from '../stores/responsive'
-import type { LoginLog, OperationLog } from '../types'
+import type { ClientLogReportDetail, ClientLogReportSummary, LoginLog, OperationLog } from '../types'
 
 // keep-alive 的 include 按组件名匹配，必须与路由 name 一致，否则缓存会静默失效。
 defineOptions({ name: 'Logs' })
 
-/** 当前页签。两个 tab 各有独立的筛选与分页状态，切回来时保持原样。 */
-const activeTab = ref<'operation' | 'login'>('operation')
+/** 当前页签。三个 tab 各有独立的筛选与分页状态，切回来时保持原样。 */
+const activeTab = ref<'operation' | 'login' | 'client'>('operation')
 
 const items = ref<OperationLog[]>([])
 const allTypes = ref<string[]>([])
@@ -50,6 +50,27 @@ const loginOffset = ref(0)
 /** 已加载过登录日志：这一 tab 懒加载，切过去才发第一次请求。 */
 const loginLoaded = ref(false)
 
+// ---------- 客户端日志上报 ----------
+
+const clientItems = ref<ClientLogReportSummary[]>([])
+// 当前页的客户端日志上报。
+const clientTotal = ref(0)
+// 当前筛选下的客户端日志上报总数。
+const clientLoading = ref(false)
+// 客户端日志列表加载状态。
+const clientError = ref('')
+// 客户端日志页面错误提示。
+const clientKeyword = ref('')
+// 客户端日志搜索关键词。
+const clientOffset = ref(0)
+// 客户端日志分页偏移量。
+const clientLoaded = ref(false)
+// 客户端日志页签是否已经完成首次加载。
+const clientDetail = ref<ClientLogReportDetail | null>(null)
+// 当前打开的客户端日志上报详情。
+const clientDetailLoading = ref(false)
+// 客户端日志详情加载状态。
+
 const DESKTOP_COLUMNS = [
   { title: 'ID', key: 'id', dataIndex: 'id', width: 80 },
   { title: '用户', key: 'user', dataIndex: 'username', width: 140 },
@@ -70,6 +91,16 @@ const LOGIN_DESKTOP_COLUMNS = [
   { title: '时间', key: 'createdAt', dataIndex: 'createdAt', width: 150 }
 ]
 
+const CLIENT_DESKTOP_COLUMNS = [
+  { title: 'ID', key: 'id', dataIndex: 'id', width: 80 },
+  { title: '用户', key: 'username', dataIndex: 'username', width: 160 },
+  { title: '客户端', key: 'environment', width: 190 },
+  { title: '日志数', key: 'logCount', dataIndex: 'logCount', width: 90 },
+  { title: 'IP', key: 'ip', dataIndex: 'ip', width: 130 },
+  { title: '时间', key: 'createdAt', dataIndex: 'createdAt', width: 150 },
+  { title: '操作', key: 'actions', width: 90 }
+]
+
 /**
  * 手机端只留一列，单元格里渲染一整张卡片。
  *
@@ -80,6 +111,7 @@ const MOBILE_COLUMNS = [{ title: '', key: 'card' }]
 
 const columns = computed(() => (isMobile.value ? MOBILE_COLUMNS : DESKTOP_COLUMNS))
 const loginColumns = computed(() => (isMobile.value ? MOBILE_COLUMNS : LOGIN_DESKTOP_COLUMNS))
+const clientColumns = computed(() => (isMobile.value ? MOBILE_COLUMNS : CLIENT_DESKTOP_COLUMNS))
 
 /**
  * a-table 的分页配置。
@@ -103,6 +135,7 @@ function buildPagination(currentOffset: number, count: number) {
 
 const pagination = computed(() => buildPagination(offset.value, total.value))
 const loginPagination = computed(() => buildPagination(loginOffset.value, loginTotal.value))
+const clientPagination = computed(() => buildPagination(clientOffset.value, clientTotal.value))
 
 async function load(): Promise<void> {
   loading.value = true
@@ -145,10 +178,44 @@ async function loadLoginLogs(): Promise<void> {
   }
 }
 
+/** 加载客户端日志上报列表。 */
+async function loadClientReports(): Promise<void> {
+  clientLoading.value = true
+  clientError.value = ''
+  try {
+    const res = await fetchClientLogReports({
+      keyword: clientKeyword.value || undefined,
+      limit: PAGE,
+      offset: clientOffset.value
+    })
+    clientItems.value = res.items
+    clientTotal.value = res.total
+    clientLoaded.value = true
+  } catch (caught) {
+    clientError.value = caught instanceof Error ? caught.message : '加载客户端日志失败'
+  } finally {
+    clientLoading.value = false
+  }
+}
+
+/** 打开客户端日志上报详情抽屉并读取完整日志内容。 */
+async function openClientReport(record: ClientLogReportSummary): Promise<void> {
+  clientDetail.value = { ...record, logs: [] }
+  clientDetailLoading.value = true
+  try {
+    clientDetail.value = await fetchClientLogReport(record.id)
+  } catch (caught) {
+    clientError.value = caught instanceof Error ? caught.message : '加载客户端日志详情失败'
+  } finally {
+    clientDetailLoading.value = false
+  }
+}
+
 // 登录日志懒加载：只在第一次切到那个 tab 时拉一次，之后靠刷新按钮。
 // 页面本身 keepAlive: true，切走再回来不会重新 onMounted，这个标记因此能一直有效。
 watch(activeTab, (tab) => {
   if (tab === 'login' && !loginLoaded.value) loadLoginLogs()
+  if (tab === 'client' && !clientLoaded.value) loadClientReports()
 })
 
 /** 翻页：antd 给页码，换算回 offset。 */
@@ -162,6 +229,12 @@ function handleLoginTableChange(page: { current?: number }): void {
   loadLoginLogs()
 }
 
+/** 客户端日志翻页：将页码转换为服务端偏移量。 */
+function handleClientTableChange(page: { current?: number }): void {
+  clientOffset.value = ((page.current || 1) - 1) * PAGE
+  loadClientReports()
+}
+
 /** 搜索时回到第一页。 */
 function onSearch(): void {
   offset.value = 0
@@ -173,9 +246,16 @@ function onLoginSearch(): void {
   loadLoginLogs()
 }
 
+/** 客户端日志搜索时回到第一页。 */
+function onClientSearch(): void {
+  clientOffset.value = 0
+  loadClientReports()
+}
+
 /** 刷新按钮：只刷当前这一个 tab，另一个 tab 的筛选态与页码不受影响。 */
 function refreshActive(): void {
   if (activeTab.value === 'login') loadLoginLogs()
+  else if (activeTab.value === 'client') loadClientReports()
   else load()
 }
 
@@ -202,9 +282,9 @@ onMounted(load)
 </script>
 
 <template>
-  <PageHeader title="审计日志" subtitle="操作流水与登录记录，仅供审计追溯">
+  <PageHeader title="审计日志" subtitle="操作流水、登录记录与客户端日志上报，仅供审计追溯">
     <template #actions>
-      <a-button :loading="loading || loginLoading" @click="refreshActive">刷新</a-button>
+      <a-button :loading="loading || loginLoading || clientLoading" @click="refreshActive">刷新</a-button>
       <!-- 清空只对操作日志开放：登录日志是安全证据，没有「一键抹掉」的入口，
            要控制体量走系统设置里的保留天数，让它按时间自然滚动。 -->
       <a-button
@@ -428,6 +508,103 @@ onMounted(load)
         </template>
       </a-table>
     </a-tab-pane>
+
+    <a-tab-pane key="client" tab="客户端日志">
+      <div class="toolbar">
+        <a-input-search
+          v-model:value="clientKeyword"
+          class="search"
+          placeholder="搜索用户名 / 版本 / 日志内容"
+          allow-clear
+          @search="onClientSearch"
+        />
+      </div>
+
+      <a-alert
+        v-if="clientError"
+        type="error"
+        :message="clientError"
+        show-icon
+        closable
+        class="alert"
+        @close="clientError = ''"
+      />
+
+      <a-table
+        :columns="clientColumns"
+        :data-source="clientItems"
+        :loading="clientLoading"
+        :pagination="clientPagination"
+        row-key="id"
+        size="middle"
+        :show-header="!isMobile"
+        :scroll="isMobile ? undefined : { x: 'max-content' }"
+        :class="{ 'card-table': isMobile }"
+        @change="handleClientTableChange"
+      >
+        <template #emptyText>
+          <span class="empty">暂无客户端日志上报</span>
+        </template>
+
+        <template #bodyCell="{ column, record }">
+          <template v-if="column.key === 'card'">
+            <DataCard>
+              <template #title>
+                <a-tag color="blue" class="card-type">上报 #{{ record.id }}</a-tag>
+                <span class="card-user">{{ record.username || '匿名用户' }}</span>
+              </template>
+              <template #extra>
+                <span class="muted card-time">{{ formatTime(record.createdAt) }}</span>
+              </template>
+
+              <div class="field">
+                <span class="field-key">客户端</span>
+                <span class="field-value">{{ record.appVersion || '—' }} · {{ record.platform || '—' }} · {{ record.arch || '—' }}</span>
+              </div>
+              <div class="field">
+                <span class="field-key">日志数</span>
+                <span class="field-value">{{ record.logCount }}</span>
+              </div>
+              <div class="field">
+                <span class="field-key">IP</span>
+                <IpAddressCell class="field-value" :value="record.ip" />
+              </div>
+              <div class="card-actions">
+                <a-button type="link" size="small" @click="openClientReport(record)">查看详情</a-button>
+              </div>
+            </DataCard>
+          </template>
+
+          <template v-else-if="column.key === 'id'">
+            <span class="mono">{{ record.id }}</span>
+          </template>
+
+          <template v-else-if="column.key === 'username'">
+            {{ record.username || '匿名用户' }}
+          </template>
+
+          <template v-else-if="column.key === 'environment'">
+            <span class="muted">{{ record.appVersion || '—' }} · {{ record.platform || '—' }} · {{ record.arch || '—' }}</span>
+          </template>
+
+          <template v-else-if="column.key === 'logCount'">
+            <span class="mono">{{ record.logCount }}</span>
+          </template>
+
+          <template v-else-if="column.key === 'ip'">
+            <IpAddressCell class="muted" :value="record.ip" />
+          </template>
+
+          <template v-else-if="column.key === 'createdAt'">
+            <span class="muted">{{ formatTime(record.createdAt) }}</span>
+          </template>
+
+          <template v-else-if="column.key === 'actions'">
+            <a-button type="link" size="small" @click="openClientReport(record)">详情</a-button>
+          </template>
+        </template>
+      </a-table>
+    </a-tab-pane>
   </a-tabs>
 
   <a-modal
@@ -442,6 +619,42 @@ onMounted(load)
   >
     <p class="confirm">确认<strong>{{ clearConfirm?.label }}</strong>？此操作不可撤销。</p>
   </a-modal>
+
+  <a-drawer
+    :open="Boolean(clientDetail)"
+    :title="clientDetail ? `客户端日志上报 #${clientDetail.id}` : '客户端日志详情'"
+    :width="isMobile ? '100%' : 720"
+    placement="right"
+    @close="clientDetail = null"
+  >
+    <a-spin :spinning="clientDetailLoading">
+      <template v-if="clientDetail">
+        <a-descriptions :column="1" size="small" bordered>
+          <a-descriptions-item label="用户">{{ clientDetail.username || '匿名用户' }}</a-descriptions-item>
+          <a-descriptions-item label="客户端环境">
+            <span class="mono">{{ clientDetail.appVersion || '—' }} · {{ clientDetail.platform || '—' }} · {{ clientDetail.arch || '—' }}</span>
+          </a-descriptions-item>
+          <a-descriptions-item label="日志数量">{{ clientDetail.logCount }}</a-descriptions-item>
+          <a-descriptions-item label="来源 IP"><IpAddressCell :value="clientDetail.ip" /></a-descriptions-item>
+          <a-descriptions-item label="User-Agent"><span class="breakable">{{ clientDetail.userAgent || '—' }}</span></a-descriptions-item>
+          <a-descriptions-item label="上报时间">{{ formatTime(clientDetail.createdAt) }}</a-descriptions-item>
+        </a-descriptions>
+
+        <h4 class="detail-title">日志内容</h4>
+        <div v-if="clientDetail.logs.length" class="client-log-list">
+          <article v-for="entry in clientDetail.logs" :key="`${entry.id}-${entry.createdAt}`" class="client-log-entry">
+            <div class="client-log-head">
+              <a-tag>{{ entry.type }}</a-tag>
+              <span class="muted">{{ formatTime(entry.createdAt) }}</span>
+            </div>
+            <div v-if="entry.target" class="client-log-target"><span>目标：</span>{{ entry.target }}</div>
+            <pre v-if="entry.detail" class="client-log-detail">{{ entry.detail }}</pre>
+          </article>
+        </div>
+        <a-empty v-else description="暂无日志内容" />
+      </template>
+    </a-spin>
+  </a-drawer>
 </template>
 
 <style scoped>
@@ -486,6 +699,59 @@ onMounted(load)
 
 .confirm strong {
   font-weight: 500;
+}
+
+.card-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 8px;
+}
+
+.detail-title {
+  margin: 22px 0 12px;
+  font-size: 15px;
+}
+
+.breakable {
+  word-break: break-all;
+}
+
+.client-log-list {
+  display: grid;
+  gap: 10px;
+}
+
+.client-log-entry {
+  padding: 12px;
+  border: 1px solid #f0f0f0;
+  border-radius: 6px;
+  background: #fafafa;
+}
+
+.client-log-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.client-log-target {
+  margin-bottom: 6px;
+  color: rgba(0, 0, 0, 0.65);
+  word-break: break-all;
+}
+
+.client-log-detail {
+  margin: 0;
+  padding: 8px;
+  overflow: auto;
+  border-radius: 4px;
+  background: #fff;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font: inherit;
+  font-size: 12px;
 }
 
 /* ---------- 手机端卡片 ---------- */

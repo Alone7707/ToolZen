@@ -7719,6 +7719,29 @@ function registerIpc(): void {
     broadcastAppDataChanged('auth', event.sender.id)
     return toUserProfile(user)
   })
+  /** 上报本地客户端日志；登录页可匿名上报，已登录时自动绑定当前账号。 */
+  ipcMain.handle('client-logs:upload', async (_event, payload?: { username?: string }) => {
+    const data = readData()
+    // 当前应用数据。
+    const serverSettings = data.currentUserId == null
+      ? { ...data.settings, serverToken: '' }
+      : data.settings
+    // 未登录时强制匿名，避免残留令牌改变上报身份。
+    const result = await requestServer<{ id: number; logCount: number }>(serverSettings, '/api/client-log-reports', {
+      method: 'POST',
+      body: JSON.stringify({
+        username: String(payload?.username || '').trim(),
+        appVersion: app.getVersion(),
+        platform: process.platform,
+        arch: process.arch,
+        logs: data.logs
+      })
+    })
+    // 服务端返回的上报结果。
+    appendLog(data, 'client_log_report', String(result.id), `Upload ${result.logCount} application logs`)
+    writeData(data)
+    return result
+  })
   ipcMain.handle('auth:logout', (event) => {
     const data = readData()
     // 当前应用数据。

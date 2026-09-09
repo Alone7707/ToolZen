@@ -169,6 +169,8 @@ export async function purgeUser(db: DbClient, userId: number): Promise<boolean> 
     // 一句话，删了会让那条对话缺一段。author_id 可空就是为这种情况留的。
     await connection.exec('UPDATE feedback_replies SET author_id = NULL WHERE author_id = ?', [userId])
     await connection.exec('DELETE FROM feedback WHERE user_id = ?', [userId])
+    await connection.exec('DELETE FROM client_log_reports WHERE user_id = ?', [userId])
+    // 客户端日志上报属于用户主动提交的数据，彻底删除账号时一并清理。
     // 日志刻意不删：操作日志与登录日志是审计轨迹，不能随被审计的对象一起消失。
     // 两处查询都用 LEFT JOIN，用户行没了也照样列得出来，只是显示不出用户名。
     // 代价是这个 ID 从此不能再发给别人，否则新账号会继承这些记录——由 reserveNextUserId

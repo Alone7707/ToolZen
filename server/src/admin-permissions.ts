@@ -19,7 +19,7 @@ export const ADMIN_PERMISSION_DEFINITIONS = [
   { key: 'feedback.view', group: '意见反馈', label: '查看反馈', description: '查看用户提交的意见反馈、对话记录与联系方式。' },
   { key: 'feedback.reply', group: '意见反馈', label: '回复反馈', description: '回复用户反馈并标记为已解决或已关闭。' },
   { key: 'feedback.delete', group: '意见反馈', label: '删除反馈', description: '删除垃圾或重复的反馈及其全部对话记录。' },
-  { key: 'logs.view', group: '审计日志', label: '查看日志', description: '查看操作日志和登录日志。' },
+  { key: 'logs.view', group: '审计日志', label: '查看日志', description: '查看操作日志、登录日志和客户端日志上报。' },
   { key: 'logs.clear', group: '审计日志', label: '清理日志', description: '清空全部或指定用户的操作日志。' },
   { key: 'system.view', group: '系统设置', label: '查看系统', description: '查看运行状态、配置状态、备份和应用版本。' },
   { key: 'system.settings', group: '系统设置', label: '修改配置', description: '修改系统配置并发送测试邮件；打赏收款码仍仅限创始人。' },

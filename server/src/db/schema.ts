@@ -266,6 +266,30 @@ const loginLogsTable: TableDefinition = {
   ]
 }
 
+/** 客户端日志上报表。 */
+const clientLogReportsTable: TableDefinition = {
+  name: 'client_log_reports',
+  comment: '桌面端客户端日志上报表',
+  columns: [
+    { name: 'id', kind: 'pk', comment: '上报ID' },
+    { name: 'user_id', kind: 'bigint', nullable: true, comment: '关联用户ID，登录页匿名上报时为空' },
+    { name: 'username', kind: 'varchar', length: 50, nullable: true, comment: '用户名快照或登录页输入值' },
+    { name: 'app_version', kind: 'varchar', length: 50, default: '', comment: '桌面端版本' },
+    { name: 'platform', kind: 'varchar', length: 20, default: '', comment: '操作系统平台' },
+    { name: 'arch', kind: 'varchar', length: 20, default: '', comment: 'CPU架构' },
+    { name: 'log_count', kind: 'int', default: 0, comment: '日志条数' },
+    { name: 'logs_json', kind: 'mediumtext', default: '[]', comment: '脱敏后的客户端日志JSON' },
+    { name: 'ip', kind: 'varchar', length: 512, nullable: true, comment: '来源IP地址链' },
+    { name: 'user_agent', kind: 'varchar', length: 255, nullable: true, comment: '客户端User-Agent' },
+    { name: 'created_at', kind: 'datetime', defaultNow: true, comment: '上报时间' }
+  ],
+  indexes: [
+    { name: 'idx_client_log_user_created', columns: ['user_id', 'created_at'] },
+    { name: 'idx_client_log_created', columns: ['created_at'] },
+    { name: 'idx_client_log_ip_created', columns: ['ip', 'created_at'] }
+  ]
+}
+
 /** 商店插件表。 */
 const storePluginsTable: TableDefinition = {
   name: 'store_plugins',
@@ -503,6 +527,7 @@ export const TABLES: TableDefinition[] = [
   userPluginsTable,
   operationLogsTable,
   loginLogsTable,
+  clientLogReportsTable,
   storePluginsTable,
   emailVerificationsTable,
   systemSettingsTable,

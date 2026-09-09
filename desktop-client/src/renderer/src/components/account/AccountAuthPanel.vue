@@ -44,6 +44,7 @@ const emailCodeLabel = computed(() => {
   return '获取验证码'
 })
 // 验证码按钮文案：冷却期内显示剩余秒数。
+
 </script>
 
 <template>

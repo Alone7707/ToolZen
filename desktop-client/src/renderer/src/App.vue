@@ -2759,6 +2759,23 @@ async function performAuthSubmit(): Promise<void> {
 const { pending: isAuthSubmitting, run: submitAuth } = useAsyncAction(performAuthSubmit)
 // 登录/注册提交：请求期间禁用按钮，并拦截连点重复提交。
 
+/**
+ * 上报客户端本地日志。
+ */
+async function performUploadClientLogs(): Promise<void> {
+  try {
+    const result = await window.toolzen.uploadClientLogs()
+    // 服务端返回的日志上报结果。
+    await loadAuxiliaryData()
+    setStatus(`应用日志已上报（编号 ${result.id}，共 ${result.logCount} 条）`, 6000)
+  } catch (error) {
+    setStatus(error instanceof Error ? error.message : '应用日志上报失败', 6000)
+  }
+}
+
+const { pending: isUploadingLogs, run: uploadClientLogs } = useAsyncAction(performUploadClientLogs)
+// 客户端日志上报：请求期间禁用账号区域按钮，并拦截重复提交。
+
 const emailCodeCountdown = ref(0)
 // 验证码重发冷却剩余秒数，0 表示可再次发送。
 let emailCodeCountdownTimer: number | null = null
@@ -4636,10 +4653,12 @@ onUnmounted(() => {
                   :is-profile-saving='isProfileSaving'
                   :is-password-saving='isPasswordSaving'
                   :is-logging-out='isLoggingOut'
+                  :is-uploading-logs='isUploadingLogs'
                   @pick-avatar='openAvatarPicker()'
                   @save-profile='saveProfile'
                   @save-password='savePassword'
                   @logout='logout'
+                  @upload-logs='uploadClientLogs()'
                 />
               </section>
 

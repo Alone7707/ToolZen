@@ -400,6 +400,28 @@ export type LoginLogsResponse = Paged<LoginLog> & {
   recentFailures: number
 }
 
+/** 客户端日志上报列表项。 */
+export type ClientLogReportSummary = {
+  id: number
+  userId: number | null
+  username: string
+  appVersion: string
+  platform: string
+  arch: string
+  logCount: number
+  ip: string
+  userAgent: string
+  createdAt: string
+}
+
+/** 客户端日志上报详情。 */
+export type ClientLogReportDetail = ClientLogReportSummary & {
+  logs: { id: number; type: string; target: string; detail: string; createdAt: string }[]
+}
+
+/** 客户端日志上报列表响应。 */
+export type ClientLogReportsResponse = Paged<ClientLogReportSummary>
+
 /** 配置项的值类型，决定用哪种控件渲染。与服务端 settings.ts 的 SettingType 一一对应。 */
 export type SettingType = 'string' | 'number' | 'boolean' | 'select' | 'list' | 'image'
 

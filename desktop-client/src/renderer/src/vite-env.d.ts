@@ -523,6 +523,8 @@ type ToolZenApi = {
   /** 注册前请求邮箱验证码，返回有效期与重发冷却（秒）。 */
   sendRegisterEmailCode: (payload: { email: string }) => Promise<{ ttlSeconds: number; resendSeconds: number; devCodeLogged: boolean }>
   loginUser: (payload: { username: string; password: string }) => Promise<UserProfile>
+  /** 上报本地客户端日志；登录页可匿名提交，已登录时自动绑定当前账号。 */
+  uploadClientLogs: (payload?: { username?: string }) => Promise<{ id: number; logCount: number }>
   logoutUser: () => Promise<boolean>
   /** 服务端拒绝了本地令牌（过期 / 账号被停用）时触发，此时本地登录态已被清空。 */
   onSessionExpired: (callback: () => void) => () => void

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Loader2, LogOut, Mail, BadgeCheck, Shield } from 'lucide-vue-next'
+import { Loader2, LogOut, Mail, BadgeCheck, Shield, UploadCloud } from 'lucide-vue-next'
 import type { ProfileFormState } from '../../types/ui'
 import AvatarCircleButton from '../common/AvatarCircleButton.vue'
 
@@ -11,6 +11,7 @@ const props = defineProps<{
   isProfileSaving: boolean
   isPasswordSaving: boolean
   isLoggingOut: boolean
+  isUploadingLogs: boolean
 }>()
 
 const emit = defineEmits<{
@@ -18,10 +19,11 @@ const emit = defineEmits<{
   'save-profile': []
   'save-password': []
   logout: []
+  'upload-logs': []
 }>()
 
 const isBusy = computed(
-  () => props.isProfileSaving || props.isPasswordSaving || props.isLoggingOut || props.isAvatarUploading
+  () => props.isProfileSaving || props.isPasswordSaving || props.isLoggingOut || props.isAvatarUploading || props.isUploadingLogs
 )
 // 任一账号操作进行中时，锁定其余账号操作，避免并发写同一份账号数据。
 </script>
@@ -128,6 +130,11 @@ const isBusy = computed(
     </section>
 
     <footer class="account-footer">
+      <button type="button" class="secondary-action" :disabled="isBusy" @click="emit('upload-logs')">
+        <Loader2 v-if="isUploadingLogs" :size="14" class="action-spinner" />
+        <UploadCloud v-else :size="14" />
+        <span>{{ isUploadingLogs ? '上报中...' : '上传应用日志' }}</span>
+      </button>
       <button type="button" class="account-save-button" :disabled="isBusy" @click="emit('save-profile')">
         <Loader2 v-if="isProfileSaving" :size="14" class="action-spinner" />
         <span>{{ isProfileSaving ? '保存中...' : '保存修改' }}</span>
