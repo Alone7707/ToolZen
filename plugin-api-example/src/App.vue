@@ -186,6 +186,7 @@ const groups = computed(() => [
   {
     title: '系统',
     actions: [
+      createAction('toast', '显示主应用 Toast', () => props.api.toast('插件 Toast 示例', 3000)),
       createAction('showNotification', '发送系统通知', () => props.api.showNotification('插件 API 示例通知', 'ToolZen')),
       createAction('showOpenDialog', '打开文件选择对话框', () => props.api.showOpenDialog({ title: '选择文件', properties: ['openFile', 'multiSelections'] })),
       createAction('showSaveDialog', '打开文件保存对话框', () => props.api.showSaveDialog({ title: '选择保存位置', defaultPath: 'toolzen-api-example.txt' })),

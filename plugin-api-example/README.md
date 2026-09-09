@@ -72,6 +72,7 @@ plugin-api-example/
 
 ### 系统
 
+- `toast`
 - `showNotification`
 - `showOpenDialog`
 - `showSaveDialog`

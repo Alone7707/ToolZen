@@ -187,6 +187,7 @@ const text = ref(props.initialText)
 | 方法 | 签名 | uTools 对应 | 说明 |
 |------|------|-------------|------|
 | `copyText` | `(text) => Promise<boolean>` | `utools.copyText` | 走主进程复制，窗口失焦可用；需声明 `clipboard:write` |
+| `toast` | `(message, durationMs?) => void` | — | 在主应用当前窗口显示短暂 Toast，默认 3000ms |
 | `showNotification` | `(body, title?) => Promise<boolean>` | `utools.showNotification` | 系统通知，title 默认插件名 |
 | `hideMainWindow` | `() => void` | `utools.hideMainWindow` | 最小化主窗口 |
 | `outPlugin` | `() => void` | `utools.outPlugin` | 主窗体内返回搜索页；独立窗口内关闭当前窗口 |

@@ -26,7 +26,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  status: [message: string]
+  status: [message: string, durationMs?: number]
   subtitle: [text: string]
   ready: []
 }>()
@@ -65,7 +65,9 @@ const apiContext = computed<PluginApiContext | null>(() => {
     isDev: props.pluginType === 'local',
     closeCurrentPlugin: props.detached ? () => { void window.toolzen.closePluginWindow() } : undefined,
     // 插件写的副标题要落到主窗体那条顶栏上；独立窗口里没人接这个事件，自然是空操作。
-    onSubtitleChange: (text) => emit('subtitle', text)
+    onSubtitleChange: (text) => emit('subtitle', text),
+    // 插件 Toast 复用宿主当前窗口的全局状态提示。
+    onToast: (message, durationMs) => emit('status', message, durationMs)
   })
 })
 
