@@ -43,6 +43,15 @@ import type {
 
 const TOKEN_KEY = 'toolzen_admin_token'
 // 令牌存储键。与客户端的键分开，避免同域下互相覆盖。
+const defaultProductionApiBaseUrl = 'https://api.toolzen.top'
+// 生产环境 API 默认地址，避免前端未注入 VITE_API_BASE_URL 时误请求官网域名。
+const legacyFrontendBaseUrls = new Set([
+  'https://toolzen.top',
+  'https://www.toolzen.top',
+  'http://toolzen.top',
+  'http://www.toolzen.top'
+])
+// 旧版官网地址，统一迁移到 API 域名。
 
 /** 读取本地令牌。 */
 export function getToken(): string {
@@ -76,8 +85,14 @@ let onUnauthorized: (() => void) | null = null
 
 /** 把接口路径解析为当前部署对应的 API 地址。 */
 export function resolveApiUrl(path: string): string {
-  const baseUrl = String(import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '')
-  // 前端部署时配置的 API 根地址。
+  const configuredBaseUrl = String(import.meta.env.VITE_API_BASE_URL || '').trim()
+  // 构建环境显式配置的 API 根地址。
+  const rawBaseUrl = configuredBaseUrl || (import.meta.env.PROD ? defaultProductionApiBaseUrl : '')
+  // 当前环境待规范化的 API 根地址。
+  const trimmedBaseUrl = rawBaseUrl.replace(/\/+$/, '')
+  // 去掉尾部斜杠后的地址。
+  const baseUrl = legacyFrontendBaseUrls.has(trimmedBaseUrl) ? defaultProductionApiBaseUrl : trimmedBaseUrl
+  // 旧官网地址迁移后的 API 根地址。
   if (/^https?:\/\//i.test(path)) return path
   return baseUrl + (path.startsWith('/') ? path : '/' + path)
 }

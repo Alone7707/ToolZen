@@ -338,6 +338,9 @@ const builtinApiBaseUrls = new Set([
   devApiBaseUrl,
   prodApiBaseUrl,
   'https://toolzen.top',
+  'https://www.toolzen.top',
+  'http://toolzen.top',
+  'http://www.toolzen.top',
   'https://tools.770733914.xyz',
   'http://127.0.0.1:4392',
   'http://127.0.0.1:3000',
@@ -1179,6 +1182,8 @@ function readData(): AppData {
   // 清理旧版最近记录中的输入内容、重复插件项，以及开发者调试插件。
   const searchHistory = normalizeSearchHistory(parsedData.searchHistory || [])
   // 清理旧版快捷识别的原始内容，以及历史项自我复制出来的重复卡片。
+  const settingsChanged = JSON.stringify(settings) !== JSON.stringify(parsedData.settings || {})
+  // 是否将旧版官网地址迁移为当前 API 地址。
   const data: AppData = {
     ...structuredClone(defaultData),
     ...parsedData,
@@ -1210,6 +1215,7 @@ function readData(): AppData {
   }
   if (
     unauthenticatedPluginStateChanged
+    || settingsChanged
     || JSON.stringify(data.recentLaunchers) !== JSON.stringify(parsedData.recentLaunchers || [])
     || JSON.stringify(searchHistory) !== JSON.stringify(parsedData.searchHistory || [])
     || JSON.stringify(plugins) !== JSON.stringify(parsedData.plugins || [])
