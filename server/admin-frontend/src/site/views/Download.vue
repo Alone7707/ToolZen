@@ -32,8 +32,8 @@ const MAC_COMMANDS = [
 // macOS 安装提示中可直接复制的命令。
 const copiedCommand = ref<string | null>(null)
 // 最近一次复制成功的命令标识。
-let copyResetTimer: ReturnType<typeof setTimeout> | null = null
-// 清理复制状态的定时器。
+let copyResetTimer: number | null = null
+// 清理复制状态的定时器；用 window.setTimeout，句柄就是浏览器的数字编号。
 
 /**
  * 首帧默认选中 Windows 而不是「识别出的平台」。
