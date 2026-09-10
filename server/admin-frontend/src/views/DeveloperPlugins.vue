@@ -8,10 +8,10 @@ import {
   submitPlugin,
   uploadDeveloperPluginPackage
 } from '../api'
-import type { PluginPackageFile } from '../api'
 import DataCard from '../components/DataCard.vue'
 import PageHeader from '../components/PageHeader.vue'
 import { STATUS_LABELS, formatTime } from '../format'
+import { readPluginZipPreview } from '../pluginZip'
 import { isMobile } from '../stores/responsive'
 import type { DevPlugin, PluginStatus } from '../types'
 
@@ -24,11 +24,6 @@ type PluginManifestPreview = {
   description: string
 }
 
-type SelectedPluginFile = {
-  file: File
-  path: string
-}
-
 const plugins = ref<DevPlugin[]>([])
 // 当前开发者本人提交的插件列表。
 const loading = ref(false)
@@ -39,20 +34,20 @@ const busyCode = ref('')
 // 正在提交审核或删除的插件编码。
 const uploadOpen = ref(false)
 // 上传插件弹窗是否打开。
-const directoryInput = ref<HTMLInputElement | null>(null)
-// 用于选择插件目录的原生文件输入框。
-const selectedFiles = ref<SelectedPluginFile[]>([])
-// 已选择并规范化路径的插件包文件。
+const zipInput = ref<HTMLInputElement | null>(null)
+// 用于选择插件包 zip 的原生文件输入框。
+const selectedZip = ref<File | null>(null)
+// 已选择的插件包 zip。
+const zipFileCount = ref(0)
+// 包内实体文件数量，预览用。
 const manifest = ref<PluginManifestPreview | null>(null)
-// 从 manifest.json 读取出的插件摘要。
+// 从包内 manifest.json 读取出的插件摘要。
 const uploadBusy = ref(false)
 // 插件包编码与上传状态。
 const uploadError = ref('')
 // 上传弹窗内的错误提示。
 const deleteTarget = ref<DevPlugin | null>(null)
 // 等待确认删除的插件。
-const TEXT_EXTENSIONS = new Set(['js', 'mjs', 'json', 'css', 'md', 'svg', 'txt'])
-// 以 UTF-8 原文上传的文本文件扩展名。
 const STATUS_TAG_COLORS: Record<PluginStatus, string> = {
   published: 'green',
   submitted: 'gold',
@@ -95,21 +90,13 @@ function mergePlugin(record: DevPlugin): void {
     : [record, ...plugins.value]
 }
 
-/** 把浏览器目录路径转换为插件包内路径。 */
-function normalizePackagePath(file: File): string {
-  const relativePath = String(file.webkitRelativePath || file.name).replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
-  // 浏览器提供的目录相对路径。
-  const segments = relativePath.split('/').filter(Boolean)
-  // 相对路径片段。
-  return segments.length > 1 ? segments.slice(1).join('/') : segments[0] || file.name
-}
-
-/** 清空上传弹窗中的目录与清单状态。 */
+/** 清空上传弹窗中的 zip 与清单状态。 */
 function resetUpload(): void {
-  selectedFiles.value = []
+  selectedZip.value = null
+  zipFileCount.value = 0
   manifest.value = null
   uploadError.value = ''
-  if (directoryInput.value) directoryInput.value.value = ''
+  if (zipInput.value) zipInput.value.value = ''
 }
 
 /** 打开插件上传弹窗。 */
@@ -125,89 +112,50 @@ function closeUpload(): void {
   resetUpload()
 }
 
-/** 唤起浏览器原生目录选择器。 */
-function chooseDirectory(): void {
-  directoryInput.value?.click()
+/** 唤起浏览器原生文件选择器。 */
+function chooseZip(): void {
+  zipInput.value?.click()
 }
 
-/** 读取所选目录中的 manifest.json 并生成上传摘要。 */
-async function handleDirectoryChange(event: Event): Promise<void> {
+/** 读取所选插件包 zip 的 manifest.json 并生成上传摘要。 */
+async function handleZipChange(event: Event): Promise<void> {
   const input = event.target as HTMLInputElement
-  // 触发目录选择的输入框。
-  const files = Array.from(input.files || [])
-  // 本次选择的全部文件。
+  // 触发文件选择的输入框。
+  const file = input.files?.[0] || null
+  // 本次选择的插件包。
   input.value = ''
-  selectedFiles.value = []
+  selectedZip.value = null
+  zipFileCount.value = 0
   manifest.value = null
   uploadError.value = ''
-  if (!files.length) return
+  if (!file) return
 
   try {
-    const packageFiles = files.map((file) => ({ file, path: normalizePackagePath(file) }))
-    // 去掉根目录名称后的插件包文件。
-    const manifestEntry = packageFiles.find((entry) => entry.path === 'manifest.json')
-    // 包根目录的 manifest.json。
-    if (!manifestEntry) throw new Error('插件目录根部缺少 manifest.json')
-    const raw = JSON.parse(await manifestEntry.file.text()) as Record<string, unknown>
-    // 解析后的清单原始对象。
-    const code = String(raw.code || '').trim()
-    // 插件编码。
-    const name = String(raw.name || '').trim()
-    // 插件名称。
-    const version = String(raw.version || '').trim()
-    // 插件版本。
-    const description = String(raw.description || '').trim()
-    // 插件简介。
-    if (!code || !name || !version) throw new Error('manifest.json 必须包含 code、name、version')
-    selectedFiles.value = packageFiles
-    manifest.value = { code, name, version, description }
+    const preview = await readPluginZipPreview(file)
+    // 包内 manifest.json 的摘要。
+    selectedZip.value = file
+    zipFileCount.value = preview.fileCount
+    manifest.value = preview.manifest
   } catch (caught) {
-    uploadError.value = caught instanceof Error ? caught.message : '无法读取插件目录'
+    uploadError.value = caught instanceof Error ? caught.message : '无法读取插件包'
   }
 }
 
-/** 将二进制文件读取为不含 Data URL 前缀的 Base64。 */
-function readFileAsBase64(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader()
-    // 当前二进制文件读取器。
-    reader.onload = () => resolve(String(reader.result || '').split(',').pop() || '')
-    reader.onerror = () => reject(new Error(`读取文件失败：${file.name}`))
-    reader.readAsDataURL(file)
-  })
-}
-
-/** 按服务端插件包协议编码已选择的全部文件。 */
-async function buildPackageFiles(): Promise<PluginPackageFile[]> {
-  return Promise.all(selectedFiles.value.map(async (entry) => {
-    const extension = entry.path.split('.').pop()?.toLowerCase() || ''
-    // 当前文件扩展名。
-    if (TEXT_EXTENSIONS.has(extension)) {
-      const content = await entry.file.text()
-      // UTF-8 文本内容。
-      return { path: entry.path, content, encoding: 'utf8' as const }
-    }
-    const content = await readFileAsBase64(entry.file)
-    // 图片等二进制文件的 Base64 内容。
-    return { path: entry.path, content, encoding: 'base64' as const }
-  }))
-}
-
-/** 上传所选插件目录并更新本人插件列表。 */
+/** 上传所选插件包 zip 并更新本人插件列表。 */
 async function handleUpload(): Promise<void> {
   const preview = manifest.value
   // 当前待上传的清单摘要。
-  if (!preview || !selectedFiles.value.length) {
-    uploadError.value = '请选择有效的插件目录'
+  const zip = selectedZip.value
+  // 当前待上传的插件包。
+  if (!preview || !zip) {
+    uploadError.value = '请选择有效的插件包 zip'
     return
   }
 
   uploadBusy.value = true
   uploadError.value = ''
   try {
-    const files = await buildPackageFiles()
-    // 符合服务端协议的插件包文件。
-    const record = await uploadDeveloperPluginPackage(preview.code, files)
+    const record = await uploadDeveloperPluginPackage(preview.code, await zip.arrayBuffer())
     // 上传完成后的插件记录。
     mergePlugin(record)
     message.success(`已上传 ${record.name} ${record.version}`)
@@ -393,24 +341,25 @@ onMounted(loadPlugins)
     ok-text="上传"
     cancel-text="取消"
     :confirm-loading="uploadBusy"
-    :ok-button-props="{ disabled: !manifest || !selectedFiles.length }"
+    :ok-button-props="{ disabled: !manifest || !selectedZip }"
     :cancel-button-props="{ disabled: uploadBusy }"
     @ok="handleUpload"
     @cancel="closeUpload"
   >
     <div class="directory-picker">
-      <input ref="directoryInput" type="file" webkitdirectory multiple hidden @change="handleDirectoryChange" />
-      <a-button :disabled="uploadBusy" @click="chooseDirectory">
+      <input ref="zipInput" type="file" accept=".zip,application/zip" hidden @change="handleZipChange" />
+      <a-button :disabled="uploadBusy" @click="chooseZip">
         <template #icon><CloudUploadOutlined /></template>
-        选择插件目录
+        选择插件包 zip
       </a-button>
+      <span class="muted">把 dist 目录打成 zip；包根直接放 manifest.json，多套一层 dist/ 也认</span>
     </div>
     <a-alert v-if="uploadError" type="error" :message="uploadError" show-icon class="upload-alert" />
     <a-descriptions v-if="manifest" :column="1" size="small" bordered>
       <a-descriptions-item label="插件">{{ manifest.name }}</a-descriptions-item>
       <a-descriptions-item label="编码"><span class="mono">{{ manifest.code }}</span></a-descriptions-item>
       <a-descriptions-item label="版本"><span class="mono">{{ manifest.version }}</span></a-descriptions-item>
-      <a-descriptions-item label="文件数">{{ selectedFiles.length }}</a-descriptions-item>
+      <a-descriptions-item label="文件数">{{ zipFileCount }}</a-descriptions-item>
       <a-descriptions-item v-if="manifest.description" label="简介">{{ manifest.description }}</a-descriptions-item>
     </a-descriptions>
   </a-modal>
@@ -450,6 +399,10 @@ onMounted(loadPlugins)
 }
 
 .directory-picker {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
   margin-bottom: 16px;
 }
 

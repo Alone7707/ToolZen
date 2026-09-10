@@ -34,12 +34,12 @@ my_plugin/
   src/
     App.vue         # Vue SFC 根组件
     main.js         # 源码入口
-  dist/             # 客户端选择与后台上传目录
+  dist/             # 客户端调试选择此目录；上架时把它打成 zip 上传
     manifest.json   # 商店与安装元数据（必填）
     index.js        # 构建后的 ESM 入口（必填）
 ```
 
-上传包硬性限制（服务端强制）：
+上传包硬性限制（服务端强制；下表是对**解包后**的包内文件而言）：
 
 | 限制 | 值 |
 |------|-----|
@@ -49,6 +49,7 @@ my_plugin/
 | 路径深度 | ≤ 3 层 |
 | 扩展名白名单 | `.js` `.mjs` `.json` `.css` `.md` `.svg` `.txt` `.png` `.jpg` `.jpeg` `.webp` `.gif` |
 | 路径字符 | `A-Z a-z 0-9 _ - . /`，禁止 `..`、绝对路径、重复路径 |
+| 上传 zip 体积 | ≤ 8 MB（请求体上限） |
 
 上传后托管路径与入口：
 
@@ -312,19 +313,20 @@ draft ──submit──→ submitted ──publish(管理员)──→ publishe
 
 `POST /api/dev/plugins/:code/package`：
 
-```json
-{
-  "files": [
-    { "path": "manifest.json", "content": "{ ... }" },
-    { "path": "index.js", "content": "..." },
-    { "path": "assets/logo.svg", "content": "PHN2Zy4uLg==", "encoding": "base64" }
-  ]
-}
+请求体是**整个插件包 zip 的原始字节**，`Content-Type: application/zip`（`application/octet-stream` 也收）：
+
+```bash
+curl -X POST "$API/api/dev/plugins/my_tool/package" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/zip' \
+  --data-binary @my_tool.zip
 ```
 
-- `encoding` 省略为 `utf8`；二进制文件用 `base64`。
-- 包内必须含 `manifest.json`，`manifest.code` 必须与 URL `:code` 一致，`manifest.entry` 必须在 `files` 中。
-- 校验通过后写盘并回填 `entryUrl`，状态置为 `draft`。
+- 包内必须含 `manifest.json`，`manifest.code` 必须与 URL `:code` 一致，`manifest.entry` 必须在包内。
+- 包根直接放 `manifest.json` 是标准形态；整个 `dist/` 目录被打包成一层 `dist/**` 时会自动剥掉这层。
+- 官方插件上传（后台「上传官方插件」）用同一路由，另带 `?officialUpload=1&featured=1`。
+- 校验通过后解包写盘并回填 `entryUrl`，状态置为 `draft`；官方上传直接置 `published`。
+- 散文件 JSON 协议（`{ "files": [...] }`）已经撤掉：请求体不是 zip 会被 400 拒绝。
 
 ### 外链模式（备选）
 

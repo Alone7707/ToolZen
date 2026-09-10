@@ -12,8 +12,8 @@ import {
   uploadOfficialPluginPackage,
   updatePluginCuration
 } from '../api'
-import type { OfficialPluginPackageFile } from '../api'
 import { STATUS_LABELS, formatTime } from '../format'
+import { readPluginZipPreview } from '../pluginZip'
 import { hasAdminPermission, session } from '../session'
 import { isMobile } from '../stores/responsive'
 import type { DevPlugin, PluginStatus } from '../types'
@@ -52,10 +52,10 @@ const detailTarget = ref<DevPlugin | null>(null)
 // 详情抽屉里展示的插件。
 const officialUploadOpen = ref(false)
 // 官方插件上传弹窗是否打开。
-const officialDirectoryInput = ref<HTMLInputElement | null>(null)
-// 用于唤起目录选择器的原生文件输入框。
-const officialUploadFiles = ref<SelectedOfficialPluginFile[]>([])
-// 已选择并规范化包内路径的官方插件文件。
+const officialZipInput = ref<HTMLInputElement | null>(null)
+// 用于唤起文件选择器的原生输入框。
+const officialUploadZip = ref<File | null>(null)
+// 已选择的官方插件包 zip。
 const officialManifest = ref<OfficialPluginManifestPreview | null>(null)
 // 从根目录 manifest.json 读取的插件摘要。
 const officialUploadBusy = ref(false)
@@ -88,12 +88,6 @@ type OfficialPluginManifestPreview = {
   version: string
 }
 
-/** 已选择的单个插件包文件。 */
-type SelectedOfficialPluginFile = {
-  file: File
-  path: string
-}
-
 const STATUSES: PluginStatus[] = ['submitted', 'published', 'rejected', 'draft']
 
 /**
@@ -103,8 +97,6 @@ const STATUSES: PluginStatus[] = ['submitted', 'published', 'rejected', 'draft']
  * 写进一个清单外的分类，插件会落到用户点不到的格子里。
  */
 const STORE_CATEGORIES = ['开发工具', '效率办公', '媒体处理', '系统工具']
-
-const OFFICIAL_TEXT_EXTENSIONS = new Set(['js', 'mjs', 'json', 'css', 'md', 'svg', 'txt'])
 // 上传时保留 UTF-8 原文的文本扩展名。
 
 /** 状态标签配色，与 a-tag 的预设色对齐。 */
@@ -175,22 +167,13 @@ function mergeRecord(record: DevPlugin): void {
   plugins.value = plugins.value.map((item) => (item.code === record.code ? record : item))
 }
 
-/** 把目录选择器路径收敛为以 manifest.json 所在目录为根的包内路径。 */
-function normalizeOfficialPackagePath(file: File): string {
-  const relativePath = String(file.webkitRelativePath || file.name).replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
-  // 浏览器返回的目录相对路径。
-  const segments = relativePath.split('/').filter(Boolean)
-  // 相对路径片段。
-  return segments.length > 1 ? segments.slice(1).join('/') : segments[0] || file.name
-}
-
-/** 清空官方插件上传弹窗中的目录与清单状态。 */
+/** 清空官方插件上传弹窗中的 zip 与清单状态。 */
 function resetOfficialUpload(): void {
-  officialUploadFiles.value = []
+  officialUploadZip.value = null
   officialManifest.value = null
   officialUploadError.value = ''
   officialUploadFeatured.value = false
-  if (officialDirectoryInput.value) officialDirectoryInput.value.value = ''
+  if (officialZipInput.value) officialZipInput.value.value = ''
 }
 
 /** 打开官方插件上传弹窗。 */
@@ -206,90 +189,51 @@ function closeOfficialUpload(): void {
   resetOfficialUpload()
 }
 
-/** 唤起浏览器原生目录选择器。 */
-function chooseOfficialDirectory(): void {
-  officialDirectoryInput.value?.click()
+/** 唤起浏览器原生文件选择器。 */
+function chooseOfficialZip(): void {
+  officialZipInput.value?.click()
 }
 
-/** 读取所选目录的根 manifest.json，并生成待上传文件清单。 */
-async function handleOfficialDirectoryChange(event: Event): Promise<void> {
+/** 读取所选插件包 zip 的 manifest.json，并生成待上传摘要。 */
+async function handleOfficialZipChange(event: Event): Promise<void> {
   const input = event.target as HTMLInputElement
-  // 触发目录选择的原生输入框。
-  const files = Array.from(input.files || [])
-  // 用户本次选择的目录文件。
+  // 触发文件选择的原生输入框。
+  const file = input.files?.[0] || null
+  // 用户本次选择的插件包。
   input.value = ''
-  officialUploadFiles.value = []
+  officialUploadZip.value = null
   officialManifest.value = null
   officialUploadError.value = ''
-  if (!files.length) return
+  if (!file) return
 
   try {
-    const selectedFiles = files.map((file) => ({ file, path: normalizeOfficialPackagePath(file) }))
-    // 去掉所选根目录名称后的包文件。
-    const manifestEntry = selectedFiles.find((entry) => entry.path === 'manifest.json')
-    // 位于所选目录根部的 manifest.json。
-    if (!manifestEntry) throw new Error('所选目录根部缺少 manifest.json')
-    const manifestRaw = JSON.parse(await manifestEntry.file.text()) as Record<string, unknown>
-    // 解析后的清单原始对象。
-    const code = String(manifestRaw.code || '').trim()
-    // 插件编码。
-    const name = String(manifestRaw.name || '').trim()
-    // 插件名称。
-    const version = String(manifestRaw.version || '').trim()
-    // 插件版本。
-    if (!code || !name || !version) throw new Error('manifest.json 必须包含 code、name、version')
-    const existingPlugin = plugins.value.find((item) => item.code === code)
+    const preview = await readPluginZipPreview(file)
+    // 包内 manifest.json 的摘要。
+    const existingPlugin = plugins.value.find((item) => item.code === preview.manifest.code)
     // 同编码的已有官方插件，用于继承运营配置。
-    officialUploadFiles.value = selectedFiles
-    officialManifest.value = { code, name, version }
+    officialUploadZip.value = file
+    officialManifest.value = { code: preview.manifest.code, name: preview.manifest.name, version: preview.manifest.version }
     officialUploadFeatured.value = Boolean(existingPlugin?.featured)
   } catch (caught) {
-    officialUploadError.value = caught instanceof Error ? caught.message : '无法读取插件目录'
+    officialUploadError.value = caught instanceof Error ? caught.message : '无法读取插件包'
   }
 }
 
-/** 把图片等二进制文件读取为不含 data URL 前缀的 base64。 */
-function readOfficialFileAsBase64(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader()
-    // 二进制文件读取器。
-    reader.onload = () => resolve(String(reader.result || '').split(',').pop() || '')
-    reader.onerror = () => reject(new Error(`读取文件失败：${file.name}`))
-    reader.readAsDataURL(file)
-  })
-}
-
-/** 按服务端包协议编码所选目录：文本保留原文，图片转 base64。 */
-async function buildOfficialPackageFiles(): Promise<OfficialPluginPackageFile[]> {
-  return Promise.all(officialUploadFiles.value.map(async (entry) => {
-    const extension = entry.path.split('.').pop()?.toLowerCase() || ''
-    // 当前文件扩展名。
-    if (OFFICIAL_TEXT_EXTENSIONS.has(extension)) {
-      const content = await entry.file.text()
-      // UTF-8 文本原文。
-      return { path: entry.path, content, encoding: 'utf8' as const }
-    }
-    const content = await readOfficialFileAsBase64(entry.file)
-    // 图片等二进制文件的 base64 内容。
-    return { path: entry.path, content, encoding: 'base64' as const }
-  }))
-}
-
-/** 上传所选目录并把插件作为官方远程插件直接发布。 */
+/** 上传所选插件包 zip 并把插件作为官方远程插件直接发布。 */
 async function handleOfficialUpload(): Promise<void> {
   const manifest = officialManifest.value
   // 当前待上传的清单摘要。
-  if (!manifest || !officialUploadFiles.value.length) {
-    officialUploadError.value = '请先选择有效的插件目录'
+  const zip = officialUploadZip.value
+  // 当前待上传的插件包。
+  if (!manifest || !zip) {
+    officialUploadError.value = '请先选择有效的插件包 zip'
     return
   }
 
   officialUploadBusy.value = true
   officialUploadError.value = ''
   try {
-    const files = await buildOfficialPackageFiles()
-    // 符合服务端包协议的文件载荷。
-    const record = await uploadOfficialPluginPackage(manifest.code, files, officialUploadFeatured.value)
+    const record = await uploadOfficialPluginPackage(manifest.code, await zip.arrayBuffer(), officialUploadFeatured.value)
     // 已原子完成发布与可选推荐配置的官方插件记录。
     mergeRecord(record)
     statusFilter.value = record.featured ? 'featured' : 'published'
@@ -634,7 +578,7 @@ onMounted(load)
     ok-text="上传并发布"
     cancel-text="取消"
     :confirm-loading="officialUploadBusy"
-    :ok-button-props="{ disabled: !officialManifest || !officialUploadFiles.length }"
+    :ok-button-props="{ disabled: !officialManifest || !officialUploadZip }"
     :cancel-button-props="{ disabled: officialUploadBusy }"
     @ok="handleOfficialUpload"
     @cancel="closeOfficialUpload"
@@ -647,22 +591,20 @@ onMounted(load)
     />
     <div class="official-upload-picker">
       <input
-        ref="officialDirectoryInput"
+        ref="officialZipInput"
         type="file"
-        webkitdirectory
-        multiple
+        accept=".zip,application/zip"
         hidden
-        @change="handleOfficialDirectoryChange"
+        @change="handleOfficialZipChange"
       />
-      <a-button :disabled="officialUploadBusy" @click="chooseOfficialDirectory">选择插件目录</a-button>
-      <span class="muted">目录根部必须包含 manifest.json</span>
+      <a-button :disabled="officialUploadBusy" @click="chooseOfficialZip">选择插件包 zip</a-button>
+      <span class="muted">包根必须包含 manifest.json，多套一层 dist/ 也认</span>
     </div>
     <a-alert v-if="officialUploadError" type="error" :message="officialUploadError" show-icon class="official-upload-alert" />
     <a-descriptions v-if="officialManifest" :column="1" size="small" bordered>
       <a-descriptions-item label="插件">{{ officialManifest.name }}</a-descriptions-item>
       <a-descriptions-item label="编码"><span class="mono">{{ officialManifest.code }}</span></a-descriptions-item>
       <a-descriptions-item label="版本"><span class="mono">{{ officialManifest.version }}</span></a-descriptions-item>
-      <a-descriptions-item label="文件数">{{ officialUploadFiles.length }}</a-descriptions-item>
       <a-descriptions-item label="发布方式">官方托管远程 Vue · 立即发布</a-descriptions-item>
     </a-descriptions>
     <a-form v-if="officialManifest" layout="vertical" class="official-upload-featured">

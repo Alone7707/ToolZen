@@ -76,7 +76,7 @@ my_plugin/
 │   ├── App.vue          # Vue SFC 根组件
 │   ├── main.js          # 源码入口
 │   └── components/      # 可继续拆分 .vue / .js 文件
-└── dist/                # 客户端选择与后台上传此目录
+└── dist/                # 客户端调试选择此目录；上架时把 dist 打成 zip 上传
     ├── manifest.json    # 【必需】构建时复制
     ├── index.js         # 【必需】自包含 ESM 入口
     └── README.md        # 【可选】说明文档
@@ -93,7 +93,7 @@ my_plugin/
 | `src/**/*.vue`、`src/**/*.js` | — | 源码可按正常 Vue 工程拆分；Vite 会合并为上传产物 |
 | `.svg/.md/.txt/.json` | — | 静态资源与文档 |
 
-**上传硬限制**（服务端强制，超出直接 400）：
+**上传硬限制**（服务端强制，超出直接 400；下表是对**解包后**的插件包而言）：
 
 | 限制项 | 值 |
 |--------|-----|
@@ -103,6 +103,7 @@ my_plugin/
 | 目录深度 | ≤ 3 层 |
 | 扩展名白名单 | `.js` `.mjs` `.json` `.css` `.md` `.svg` `.txt` `.png` `.jpg` `.jpeg` `.webp` `.gif` |
 | 路径字符 | 仅 `A-Z a-z 0-9 _ - . /`；禁止 `..`、绝对路径、重复路径 |
+| 上传 zip | ≤ 8 MB（请求体上限，与上面几条独立） |
 
 上传成功后的服务端托管形态（**每个版本一个不可变目录**）：
 
@@ -393,8 +394,10 @@ draft ──submit──→ submitted ──publish(管理员)──→ publishe
 
 ### 10.2 一键上传脚本
 
+脚本会把目录内容打成一个 zip（包根放 `manifest.json`）再上传：
+
 ```bash
-# 注册/登录 → 打包上传 → （--submit 同时送审）
+# 注册/登录 → 打包成 zip 上传 → （--submit 同时送审）
 node scripts/publish-plugin.mjs <插件目录>/dist \
   --api http://localhost:3000 \
   --username dev1 --password secret \
@@ -408,12 +411,17 @@ node scripts/publish-plugin.mjs <插件目录>/dist \
 | 方法 | 路径 | 说明 |
 |------|------|------|
 | POST | `/api/dev/plugins` | 创建/更新元数据（draft；可登记自托管 entryUrl） |
-| POST | `/api/dev/plugins/:code/package` | 上传插件包（`{ files: [{ path, content, encoding? }] }`，二进制用 base64） |
+| POST | `/api/dev/plugins/:code/package` | 上传插件包：请求体是**整个 zip 的原始字节**（`Content-Type: application/zip`） |
 | POST | `/api/dev/plugins/:code/submit` | 送审 |
 | GET | `/api/dev/plugins` | 我的提交列表 |
 | DELETE | `/api/dev/plugins/:code` | 删除记录与包文件 |
 
-上传包要求：必须含 `manifest.json`；`manifest.code` 与 URL `:code` 一致；`manifest.entry` 必须在文件列表中。校验失败返回 400 和**全部**问题列表。
+上传包要求：zip 内必须含 `manifest.json`；`manifest.code` 与 URL `:code` 一致；`manifest.entry` 必须在包内。校验失败返回 400 和**全部**问题列表。
+
+包根直接放 `manifest.json` 是标准形态；打包工具多套一层目录（右键「压缩 dist 文件夹」压出来的 `dist/**`）也会自动剥掉这一层。macOS 打出来的 `__MACOSX/`、`.DS_Store` 会被忽略。
+
+官方插件的 zip 上传（后台「上传官方插件」用的那条）另带两个 query 开关：`?officialUpload=1&featured=1`，`featured` 是发布时是否同时加入平台推荐。
+
 
 也可以不上传包，用 `POST /api/dev/plugins` 登记**自托管** `entryUrl`（http(s) 或以 `/` 开头的站内路径）；自托管需保证 CORS 允许桌面端加载，生产环境要求 https。
 

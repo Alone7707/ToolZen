@@ -1,8 +1,10 @@
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import JSZip from 'jszip'
 
 const require = createRequire(join(process.cwd(), 'server/package.json'))
 // 从 server 的依赖树解析 dotenv（pnpm workspace 不会提升到仓库根）。
@@ -82,6 +84,21 @@ async function request(method, path, body, token, expectedStatuses = [200]) {
   return { status: response.status, payload }
 }
 
+/** 上传插件包 zip：请求体是原始字节，官方上传那两个开关走 query。 */
+async function uploadZip(code, zipBuffer, token, expectedStatuses = [200], query = '') {
+  const headers = { 'Content-Type': 'application/zip' }
+  // Request headers.
+  if (token) headers.Authorization = 'Bearer ' + token
+  const response = await fetch(baseUrl + '/api/dev/plugins/' + code + '/package' + query, { method: 'POST', headers, body: zipBuffer })
+  // HTTP response.
+  const text = await response.text()
+  // Response text.
+  const payload = text ? JSON.parse(text) : null
+  // Parsed payload.
+  assert(expectedStatuses.includes(response.status), 'POST zip ' + code + ' expected ' + expectedStatuses.join('/') + ' but got ' + response.status + ': ' + text)
+  return { status: response.status, payload }
+}
+
 async function waitForServer() {
   const startedAt = Date.now()
   // Wait start time.
@@ -138,6 +155,14 @@ function buildPackageFiles(code, version) {
     { path: 'step.mjs', content: 'export const STEP = 1\n' },
     { path: 'README.md', content: '# smoke plugin\n' }
   ]
+}
+
+/** 把包内文件打成 zip；prefix 用来模拟打包工具多套的那一层目录。 */
+async function buildPackageZip(files, prefix = '') {
+  const zip = new JSZip()
+  // 待打包内容。
+  for (const file of files) zip.file(prefix + file.path, file.content)
+  return zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' })
 }
 
 const verificationCodes = new Map()
@@ -283,11 +308,7 @@ async function run() {
 
     const officialCode = 'smoke_official_remote'
     // 后台直接上传的官方远程插件编码。
-    const officialUploaded = await request('POST', '/api/dev/plugins/' + officialCode + '/package', {
-      officialUpload: true,
-      featured: true,
-      files: buildPackageFiles(officialCode, '1.0.0')
-    }, founderToken)
+    const officialUploaded = await uploadZip(officialCode, await buildPackageZip(buildPackageFiles(officialCode, '1.0.0')), founderToken, [200], '?officialUpload=1&featured=1')
     // 官方插件直接发布响应。
     assert(officialUploaded.payload.data.status === 'published', 'official upload was not published immediately')
     assert(officialUploaded.payload.data.official === true, 'official upload lost official flag')
@@ -307,29 +328,23 @@ async function run() {
     const featuredCatalogResponse = await request('GET', '/api/store/plugins', null)
     // 开启平台推荐后的推荐目录。
     assert(featuredCatalogResponse.payload.data[0]?.code === officialCode, 'featured official plugin was not first in recommended catalog')
-    await request('POST', '/api/dev/plugins/json_toolbox/package', {
-      officialUpload: true,
-      files: buildPackageFiles('json_toolbox', '9.0.0')
-    }, founderToken, [400])
+    await uploadZip('json_toolbox', await buildPackageZip(buildPackageFiles('json_toolbox', '9.0.0')), founderToken, [400], '?officialUpload=1')
 
     const code = 'smoke_counter'
     // Plugin code under test.
 
     // 1. 未登录不可上传。
-    await request('POST', '/api/dev/plugins/' + code + '/package', { files: buildPackageFiles(code, '1.0.0') }, null, [401])
+    await uploadZip(code, await buildPackageZip(buildPackageFiles(code, '1.0.0')), null, [401])
 
     // 2. 非法包被 400 拒绝（路径穿越 + 非法扩展名 + code 不一致）。
-    await request('POST', '/api/dev/plugins/' + code + '/package', { files: [{ path: '../evil.js', content: 'x' }] }, token, [400])
-    await request('POST', '/api/dev/plugins/' + code + '/package', { files: [{ path: 'run.exe', content: 'x' }] }, token, [400])
-    await request('POST', '/api/dev/plugins/' + code + '/package', { files: buildPackageFiles('other_code', '1.0.0') }, token, [400])
-    const invalidBase64Files = buildPackageFiles(code, '1.0.0').map((file) =>
-      file.path === 'README.md' ? { ...file, content: '%%%not-base64%%%', encoding: 'base64' } : file
-    )
-    // 非法 Base64 不得被静默解码为空文件，否则上传成功后插件包已经损坏。
-    await request('POST', '/api/dev/plugins/' + code + '/package', { files: invalidBase64Files }, token, [400])
+    await uploadZip(code, await buildPackageZip([{ path: '../evil.js', content: 'x' }]), token, [400])
+    await uploadZip(code, await buildPackageZip([{ path: 'run.exe', content: 'x' }]), token, [400])
+    await uploadZip(code, await buildPackageZip(buildPackageFiles('other_code', '1.0.0')), token, [400])
+    // JSON 散文件协议已经撤掉，再拿 JSON 传包要给出可读的提示，而不是当成合法包收下。
+    await request('POST', '/api/dev/plugins/' + code + '/package', { files: buildPackageFiles(code, '1.0.0') }, token, [400])
 
     // 3. 合法上传 → draft，公开目录不可见。
-    const uploaded = await request('POST', '/api/dev/plugins/' + code + '/package', { files: buildPackageFiles(code, '1.0.0') }, token)
+    const uploaded = await uploadZip(code, await buildPackageZip(buildPackageFiles(code, '1.0.0')), token)
     assert(uploaded.payload.data.status === 'draft', 'uploaded package is not draft')
     assert(uploaded.payload.data.entryUrl === '/store-packages/' + code + '/1.0.0/index.js', 'entryUrl mismatch: ' + uploaded.payload.data.entryUrl)
     const hiddenDownloadAttempt = await request('POST', '/api/store/plugins/' + code + '/download', null)
@@ -338,10 +353,7 @@ async function run() {
     const hiddenDeveloperList = await request('GET', '/api/dev/plugins', null, token)
     // 开发者侧的草稿记录。
     assert(hiddenDeveloperList.payload.data.find((item) => item.code === code)?.downloadCount === 0, 'draft plugin download count was mutated')
-    await request('POST', '/api/dev/plugins/' + code + '/package', {
-      officialUpload: true,
-      files: buildPackageFiles(code, '2.0.0')
-    }, token, [403])
+    await uploadZip(code, await buildPackageZip(buildPackageFiles(code, '2.0.0')), token, [403], '?officialUpload=1')
     let catalog = await request('GET', '/api/store/plugins', null)
     assert(!catalog.payload.data.some((item) => item.code === code), 'draft plugin leaked into public catalog')
 
@@ -381,8 +393,8 @@ async function run() {
     assert(detail.payload.data.downloads === '22', 'concurrent download count mismatch: ' + detail.payload.data.downloads)
 
     // 7. 已发布版本不可覆盖上传；bump 版本回到 draft，旧版本仍在目录。
-    await request('POST', '/api/dev/plugins/' + code + '/package', { files: buildPackageFiles(code, '1.0.0') }, token, [400])
-    const bumped = await request('POST', '/api/dev/plugins/' + code + '/package', { files: buildPackageFiles(code, '1.1.0') }, token)
+    await uploadZip(code, await buildPackageZip(buildPackageFiles(code, '1.0.0')), token, [400])
+    const bumped = await uploadZip(code, await buildPackageZip(buildPackageFiles(code, '1.1.0')), token)
     assert(bumped.payload.data.status === 'draft', 'bumped version is not draft')
     catalog = await request('GET', '/api/store/plugins', null)
     assert(catalog.payload.data.find((item) => item.code === code)?.version === '1.0.0', 'old published version disappeared before re-publish')
@@ -397,6 +409,72 @@ async function run() {
     await request('DELETE', '/api/dev/plugins/' + officialCode, null, founderToken)
     catalog = await request('GET', '/api/store/plugins', null)
     assert(!catalog.payload.data.some((item) => item.code === code), 'deleted plugin still in catalog')
+
+    // 10. zip 包上传：后台与一键脚本走的就是这条。
+    const zipCode = 'smoke_zip'
+    // zip 上传用的插件编码。
+    const zipBytes = await buildPackageZip(buildPackageFiles(zipCode, '1.0.0'))
+    // 最小合法插件包 zip。
+    await uploadZip(zipCode, Buffer.from('not a zip at all'), token, [400])
+    await uploadZip(zipCode, await buildPackageZip([{ path: 'index.js', content: 'export default {}\n' }]), token, [400])
+    await uploadZip(zipCode, await buildPackageZip(buildPackageFiles(zipCode, '1.0.0').map((file) => (
+      file.path === 'index.js' ? { ...file, path: '../evil.js' } : file
+    ))), token, [400])
+    const zipUploaded = await uploadZip(zipCode, zipBytes, token)
+    assert(zipUploaded.payload.data.status === 'draft', 'zip upload is not draft: ' + JSON.stringify(zipUploaded.payload.data.status))
+    assert(zipUploaded.payload.data.entryUrl === '/store-packages/' + zipCode + '/1.0.0/index.js', 'zip upload entryUrl mismatch: ' + zipUploaded.payload.data.entryUrl)
+    const zipEntry = await fetch(baseUrl + zipUploaded.payload.data.entryUrl)
+    // 解包后落盘的入口文件。
+    assert(zipEntry.ok, 'zip uploaded entry is not served: ' + zipEntry.status)
+    assert((await zipEntry.text()).includes('SmokeCounter'), 'zip uploaded entry content mismatch')
+    const zipStep = await fetch(baseUrl + '/store-packages/' + zipCode + '/1.0.0/step.mjs')
+    // 解包后落盘的非入口文件。
+    assert(zipStep.ok, 'zip uploaded extra file is not served: ' + zipStep.status)
+    // 多套一层目录（右键压缩 dist 文件夹压出来的形态）也要认。
+    const wrappedZip = await buildPackageZip(buildPackageFiles(zipCode, '2.0.0'), 'dist/')
+    const wrappedUploaded = await uploadZip(zipCode, wrappedZip, token)
+    assert(wrappedUploaded.payload.data.status === 'draft', 'wrapped zip upload is not draft')
+    assert(wrappedUploaded.payload.data.version === '2.0.0', 'wrapped zip version mismatch: ' + wrappedUploaded.payload.data.version)
+    // 官方 zip 上传：officialUpload 与 featured 走 query。
+    const zipOfficialCode = 'smoke_zip_official'
+    // 官方 zip 上传用的插件编码。
+    const zipOfficial = await uploadZip(zipOfficialCode, await buildPackageZip(buildPackageFiles(zipOfficialCode, '1.0.0')), founderToken, [200], '?officialUpload=1&featured=1')
+    assert(zipOfficial.payload.data.status === 'published', 'official zip upload was not published: ' + zipOfficial.payload.data.status)
+    assert(zipOfficial.payload.data.official === true && zipOfficial.payload.data.featured === true, 'official zip upload lost official/featured flags')
+    await uploadZip(zipOfficialCode, await buildPackageZip(buildPackageFiles(zipCode, '3.0.0')), token, [403], '?officialUpload=1')
+    await request('DELETE', '/api/dev/plugins/' + zipCode, null, token)
+    await request('DELETE', '/api/dev/plugins/' + zipOfficialCode, null, founderToken)
+
+    // 11. 一键上传脚本：把目录打成 zip 走同一条接口。
+    const cliDir = mkdtempSync(join(tmpdir(), 'toolzen-publish-cli-'))
+    // 临时插件目录。
+    const cliCode = 'smoke_cli_plugin'
+    // 脚本上传用的插件编码。
+    writeFileSync(join(cliDir, 'manifest.json'), JSON.stringify({
+      code: cliCode,
+      name: 'CLI 冒烟插件',
+      version: '1.0.0',
+      description: '一键上传脚本冒烟',
+      author: 'smoke-dev',
+      entry: 'index.js',
+      runtime: 'vue',
+      category: '开发工具'
+    }, null, 2), 'utf8')
+    writeFileSync(join(cliDir, 'index.js'), 'export default {}\n', 'utf8')
+    const cliRun = spawnSync(process.execPath, [
+      join(process.cwd(), 'scripts', 'publish-plugin.mjs'), cliDir,
+      '--api', baseUrl, '--username', username, '--password', '123456'
+    ], { encoding: 'utf8' })
+    // publish-plugin.mjs 的输出。
+    assert(cliRun.status === 0, 'publish-plugin.mjs 失败: ' + cliRun.stdout + cliRun.stderr)
+    assert(cliRun.stdout.includes('个文件打包成'), 'publish-plugin.mjs 没有报出 zip 打包结果: ' + cliRun.stdout)
+    const cliList = await request('GET', '/api/dev/plugins', null, token)
+    assert(cliList.payload.data.some((item) => item.code === cliCode && item.status === 'draft'), 'publish-plugin.mjs 上传的插件不在草稿列表里')
+    const cliEntry = await fetch(baseUrl + '/store-packages/' + cliCode + '/1.0.0/index.js')
+    // 脚本上传后落盘的入口文件。
+    assert(cliEntry.ok, 'publish-plugin.mjs 上传的包没有解包落盘: ' + cliEntry.status)
+    await request('DELETE', '/api/dev/plugins/' + cliCode, null, token)
+    rmSync(cliDir, { recursive: true, force: true })
 
     console.log('smoke-store: ok')
   } finally {

@@ -104,6 +104,24 @@ export function setUnauthorizedHandler(handler: () => void): void {
   onUnauthorized = handler
 }
 
+/** 拆信封：统一处理 401 清票与错误文案。 */
+async function readEnvelope<T>(response: Response): Promise<T> {
+  const text = await response.text()
+  // 响应文本。
+  const payload = text ? JSON.parse(text) : null
+  // 解析后的信封 { code, message, data }。
+
+  if (response.status === 401) {
+    clearToken()
+    onUnauthorized?.()
+    throw new ApiError(401, payload?.message || '登录已过期，请重新登录')
+  }
+  if (!response.ok) {
+    throw new ApiError(response.status, payload?.message || `请求失败（${response.status}）`)
+  }
+  return payload?.data as T
+}
+
 /** 统一请求：注入令牌、拆信封、401 时清票并回调。 */
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' }
@@ -119,20 +137,21 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   })
   // HTTP 响应。
 
-  const text = await response.text()
-  // 响应文本。
-  const payload = text ? JSON.parse(text) : null
-  // 解析后的信封 { code, message, data }。
+  return readEnvelope<T>(response)
+}
 
-  if (response.status === 401) {
-    clearToken()
-    onUnauthorized?.()
-    throw new ApiError(401, payload?.message || '登录已过期，请重新登录')
-  }
-  if (!response.ok) {
-    throw new ApiError(response.status, payload?.message || `请求失败（${response.status}）`)
-  }
-  return payload?.data as T
+/** 上传插件包这类原始二进制请求：包体直接是 zip 字节，信封处理与 request 完全一致。 */
+async function requestBinary<T>(method: string, path: string, body: ArrayBuffer): Promise<T> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/zip' }
+  // 请求头。
+  const token = getToken()
+  // 当前令牌。
+  if (token) headers.Authorization = 'Bearer ' + token
+
+  const response = await fetch(resolveApiUrl(path), { method, headers, body })
+  // HTTP 响应。
+
+  return readEnvelope<T>(response)
 }
 
 /** 拉取后台登录的滑块验证码题面。关闭时返回 { enabled: false }。 */
@@ -527,19 +546,12 @@ export async function fetchPlugins(): Promise<DevPlugin[]> {
   return request('GET', '/api/dev/plugins')
 }
 
-/** 上传插件包内的单个文件。 */
-export type PluginPackageFile = {
-  path: string
-  content: string
-  encoding: 'utf8' | 'base64'
-}
+/** 插件包上传的包体：整个 zip 的原始字节。 */
+export type PluginPackageZip = ArrayBuffer
 
-/** 官方插件上传沿用通用插件包文件协议。 */
-export type OfficialPluginPackageFile = PluginPackageFile
-
-/** 开发者上传自己的插件包，上传后进入草稿状态。 */
-export async function uploadDeveloperPluginPackage(code: string, files: PluginPackageFile[]): Promise<DevPlugin> {
-  return request('POST', `/api/dev/plugins/${encodeURIComponent(code)}/package`, { files })
+/** 开发者上传自己的插件包（zip），上传后进入草稿状态。 */
+export async function uploadDeveloperPluginPackage(code: string, zip: PluginPackageZip): Promise<DevPlugin> {
+  return requestBinary('POST', `/api/dev/plugins/${encodeURIComponent(code)}/package`, zip)
 }
 
 /** 开发者把草稿提交审核。 */
@@ -547,9 +559,9 @@ export async function submitPlugin(code: string): Promise<DevPlugin> {
   return request('POST', `/api/dev/plugins/${encodeURIComponent(code)}/submit`)
 }
 
-/** 管理员上传官方远程插件包并直接发布，可原子设置平台推荐。 */
-export async function uploadOfficialPluginPackage(code: string, files: OfficialPluginPackageFile[], featured: boolean): Promise<DevPlugin> {
-  return request('POST', `/api/dev/plugins/${encodeURIComponent(code)}/package`, { officialUpload: true, featured, files })
+/** 管理员上传官方远程插件包（zip）并直接发布，可原子设置平台推荐。 */
+export async function uploadOfficialPluginPackage(code: string, zip: PluginPackageZip, featured: boolean): Promise<DevPlugin> {
+  return requestBinary('POST', `/api/dev/plugins/${encodeURIComponent(code)}/package?officialUpload=1&featured=${featured ? 1 : 0}`, zip)
 }
 
 /** 发布插件（管理员）。 */

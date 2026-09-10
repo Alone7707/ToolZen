@@ -67,5 +67,8 @@
   "workspaces": [
     "desktop-client",
     "server"
-  ]
+  ],
+  "devDependencies": {
+    "jszip": "^3.10.1"
+  }
 }

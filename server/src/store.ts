@@ -1,6 +1,7 @@
-import express, { Express, Request, RequestHandler, Response } from 'express'
+import express, { Express, NextFunction, Request, RequestHandler, Response } from 'express'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, extname, join, normalize, sep } from 'node:path'
+import JSZip from 'jszip'
 import type { AdminPermission } from './admin-permissions'
 import type { DbClient } from './db'
 import { getDb } from './db'
@@ -100,13 +101,6 @@ export type DevStorePluginRecord = StoreCatalogItem & {
   reviewNote?: string
 }
 
-/** 上传包内的单个文件。 */
-type StorePackageFile = {
-  path: string
-  content: string
-  encoding?: 'utf8' | 'base64'
-}
-
 /** 认证用户的最小形态（由宿主的 auth 中间件挂到 request.authUser）。 */
 type AuthUser = { id: number; role?: string }
 
@@ -150,6 +144,10 @@ const PACKAGE_TOTAL_MAX_BYTES = 2 * 1024 * 1024
 const PACKAGE_MAX_FILES = 20
 /** 包内路径深度上限。 */
 const PACKAGE_MAX_DEPTH = 3
+/** 插件包 zip 请求体上限。包内文件仍按上面几条限制，这里只兜住上传体积。 */
+const PACKAGE_ZIP_MAX_BYTES = 8 * 1024 * 1024
+/** 允许承载插件包 zip 的 Content-Type。 */
+const PACKAGE_ZIP_CONTENT_TYPES = ['application/zip', 'application/octet-stream']
 
 const storePackagesDir = join(process.cwd(), 'data', 'store-packages')
 // 上传插件包落盘目录：<code>/<version>/**。
@@ -714,20 +712,20 @@ export function validateStoreManifest(raw: unknown): {
 }
 
 /**
- * 校验包内文件列表（路径安全、扩展名白名单、大小限制），返回解码后的文件。
+ * 校验包内文件（路径安全、扩展名白名单、大小限制），返回通过校验的文件。
  */
-function validatePackageFiles(raw: unknown): Array<{ path: string; data: Buffer }> {
+function validatePackageEntries(entries: Array<{ path: string; data: Buffer }>): Array<{ path: string; data: Buffer }> {
   const issues: string[] = []
   // 校验问题。
-  if (!Array.isArray(raw) || raw.length === 0) throw new StoreValidationError(['files 须为非空数组'])
-  if (raw.length > PACKAGE_MAX_FILES) issues.push(`包内文件最多 ${PACKAGE_MAX_FILES} 个`)
+  if (!entries.length) throw new StoreValidationError(['包内没有文件'])
+  if (entries.length > PACKAGE_MAX_FILES) issues.push(`包内文件最多 ${PACKAGE_MAX_FILES} 个`)
   const seen = new Set<string>()
   // 已出现路径（查重）。
   const files: Array<{ path: string; data: Buffer }> = []
   let totalBytes = 0
-  // 解码后总字节数。
-  for (const item of (raw as StorePackageFile[]).slice(0, PACKAGE_MAX_FILES)) {
-    const filePath = readString(item?.path).replace(/^\.\//, '')
+  // 文件总字节数。
+  for (const entry of entries.slice(0, PACKAGE_MAX_FILES)) {
+    const filePath = entry.path.replace(/^\.\//, '')
     // 包内相对路径。
     if (!/^[A-Za-z0-9_\-][A-Za-z0-9_\-/.]*$/.test(filePath) || filePath.includes('..') || filePath.startsWith('/')) {
       issues.push(`非法文件路径：${filePath || '(空)'}`)
@@ -748,49 +746,139 @@ function validatePackageFiles(raw: unknown): Array<{ path: string; data: Buffer 
       continue
     }
     seen.add(filePath)
-    if (typeof item?.content !== 'string') {
-      issues.push(`文件内容缺失：${filePath}`)
-      continue
-    }
-    const encoding = item.encoding === 'base64' ? 'base64' : 'utf8'
-    // 内容编码。
-    let data: Buffer
-    // 解码后内容。
-    if (encoding === 'base64') {
-      const compactContent = item.content.replace(/\s/g, '')
-      // 去除传输过程中允许出现的空白后的 Base64 文本。
-      const paddingIndex = compactContent.indexOf('=')
-      // 首个填充字符位置；填充只能位于末尾。
-      const base64Body = paddingIndex < 0 ? compactContent : compactContent.slice(0, paddingIndex)
-      // 不含末尾填充的 Base64 主体。
-      const padding = paddingIndex < 0 ? '' : compactContent.slice(paddingIndex)
-      // 末尾填充文本。
-      const paddingValid = padding === ''
-        ? base64Body.length % 4 !== 1
-        : compactContent.length % 4 === 0
-          && ((padding === '=' && base64Body.length % 4 === 3) || (padding === '==' && base64Body.length % 4 === 2))
-      // Base64 尾部填充是否与主体长度严格匹配。
-      if (
-        !/^[A-Za-z0-9+/]*$/.test(base64Body)
-        || !paddingValid
-      ) {
-        issues.push(`Base64 内容非法：${filePath}`)
-        continue
-      }
-      data = Buffer.from(compactContent, 'base64')
-    } else {
-      data = Buffer.from(item.content, 'utf8')
-    }
-    if (data.byteLength > PACKAGE_FILE_MAX_BYTES) {
+    if (entry.data.byteLength > PACKAGE_FILE_MAX_BYTES) {
       issues.push(`单文件超过 ${Math.floor(PACKAGE_FILE_MAX_BYTES / 1024)} KB：${filePath}`)
       continue
     }
-    totalBytes += data.byteLength
-    files.push({ path: filePath, data })
+    totalBytes += entry.data.byteLength
+    files.push({ path: filePath, data: entry.data })
   }
   if (totalBytes > PACKAGE_TOTAL_MAX_BYTES) issues.push(`包总大小超过 ${Math.floor(PACKAGE_TOTAL_MAX_BYTES / 1024)} KB`)
   if (issues.length) throw new StoreValidationError(issues)
   return files
+}
+
+/** 打包工具带出来的目录说明文件，不属于插件包。 */
+function isNoisyZipEntry(name: string): boolean {
+  const normalized = name.replace(/\\/g, '/')
+  // 统一斜杠后的条目名。
+  if (normalized.startsWith('__MACOSX/')) return true
+  return normalized.split('/').some((segment) => segment === '.DS_Store' || segment.startsWith('._'))
+}
+
+/**
+ * 找出被打包工具多套的一层目录名，没有返回空串。
+ *
+ * 右键「压缩 dist 文件夹」压出来的包里路径是 dist/**，而商店要的是包根直接放 manifest.json。
+ * 只在根下没有 manifest.json、且所有条目都落在同一个合法顶层目录里时才认这一层。
+ */
+function resolveZipRootPrefix(paths: string[]): string {
+  if (paths.includes('manifest.json')) return ''
+  const tops = new Set(paths.map((path) => path.split('/')[0]))
+  // 全部条目的顶层目录名。
+  if (tops.size !== 1) return ''
+  const [only] = [...tops]
+  if (!/^[A-Za-z0-9_\-][A-Za-z0-9_\-.]*$/.test(only)) return ''
+  return paths.includes(only + '/manifest.json') ? only + '/' : ''
+}
+
+/**
+ * 解出单个 zip 条目。
+ * 边解边计数：超过单文件上限立刻收手，免得高压缩比的包解出一个吃光内存的大文件。
+ */
+function readZipEntry(entry: JSZip.JSZipObject, filePath: string): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = []
+    // 已解出的数据块。
+    let size = 0
+    // 已解出的字节数。
+    const stream = entry.nodeStream()
+    // 该条目的解压流。
+    stream.on('data', (chunk: Buffer) => {
+      size += chunk.length
+      if (size > PACKAGE_FILE_MAX_BYTES) {
+        stream.pause()
+        reject(new StoreValidationError([`单文件超过 ${Math.floor(PACKAGE_FILE_MAX_BYTES / 1024)} KB：${filePath}`]))
+        return
+      }
+      chunks.push(chunk)
+    })
+    stream.on('error', () => reject(new StoreValidationError([`包内文件无法解压：${filePath}`])))
+    stream.on('end', () => resolve(Buffer.concat(chunks)))
+    stream.resume()
+  })
+}
+
+/**
+ * 读取上传的插件包 zip，返回校验通过的包内文件。
+ */
+async function readPackageZip(buffer: Buffer): Promise<Array<{ path: string; data: Buffer }>> {
+  if (!buffer.length) throw new StoreValidationError(['插件包内容为空'])
+  let archive: JSZip
+  // 解开的压缩包。
+  try {
+    archive = await JSZip.loadAsync(buffer)
+  } catch {
+    throw new StoreValidationError(['不是合法的 zip 包'])
+  }
+  const entries = Object.values(archive.files).filter((entry) => !entry.dir && !isNoisyZipEntry(entry.name))
+  // 包内实体文件（目录与打包工具自带的说明文件不算）。
+  if (!entries.length) throw new StoreValidationError(['包内没有文件'])
+  const paths = entries.map((entry) => entry.name.replace(/\\/g, '/').replace(/^\.\//, ''))
+  // 归一化后的条目路径。
+  const prefix = resolveZipRootPrefix(paths)
+  // 需要剥掉的一层多余目录。
+  const files: Array<{ path: string; data: Buffer }> = []
+  // 解出的包内文件。
+  let totalBytes = 0
+  // 已解出的总字节数。
+  for (const [index, entry] of entries.entries()) {
+    if (totalBytes > PACKAGE_TOTAL_MAX_BYTES) break
+    const filePath = prefix && paths[index].startsWith(prefix) ? paths[index].slice(prefix.length) : paths[index]
+    // 剥掉多余目录后的包内相对路径。
+    const data = await readZipEntry(entry, filePath)
+    totalBytes += data.byteLength
+    files.push({ path: filePath, data })
+  }
+  return validatePackageEntries(files)
+}
+
+/**
+ * zip 包体解析中间件。
+ *
+ * 只在 Content-Type 是 zip / octet-stream 时按原始二进制收，其余（旧的 JSON 散文件协议）原样放过。
+ * 超限在这里就地回 413，不落到兜底 500。
+ */
+function packageZipBodyParser(): RequestHandler {
+  const parser = express.raw({ type: PACKAGE_ZIP_CONTENT_TYPES, limit: PACKAGE_ZIP_MAX_BYTES })
+  // 原始二进制包体解析器。
+  return (request, response, next) => {
+    parser(request, response, (error?: unknown) => {
+      if (!error) {
+        next()
+        return
+      }
+      const tooLarge = typeof error === 'object' && error !== null && (error as { type?: string }).type === 'entity.too.large'
+      // 是否撞上了包体上限。
+      response.status(tooLarge ? 413 : 400).json({
+        code: tooLarge ? 413 : 400,
+        message: tooLarge ? `插件包不能超过 ${Math.floor(PACKAGE_ZIP_MAX_BYTES / 1024 / 1024)} MB` : '插件包上传失败',
+        data: null
+      })
+    })
+  }
+}
+
+/** 读布尔开关：1 / true / yes 视为真。 */
+function readFlag(value: unknown): boolean {
+  return ['1', 'true', 'yes'].includes(readString(value).toLowerCase())
+}
+
+/** 读可缺省的布尔开关：没传返回 undefined，交给调用方决定沿用还是覆盖。 */
+function readOptionalFlag(value: unknown): boolean | undefined {
+  const text = readString(value).toLowerCase()
+  // 去掉空白后的开关文本。
+  return text ? ['1', 'true', 'yes'].includes(text) : undefined
 }
 
 /**
@@ -1367,8 +1455,11 @@ export function registerStoreRoutes(app: Express, options: StoreModuleOptions): 
   /**
    * 上传插件包（manifest + 文件）并写盘。
    * 开发者上传后回到 draft 待审；管理员携带 officialUpload 时作为官方远程插件直接发布。
+   *
+   * 包体两种收法：`application/zip` 直接收整个插件包（后台、一键上传脚本走这条），
+   * 官方上传那两个开关走 query；`application/json` 是旧的散文件协议，仍然兼容。
    */
-  app.post('/api/dev/plugins/:code/package', requireAuthenticatedRequest, async (request, response) => {
+  app.post('/api/dev/plugins/:code/package', requireAuthenticatedRequest, packageZipBodyParser(), async (request, response) => {
     try {
       const user = getAuthUser(request)
       // 当前用户。
@@ -1376,9 +1467,7 @@ export function registerStoreRoutes(app: Express, options: StoreModuleOptions): 
         response.status(401).json({ code: 401, message: 'Unauthorized', data: null })
         return
       }
-      const body = (request.body && typeof request.body === 'object' ? request.body : {}) as Record<string, unknown>
-      // 请求体。
-      const officialUpload = body.officialUpload === true
+      const officialUpload = readFlag(request.query.officialUpload)
       // 是否由管理员上传并直接发布官方远程插件。
       if (officialUpload ? !hasAdminPermission(request, 'plugins.official') : !isStoreDeveloper(user)) {
         response.status(403).json({
@@ -1388,10 +1477,13 @@ export function registerStoreRoutes(app: Express, options: StoreModuleOptions): 
         })
         return
       }
+      if (!Buffer.isBuffer(request.body)) {
+        throw new StoreValidationError(['插件包必须以 zip 上传：Content-Type 用 application/zip，请求体是 zip 文件的原始字节'])
+      }
       const code = String(request.params.code || '').trim()
       // 插件编码。
-      const files = validatePackageFiles(body.files)
-      // 解码后的包文件。
+      const files = await readPackageZip(request.body)
+      // 校验通过的包文件。
       const manifestFile = files.find((file) => file.path === 'manifest.json')
       // 包内 manifest。
       if (!manifestFile) throw new StoreValidationError(['包内必须包含 manifest.json'])
@@ -1455,8 +1547,10 @@ export function registerStoreRoutes(app: Express, options: StoreModuleOptions): 
       // 商店中展示的插件包来源说明。
       const catalog = normalizeDevStorePayload({ ...manifest, entryUrl, screenshots: resolvedScreenshots, packageHint } as unknown as Record<string, unknown>, existing)
       // 由 manifest 驱动的目录字段。
+      const featuredFlag = readOptionalFlag(request.query.featured)
+      // 本次上传携带的推荐开关；未传时为 undefined，官方插件沿用已有运营配置。
       const officialFeatured = officialUpload
-        ? (body.featured === undefined ? Boolean(existing?.featured) : Boolean(body.featured))
+        ? (featuredFlag === undefined ? Boolean(existing?.featured) : featuredFlag)
         : Boolean(catalog.featured)
       // 官方上传可原子设置推荐状态；未传时继承已有官方插件的运营配置。
       const next: DevStorePluginRecord = {

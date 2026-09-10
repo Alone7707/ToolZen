@@ -1,21 +1,20 @@
 #!/usr/bin/env node
 /**
- * 把本地插件 dist 构建目录上传到 ToolZen 商店后台（三方插件规格 v2）。
+ * 把本地插件 dist 构建目录打成 zip 上传到 ToolZen 商店后台（三方插件规格 v2）。
  *
  * 用法:
  *   node scripts/publish-plugin.mjs <pluginDir>/dist \
  *     --api http://localhost:3000 --username dev1 --password secret \
  *     [--register] [--submit] [--publish]
  *
- * 流程: (可选注册) → 登录 → POST /api/dev/plugins/:code/package → (可选 submit / publish)
+ * 流程: (可选注册) → 登录 → 打包 zip → POST /api/dev/plugins/:code/package → (可选 submit / publish)
  */
 import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs'
 import { extname, join, relative, resolve } from 'node:path'
+import JSZip from 'jszip'
 
 const allowedExtensions = new Set(['.js', '.mjs', '.json', '.css', '.md', '.svg', '.txt', '.png', '.jpg', '.jpeg', '.webp', '.gif'])
 // 上传文件扩展名白名单（与服务端一致）。
-const binaryExtensions = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif'])
-// 需要 base64 编码上传的二进制扩展名。
 
 /**
  * 解析 CLI 参数。
@@ -58,15 +57,19 @@ function collectFiles(rootDir, currentDir = rootDir) {
       console.warn('跳过非白名单文件: ' + relative(rootDir, absolute))
       continue
     }
-    const relativePath = relative(rootDir, absolute).split('\\').join('/')
-    // 包内相对路径。
-    if (binaryExtensions.has(extension)) {
-      files.push({ path: relativePath, content: readFileSync(absolute).toString('base64'), encoding: 'base64' })
-      continue
-    }
-    files.push({ path: relativePath, content: readFileSync(absolute, 'utf8') })
+    files.push({ path: relative(rootDir, absolute).split('\\').join('/'), absolute })
   }
   return files
+}
+
+/**
+ * 把插件目录打成上传用的 zip：包根直接是 manifest.json，与服务端期望的结构一致。
+ */
+async function buildPackageZip(files) {
+  const zip = new JSZip()
+  // 待上传的压缩包。
+  for (const file of files) zip.file(file.path, readFileSync(file.absolute))
+  return zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' })
 }
 
 /**
@@ -87,6 +90,24 @@ async function request(api, method, path, body, token) {
   return payload
 }
 
+/**
+ * 上传插件包 zip（application/zip）。
+ */
+async function uploadPackage(api, code, zipBuffer, token) {
+  const headers = { 'Content-Type': 'application/zip' }
+  // 请求头。
+  if (token) headers.Authorization = 'Bearer ' + token
+  const response = await fetch(api + '/api/dev/plugins/' + encodeURIComponent(code) + '/package', { method: 'POST', headers, body: zipBuffer })
+  // HTTP 响应。
+  const payload = await response.json().catch(() => null)
+  // 响应体。
+  if (!response.ok || payload?.code !== 200) {
+    const issues = Array.isArray(payload?.data) ? '\n  - ' + payload.data.join('\n  - ') : ''
+    throw new Error('上传插件包失败(' + response.status + '): ' + (payload?.message || '未知错误') + issues)
+  }
+  return payload
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2))
   // CLI 参数。
@@ -103,8 +124,10 @@ async function main() {
   // 插件 manifest。
   if (!manifest.code) throw new Error('manifest.json 缺少 code 字段')
   const files = collectFiles(args.dir)
-  // 上传文件列表。
-  console.log('准备上传 ' + manifest.code + '@' + (manifest.version || '?') + '，共 ' + files.length + ' 个文件 → ' + args.api)
+  // 待打包文件列表。
+  const zipBuffer = await buildPackageZip(files)
+  // 打包好的插件包。
+  console.log('准备上传 ' + manifest.code + '@' + (manifest.version || '?') + '，' + files.length + ' 个文件打包成 ' + Math.round(zipBuffer.length / 1024) + ' KB 的 zip → ' + args.api)
 
   if (args.register) {
     await request(args.api, 'POST', '/api/auth/register', { username: args.username, password: args.password, nickname: args.username })
@@ -115,7 +138,7 @@ async function main() {
   // 登录响应。
   const token = login.data.token
   // JWT。
-  const uploaded = await request(args.api, 'POST', '/api/dev/plugins/' + manifest.code + '/package', { files }, token)
+  const uploaded = await uploadPackage(args.api, manifest.code, zipBuffer, token)
   console.log(uploaded.message)
   if (args.submit || args.publish) {
     const submitted = await request(args.api, 'POST', '/api/dev/plugins/' + manifest.code + '/submit', null, token)
