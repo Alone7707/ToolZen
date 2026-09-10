@@ -290,6 +290,10 @@ let applicationUpdateVisibilityHeld = false
 // 检查更新与更新确认框是否正占着可见性锁；单槽，渲染层重复声明不累加。
 let applicationUpdateVisibilityClaimed = false
 // 渲染层是否声明过占锁。只作烟测取证：证明那条 watch 真把状态推过来了，而不是光有主进程这一半。
+let mainWindowClipboardInspectEnabled = true
+// 主窗体是否停在启动器主页面（搜索页）。只有这种状态下，快捷键唤出才去读剪贴板。
+let mainWindowBlurHoldActive = false
+// 主窗体上是否有「用户正在办的事」（登录注册页、待处理的更新）正按着失焦不隐藏的挡板。
 let mainWindowFocusGuardTimer: NodeJS.Timeout | null = null
 // 主窗口唤出后等待系统焦点交接完成的保护定时器。
 let mainWindowRevealTimer: NodeJS.Timeout | null = null
@@ -3190,6 +3194,38 @@ function setApplicationUpdateVisibilityHold(held: boolean): boolean {
 }
 
 /**
+ * 按渲染层声明的状态决定快捷键唤出时要不要读剪贴板。
+ *
+ * 只认主窗体这一路：个人中心、开发者专区、插件独立窗口跑的也是同一份 App.vue，也都会推这个状态，
+ * 放任它们写就成了互相覆盖——用户在主窗体停在搜索页、独立窗口停在设置页，读不读全看最后谁推的。
+ * 认不出来（窗口还没建好、发送者不是主窗体）就维持原值，别把状态清成 false 让读剪贴板从此失效。
+ */
+function setMainWindowClipboardInspectEnabled(senderId: number, enabled: boolean): boolean {
+  if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.id !== senderId) return mainWindowClipboardInspectEnabled
+  mainWindowClipboardInspectEnabled = enabled
+  return enabled
+}
+
+/**
+ * 按渲染层声明的状态按住「失焦不隐藏」，但不把窗口拽上屏幕。
+ *
+ * 与 setApplicationUpdateVisibilityHold 的区别就在这一点：那条走 acquireMainWindowVisibilityLock，
+ * 会顺手 showMainWindow；这条借的是 holdMainWindowBlurHide 那把只挡失焦的挡板。登录/注册页里用户
+ * 正敲密码、待处理的更新可能只是每日静默检查记下的，这两种情况下把隐藏着的启动器弹出来都是惊吓，
+ * 而它们要的只是「别在我办事的时候自己消失」。
+ *
+ * 只认主窗体这一路：独立窗口本来就常驻，认它们的声明等于让别的窗口去按住主窗体的失焦。
+ */
+function setMainWindowBlurHold(senderId: number, held: boolean): boolean {
+  if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.id !== senderId) return mainWindowBlurHoldActive
+  if (held === mainWindowBlurHoldActive) return held
+  mainWindowBlurHoldActive = held
+  if (held) holdMainWindowBlurHide()
+  else releaseMainWindowBlurHide()
+  return held
+}
+
+/**
  * 按 IPC 发送者挑一个能挂系统对话框的宿主窗口。
  *
  * 个人中心、开发者专区和插件独立窗口都可能发起原生对话框。常驻独立窗口直接作为 owner，
@@ -4860,6 +4896,9 @@ function clearShortcutClipboardImageInspection(): void {
  * 文本候选立即读取，图片候选等待窗口稳定后再处理。
  */
 function scheduleShortcutClipboardInspection(): void {
+  // 只在主窗体停在主页面（搜索页）时读：用户在插件页、个人中心或商店里，唤出是回来看手上那摊事的，
+  // 拿剪贴板内容盖上去等于把他正在编辑的东西顶掉。状态由渲染层随视图切换推过来。
+  if (!mainWindowClipboardInspectEnabled) return
   emitShortcutClipboardCandidate()
   clearShortcutClipboardImageInspection()
   shortcutClipboardImageTimer = setTimeout(() => {
@@ -8811,6 +8850,8 @@ function registerIpc(): void {
   ipcMain.handle('window:hold-visible', () => acquireMainWindowVisibilityLock())
   ipcMain.handle('window:release-visible', () => releaseMainWindowVisibilityLock())
   ipcMain.handle('window:hold-update-visible', (_event, held: unknown) => setApplicationUpdateVisibilityHold(Boolean(held)))
+  ipcMain.handle('window:clipboard-inspect-enabled', (event, enabled: unknown) => setMainWindowClipboardInspectEnabled(event.sender.id, Boolean(enabled)))
+  ipcMain.handle('window:hold-blur-visible', (event, held: unknown) => setMainWindowBlurHold(event.sender.id, Boolean(held)))
   ipcMain.handle('window:minimize', () => hideMainWindow())
   ipcMain.handle('window:close', () => app.quit())
 }

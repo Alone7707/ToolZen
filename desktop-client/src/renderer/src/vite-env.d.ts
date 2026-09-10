@@ -798,6 +798,10 @@ type ToolZenApi = {
   releaseWindowVisible: () => Promise<boolean>
   /** 声明检查更新与更新确认框是否需要主窗体保持显示；主进程侧单槽幂等。 */
   holdUpdateWindowVisible: (held: boolean) => Promise<boolean>
+  /** 声明主窗体是否停在启动器主页面（搜索页）；主进程据此决定快捷键唤出读不读剪贴板。 */
+  setClipboardInspectEnabled: (enabled: boolean) => Promise<boolean>
+  /** 声明主窗体上有没有「用户正在办的事」（登录/注册页、待处理的更新）；按住失焦不隐藏，不强行唤出。 */
+  holdWindowBlurVisible: (held: boolean) => Promise<boolean>
   beginWindowDrag: () => void
   updateWindowDrag: () => void
   endWindowDrag: () => void

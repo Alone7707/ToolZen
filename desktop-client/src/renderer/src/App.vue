@@ -234,6 +234,10 @@ const applicationUpdateConfirmOpen = ref(false)
 // 手动检查发现新版本后的确认框状态。
 const applicationUpdateManualCheckPending = ref(false)
 // 手动点「检查更新」后到结果回来这段时间；静默检查不置位，免得开机时把启动器顶上来。
+const applicationUpdatePending = ref(false)
+// 手动检查查到新版本后是否还欠着一次处理：置位后主窗体按住失焦不隐藏，直到用户取消确认框 /
+// 取消下载 / 改去浏览器下载，或者装完退出。静默检查不置位——每日后台查到的新版本不该让窗口
+// 从此不再自动收起。进程重启后也不置位，此时红点还在，用户想看自然会去点。
 const isWebDavBusy = ref(false)
 // WebDAV 操作是否正在执行。
 const webDavBackups = ref<WebDavBackupFile[]>([])
@@ -437,6 +441,14 @@ const applicationUpdateHoldsWindow = computed(() => personalCenterOpen.value && 
 // 确认框连卸载都不通知，ref 留在 true，主窗体从此不再失焦隐藏、快捷键按下去只是把它收起来。
 const shouldShowSearchResults = computed(() => hasSearchKeyword.value || hasImageCandidate.value)
 // 是否应该显示搜索结果网格：输入了关键词或有图片候选。
+const isLauncherHome = computed(() => !personalCenterOpen.value && !pluginStoreOpen.value && activeView.value === 'search')
+// 主窗体是否停在启动器主页面（搜索页）。快捷键唤出时要不要读剪贴板看的就是它：个人中心与插件商店都是
+// 盖在搜索页上面的浮层，它们开着的时候用户看的是那一层，不算停在主页面。
+const isAuthPage = computed(() => personalCenterOpen.value && personalCenterView.value === 'account' && !currentUser.value)
+// 个人中心是不是停在登录 / 注册页。用户会切去密码管理器、邮箱里看一眼验证码，回来窗口不能已经没了。
+const mainWindowBlurHold = computed(() => isAuthPage.value || applicationUpdatePending.value)
+// 主窗体上有没有「用户正在办的事」：登录注册页，或查到新版本后还没装也没忽略的那段时间。
+// 按住的是失焦不隐藏，不负责把窗口唤出来——这两件事都不该让隐藏着的启动器自己弹上屏幕。
 const searchResultsTitle = computed(() => hasSearchKeyword.value ? '搜索结果' : '剪贴板图片')
 // 结果网格标题栏文案：无关键词时结果只来自剪贴板图片候选。
 
@@ -3916,7 +3928,10 @@ async function checkUpdate(): Promise<void> {
       progress: 0
     }
     setStatus(`${result.message}（当前版本 ${result.currentVersion}）`, 5000)
-    if (result.updateAvailable) applicationUpdateConfirmOpen.value = true
+    if (result.updateAvailable) {
+      applicationUpdateConfirmOpen.value = true
+      applicationUpdatePending.value = true
+    }
   } catch (error) {
     setStatus(error instanceof Error ? error.message : '检查更新失败', 6000)
   } finally {
@@ -3945,6 +3960,7 @@ function handleApplicationUpdateState(state: AppUpdateState): void {
 /** 取消本次手动更新确认，保留红点供稍后处理。 */
 function cancelApplicationUpdate(): void {
   applicationUpdateConfirmOpen.value = false
+  applicationUpdatePending.value = false
 }
 
 /** 中断正在进行的安装包下载；主进程收尾后阶段会离开 downloading，弹窗自行关闭。 */
@@ -3952,7 +3968,10 @@ async function cancelApplicationUpdateDownload(): Promise<void> {
   if (!isApplicationUpdateDownloading.value) return
   const cancelled = await window.toolzen.cancelUpdate()
   // 主进程是否受理了本次取消。
-  if (cancelled) setStatus('已取消下载', 4000)
+  if (cancelled) {
+    applicationUpdatePending.value = false
+    setStatus('已取消下载', 4000)
+  }
 }
 
 /** 转到系统浏览器下载安装包，并停止客户端内置下载。 */
@@ -3968,6 +3987,8 @@ async function openApplicationUpdateInBrowser(): Promise<void> {
       return
     }
     if (isApplicationUpdateDownloading.value) await window.toolzen.cancelUpdate()
+    // 交给系统浏览器之后这次更新就不在客户端里进行了，窗口回到正常的失焦收起。
+    applicationUpdatePending.value = false
   } catch (error) {
     setStatus(error instanceof Error ? error.message : '无法打开浏览器下载地址', 5000)
   }
@@ -4171,6 +4192,19 @@ watch(personalCenterOpen, (open) => {
 watch(applicationUpdateHoldsWindow, (held) => {
   if (isAccountWindow) return
   void window.toolzen.holdUpdateWindowVisible(held)
+}, { immediate: true })
+// 主进程只在「主窗体停在主页面」时才读剪贴板：用户在插件页、个人中心或商店里，快捷键唤出是回来看
+// 手上那摊事的，拿剪贴板内容盖上去等于把他正在编辑的东西顶掉。状态随视图切换推给主进程。
+// immediate 同样是为了渲染层重载后补一次声明（主进程默认放行，首帧就按真实视图纠正过来）。
+watch(isLauncherHome, (isHome) => {
+  if (isAccountWindow) return
+  void window.toolzen.setClipboardInspectEnabled(isHome)
+}, { immediate: true })
+// 登录注册页与待处理的更新期间，主窗体失焦不许自己收起来：用户是切去密码管理器 / 邮箱看验证码，
+// 或者正打算更新，回来窗口不能已经没了。immediate 同样是为了渲染层重载后补一次声明。
+watch(mainWindowBlurHold, (held) => {
+  if (isAccountWindow) return
+  void window.toolzen.holdWindowBlurVisible(held)
 }, { immediate: true })
 
 onMounted(async () => {

@@ -440,6 +440,20 @@ const api = {
    */
   holdUpdateWindowVisible: (held: boolean) => invoke('window:hold-update-visible', held),
   /**
+   * 声明主窗体当前是不是停在启动器主页面（搜索页）。
+   *
+   * 主进程据此决定快捷键唤出时读不读剪贴板：用户在插件页、个人中心或商店里，唤出是回来看手上
+   * 那摊事的，不该被剪贴板内容顶掉。只有主窗体那一路的声明算数，独立窗口推过来会被忽略。
+   */
+  setClipboardInspectEnabled: (enabled: boolean) => invoke('window:clipboard-inspect-enabled', enabled),
+  /**
+   * 声明主窗体上有没有「用户正在办的事」（登录/注册页、待处理的更新）。
+   *
+   * 按住的是「失焦不隐藏」这把挡板，不会把窗口拽上屏幕：登录框里正敲密码、或者只是查到个新版本，
+   * 都不该让隐藏着的启动器自己弹出来。只有主窗体那一路的声明算数。
+   */
+  holdWindowBlurVisible: (held: boolean) => invoke('window:hold-blur-visible', held),
+  /**
    * 按住主窗体上某片区域开始拖动窗口。
    *
    * 这条通道是给「同一片区域既要拖窗口、又要接双击」的地方用的：换成
