@@ -6,6 +6,7 @@ import RemotePluginHost from './components/plugins/RemotePluginHost.vue'
 import EncodingAssistantPlugin from './components/plugins/builtin/EncodingAssistantPlugin.vue'
 import { useStatusToast } from './composables/useStatusToast'
 import { useTitleBarStyle } from './composables/useTitleBarStyle'
+import { useWindowDragSurface } from './composables/useWindowDragSurface'
 import type { EncodingOperation } from './types/ui'
 import { encodingOperations } from './utils/encoding'
 
@@ -13,6 +14,8 @@ const { statusMessage, setStatus } = useStatusToast()
 // 独立插件窗口状态提示。
 const { titleBarClass } = useTitleBarStyle()
 // 标题栏风格（mac 交通灯 / win 右上角按钮），跟着设置走。
+const { handlers: pluginWindowTitlebarDrag, dragging: isPluginWindowDragging } = useWindowDragSurface()
+// 独立插件窗口标题栏拖动事件与状态。
 const context = ref<PluginWindowContext | null>(null)
 // 主进程绑定到当前窗口的插件上下文。
 const loadError = ref('')
@@ -64,9 +67,13 @@ function minimizePluginWindow(): void {
  * 在最大化与还原之间切换当前独立插件窗口。
  */
 async function togglePluginWindowMaximize(): Promise<void> {
-  const state = await window.toolzen.togglePluginWindowMaximize()
-  // 主进程完成切换后的独立窗口状态。
-  if (state) isMaximized.value = state.maximized
+  try {
+    const state = await window.toolzen.togglePluginWindowMaximize()
+    // 主进程完成切换后的独立窗口状态。
+    if (state) isMaximized.value = state.maximized
+  } catch (error) {
+    setStatus(error instanceof Error ? error.message : '窗口状态切换失败')
+  }
 }
 
 /**
@@ -114,20 +121,24 @@ onUnmounted(() => {
 <template>
   <main class="app-shell plugin-window-shell" :class="[themeClass, titleBarClass, { 'is-maximized': isMaximized }]">
     <StatusToast :message="statusMessage" />
-    <header class="plugin-window-titlebar">
+    <header
+      class="plugin-window-titlebar"
+      :class="{ 'is-window-dragging': isPluginWindowDragging }"
+      v-on="pluginWindowTitlebarDrag"
+      @dblclick="togglePluginWindowMaximize"
+    >
       <div class="plugin-window-traffic-lights" role="group" aria-label="窗口控制" @dblclick.stop>
-        <button type="button" class="plugin-window-control plugin-window-control-close" title="关闭" aria-label="关闭窗口" @click="closePluginWindow"></button>
-        <button type="button" class="plugin-window-control plugin-window-control-minimize" title="最小化" aria-label="最小化窗口" @click="minimizePluginWindow"></button>
+        <button type="button" class="plugin-window-control plugin-window-control-close" title="关闭" aria-label="关闭窗口" @click.stop="closePluginWindow"></button>
+        <button type="button" class="plugin-window-control plugin-window-control-minimize" title="最小化" aria-label="最小化窗口" @click.stop="minimizePluginWindow"></button>
         <button
           type="button"
           class="plugin-window-control plugin-window-control-zoom"
           :class="{ 'is-maximized': isMaximized }"
           :title="isMaximized ? '还原' : '最大化'"
           :aria-label="isMaximized ? '还原窗口' : '最大化窗口'"
-          @click="togglePluginWindowMaximize"
+          @click.stop="togglePluginWindowMaximize"
         ></button>
       </div>
-      <!-- 标题落在拖动区里，收不到鼠标事件：双击放大与 tooltip 都归系统管，这里不要再挂 no-drag 的处理器。 -->
       <strong class="plugin-window-title">{{ context?.title || 'ToolZen' }}</strong>
       <span class="plugin-window-titlebar-balance" aria-hidden="true"></span>
     </header>

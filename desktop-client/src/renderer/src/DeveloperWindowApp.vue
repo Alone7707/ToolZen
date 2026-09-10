@@ -4,6 +4,7 @@ import StatusToast from './components/common/StatusToast.vue'
 import DeveloperZonePanel from './components/account/DeveloperZonePanel.vue'
 import { useStatusToast } from './composables/useStatusToast'
 import { useTitleBarStyle } from './composables/useTitleBarStyle'
+import { useWindowDragSurface } from './composables/useWindowDragSurface'
 
 /**
  * 开发者专区独立窗口。
@@ -17,6 +18,8 @@ const { statusMessage, setStatus } = useStatusToast()
 // 独立窗口状态提示。
 const { titleBarClass } = useTitleBarStyle()
 // 标题栏风格（mac 交通灯 / win 右上角按钮），跟着设置走。
+const { handlers: developerWindowTitlebarDrag, dragging: isDeveloperWindowDragging } = useWindowDragSurface()
+// 开发者专区标题栏拖动事件与状态。
 const systemTheme = ref<'light' | 'dark'>('light')
 // 当前系统主题。
 const themeSetting = ref<'light' | 'dark' | 'system'>('system')
@@ -77,9 +80,13 @@ function minimizeWindow(): void {
 
 /** 在最大化与还原之间切换当前窗口。 */
 async function toggleMaximize(): Promise<void> {
-  const state = await window.toolzen.toggleDeveloperWindowMaximize()
-  // 主进程完成切换后的窗口状态。
-  if (state) isMaximized.value = state.maximized
+  try {
+    const state = await window.toolzen.toggleDeveloperWindowMaximize()
+    // 主进程完成切换后的窗口状态。
+    if (state) isMaximized.value = state.maximized
+  } catch (error) {
+    devPluginError.value = toErrorMessage(error, '窗口状态切换失败')
+  }
 }
 
 /** 拉取已登记的调试插件，并确保本地托管服务已启动。 */
@@ -332,20 +339,24 @@ onUnmounted(() => {
     @drop="handleDrop"
   >
     <StatusToast :message="statusMessage" />
-    <header class="plugin-window-titlebar">
+    <header
+      class="plugin-window-titlebar"
+      :class="{ 'is-window-dragging': isDeveloperWindowDragging }"
+      v-on="developerWindowTitlebarDrag"
+      @dblclick="toggleMaximize"
+    >
       <div class="plugin-window-traffic-lights" role="group" aria-label="窗口控制" @dblclick.stop>
-        <button type="button" class="plugin-window-control plugin-window-control-close" title="关闭" aria-label="关闭窗口" @click="closeWindow"></button>
-        <button type="button" class="plugin-window-control plugin-window-control-minimize" title="最小化" aria-label="最小化窗口" @click="minimizeWindow"></button>
+        <button type="button" class="plugin-window-control plugin-window-control-close" title="关闭" aria-label="关闭窗口" @click.stop="closeWindow"></button>
+        <button type="button" class="plugin-window-control plugin-window-control-minimize" title="最小化" aria-label="最小化窗口" @click.stop="minimizeWindow"></button>
         <button
           type="button"
           class="plugin-window-control plugin-window-control-zoom"
           :class="{ 'is-maximized': isMaximized }"
           :title="isMaximized ? '还原' : '最大化'"
           :aria-label="isMaximized ? '还原窗口' : '最大化窗口'"
-          @click="toggleMaximize"
+          @click.stop="toggleMaximize"
         ></button>
       </div>
-      <!-- 标题落在拖动区里，收不到鼠标事件：双击放大与 tooltip 都归系统管，这里不要再挂 no-drag 的处理器。 -->
       <strong class="plugin-window-title">开发者专区</strong>
       <span class="plugin-window-titlebar-balance" aria-hidden="true"></span>
     </header>

@@ -379,6 +379,8 @@ const appShellClass = computed(() => isAccountWindow
 const { handlers: personalCenterHeaderDrag, dragging: isPersonalCenterHeaderDragging } = useWindowDragSurface(() => !isAccountWindow)
 // 个人中心顶栏在启动器里既要能拖窗口、又要接双击分离，只能走 JS 拖动通道：
 // 换成 -webkit-app-region: drag 的话按下就被系统当成拖原生标题栏，DOM 侧收不到 dblclick。
+const { handlers: accountWindowTitlebarDrag, dragging: isAccountWindowTitlebarDragging } = useWindowDragSurface(() => isAccountWindow)
+// 个人中心独立窗口标题栏拖动事件与状态。
 const recentLauncherTiles = computed<LauncherTile[]>(() => buildRecentLauncherTiles())
 // 最近使用启动项。
 const pinnedLauncherTiles = computed<LauncherTile[]>(() => buildPinnedLauncherTiles())
@@ -2269,9 +2271,13 @@ function handleAccountWindowMinimize(): void {
  * 独立窗口形态：在最大化与还原之间切换自己。
  */
 async function handleAccountWindowToggleMaximize(): Promise<void> {
-  const state = await window.toolzen.toggleAccountWindowMaximize()
-  // 切换后的原生状态。
-  if (state) isAccountWindowMaximized.value = state.maximized
+  try {
+    const state = await window.toolzen.toggleAccountWindowMaximize()
+    // 切换后的原生状态。
+    if (state) isAccountWindowMaximized.value = state.maximized
+  } catch (error) {
+    setStatus(error instanceof Error ? error.message : '窗口状态切换失败')
+  }
 }
 
 /**
@@ -4306,20 +4312,25 @@ onUnmounted(() => {
   <main class='app-shell' :class='appShellClass'>
     <StatusToast :message='statusMessage' />
     <!-- 独立窗口形态的自绘标题栏：DOM 顺序固定为 关闭 / 最小化 / 最大化，win 风格靠 CSS order 换位 -->
-    <header v-if='isAccountWindow' class='plugin-window-titlebar'>
+    <header
+      v-if='isAccountWindow'
+      class='plugin-window-titlebar'
+      :class='{ "is-window-dragging": isAccountWindowTitlebarDragging }'
+      v-on='accountWindowTitlebarDrag'
+      @dblclick='handleAccountWindowToggleMaximize'
+    >
       <div class='plugin-window-traffic-lights' role='group' aria-label='窗口控制' @dblclick.stop>
-        <button type='button' class='plugin-window-control plugin-window-control-close' title='关闭' aria-label='关闭窗口' @click='requestClosePersonalCenter'></button>
-        <button type='button' class='plugin-window-control plugin-window-control-minimize' title='最小化' aria-label='最小化窗口' @click='handleAccountWindowMinimize'></button>
+        <button type='button' class='plugin-window-control plugin-window-control-close' title='关闭' aria-label='关闭窗口' @click.stop='requestClosePersonalCenter'></button>
+        <button type='button' class='plugin-window-control plugin-window-control-minimize' title='最小化' aria-label='最小化窗口' @click.stop='handleAccountWindowMinimize'></button>
         <button
           type='button'
           class='plugin-window-control plugin-window-control-zoom'
           :class='{ "is-maximized": isAccountWindowMaximized }'
           :title='isAccountWindowMaximized ? "还原" : "最大化"'
           :aria-label='isAccountWindowMaximized ? "还原窗口" : "最大化窗口"'
-          @click='handleAccountWindowToggleMaximize'
+          @click.stop='handleAccountWindowToggleMaximize'
         ></button>
       </div>
-      <!-- 标题落在拖动区里，收不到鼠标事件：双击放大与 tooltip 都归系统管，这里不要再挂 no-drag 的处理器。 -->
       <strong class='plugin-window-title'>个人中心</strong>
       <span class='plugin-window-titlebar-balance' aria-hidden='true'></span>
     </header>

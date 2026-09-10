@@ -1,0 +1,10 @@
+自动修复模式
+
+- 独立窗口标题栏事件失效：无边框窗口把标题栏交给 `-webkit-app-region: drag` 后，Windows 下 DOM 双击与自绘最大化按钮可能无法命中。现将独立窗口标题栏改为渲染层 pointer 事件，主进程按屏幕坐标移动窗口；标题栏双击直接切换最大化，控制按钮阻止事件冒泡并独立执行。
+  - 影响文件：`desktop-client/src/main/index.ts`、`desktop-client/src/renderer/src/PluginWindowApp.vue`、`desktop-client/src/renderer/src/DeveloperWindowApp.vue`、`desktop-client/src/renderer/src/App.vue`、`desktop-client/src/renderer/src/style.css`、`desktop-client/src/renderer/src/composables/useWindowDragSurface.ts`。
+  - 修复结果：插件窗口、开发者专区、个人中心的最大化按钮和标题栏双击共用稳定的 DOM/IPC 事件链；拖动不再吞掉点击事件。
+  - Live 复验：`pnpm --filter desktop-client build` 构建通过。
+
+- 独立窗口还原失效：无边框窗口第二次操作读取 `isMaximized()` 可能仍返回旧状态，导致还原按钮继续执行最大化。现使用主进程事件维护最大化状态，切换时按该状态决定最大化/恢复，并同步处理 `restore` 事件。
+  - 影响文件：`desktop-client/src/main/index.ts`。
+  - Live 复验：`pnpm --filter desktop-client build` 构建通过。

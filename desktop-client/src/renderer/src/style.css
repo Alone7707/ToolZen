@@ -4652,6 +4652,16 @@ button.search-profile-button {
   -webkit-app-region: drag;
 }
 
+/* 独立插件窗口标题栏由渲染层接 pointer 事件后交给主进程移动，不能再让原生拖动区吞掉 dblclick。 */
+.app-shell.plugin-window-shell .plugin-window-titlebar,
+.app-shell.plugin-window-shell .plugin-window-title {
+  -webkit-app-region: no-drag;
+}
+
+.app-shell.plugin-window-shell .plugin-window-titlebar.is-window-dragging {
+  cursor: grabbing;
+}
+
 .plugin-window-traffic-lights {
   display: flex;
   gap: 8px;
@@ -4773,14 +4783,7 @@ button.search-profile-button {
   outline-offset: 2px;
 }
 
-/*
- * 标题必须跟着标题栏一起可拖动。
- *
- * 它撑满了中间那一整列（88px | 1fr | 88px 的中列，48px 高），一旦写成 no-drag，
- * 标题栏上最顺手的那一大片就成了死区，只剩交通灯右边的缝和右侧 88px 还能拖窗口。
- * 双击放大交给系统：拖动区在 Windows 上就是标准的标题栏命中区，双击由 DefWindowProc
- * 处理，macOS 也按系统偏好缩放，主进程监听了 maximize/unmaximize，状态照样能同步回来。
- */
+/* 标题占满中间区域，事件交给标题栏上的自绘拖动逻辑和双击最大化处理。 */
 .plugin-window-title {
   width: 100%;
   height: 100%;
@@ -4798,7 +4801,7 @@ button.search-profile-button {
   -webkit-app-region: drag;
 }
 
-/* 右侧配平位：只占宽度，不要声明 app-region，否则又在标题栏上挖出一块不能拖的。 */
+/* 右侧配平位只占宽度，标题栏拖动由渲染层事件负责。 */
 .plugin-window-titlebar-balance {
   width: 88px;
   height: 1px;
@@ -11101,9 +11104,18 @@ body,
   box-shadow: none;
 }
 
-/* 拖窗口的活儿交给上面那条自绘标题栏，内容区里的顶栏与侧栏品牌区不再抢原生拖动。 */
+/*
+ * 拖窗口的活儿交给上面那条自绘标题栏，内容区里的顶栏与侧栏品牌区不再抢原生拖动。
+ *
+ * developer-window-shell 必须一起列上：它内容区那条顶栏同样带 .personal-center-page 祖先，
+ * 上面 .personal-center-page .settings-modal-header 那条 drag 声明照样落在它头上。留着就是
+ * 一块原生标题栏——系统双击它会自己把窗口放大（拖动区在 Windows 上就是标题栏），主进程那套
+ * 手工最大化记账收不到信，还原按钮从此只能放大、不能缩小。
+ */
 .account-window-shell .personal-center-header,
-.account-window-shell .settings-sidebar-brand {
+.account-window-shell .settings-sidebar-brand,
+.developer-window-shell .personal-center-header,
+.developer-window-shell .settings-modal-header {
   -webkit-app-region: no-drag;
 }
 

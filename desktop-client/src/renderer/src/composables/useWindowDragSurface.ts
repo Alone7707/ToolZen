@@ -34,7 +34,7 @@ export interface WindowDragSurface {
 /**
  * 生成一个拖动面。
  *
- * @param isEnabled 当前是否需要自绘拖动。分离出去的独立窗口不需要（那里的横带交给系统拖），传 () => !detached 即可。
+ * @param isEnabled 当前是否需要自绘拖动。主窗体与所有无边框独立窗口都可复用；不需要拖动的场景传入返回 false 的函数。
  */
 export function useWindowDragSurface(isEnabled: () => boolean = () => true): WindowDragSurface {
   const dragging = ref(false)

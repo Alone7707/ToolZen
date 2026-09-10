@@ -112,6 +112,151 @@ const pluginWindows = new Map<number, BrowserWindow>()
 // 按 webContents 标识管理的独立窗口集合，每次分离请求对应一个窗口实例。
 const pluginWindowContexts = new Map<number, PluginWindowContext>()
 // 按 webContents 标识隔离的独立插件窗口可信上下文。
+type IndependentWindowState = { maximized: boolean; restoredBounds: Rectangle | null; bounds: Rectangle }
+// 无边框独立窗口的最大化状态、还原前边界，以及应用侧记的当前边界。
+const independentWindowStates = new WeakMap<BrowserWindow, IndependentWindowState>()
+// 记录独立窗口状态；透明无边框窗口使用手动铺满工作区，不能依赖原生 maximize。
+
+/**
+ * 获取独立窗口状态记录；首次读取时以当前窗口边界初始化。
+ */
+function getIndependentWindowState(target: BrowserWindow): IndependentWindowState {
+  const existing = independentWindowStates.get(target)
+  // 已存在的独立窗口状态。
+  if (existing) return existing
+  const bounds = target.getBounds()
+  // 新建独立窗口的初始边界。
+  const state = { maximized: false, restoredBounds: bounds, bounds: { ...bounds } }
+  independentWindowStates.set(target, state)
+  return state
+}
+
+/**
+ * 应用一次独立窗口边界，并把它记进应用侧记账。
+ *
+ * 拖动与还原都只认这份记账，绝不把向系统读回来的边界再写回去：DIP 与物理像素来回换算两头都是
+ * 向外取整，读回来已经偏大一圈，写回去又大一档，于是每帧涨一点点——独立窗口原来走 setPosition
+ * （它内部就是把当前尺寸读出来再写回去），实测拖 20 帧宽度涨 39px。
+ */
+function applyIndependentWindowBounds(target: BrowserWindow, bounds: Rectangle): void {
+  getIndependentWindowState(target).bounds = { ...bounds }
+  target.setBounds(bounds, false)
+}
+
+/**
+ * 获取独立窗口所在显示器的工作区。
+ */
+function getIndependentWindowWorkArea(target: BrowserWindow): Rectangle {
+  const bounds = target.getBounds()
+  // 当前独立窗口边界。
+  return screen.getDisplayMatching(bounds).workArea
+}
+
+/**
+ * 窗口当前是否盖住了所在显示器的整个工作区。
+ *
+ * 这条判据专门用来把「放大后的那一帧」从正常边界里摘出去。不能拿工作区比等值：
+ * 透明无边框窗口铺满时比工作区还大一圈——手工铺满多 1px 上下，系统原生放大在本机
+ * 175% 缩放下四边各多 7px（工作区 1598x1029，原生放大后是 1612x1043），等值比法两头都漏。
+ * 「盖住」这个口径对两种放大都成立。
+ */
+function coversIndependentWindowWorkArea(target: BrowserWindow): boolean {
+  const bounds = target.getBounds()
+  // 当前独立窗口边界。
+  const workArea = getIndependentWindowWorkArea(target)
+  // 当前显示器排除任务栏后的工作区。
+  return bounds.x <= workArea.x
+    && bounds.y <= workArea.y
+    && bounds.x + bounds.width >= workArea.x + workArea.width
+    && bounds.y + bounds.height >= workArea.y + workArea.height
+}
+
+/**
+ * 把独立窗口接进状态记账。
+ *
+ * 自绘那条路（标题栏双击、控制按钮）走下面两个手工函数，一个原生事件都不产生；系统那一侧
+ * 现在也不再让这些窗口放大（建窗口时写死 maximizable: false），这里留着两个原生监听是兜底：
+ * 真被别的途径放大了，记账才不会还停在「没放大」，下一次切换也就不会把铺满后的矩形
+ * 当成新的还原边界。
+ *
+ * 正常边界只能一路留意着记，因为放大之后根本问不出来：这类窗口被系统放大后 isMaximized()
+ * 报 true，可 unmaximize / restore / setBounds 一个都推不动它（实测），getNormalBounds()
+ * 给的也是放大后的矩形。
+ */
+function trackIndependentWindowState(target: BrowserWindow, notify: () => void): void {
+  const state = getIndependentWindowState(target)
+  // 该窗口的状态记录。
+  const rememberNormalBounds = () => {
+    if (target.isDestroyed() || state.maximized) return
+    // 拖动中那几次变化是本进程刚写下去的，读回来只会把取整误差带进记账，下一次拖动再写回去就一点点涨。
+    if (independentWindowDragSession?.window === target) return
+    const bounds = target.getBounds()
+    // 当前窗口边界。
+    // 跟刚写下去的那份只差取整量级的，是本进程自己写出来的回声，不是用户改的边界。
+    if (Math.abs(bounds.width - state.bounds.width) <= 2
+      && Math.abs(bounds.height - state.bounds.height) <= 2
+      && Math.abs(bounds.x - state.bounds.x) <= 2
+      && Math.abs(bounds.y - state.bounds.y) <= 2) return
+    state.bounds = { ...bounds }
+    // 盖住工作区的那一帧不算正常边界：原生放大是先抛 resize / move、后抛 maximize，
+    // 收到 maximize 时放大前的矩形已经问不回来了，只能按尺寸把这帧认出来。
+    if (coversIndependentWindowWorkArea(target)) return
+    state.restoredBounds = { ...bounds }
+  }
+  target.on('resize', rememberNormalBounds)
+  target.on('move', rememberNormalBounds)
+  target.on('maximize', () => {
+    state.maximized = true
+    // 系统放大的也要让渲染层知道，标题栏那颗按钮的图形跟着换。
+    notify()
+  })
+  target.on('unmaximize', () => {
+    state.maximized = false
+    state.restoredBounds = { ...state.bounds }
+    notify()
+  })
+}
+
+/**
+ * 判断这次切换该往哪个方向走。
+ *
+ * 主进程的记账是主判据，但窗口盖住工作区时也算「已放大」：把窗口铺满工作区的不止自绘这条路，
+ * Snap、Win+Up 之类的系统动作一样做得到，而记账这时还是旧的。认出来才能还原——否则又会把
+ * 铺满后的矩形当成新的还原边界，从此只能放大、不能缩小。
+ */
+function shouldMaximizeIndependentWindow(target: BrowserWindow): boolean {
+  if (getIndependentWindowState(target).maximized) return false
+  return !coversIndependentWindowWorkArea(target)
+}
+
+/**
+ * 手动最大化透明无边框独立窗口。
+ * Windows 对 transparent + frame:false 窗口的原生 maximize 支持不稳定，直接铺满当前显示器工作区。
+ */
+function maximizeIndependentWindow(target: BrowserWindow): void {
+  const state = getIndependentWindowState(target)
+  // 当前独立窗口状态。
+  if (state.maximized || target.isDestroyed()) return
+  state.restoredBounds = { ...state.bounds }
+  // 最大化前的边界，用于还原。
+  state.maximized = true
+  // 先记账再改边界：紧接着那次 setBounds 会带出 resize / move，记账没落定就会被当成新的还原边界。
+  applyIndependentWindowBounds(target, getIndependentWindowWorkArea(target))
+}
+
+/**
+ * 手动还原透明无边框独立窗口。
+ */
+function restoreIndependentWindow(target: BrowserWindow): void {
+  const state = getIndependentWindowState(target)
+  // 当前独立窗口状态。
+  if (!state.maximized || target.isDestroyed()) return
+  const restoredBounds = state.restoredBounds
+  // 最大化前保存的窗口边界。
+  state.maximized = false
+  // 同样先记账再改边界。
+  if (restoredBounds) applyIndependentWindowBounds(target, restoredBounds)
+}
 let developerWindow: BrowserWindow | null = null
 // 开发者专区独立窗口。全局单例：它是一个工作台而不是文档窗口，开第二个只会让两份列表互相覆盖。
 let accountWindow: BrowserWindow | null = null
@@ -4408,43 +4553,104 @@ function showFloatBallMenu(contentsId: number): Menu | null {
  */
 let mainWindowDragSession: { startPosition: Electron.Point; startCursor: Electron.Point } | null = null
 
+let independentWindowDragSession: { window: BrowserWindow; startBounds: Rectangle; startCursor: Electron.Point; senderId: number } | null = null
+// 独立插件窗口、开发者专区与个人中心标题栏的拖动会话。
+
 /**
- * 记录主窗体一次拖动的起点。
- * 位移在主进程按屏幕光标算，不用渲染层的事件坐标：那份坐标会被页面缩放倍率带偏。
+ * 查找允许使用自绘标题栏拖动的独立窗口。
+ * 按渲染进程标识校验，避免一个窗口借 IPC 移动另一个窗口。
  */
-function beginMainWindowDrag(contentsId: number): void {
-  if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.id !== contentsId) return
-  const bounds = mainWindow.getBounds()
-  // 按下瞬间的窗口边界，只取位置；尺寸走 readMainWindowSize 的记账值。
-  mainWindowDragSession = { startPosition: { x: bounds.x, y: bounds.y }, startCursor: screen.getCursorScreenPoint() }
+function findIndependentWindowForDrag(senderId: number): BrowserWindow | null {
+  if (pluginWindowContexts.has(senderId)) {
+    const pluginWindow = BrowserWindow.getAllWindows().find((candidate) => candidate.webContents.id === senderId)
+    // 与插件渲染进程对应的独立插件窗口。
+    if (pluginWindow && !pluginWindow.isDestroyed()) return pluginWindow
+  }
+  if (developerWindow && !developerWindow.isDestroyed() && developerWindow.webContents.id === senderId) return developerWindow
+  if (accountWindow && !accountWindow.isDestroyed() && accountWindow.webContents.id === senderId) return accountWindow
+  return null
 }
 
 /**
- * 拖动中让主窗体跟上光标。
- * 尺寸取应用侧记账值：拖动期间插件页可能刚好在跑高度动画，记账值会跟着动画走，不会把窗口拽回旧高度；
- * 而每帧向系统读回尺寸再写回去会在非整数缩放下把窗口越拖越大（见 mainWindowAppliedSize）。
+ * 记录主窗体或独立窗口一次拖动的起点。
+ * 位移在主进程按屏幕光标算，不用渲染层的事件坐标：那份坐标会被页面缩放倍率带偏。
+ */
+function beginMainWindowDrag(contentsId: number): void {
+  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents.id === contentsId) {
+    const bounds = mainWindow.getBounds()
+    // 按下瞬间的窗口边界，只取位置；尺寸走 readMainWindowSize 的记账值。
+    mainWindowDragSession = { startPosition: { x: bounds.x, y: bounds.y }, startCursor: screen.getCursorScreenPoint() }
+    independentWindowDragSession = null
+    return
+  }
+  const target = findIndependentWindowForDrag(contentsId)
+  // 当前发送者对应的独立窗口。
+  if (!target || getIndependentWindowState(target).maximized) return
+  independentWindowDragSession = {
+    window: target,
+    startBounds: { ...getIndependentWindowState(target).bounds },
+    // 按下瞬间独立窗口的边界，取应用侧记账而不是向系统读，理由见 applyIndependentWindowBounds。
+    startCursor: screen.getCursorScreenPoint(),
+    senderId: contentsId
+  }
+  mainWindowDragSession = null
+}
+
+/**
+ * 拖动中让主窗体或独立窗口跟上光标。
+ * 两边的尺寸都不向系统读：主窗体取应用侧记账值（拖动期间插件页可能刚好在跑高度动画，记账值会跟着
+ * 动画走，不会把窗口拽回旧高度），独立窗口取按下瞬间记下的那一份。
+ *
+ * 理由是尺寸每帧从系统读回来再写回去会一路变大：DIP 与物理像素来回换算两头都是向外取整，非整数
+ * 缩放下实测每帧宽高各涨约 1px，一边拖一边变宽。setPosition 正是这个毛病——它内部就是把当前尺寸
+ * 读出来再写回去，所以这里一律走 applyIndependentWindowBounds。
  */
 function updateMainWindowDrag(contentsId: number): void {
-  if (!mainWindowDragSession || !mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.id !== contentsId) return
+  if (mainWindowDragSession && mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents.id === contentsId) {
+    const cursor = screen.getCursorScreenPoint()
+    // 当前光标屏幕坐标。
+    const size = readMainWindowSize()
+    // 应用侧认定的窗口尺寸。
+    const start = mainWindowDragSession.startPosition
+    // 按下瞬间的窗口位置。
+    applyMainWindowBounds({
+      x: start.x + (cursor.x - mainWindowDragSession.startCursor.x),
+      y: start.y + (cursor.y - mainWindowDragSession.startCursor.y),
+      width: size.width,
+      height: size.height
+    })
+    return
+  }
+  if (!independentWindowDragSession || independentWindowDragSession.senderId !== contentsId) return
+  const target = independentWindowDragSession.window
+  // 当前拖动的独立窗口。
+  if (target.isDestroyed() || getIndependentWindowState(target).maximized) return
   const cursor = screen.getCursorScreenPoint()
   // 当前光标屏幕坐标。
-  const size = readMainWindowSize()
-  // 应用侧认定的窗口尺寸。
-  const start = mainWindowDragSession.startPosition
-  // 按下瞬间的窗口位置。
-  applyMainWindowBounds({
-    x: start.x + (cursor.x - mainWindowDragSession.startCursor.x),
-    y: start.y + (cursor.y - mainWindowDragSession.startCursor.y),
-    width: size.width,
-    height: size.height
+  const start = independentWindowDragSession.startBounds
+  // 按下瞬间的窗口边界，整条拖动都用它当基准：位置在它上面加光标位移，尺寸原样写回去。
+  applyIndependentWindowBounds(target, {
+    x: start.x + cursor.x - independentWindowDragSession.startCursor.x,
+    y: start.y + cursor.y - independentWindowDragSession.startCursor.y,
+    width: start.width,
+    height: start.height
   })
 }
 
 /**
  * 结束主窗体拖动。
  */
-function endMainWindowDrag(): void {
+function endMainWindowDrag(senderId?: number): void {
+  if (senderId != null) {
+    if (mainWindowDragSession && mainWindow?.webContents.id === senderId) {
+      mainWindowDragSession = null
+      return
+    }
+    if (independentWindowDragSession?.senderId === senderId) independentWindowDragSession = null
+    return
+  }
   mainWindowDragSession = null
+  independentWindowDragSession = null
 }
 
 /**
@@ -5001,7 +5207,10 @@ async function openPluginWindow(senderId: number, payload: PluginWindowOpenPaylo
     minWidth: pluginWindowMinimumWidth,
     minHeight: pluginWindowMinimumHeight,
     resizable: true,
-    maximizable: true,
+    // 系统那一侧不放大：这类窗口一旦被系统放大（标题栏双击、Win+Up、任务栏菜单），
+    // unmaximize / restore / setBounds 实测一个都推不动它，只能永远卡在放大态。
+    // 放大交给下面的手工铺满（见 maximizeIndependentWindow）。
+    maximizable: false,
     minimizable: true,
     show: false,
     skipTaskbar: false,
@@ -5022,9 +5231,9 @@ async function openPluginWindow(senderId: number, payload: PluginWindowOpenPaylo
   // 独立窗口渲染进程标识，用于关闭后的上下文清理。
   pluginWindows.set(contentsId, pluginWindow)
   pluginWindowContexts.set(contentsId, request.context)
+  trackIndependentWindowState(pluginWindow, () => emitPluginWindowState(pluginWindow))
+  // 初始化独立插件窗口状态，并跟上系统那一侧的原生放大 / 还原。
   disableWindowReloadShortcuts(pluginWindow)
-  pluginWindow.on('maximize', () => emitPluginWindowState(pluginWindow))
-  pluginWindow.on('unmaximize', () => emitPluginWindowState(pluginWindow))
   pluginWindow.webContents.on('page-title-updated', (event) => {
     event.preventDefault()
     pluginWindow.setTitle(request.context.title)
@@ -5061,16 +5270,20 @@ function findPluginWindow(senderId: number): BrowserWindow | null {
  */
 function emitPluginWindowState(pluginWindow: BrowserWindow): void {
   if (pluginWindow.isDestroyed()) return
-  pluginWindow.webContents.send('plugin-window:maximized-changed', pluginWindow.isMaximized())
+  pluginWindow.webContents.send('plugin-window:maximized-changed', getIndependentWindowState(pluginWindow).maximized)
 }
 
+/**
+ * 获取独立窗口最大化状态。
+ * 优先读取事件维护的状态，兼容无边框窗口原生 isMaximized() 更新滞后的情况。
+ */
 /**
  * 获取发起请求的独立插件窗口状态。
  */
 function getPluginWindowState(senderId: number): PluginWindowState | null {
   const pluginWindow = findPluginWindow(senderId)
   // 与 IPC 发送者绑定的独立插件窗口。
-  return pluginWindow ? { maximized: pluginWindow.isMaximized() } : null
+  return pluginWindow ? { maximized: getIndependentWindowState(pluginWindow).maximized } : null
 }
 
 /**
@@ -5091,9 +5304,11 @@ function togglePluginWindowMaximize(senderId: number): PluginWindowState | null 
   const pluginWindow = findPluginWindow(senderId)
   // 与 IPC 发送者绑定的独立插件窗口。
   if (!pluginWindow) return null
-  if (pluginWindow.isMaximized()) pluginWindow.unmaximize()
-  else pluginWindow.maximize()
-  return { maximized: pluginWindow.isMaximized() }
+  const shouldMaximize = shouldMaximizeIndependentWindow(pluginWindow)
+  // 根据主进程维护的状态决定手动铺满或还原。
+  if (shouldMaximize) maximizeIndependentWindow(pluginWindow)
+  else restoreIndependentWindow(pluginWindow)
+  return { maximized: shouldMaximize }
 }
 
 /**
@@ -5248,7 +5463,10 @@ async function openDeveloperWindow(senderId: number): Promise<boolean> {
     minWidth: developerWindowMinimumWidth,
     minHeight: developerWindowMinimumHeight,
     resizable: true,
-    maximizable: true,
+    // 系统那一侧不放大：这类窗口一旦被系统放大（标题栏双击、Win+Up、任务栏菜单），
+    // unmaximize / restore / setBounds 实测一个都推不动它，只能永远卡在放大态。
+    // 放大交给下面的手工铺满（见 maximizeIndependentWindow）。
+    maximizable: false,
     minimizable: true,
     show: false,
     skipTaskbar: false,
@@ -5266,9 +5484,9 @@ async function openDeveloperWindow(senderId: number): Promise<boolean> {
   })
   // 与主窗体没有父子关系的开发者专区窗口。
   developerWindow = target
+  trackIndependentWindowState(target, emitDeveloperWindowState)
+  // 初始化开发者专区窗口状态，并跟上系统那一侧的原生放大 / 还原。
   disableWindowReloadShortcuts(target)
-  target.on('maximize', () => emitDeveloperWindowState())
-  target.on('unmaximize', () => emitDeveloperWindowState())
   target.once('ready-to-show', () => {
     if (!target.isDestroyed()) target.show()
   })
@@ -5291,7 +5509,7 @@ async function openDeveloperWindow(senderId: number): Promise<boolean> {
  */
 function emitDeveloperWindowState(): void {
   if (!developerWindow || developerWindow.isDestroyed()) return
-  developerWindow.webContents.send('developer-window:maximized-changed', developerWindow.isMaximized())
+  developerWindow.webContents.send('developer-window:maximized-changed', getIndependentWindowState(developerWindow).maximized)
 }
 
 /**
@@ -5299,7 +5517,7 @@ function emitDeveloperWindowState(): void {
  */
 function getDeveloperWindowState(senderId: number): PluginWindowState | null {
   if (!isDeveloperWindowSender(senderId) || !developerWindow) return null
-  return { maximized: developerWindow.isMaximized() }
+  return { maximized: getIndependentWindowState(developerWindow).maximized }
 }
 
 /**
@@ -5316,9 +5534,11 @@ function minimizeDeveloperWindow(senderId: number): boolean {
  */
 function toggleDeveloperWindowMaximize(senderId: number): PluginWindowState | null {
   if (!isDeveloperWindowSender(senderId) || !developerWindow) return null
-  if (developerWindow.isMaximized()) developerWindow.unmaximize()
-  else developerWindow.maximize()
-  return { maximized: developerWindow.isMaximized() }
+  const shouldMaximize = shouldMaximizeIndependentWindow(developerWindow)
+  // 根据主进程维护的状态决定手动铺满或还原。
+  if (shouldMaximize) maximizeIndependentWindow(developerWindow)
+  else restoreIndependentWindow(developerWindow)
+  return { maximized: shouldMaximize }
 }
 
 /**
@@ -5438,7 +5658,10 @@ async function openAccountWindow(senderId: number | null, view: unknown): Promis
     minWidth: accountWindowMinimumWidth,
     minHeight: accountWindowMinimumHeight,
     resizable: true,
-    maximizable: true,
+    // 系统那一侧不放大：这类窗口一旦被系统放大（标题栏双击、Win+Up、任务栏菜单），
+    // unmaximize / restore / setBounds 实测一个都推不动它，只能永远卡在放大态。
+    // 放大交给下面的手工铺满（见 maximizeIndependentWindow）。
+    maximizable: false,
     minimizable: true,
     show: false,
     skipTaskbar: false,
@@ -5456,9 +5679,9 @@ async function openAccountWindow(senderId: number | null, view: unknown): Promis
   })
   // 与主窗体没有父子关系的个人中心窗口：主窗体失焦收起时它必须留在屏幕上，这正是分离的意义。
   accountWindow = created
+  trackIndependentWindowState(created, emitAccountWindowState)
+  // 初始化个人中心窗口状态，并跟上系统那一侧的原生放大 / 还原。
   disableWindowReloadShortcuts(created)
-  created.on('maximize', () => emitAccountWindowState())
-  created.on('unmaximize', () => emitAccountWindowState())
   created.once('ready-to-show', () => {
     if (!created.isDestroyed()) created.show()
   })
@@ -5485,7 +5708,7 @@ async function openAccountWindow(senderId: number | null, view: unknown): Promis
  */
 function emitAccountWindowState(): void {
   if (!accountWindow || accountWindow.isDestroyed()) return
-  accountWindow.webContents.send('account-window:maximized-changed', accountWindow.isMaximized())
+  accountWindow.webContents.send('account-window:maximized-changed', getIndependentWindowState(accountWindow).maximized)
 }
 
 /**
@@ -5497,7 +5720,7 @@ function emitAccountWindowState(): void {
 function getAccountWindowState(): AccountWindowState {
   const alive = Boolean(accountWindow && !accountWindow.isDestroyed())
   // 窗口是否还活着。
-  return { open: alive, maximized: alive ? accountWindow!.isMaximized() : false }
+  return { open: alive, maximized: alive ? getIndependentWindowState(accountWindow!).maximized : false }
 }
 
 /**
@@ -5514,9 +5737,11 @@ function minimizeAccountWindow(senderId: number): boolean {
  */
 function toggleAccountWindowMaximize(senderId: number): PluginWindowState | null {
   if (!isAccountWindowSender(senderId) || !accountWindow) return null
-  if (accountWindow.isMaximized()) accountWindow.unmaximize()
-  else accountWindow.maximize()
-  return { maximized: accountWindow.isMaximized() }
+  const shouldMaximize = shouldMaximizeIndependentWindow(accountWindow)
+  // 根据主进程维护的状态决定手动铺满或还原。
+  if (shouldMaximize) maximizeIndependentWindow(accountWindow)
+  else restoreIndependentWindow(accountWindow)
+  return { maximized: shouldMaximize }
 }
 
 /**
@@ -8582,7 +8807,7 @@ function registerIpc(): void {
   ipcMain.handle('window:resize-height', (_event, payload: WindowHeightPayload) => resizeMainWindowHeight(payload))
   ipcMain.on('window:drag-begin', (event) => beginMainWindowDrag(event.sender.id))
   ipcMain.on('window:drag-update', (event) => updateMainWindowDrag(event.sender.id))
-  ipcMain.on('window:drag-end', () => endMainWindowDrag())
+  ipcMain.on('window:drag-end', (event) => endMainWindowDrag(event.sender.id))
   ipcMain.handle('window:hold-visible', () => acquireMainWindowVisibilityLock())
   ipcMain.handle('window:release-visible', () => releaseMainWindowVisibilityLock())
   ipcMain.handle('window:hold-update-visible', (_event, held: unknown) => setApplicationUpdateVisibilityHold(Boolean(held)))
