@@ -11,38 +11,48 @@ import {
   ReloadOutlined
 } from '@ant-design/icons-vue'
 import PageHeader from '../components/PageHeader.vue'
+import SettingGroupBlock from '../components/SettingGroupBlock.vue'
 import {
-  ApiError,
   createAppRelease,
   deleteAppRelease,
   fetchAppReleases,
   fetchGithubReleaseAssets,
-  fetchSystemInfo,
   importGithubRelease,
   pruneAppReleases,
   setLatestAppRelease,
   uploadAppReleasePackage
 } from '../api'
+import { useSettingEditor } from '../composables/useSettingEditor'
 import { formatBytes, formatTime } from '../format'
+import { hasAdminPermission } from '../session'
 import { isMobile } from '../stores/responsive'
 import type {
   AppRelease,
   GithubReleaseAsset,
-  GithubReleaseSummary,
-  SystemInfo
+  GithubReleaseSummary
 } from '../types'
 
 /** 应用版本管理页面：负责导入、上传、发布和清理桌面端安装包。 */
 defineOptions({ name: 'ApplicationReleases' })
 
-const info = ref<SystemInfo | null>(null)
-// 系统信息，用于显示 GitHub 发布仓库配置状态。
+/*
+ * 发布仓库那三项（仓库、访问令牌、GitHub API 地址）直接配在这一页。
+ *
+ * 它们原先在「系统设置 → 配置 → 应用发布」里，而这一页原本有一句「到『配置 → 应用发布』
+ * 里填好再来拉取」的跨页指引——配一次仓库要跳到另一页、配完再跳回来。
+ * 现在两者共用同一份系统信息，拉取资产的下方就是配置入口。
+ */
+const editor = useSettingEditor()
+
+/** 发布分组的三项配置。 */
+const releaseItems = computed(() => editor.groupItems('release'))
+// GitHub 发布仓库、访问令牌与 API 地址。
+
+const canManageRelease = computed(() => hasAdminPermission('releases.manage'))
+// 本页的修改权限，与访问本页的权限同一个：进得来就配得动。
+
 const loading = ref(false)
-// 页面数据加载状态。
-const error = ref('')
-// 页面级错误提示。
-const forbidden = ref(false)
-// 是否因权限不足而加载失败。
+// 页面整体刷新中。系统信息与版本列表各有自己的加载态，这一个管的是「刷新」按钮与首屏转圈。
 const appReleases = ref<AppRelease[]>([])
 // 最近的应用版本发布记录。
 const appReleasesLoading = ref(false)
@@ -150,12 +160,12 @@ const appReleaseGroups = computed<AppReleasePlatformGroup[]>(() => groupAppRelea
 // 按系统和处理器架构整理后的发布记录。
 
 /**
- * 「应用发布」那组配置里的仓库项，用于判断能不能开始导入。
+ * 本页「发布仓库」配置块里的仓库项，用于判断能不能开始导入。
  *
  * 刻意只看仓库不看令牌：令牌是 founderOnly 的，服务端对非创始人**整项不返回**，
  * 拿不到不等于没配。令牌缺失由导入接口回一句可读的中文错误来兜。
  */
-const githubRepoSetting = computed(() => info.value?.settings.items.find((item) => item.key === 'GITHUB_RELEASE_REPO') || null)
+const githubRepoSetting = computed(() => editor.info?.settings.items.find((item) => item.key === 'GITHUB_RELEASE_REPO') || null)
 // GitHub 发布仓库配置项。
 const githubRepoConfigured = computed(() => Boolean(githubRepoSetting.value?.configured))
 // 是否已配好发布仓库。
@@ -621,31 +631,11 @@ async function copyAppReleaseDownloadUrl(release: AppRelease): Promise<void> {
   }
 }
 
-/** 拉取系统信息并更新页面权限状态。 */
-async function loadSystemInfo(): Promise<void> {
-  try {
-    const loaded = await fetchSystemInfo()
-    // 最新系统信息。
-    info.value = loaded
-  } catch (caught) {
-    if (caught instanceof ApiError && caught.status === 403) {
-      forbidden.value = true
-    } else {
-      error.value = caught instanceof Error ? caught.message : '加载系统信息失败'
-    }
-  }
-}
-
-/** 刷新应用版本页面数据。 */
+/** 刷新应用版本页面数据。系统信息与版本列表互不依赖，并行拉。 */
 async function refreshAll(): Promise<void> {
   loading.value = true
-  error.value = ''
-  forbidden.value = false
-  try {
-    await Promise.all([loadSystemInfo(), loadAppReleases()])
-  } finally {
-    loading.value = false
-  }
+  await Promise.all([editor.load(), loadAppReleases()])
+  loading.value = false
 }
 
 onMounted(() => {
@@ -656,18 +646,18 @@ onMounted(() => {
 <template>
   <PageHeader title="应用版本" subtitle="管理桌面端安装包与发布记录">
     <template #actions>
-      <a-button :loading="loading || appReleasesLoading" @click="refreshAll">刷新</a-button>
+      <a-button :loading="loading || editor.loading || appReleasesLoading" @click="refreshAll">刷新</a-button>
     </template>
   </PageHeader>
 
-  <a-result v-if="forbidden" status="403" title="缺少应用版本管理权限">
+  <a-result v-if="editor.forbidden" status="403" title="缺少应用版本管理权限">
     <template #subTitle>
       <p class="muted">当前账号没有查看应用版本的权限。</p>
     </template>
   </a-result>
 
   <template v-else>
-    <a-alert v-if="error" type="error" :message="error" show-icon closable class="alert" @close="error = ''" />
+    <a-alert v-if="editor.error" type="error" :message="editor.error" show-icon closable class="alert" @close="editor.error = ''" />
     <a-spin :spinning="loading">
 
             <p class="pane-desc">
@@ -703,7 +693,7 @@ onMounted(() => {
                 show-icon
                 class="alert"
                 message="还没有配置发布仓库"
-                description="到「配置 → 应用发布」里填好 GitHub 发布仓库与访问令牌，再回来拉取资产。"
+                description="在下面的「发布仓库」里填好 GitHub 发布仓库与访问令牌，再回来拉取资产。"
               />
 
               <a-alert
@@ -843,6 +833,18 @@ onMounted(() => {
                 </div>
               </div>
             </section>
+
+            <!-- 发布仓库紧跟在「从 GitHub 导入」之后：上面那个区块没有它就跑不起来，
+                 而没配时的提示语正好指向下面，看一眼就是配置入口。 -->
+            <SettingGroupBlock
+              v-if="releaseItems.length"
+              :editor="editor"
+              block-key="release"
+              title="发布仓库"
+              description="配好仓库与令牌，上面就能直接从私有仓库的 Release 导入安装包"
+              :items="releaseItems"
+              :can-manage="canManageRelease"
+            />
 
             <section class="block">
               <div class="block-head">

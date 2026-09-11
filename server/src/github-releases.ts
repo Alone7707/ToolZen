@@ -81,7 +81,7 @@ export function getGithubReleaseConfig(): GithubReleaseConfig {
 export function requireGithubReleaseConfig(): GithubReleaseConfig {
   const config = getGithubReleaseConfig()
   // 当前 GitHub 访问配置。
-  if (!config.repo) throw new GithubReleaseError(400, '尚未配置 GitHub 发布仓库，请先在「系统设置 → 应用发布」里填写 owner/repo')
+  if (!config.repo) throw new GithubReleaseError(400, '尚未配置 GitHub 发布仓库，请先在「应用版本 → 发布仓库」里填写 owner/repo')
   if (!VALID_REPO.test(config.repo)) throw new GithubReleaseError(400, `GitHub 发布仓库格式不对（${config.repo}），应为 owner/repo`)
   if (!config.token) throw new GithubReleaseError(400, '尚未配置 GitHub 访问令牌，私有仓库的安装包没有令牌取不到')
   return config

@@ -62,7 +62,10 @@ declare module 'vue' {
     PageHeader: typeof import('./src/components/PageHeader.vue')['default']
     RouterLink: typeof import('vue-router')['RouterLink']
     RouterView: typeof import('vue-router')['RouterView']
+    SectionBlock: typeof import('./src/components/SectionBlock.vue')['default']
     SettingFields: typeof import('./src/components/SettingFields.vue')['default']
+    SettingGroupBlock: typeof import('./src/components/SettingGroupBlock.vue')['default']
+    SettingsNotices: typeof import('./src/components/SettingsNotices.vue')['default']
     SliderCaptcha: typeof import('./src/components/SliderCaptcha.vue')['default']
     UserAvatar: typeof import('./src/components/UserAvatar.vue')['default']
   }

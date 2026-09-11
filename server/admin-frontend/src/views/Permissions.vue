@@ -34,6 +34,9 @@ const PERMISSION_DEPENDENCIES: Partial<Record<AdminPermission, AdminPermission>>
   'feedback.reply': 'feedback.view',
   'feedback.delete': 'feedback.view',
   'logs.clear': 'logs.view',
+  'site.settings': 'system.view',
+  'email.settings': 'system.view',
+  'security.settings': 'system.view',
   'system.settings': 'system.view',
   'system.backups': 'system.view',
   'releases.manage': 'system.view'

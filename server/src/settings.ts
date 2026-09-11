@@ -1,3 +1,4 @@
+import type { AdminPermission } from './admin-permissions'
 import type { DbClient } from './db'
 import { upsert } from './db/sql'
 
@@ -669,6 +670,35 @@ export const SETTING_DEFINITIONS: SettingDefinition[] = [
 
 /** 按键索引的定义表。 */
 const definitionMap = new Map(SETTING_DEFINITIONS.map((item) => [item.key, item]))
+
+/**
+ * 各配置分组对应的修改权限。
+ *
+ * 分组拆到几个独立页面之后，写接口不能再只认一个 system.settings：有「改官网」权限的人
+ * 不该能顺手把接口限流关掉。PUT 与图片上传都按这张表逐键判，读接口仍统一由 system.view 把门——
+ * 与改造前一样，「能看全部、只能改自己那摊」。
+ *
+ * maintenance 归 system.settings 而不是 system.backups：它装的是保留策略而不是备份动作，
+ * 与页面上「配置项用 system.settings、备份的生成删除用 system.backups」这条分界一致。
+ */
+export const SETTING_GROUP_PERMISSIONS: Record<SettingGroup, AdminPermission> = {
+  site: 'site.settings',
+  email: 'email.settings',
+  security: 'security.settings',
+  rateLimit: 'security.settings',
+  network: 'security.settings',
+  imageBed: 'system.settings',
+  donation: 'system.settings',
+  maintenance: 'system.settings',
+  release: 'releases.manage'
+}
+
+/** 修改某个配置键所需的权限；未知键返回 null，交给写入侧按「不可配置项」拒掉。 */
+export function settingPermissionOf(key: string): AdminPermission | null {
+  const definition = definitionMap.get(key)
+  // 配置定义。
+  return definition ? SETTING_GROUP_PERMISSIONS[definition.group] : null
+}
 
 /** 库内覆盖值。启动时载入一次，之后每次写入同步刷新。 */
 const overrides = new Map<string, string>()

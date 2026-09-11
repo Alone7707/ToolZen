@@ -117,8 +117,42 @@ const routes: RouteRecordRaw[] = [
         path: 'system',
         name: 'System',
         component: () => import('./views/System.vue'),
+        // 缓存：这一页只剩图床与打赏两个配置块，没有实时数据会过期，缓存住反而能让
+        // 切走再回来时未保存的改动还在。（原来不缓存是因为这页还兼着运行时长那些实时快照。）
+        meta: { requiresAuth: true, title: '系统设置', icon: 'system', keepAlive: true, permission: 'system.view', roles: ['founder', 'admin'] }
+      },
+      {
+        path: 'site-settings',
+        name: 'SiteSettings',
+        component: () => import('./views/SiteSettings.vue'),
+        // 整页都是待编辑的表单，没有实时数据；缓存保住草稿，改一半去看别处再回来不必重填。
+        meta: { requiresAuth: true, title: '官网设置', icon: 'siteSettings', keepAlive: true, permission: 'system.view', roles: ['founder', 'admin'] }
+      },
+      {
+        path: 'email-settings',
+        name: 'EmailSettings',
+        component: () => import('./views/EmailSettings.vue'),
+        meta: { requiresAuth: true, title: '邮件设置', icon: 'mail', keepAlive: true, permission: 'system.view', roles: ['founder', 'admin'] }
+      },
+      {
+        path: 'security-settings',
+        name: 'SecuritySettings',
+        component: () => import('./views/SecuritySettings.vue'),
+        meta: { requiresAuth: true, title: '安全设置', icon: 'security', keepAlive: true, permission: 'system.view', roles: ['founder', 'admin'] }
+      },
+      {
+        path: 'backups',
+        name: 'Backups',
+        component: () => import('./views/Backups.vue'),
+        // 不缓存：备份文件列表是磁盘上的实时状态，缓存住会看到已经删掉的文件还挂在列表里。
+        meta: { requiresAuth: true, title: '数据备份', icon: 'backups', keepAlive: false, permission: 'system.view', roles: ['founder', 'admin'] }
+      },
+      {
+        path: 'runtime',
+        name: 'Runtime',
+        component: () => import('./views/Runtime.vue'),
         // 与概览同理：运行时长、内存、数据库连接状态都是实时快照，缓存住会看到过期值。
-        meta: { requiresAuth: true, title: '系统设置', icon: 'system', keepAlive: false, permission: 'system.view', roles: ['founder', 'admin'] }
+        meta: { requiresAuth: true, title: '运行状态', icon: 'runtime', keepAlive: false, permission: 'system.view', roles: ['founder', 'admin'] }
       },
       {
         path: 'application-releases',

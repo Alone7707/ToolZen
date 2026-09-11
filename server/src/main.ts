@@ -90,7 +90,8 @@ import {
   loadSystemSettings,
   readSitePublicSettings,
   resolveSetting,
-  saveSystemSettings
+  saveSystemSettings,
+  settingPermissionOf
 } from './settings'
 
 /**
@@ -3356,12 +3357,16 @@ app.get('/api/admin/system', async (request, response) => {
  * 邮件配置有进程内缓存（连带 SMTP 连接池），trust proxy 是 app 级设置而非中间件。
  * 其余配置（限流、跨域、图床）都在调用点实时读，不需要额外动作。
  *
+ * 写入按**配置分组**逐键判权限，不是一个总权限管到底：配置已经拆到官网、邮件、安全等
+ * 各自独立的页面，有「改官网」权限的人不该能顺手把接口限流关掉。页面本身仍由 system.view 把门，
+ * 所以这里的入口权限也是 system.view——真正的闸在下面那张分组表上。
+ *
  * 审计日志只记键名不记值：SMTP 密码、图床令牌要是顺着日志流到「操作日志」页上，
  * 前面所有的脱敏就白做了。
  */
 app.put('/api/admin/system/settings', async (request, response) => {
-  const admin = requireAdminPermission(request, response, 'system.settings')
-  // 当前具备系统配置权限的管理员。
+  const admin = requireAdminPermission(request, response, 'system.view')
+  // 当前具备系统查看权限的管理员；改得动哪几项由下面的逐键判定说了算。
   if (!admin) return
 
   const body = (request.body || {}) as { settings?: unknown }
@@ -3390,6 +3395,27 @@ app.put('/api/admin/system/settings', async (request, response) => {
 
   if (!Object.keys(patch).length) {
     response.status(400).json({ code: 400, message: '没有需要保存的配置项', data: null })
+    return
+  }
+
+  /*
+   * 按分组逐键判权限。
+   *
+   * 未知键刻意不在这里拦：saveSystemSettings 会以「未知的配置项」把它拒掉，
+   * 这里先报一句「缺少权限」只会把真实原因盖住。
+   */
+  const denied = Object.keys(patch).filter((key) => {
+    const permission = settingPermissionOf(key)
+    // 该键所属分组要求的权限；null 表示键本身不存在。
+    return Boolean(permission && !hasAdminPermission(admin, permission))
+  })
+  // 当前管理员无权修改的配置键。
+  if (denied.length) {
+    response.status(403).json({
+      code: 403,
+      message: `缺少修改权限：${denied.join('、')}。请让创始人到「权限管理」里补上对应的系统设置权限`,
+      data: null
+    })
     return
   }
 
@@ -3438,8 +3464,8 @@ app.put('/api/admin/system/settings', async (request, response) => {
  * 没绑邮箱就没有合法收件人，直接 400 并说清出路，不要退化成「发给 SMTP 账号自己」。
  */
 app.post('/api/admin/system/email-test', async (request, response) => {
-  const admin = requireAdminPermission(request, response, 'system.settings')
-  // 当前具备系统配置权限的管理员。
+  const admin = requireAdminPermission(request, response, 'email.settings')
+  // 当前具备邮件配置权限的管理员。这一项随「邮件设置」页走：能改 SMTP 的人才能拿它试发。
   if (!admin) return
 
   const to = normalizeEmail(admin.email)
@@ -3459,7 +3485,7 @@ app.post('/api/admin/system/email-test', async (request, response) => {
   if (!isEmailSendingConfigured()) {
     response.status(400).json({
       code: 400,
-      message: 'SMTP 未配置齐全（主机、账号、密码三项缺一不可），请先在「配置 → 邮件发信」里补全',
+      message: 'SMTP 未配置齐全（主机、账号、密码三项缺一不可），请先在「邮件设置」页里补全',
       data: null
     })
     return
@@ -3494,12 +3520,12 @@ app.post('/api/admin/system/email-test', async (request, response) => {
  * 一步到位的话，误传一张图就直接换掉了线上的收款码，页面上那个「保存」按钮也就名不副实了。
  *
  * 不复用 /api/avatar/upload 的原因有两条：那条路允许匿名调用（客户端本地登录时没有 JWT），
- * 而改后台配置必须要 system.settings 权限；且它的操作日志写的是 avatar / feedback，
+ * 而改后台配置要有对应分组的修改权限；且它的操作日志写的是 avatar / feedback，
  * 后台改配置的痕迹落在那两个类别下，审计时根本对不上人。
  */
 app.post('/api/admin/system/settings/image', async (request, response) => {
-  const admin = requireAdminPermission(request, response, 'system.settings')
-  // 当前具备系统配置权限的管理员。
+  const admin = requireAdminPermission(request, response, 'system.view')
+  // 当前具备系统查看权限的管理员；能传哪一个分组的图由下面的逐键判定说了算。
   if (!admin) return
 
   try {
@@ -3511,6 +3537,15 @@ app.post('/api/admin/system/settings/image', async (request, response) => {
     // 目标配置定义。限定 image 类型，免得这个接口被当成通用图床用。
     if (!definition) {
       response.status(400).json({ code: 400, message: `配置项 ${key || '(空)'} 不是图片类配置`, data: null })
+      return
+    }
+
+    // 与 PUT 同一道闸，同样是按分组判：往图床传一张官网主视觉，要求的是官网配置权限，
+    // 而不是随便哪个能进系统页的人都传得上去。
+    const required = settingPermissionOf(definition.key)
+    // 该图片项所属分组的修改权限。
+    if (required && !hasAdminPermission(admin, required)) {
+      response.status(403).json({ code: 403, message: `缺少修改权限：${definition.label}`, data: null })
       return
     }
 

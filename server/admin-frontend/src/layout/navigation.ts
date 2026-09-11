@@ -5,7 +5,12 @@ import {
   DatabaseOutlined,
   DashboardOutlined,
   FileTextOutlined,
+  GlobalOutlined,
+  HddOutlined,
+  LockOutlined,
+  MailOutlined,
   MessageOutlined,
+  MonitorOutlined,
   ReadOutlined,
   SafetyCertificateOutlined,
   SettingOutlined,
@@ -35,6 +40,11 @@ export const NAV_ICONS: Record<string, unknown> = {
   feedback: MessageOutlined,
   logs: FileTextOutlined,
   system: SettingOutlined,
+  siteSettings: GlobalOutlined,
+  mail: MailOutlined,
+  security: LockOutlined,
+  backups: HddOutlined,
+  runtime: MonitorOutlined,
   releases: CloudDownloadOutlined,
   permissions: SafetyCertificateOutlined,
   sqlite: DatabaseOutlined
@@ -118,7 +128,14 @@ const NAV_GROUP_DEFINITIONS: { key: string; title: string; icon: string; names: 
   { key: 'plugins', title: '插件', icon: 'plugins', names: ['Plugins', 'PluginCategories', 'DeveloperGuide'] },
   { key: 'users', title: '用户与权限', icon: 'users', names: ['Users', 'DeveloperApplications', 'Permissions'] },
   { key: 'support', title: '反馈与日志', icon: 'feedback', names: ['Feedback', 'Logs'] },
-  { key: 'system', title: '系统', icon: 'system', names: ['System', 'ApplicationReleases', 'SqliteManager'] }
+  {
+    key: 'system',
+    title: '系统',
+    icon: 'system',
+    // 设置页按「改了会影响哪里」排：先是对外内容（官网），再是对外通路（邮件），
+    // 然后是访问防线（安全），最后才是运维向的备份、运行状态与发布。
+    names: ['SiteSettings', 'EmailSettings', 'SecuritySettings', 'System', 'Backups', 'Runtime', 'ApplicationReleases', 'SqliteManager']
+  }
 ]
 
 /** 侧边栏/底栏共用的一级菜单项。 */

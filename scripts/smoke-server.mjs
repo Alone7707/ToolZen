@@ -621,6 +621,94 @@ async function verifyDonationFounderOnly(founderToken, adminId, adminToken) {
   console.log('打赏创始人闸门校验通过：非创始人管理员（带 system.settings）整项看不到 / 保存与上传各得 403 / 混合请求整发被拒')
 }
 
+/**
+ * 设置按分组鉴权：配置拆成官网 / 邮件 / 安全几页之后，写接口不再只认一个 system.settings。
+ *
+ * 没有这道闸，「能改官网」就等于「能顺手把接口限流关掉」，按页面分开授权形同虚设。
+ * 所以这里把临时管理员的权限收窄成**只有 system.settings**（system.view 由依赖自动补齐），
+ * 再逐个分组去写：本组的该通，另外三组的该各得一个 403。
+ *
+ * 正向那条不能省：整段鉴权若被误写成「凡写必拒」，只断言 403 的用例照样全绿。
+ * 同理，混合请求被拒之后还要回查一次库，确认同批的本组项也没被顺带写进去。
+ *
+ * 账号同 verifyDonationFounderOnly 那条路：临时提成管理员，探完立刻收回。
+ */
+async function verifySettingGroupPermissions(founderToken, adminId, adminToken) {
+  await request('PUT', `/api/admin/users/${adminId}/role`, { role: 'admin' }, founderToken)
+
+  // 收窄成只有一个分组。默认权限里这几项是全的，不收窄就测不出任何差别。
+  const narrowed = await request(
+    'PUT',
+    `/api/admin/users/${adminId}/permissions`,
+    { permissions: ['system.view', 'system.settings'] },
+    founderToken
+  )
+  const narrowedKeys = narrowed.payload.data.permissions
+  // 收窄后的权限集合。
+  assert(narrowedKeys.includes('system.settings'), '收窄后应仍持有 system.settings')
+  for (const key of ['site.settings', 'email.settings', 'security.settings']) {
+    assert(!narrowedKeys.includes(key), `收窄后不应再持有 ${key}，否则下面探不到分组闸`)
+  }
+
+  // 本组（图床归 system.settings）：该通。
+  const ownValue = smokeImageBedUrl + '/group-check'
+  await request('PUT', '/api/admin/system/settings', { settings: { IMAGE_BED_URL: ownValue } }, adminToken)
+  const afterOwn = await request('GET', '/api/admin/system', null, founderToken)
+  // 本组写入后的图床项。
+  assert(findSetting(afterOwn.payload.data.settings.items, 'IMAGE_BED_URL').value === ownValue, '有 system.settings 却没写进图床项')
+
+  // 其余三组：各得一个 403，且理由要点出是缺分组权限，而不是撞上了创始人那道闸。
+  // 两道的文案不同：分组闸是「缺少修改权限：KEY…」，创始人闸是「配置项 KEY 仅限创始人修改」。
+  // 不能拿「有没有出现『创始人』三个字」来分辨——分组闸那句里也有「请让创始人到权限管理里补上」。
+  for (const [key, value, label] of [
+    ['SITE_NAME', 'hijacked', '官网'],
+    ['SMTP_HOST', 'smtp.hijack.invalid', '邮件'],
+    ['LOGIN_CAPTCHA_ENABLED', 'false', '安全']
+  ]) {
+    const rejected = await request('PUT', '/api/admin/system/settings', { settings: { [key]: value } }, adminToken, [403])
+    // 被拒的跨组保存。
+    assert(rejected.payload.message.includes(key), `${label}组的 ${key} 应因缺少分组权限被拒，实际「${rejected.payload.message}」`)
+    assert(rejected.payload.message.includes('缺少修改权限'), `${key} 被拒的理由不是分组权限闸，探错了地方：「${rejected.payload.message}」`)
+  }
+
+  // 混在一次请求里：整发挡掉，且同批的本组项也不许落库。
+  await request(
+    'PUT',
+    '/api/admin/system/settings',
+    { settings: { IMAGE_BED_URL: smokeImageBedUrl + '/should-not-land', SITE_NAME: 'hijacked' } },
+    adminToken,
+    [403]
+  )
+  const afterMixed = await request('GET', '/api/admin/system', null, founderToken)
+  // 混合请求被拒后的图床项与官网项。
+  assert(
+    findSetting(afterMixed.payload.data.settings.items, 'IMAGE_BED_URL').value === ownValue,
+    '被拒的混合请求把同批的图床项写进了库'
+  )
+  assert(
+    findSetting(afterMixed.payload.data.settings.items, 'SITE_NAME').source !== 'db',
+    '被拒的混合请求把官网配置写进了库'
+  )
+
+  // 图片上传走同一张分组表：往图床传官网主视觉要的是 site.settings，不是随便哪个能进系统页的人都传得上去。
+  const uploadRejected = await request(
+    'POST',
+    '/api/admin/system/settings/image',
+    { key: 'SITE_HERO_IMAGE' },
+    adminToken,
+    [403]
+  )
+  assert(uploadRejected.payload.message.includes('缺少修改权限'), `官网主视觉上传被拒的理由应是缺分组权限，实际「${uploadRejected.payload.message}」`)
+
+  // 收尾：还原本组写过的项、恢复默认权限、回收临时管理员。
+  await request('PUT', '/api/admin/system/settings', { settings: { IMAGE_BED_URL: null } }, founderToken)
+  await request('PUT', `/api/admin/users/${adminId}/permissions`, { permissions: null }, founderToken)
+  const revoked = await request('PUT', `/api/admin/users/${adminId}/role`, { role: 'user' }, founderToken)
+  assert(revoked.payload.data.role === 'user', '临时管理员未被回收')
+
+  console.log('设置分组鉴权校验通过：只有本组权限时本组可写、另外三组与图片上传各得 403、混合请求整发被拒')
+}
+
 /** 带令牌发一个不解析响应体的请求：下载回的是二进制，穿越探测回的可能是反代的 HTML。 */
 async function rawGet(path, token) {
   const headers = {}
@@ -1163,6 +1251,8 @@ async function run() {
     await verifyDonationSettings(founderToken)
     // 紧跟在打赏用例之后：它会把 B 临时提成管理员再回收，中间不能夹别的用例。
     await verifyDonationFounderOnly(founderToken, idB, tokenB)
+    // 同样借用 B：这一组也要临时提权再收回，和上一条不能并行。
+    await verifySettingGroupPermissions(founderToken, idB, tokenB)
     await verifyBackups(founderToken)
     await verifyUserLifecycle(founderToken, suffix)
     await verifyUserExport(founderToken)

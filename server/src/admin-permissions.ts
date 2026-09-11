@@ -21,10 +21,13 @@ export const ADMIN_PERMISSION_DEFINITIONS = [
   { key: 'feedback.delete', group: '意见反馈', label: '删除反馈', description: '删除垃圾或重复的反馈及其全部对话记录。' },
   { key: 'logs.view', group: '审计日志', label: '查看日志', description: '查看操作日志、登录日志和客户端日志上报。' },
   { key: 'logs.clear', group: '审计日志', label: '清理日志', description: '清空全部或指定用户的操作日志。' },
-  { key: 'system.view', group: '系统设置', label: '查看系统', description: '查看运行状态、配置状态、备份和应用版本。' },
-  { key: 'system.settings', group: '系统设置', label: '修改配置', description: '修改系统配置并发送测试邮件；打赏收款码仍仅限创始人。' },
+  { key: 'system.view', group: '系统设置', label: '查看系统', description: '查看运行状态、各设置页的配置状态、备份与应用版本。' },
+  { key: 'site.settings', group: '系统设置', label: '修改官网配置', description: '修改官网品牌、首屏文案、主视觉图片、下载区文字与搜索引擎收录设置。' },
+  { key: 'email.settings', group: '系统设置', label: '修改邮件配置', description: '修改 SMTP 与验证码有效期，并向自己的邮箱发送测试邮件。' },
+  { key: 'security.settings', group: '系统设置', label: '修改安全配置', description: '修改登录验证码、接口限流、跨域白名单与反向代理层数。' },
+  { key: 'system.settings', group: '系统设置', label: '修改系统配置', description: '修改图床、备份与日志保留策略；打赏收款码仍仅限创始人。' },
   { key: 'system.backups', group: '系统设置', label: '管理备份', description: '创建和删除数据库备份；整库下载仍仅限创始人。' },
-  { key: 'releases.manage', group: '系统设置', label: '发布应用版本', description: '创建版本草稿、上传安装包并发布更新。' },
+  { key: 'releases.manage', group: '系统设置', label: '发布应用版本', description: '配置发布仓库、创建版本草稿、上传安装包并发布更新。' },
   { key: 'permissions.manage', group: '权限管理', label: '分配权限', description: '为管理员配置后台权限，仅创始人拥有且不可转授。' }
 ] as const
 // 后台权限的唯一清单，服务端鉴权与前端配置页共用其接口输出。
@@ -53,6 +56,9 @@ const ADMIN_PERMISSION_DEPENDENCIES: Partial<Record<AdminPermission, AdminPermis
   'feedback.reply': 'feedback.view',
   'feedback.delete': 'feedback.view',
   'logs.clear': 'logs.view',
+  'site.settings': 'system.view',
+  'email.settings': 'system.view',
+  'security.settings': 'system.view',
   'system.settings': 'system.view',
   'system.backups': 'system.view',
   'releases.manage': 'system.view'
