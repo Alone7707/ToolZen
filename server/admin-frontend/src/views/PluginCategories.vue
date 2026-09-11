@@ -8,13 +8,14 @@ import {
   createPluginCategory,
   deletePluginCategory,
   fetchPluginCategories,
+  fetchPlugins,
   movePluginCategory,
   renamePluginCategory
 } from '../api'
-import { formatTime } from '../format'
+import { STATUS_LABELS, formatTime } from '../format'
 import { hasAdminPermission } from '../session'
 import { isMobile } from '../stores/responsive'
-import type { PluginCategory } from '../types'
+import type { DevPlugin, PluginCategory, PluginStatus } from '../types'
 
 /**
  * 插件分类。
@@ -47,6 +48,30 @@ const deleteTarget = ref<PluginCategory | null>(null)
 
 const canOperateCategories = computed(() => hasAdminPermission('plugins.operate'))
 // 是否可以新增、改名、排序、删除。没有这一项时页面只读。
+const pluginsTarget = ref<PluginCategory | null>(null)
+// 正在查看插件列表的分类；null 表示抽屉关着。
+const categoryPlugins = ref<DevPlugin[]>([])
+// 该分类下的插件。
+const pluginsLoading = ref(false)
+// 抽屉里的加载状态。
+const pluginsError = ref('')
+// 抽屉里的错误提示。
+
+const PLUGIN_COLUMNS = [
+  { title: '插件', key: 'plugin' },
+  { title: '版本', key: 'version', width: 110 },
+  { title: '状态', key: 'status', width: 100 },
+  { title: '更新时间', key: 'updatedAt', width: 170 }
+]
+// 抽屉里那张插件表的列，与插件审核页同一套渲染方式。
+
+const STATUS_TAG_COLORS: Record<PluginStatus, string> = {
+  published: 'green',
+  submitted: 'gold',
+  rejected: 'red',
+  draft: 'default'
+}
+// 插件状态对应的标签颜色，与插件审核页一致。
 
 const DESKTOP_COLUMNS = [
   { title: '分类名', key: 'name', dataIndex: 'name' },
@@ -143,6 +168,28 @@ async function submitForm(): Promise<void> {
   if (saved) closeForm()
 }
 
+/**
+ * 打开某个分类的插件列表。
+ *
+ * 直接用插件审核页那份列表在前端过滤：分类下的插件本来就要按名字精确匹配，
+ * 后台的插件总量也就几十上百条，为它单开一个接口只会多一份要维护的口径。
+ */
+async function openPlugins(category: PluginCategory): Promise<void> {
+  pluginsTarget.value = category
+  categoryPlugins.value = []
+  pluginsError.value = ''
+  pluginsLoading.value = true
+  try {
+    const all = await fetchPlugins()
+    // 全部插件记录。
+    categoryPlugins.value = all.filter((item) => item.category === category.name)
+  } catch (caught) {
+    pluginsError.value = caught instanceof Error ? caught.message : '加载插件失败'
+  } finally {
+    pluginsLoading.value = false
+  }
+}
+
 /** 上移 / 下移一位，顺序即客户端筛选条的显示顺序。 */
 async function move(category: PluginCategory, direction: 'up' | 'down'): Promise<void> {
   await runAction(category.id, () => movePluginCategory(category.id, direction))
@@ -193,7 +240,9 @@ onMounted(load)
             <div>{{ record.name }}</div>
           </template>
           <template #extra>
-            <a-tag>{{ record.pluginCount }} 个插件</a-tag>
+            <a-button type="link" size="small" class="count-link" @click="openPlugins(record)">
+              {{ record.pluginCount }} 个插件
+            </a-button>
           </template>
           <div class="field">
             <span class="field-key">更新时间</span>
@@ -215,7 +264,9 @@ onMounted(load)
       </template>
 
       <template v-else-if="column.key === 'pluginCount'">
-        {{ record.pluginCount }}
+        <a-button type="link" size="small" class="count-link" @click="openPlugins(record)">
+          {{ record.pluginCount }} 个
+        </a-button>
       </template>
 
       <template v-else-if="column.key === 'updatedAt'">
@@ -247,6 +298,47 @@ onMounted(load)
       </template>
     </template>
   </a-table>
+
+  <a-drawer
+    :open="Boolean(pluginsTarget)"
+    :width="720"
+    :title="pluginsTarget ? `分类「${pluginsTarget.name}」下的插件` : ''"
+    @close="pluginsTarget = null"
+  >
+    <a-alert v-if="pluginsError" type="error" :message="pluginsError" show-icon class="alert" />
+    <a-table
+      :columns="PLUGIN_COLUMNS"
+      :data-source="categoryPlugins"
+      :loading="pluginsLoading"
+      :pagination="false"
+      row-key="code"
+      size="small"
+    >
+      <template #emptyText>
+        <span class="empty">这个分类下还没有插件</span>
+      </template>
+      <template #bodyCell="{ column, record }">
+        <template v-if="column.key === 'plugin'">
+          <div><strong>{{ record.name }}</strong></div>
+          <div class="mono muted">{{ record.code }}</div>
+        </template>
+        <template v-else-if="column.key === 'version'">
+          <span class="mono">{{ record.version }}</span>
+        </template>
+        <template v-else-if="column.key === 'status'">
+          <a-tag :color="STATUS_TAG_COLORS[record.status as PluginStatus]">
+            {{ STATUS_LABELS[record.status as PluginStatus] }}
+          </a-tag>
+        </template>
+        <template v-else-if="column.key === 'updatedAt'">
+          <span class="muted">{{ formatTime(record.updatedAt) }}</span>
+        </template>
+      </template>
+    </a-table>
+    <p class="muted drawer-hint">
+      要改动这些插件的分类，去「插件审核」页用「运营属性」逐个改；这里只做查看。
+    </p>
+  </a-drawer>
 
   <a-modal
     :open="creating || Boolean(editing)"
@@ -296,6 +388,18 @@ onMounted(load)
 
 .form-hint {
   margin: 10px 0 0;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+/* 插件数是个入口而不是数字，链接按钮的默认内边距会把这一列撑宽，收一收。 */
+.count-link {
+  height: auto;
+  padding: 0;
+}
+
+.drawer-hint {
+  margin: 14px 0 0;
   font-size: 12px;
   line-height: 1.6;
 }
