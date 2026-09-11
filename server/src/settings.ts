@@ -42,7 +42,7 @@ export const ENV_ONLY_KEYS = [
 export type SettingType = 'string' | 'number' | 'boolean' | 'select' | 'list' | 'image'
 
 /** 配置分组，前端按此分区渲染。 */
-export type SettingGroup = 'email' | 'imageBed' | 'rateLimit' | 'security' | 'network' | 'donation' | 'release' | 'store' | 'maintenance' | 'site'
+export type SettingGroup = 'email' | 'imageBed' | 'rateLimit' | 'security' | 'network' | 'donation' | 'release' | 'maintenance' | 'site'
 
 /** 官网允许通过公开接口返回的配置键。 */
 export const SITE_PUBLIC_KEYS = [
@@ -541,16 +541,6 @@ export const SETTING_DEFINITIONS: SettingDefinition[] = [
     fallback: '',
     placeholder: 'https://a.example.com, https://b.example.com',
     hint: '逗号分隔。留空时生产环境会拒绝所有带 Origin 的请求；桌面客户端不受影响'
-  },
-  {
-    key: 'STORE_CATEGORIES',
-    group: 'store',
-    label: '插件商店分类',
-    type: 'list',
-    envKeys: ['STORE_CATEGORIES'],
-    fallback: '开发工具,效率办公,媒体处理,系统工具',
-    placeholder: '开发工具, 效率办公, 媒体处理, 系统工具',
-    hint: '逗号分隔，按书写顺序出现在客户端与官网的分类筛选里。改完之后：插件上传/送审只认这里的分类，已发布插件保留原分类（在「所有分类」下仍看得到）'
   },
   {
     key: 'TRUST_PROXY_HOPS',

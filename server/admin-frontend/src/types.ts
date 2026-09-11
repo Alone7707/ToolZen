@@ -426,7 +426,19 @@ export type ClientLogReportsResponse = Paged<ClientLogReportSummary>
 export type SettingType = 'string' | 'number' | 'boolean' | 'select' | 'list' | 'image'
 
 /** 配置分组，页面按此分区。maintenance 归到备份 tab 而不是配置 tab。 */
-export type SettingGroup = 'email' | 'imageBed' | 'rateLimit' | 'security' | 'network' | 'donation' | 'release' | 'store' | 'maintenance' | 'site'
+/** 商店分类（后台「插件分类」页维护）。 */
+export type PluginCategory = {
+  id: number
+  name: string
+  /** 展示顺序，越小越靠前；客户端那排筛选 pill 就按它排。 */
+  sortOrder: number
+  /** 当前有多少个插件挂在这个分类下（删除前会拿它拦一道）。 */
+  pluginCount: number
+  createdAt: string
+  updatedAt: string
+}
+
+export type SettingGroup = 'email' | 'imageBed' | 'rateLimit' | 'security' | 'network' | 'donation' | 'release' | 'maintenance' | 'site'
 
 /** 配置值的来源：库里配的 / 环境变量 / 兜底默认值。 */
 export type SettingSource = 'db' | 'env' | 'default'

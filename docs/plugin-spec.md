@@ -73,7 +73,7 @@ entryUrl = /store-packages/<code>/<version>/<entry>   （目录输出时补全�
 | `author` | string | 1-50 字符 |
 | `entry` | string | 包内相对路径的 `.js`/`.mjs` 文件（如 `index.js`），必须存在于包内 |
 | `runtime` | string | 固定 `"vue"` |
-| `category` | string | 商店分类，取后台「系统设置 - 插件商店」配置的清单（默认 `开发工具` / `效率办公` / `媒体处理` / `系统工具`）；清单外的值 400 拒绝。当前清单见公开接口 `GET /api/store/categories` |
+| `category` | string | 商店分类，取后台「插件分类」页维护的清单（默认 `开发工具` / `效率办公` / `媒体处理` / `系统工具`）；清单外的值 400 拒绝。当前清单见公开接口 `GET /api/store/categories` |
 
 ### 可选字段
 
@@ -296,13 +296,14 @@ draft ──submit──→ submitted ──publish(管理员)──→ publishe
 
 | 方法 | 路径 | 权限 | 说明 |
 |------|------|------|------|
-| GET | `/api/store/categories` | 公开 | 商店分类清单（后台可配，客户端与官网的筛选 pill 按它渲染） |
+| GET | `/api/store/categories` | 公开 | 商店分类清单（后台「插件分类」页维护，客户端与官网的筛选 pill 按它渲染） |
 | GET | `/api/store/plugins?keyword=&category=&sort=` | 公开 | 商店目录（种子 ∪ published）；`sort` 可选 `recommended`（默认，官方优先 + 评分/下载） / `newest`（更新时间） / `hottest`（下载量） |
 | GET | `/api/store/plugins/:code` | 公开 | 插件详情 |
 | POST | `/api/store/plugins/:code/download` | 公开 | 安装成功后计数上报 |
 | GET | `/api/dev/plugins` | 登录 | 本人提交列表（管理员见全部） |
 | POST | `/api/dev/plugins` | 登录 | 创建/更新元数据 draft（可登记外链 `entryUrl`） |
 | POST | `/api/dev/plugins/:code/package` | 登录 | **上传插件包**（见下） |
+| GET/POST/PUT/DELETE | `/api/admin/plugin-categories` | 管理员 | 分类维护（`plugins.view` 可看，`plugins.operate` 可改） |
 | POST | `/api/dev/plugins/:code/submit` | 登录（作者） | draft → submitted 送审 |
 | POST | `/api/dev/plugins/:code/publish` | 管理员 | 发布当前版本 |
 | POST | `/api/dev/plugins/:code/reject` | 管理员 | 驳回，body `{ "reason": "..." }` |

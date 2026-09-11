@@ -22,6 +22,7 @@ import type {
   LogsResponse,
   LoginCaptcha,
   LoginCaptchaTicket,
+  PluginCategory,
   PermissionAdministrator,
   PermissionsConfig,
   PruneAppReleasesResult,
@@ -573,6 +574,34 @@ export async function submitPlugin(code: string): Promise<DevPlugin> {
 /** 管理员上传官方远程插件包（zip）并直接发布，可原子设置平台推荐。 */
 export async function uploadOfficialPluginPackage(code: string, zip: PluginPackageZip, featured: boolean): Promise<DevPlugin> {
   return requestBinary('POST', `/api/dev/plugins/${encodeURIComponent(code)}/package?officialUpload=1&featured=${featured ? 1 : 0}`, zip)
+}
+
+/** 分类清单（管理员）。 */
+export async function fetchPluginCategories(): Promise<PluginCategory[]> {
+  return request('GET', '/api/admin/plugin-categories')
+}
+
+/** 新增分类，排在末尾。 */
+export async function createPluginCategory(name: string): Promise<PluginCategory[]> {
+  return request('POST', '/api/admin/plugin-categories', { name })
+}
+
+/**
+ * 给分类改名；只改清单，不动已经在用旧名字的插件。
+ * 返回里带上「还有几个插件写着旧名字」，页面据此提示要不要去插件列表逐个改。
+ */
+export async function renamePluginCategory(id: number, name: string): Promise<{ categories: PluginCategory[]; previousName: string; stalePlugins: number }> {
+  return request('PUT', `/api/admin/plugin-categories/${id}`, { name })
+}
+
+/** 与相邻分类换位（direction 只支持 up / down）。 */
+export async function movePluginCategory(id: number, direction: 'up' | 'down'): Promise<PluginCategory[]> {
+  return request('POST', `/api/admin/plugin-categories/${id}/move`, { direction })
+}
+
+/** 删除分类；还有插件在用时会先被判 409 挡回来，页面上确认过再带 force 调一次。 */
+export async function deletePluginCategory(id: number, force = false): Promise<PluginCategory[]> {
+  return request('DELETE', `/api/admin/plugin-categories/${id}${force ? '?force=1' : ''}`)
 }
 
 /** 发布插件（管理员）。 */

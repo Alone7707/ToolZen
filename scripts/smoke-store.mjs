@@ -476,44 +476,83 @@ async function run() {
     await request('DELETE', '/api/dev/plugins/' + cliCode, null, token)
     rmSync(cliDir, { recursive: true, force: true })
 
-    // 12. 分类后台可配：改设置 → 公开接口跟着变 → 上传校验按新清单走。
+    // 12. 后台「插件分类」页的那套 CRUD：改清单 → 公开接口跟着变 → 上传校验按新清单走。
     const defaults = await request('GET', '/api/store/categories', null)
     // 默认分类清单（内置四类）。
     assert(
       JSON.stringify(defaults.payload.data.categories) === JSON.stringify(['开发工具', '效率办公', '媒体处理', '系统工具']),
       '默认分类清单不对：' + JSON.stringify(defaults.payload.data.categories)
     )
+    const managedDefaults = await request('GET', '/api/admin/plugin-categories', null, founderToken)
+    // 后台分类管理列表。
+    assert(managedDefaults.payload.data.length === 4, '后台分类列表不是 4 条：' + managedDefaults.payload.data.length)
+    assert(managedDefaults.payload.data[0].sortOrder <= managedDefaults.payload.data[1].sortOrder, '分类列表没有按顺序返回')
+
+    const created = await request('POST', '/api/admin/plugin-categories', { name: '生活服务' }, founderToken)
+    // 新增分类后的清单。
+    const createdRecord = created.payload.data.find((item) => item.name === '生活服务')
+    assert(Boolean(createdRecord), '新增分类没有出现在清单里')
+    await request('POST', '/api/admin/plugin-categories', { name: '生活服务' }, founderToken, [400])
+    // 重名与空名都要被挡。
+    await request('POST', '/api/admin/plugin-categories', { name: '   ' }, founderToken, [400])
+
+    // 上移一位：顺序即客户端筛选条的顺序。
+    await request('POST', '/api/admin/plugin-categories/' + createdRecord.id + '/move', { direction: 'up' }, founderToken)
+    const reordered = await request('GET', '/api/admin/plugin-categories', null, founderToken)
+    // 换位后的清单。
+    assert(reordered.payload.data[reordered.payload.data.length - 2].name === '生活服务', '上移没生效：' + JSON.stringify(reordered.payload.data.map((item) => item.name)))
+    await request('POST', '/api/admin/plugin-categories/' + createdRecord.id + '/move', { direction: 'sideways' }, founderToken, [400])
+
+    const publicAfterCreate = await request('GET', '/api/store/categories', null)
+    // 公开接口在新增之后的清单。
+    assert(publicAfterCreate.payload.data.categories.includes('生活服务'), '新增的分类没有进入公开清单')
+
+    // 用它上传：新清单里的分类收，已经删掉的分类不收。
     const categoryCode = 'smoke_category'
     // 用自定义分类上传的插件编码。
-    await request('PUT', '/api/admin/system/settings', { settings: { STORE_CATEGORIES: '开发工具,效率办公,生活服务' } }, founderToken)
-    const custom = await request('GET', '/api/store/categories', null)
-    // 改完之后公开接口给出的清单。
-    assert(
-      JSON.stringify(custom.payload.data.categories) === JSON.stringify(['开发工具', '效率办公', '生活服务']),
-      '改了分类设置公开接口没跟着变：' + JSON.stringify(custom.payload.data.categories)
-    )
     const withCategory = (files, category) => files.map((file) => (
       file.path === 'manifest.json' ? { ...file, content: file.content.replace('"开发工具"', '"' + category + '"') } : file
     ))
     const customUploaded = await uploadZip(categoryCode, await buildPackageZip(withCategory(buildPackageFiles(categoryCode, '1.0.0'), '生活服务')), token)
-    // 新清单里分类的上传结果。
+    // 新分类下的上传结果。
     assert(customUploaded.payload.data.category === '生活服务', '自定义分类没写进记录：' + customUploaded.payload.data.category)
-    // 已经不在清单里的分类必须被拒。
-    await uploadZip(categoryCode, await buildPackageZip(withCategory(buildPackageFiles(categoryCode, '2.0.0'), '媒体处理')), token, [400])
     // 运营属性那条路（后台运营下拉）同样只认当前清单。
     const curated = await request('PUT', '/api/dev/plugins/' + categoryCode + '/curation', { category: '生活服务' }, founderToken)
     // 改到清单内分类的运营结果。
     assert(curated.payload.data.category === '生活服务', '运营属性没接受清单内的分类：' + curated.payload.data.category)
-    await request('PUT', '/api/dev/plugins/' + categoryCode + '/curation', { category: '系统工具' }, founderToken, [400])
-    // 清空覆盖 → 回落到内置四类。
-    await request('PUT', '/api/admin/system/settings', { settings: { STORE_CATEGORIES: null } }, founderToken)
-    const restored = await request('GET', '/api/store/categories', null)
-    // 清空设置之后的清单。
-    assert(
-      JSON.stringify(restored.payload.data.categories) === JSON.stringify(['开发工具', '效率办公', '媒体处理', '系统工具']),
-      '清空分类设置后没有回落到默认清单：' + JSON.stringify(restored.payload.data.categories)
-    )
+    await request('PUT', '/api/dev/plugins/' + categoryCode + '/curation', { category: '不存在分类' }, founderToken, [400])
+
+    // 删除：还在被插件使用时先 409 挡一道，把占用数回给前端让运营确认。
+    const blocked = await request('DELETE', '/api/admin/plugin-categories/' + createdRecord.id, null, founderToken, [409])
+    // 被占用的删除请求。
+    assert(blocked.payload.data.pluginCount === 1, '占用计数不对：' + JSON.stringify(blocked.payload.data))
+
+    // 改名：只改清单，已经在用旧名字的插件不被自动改掉，并且回传受影响数量。
+    const renamed = await request('PUT', '/api/admin/plugin-categories/' + createdRecord.id, { name: '居家生活' }, founderToken)
+    // 改名结果。
+    assert(renamed.payload.data.categories.some((item) => item.name === '居家生活'), '改名没生效')
+    assert(renamed.payload.data.previousName === '生活服务', '改名结果没带上原名：' + renamed.payload.data.previousName)
+    assert(renamed.payload.data.stalePlugins === 1, '改名没报出还在用旧名字的插件数：' + renamed.payload.data.stalePlugins)
+    const publicAfterRename = await request('GET', '/api/store/categories', null)
+    // 改名后的公开清单。
+    assert(publicAfterRename.payload.data.categories.includes('居家生活') && !publicAfterRename.payload.data.categories.includes('生活服务'), '改名没有同步到公开清单')
+    const renamedPlugin = await request('GET', '/api/dev/plugins', null, token)
+    // 改名后插件记录里的分类（草稿只在开发者列表里）。
+    const renamedRecord = renamedPlugin.payload.data.find((item) => item.code === categoryCode)
+    assert(renamedRecord?.category === '生活服务', '改名把插件的分类也顺手改了：' + renamedRecord?.category)
+
+    // 确认删除：带 force 才真的删。
+    await request('DELETE', '/api/admin/plugin-categories/' + createdRecord.id + '?force=1', null, founderToken)
+    const publicAfterDelete = await request('GET', '/api/store/categories', null)
+    // 删除后的公开清单。
+    assert(!publicAfterDelete.payload.data.categories.includes('居家生活'), '删除的分类还在公开清单里')
+    await request('DELETE', '/api/admin/plugin-categories/' + createdRecord.id + '?force=1', null, founderToken, [404])
+    // 删过之后，这个分类不能再被用来上传。
+    await uploadZip(categoryCode, await buildPackageZip(withCategory(buildPackageFiles(categoryCode, '2.0.0'), '居家生活')), token, [400])
     await request('DELETE', '/api/dev/plugins/' + categoryCode, null, token)
+
+    // 权限闸门：开发者令牌不能改分类。
+    await request('POST', '/api/admin/plugin-categories', { name: '不该建成' }, token, [403])
 
     console.log('smoke-store: ok')
   } finally {

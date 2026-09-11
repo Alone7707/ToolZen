@@ -6,7 +6,6 @@ import type { AdminPermission } from './admin-permissions'
 import type { DbClient } from './db'
 import { getDb } from './db'
 import { upsert } from './db/sql'
-import { getSettingList } from './settings'
 
 /**
  * 插件商店模块：
@@ -117,20 +116,106 @@ export type StoreModuleOptions = {
   port: number
 }
 
-/** 商店分类的内置兜底：后台没配或把这一项清空时用它。 */
-const DEFAULT_STORE_CATEGORIES = ['开发工具', '效率办公', '媒体处理', '系统工具']
+/** 商店分类的内置四类：建表时灌进去，表被清空时也拿它兜底。 */
+export const DEFAULT_STORE_CATEGORIES = ['开发工具', '效率办公', '媒体处理', '系统工具']
+
+/** 分类清单条目。 */
+type StoreCategoryRow = { id: number; name: string; sortOrder: number; createdAt: string; updatedAt: string }
+
+/** 分类记录：清单条目加上「当前有几个插件在用」。 */
+export type StoreCategoryRecord = StoreCategoryRow & { pluginCount: number }
+
+const storeCategoriesCache = new Map<number, StoreCategoryRow>()
+// 分类清单的内存副本：写盘后立即刷新，读取（校验、公开接口、客户端）都走它。
+
+/** 排序后输出分类清单；顺序就是客户端那排 pill 的顺序。 */
+function listStoreCategories(): StoreCategoryRow[] {
+  return [...storeCategoriesCache.values()].sort((left, right) => left.sortOrder - right.sortOrder || left.id - right.id)
+}
 
 /**
- * 当前生效的商店分类。
+ * 每个分类下现存多少个插件。
  *
- * 后台「系统设置 - 插件商店」可改，客户端与官网的分类筛选、插件包校验都读它。
- * 去重且保持书写顺序：排序就是界面上那颗 pill 的顺序。配成空的时候回落到内置四类——
- * 分类为空会让上传直接没法过校验、客户端也少一排筛选，不该是「清空配置」的正常结果。
+ * 现算而不是记在清单里：插件随时会上传、删除、改分类，把计数缓存下来就得反过来在每条
+ * 插件写路径上通知这边，漏一处就永远差着数（冒烟里就是这么发现删分类时占用数是旧的）。
+ */
+async function countPluginsByCategory(): Promise<Map<string, number>> {
+  const rows = await getDb().query<{ category: string; total: unknown }>('SELECT category, COUNT(*) AS total FROM store_plugins GROUP BY category')
+  // 按分类聚合的插件数。
+  return new Map(rows.map((row) => [String(row.category), Number(row.total || 0)]))
+}
+
+/** 给分类清单补上插件数，供后台列表与删除拦阻使用。 */
+async function listStoreCategoriesWithCounts(): Promise<StoreCategoryRecord[]> {
+  const counts = await countPluginsByCategory()
+  // 各分类的插件数。
+  return listStoreCategories().map((row) => ({ ...row, pluginCount: counts.get(row.name) || 0 }))
+}
+
+/**
+ * 当前生效的商店分类名（按展示顺序）。
+ *
+ * 后台「插件分类」页维护；客户端与官网的分类筛选、插件包校验读的都是它。
+ * 表为空时回落到内置四类：分类为空会让上传直接没法过校验、客户端也少一排筛选，
+ * 不该是「把分类删光了」的结果。
  */
 export function readStoreCategories(): string[] {
-  const configured = [...new Set(getSettingList('STORE_CATEGORIES'))]
-  // 去重后的后台配置值。
-  return configured.length ? configured : [...DEFAULT_STORE_CATEGORIES]
+  const names = listStoreCategories().map((item) => item.name)
+  return names.length ? names : [...DEFAULT_STORE_CATEGORIES]
+}
+
+/** 规范化分类名：去空白、限长；带逗号或斜杠的名字会在别处被当分隔符，直接拒。 */
+function normalizeCategoryName(raw: unknown): string {
+  const name = readString(raw)
+  if (!name) throw new StoreValidationError(['分类名不能为空'])
+  if (name.length > 20) throw new StoreValidationError(['分类名最多 20 个字'])
+  if (/[,/]/.test(name)) throw new StoreValidationError(['分类名里不能出现逗号或斜杠'])
+  return name
+}
+
+/** 按 URL 里的 id 找分类；找不到返回 null。 */
+function findStoreCategory(rawId: unknown): StoreCategoryRow | null {
+  const id = Number(rawId)
+  return Number.isInteger(id) ? storeCategoriesCache.get(id) || null : null
+}
+
+/**
+ * 把分类清单读进内存副本。必须在建表之后、开始服务之前调用。
+ */
+export async function loadStoreCategories(db: DbClient): Promise<number> {
+  const rows = await db.query<{ id: number; name: string; sort_order: number; created_at: unknown; updated_at: unknown }>(
+    'SELECT id, name, sort_order, created_at, updated_at FROM store_categories ORDER BY sort_order ASC, id ASC'
+  )
+  storeCategoriesCache.clear()
+  for (const row of rows) {
+    storeCategoriesCache.set(Number(row.id), {
+      id: Number(row.id),
+      name: String(row.name),
+      sortOrder: Number(row.sort_order || 0),
+      createdAt: toIsoString(row.created_at as Date),
+      updatedAt: toIsoString(row.updated_at as Date)
+    })
+  }
+  return storeCategoriesCache.size
+}
+
+/**
+ * 首次部署灌入内置四类；表里已经有分类就一个字都不动。
+ */
+export async function seedStoreCategories(db: DbClient): Promise<void> {
+  const existing = await db.query<{ total: unknown }>('SELECT COUNT(*) AS total FROM store_categories')
+  // 库内已有分类数量。
+  if (Number(existing[0]?.total || 0) > 0) {
+    await loadStoreCategories(db)
+    return
+  }
+  const now = new Date().toISOString()
+  // 当前时间。
+  for (const [index, name] of DEFAULT_STORE_CATEGORIES.entries()) {
+    await db.exec('INSERT INTO store_categories (name, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?)', [name, index, now, now])
+  }
+  await loadStoreCategories(db)
+  console.log(`[store] 商店分类种子：写入内置 ${DEFAULT_STORE_CATEGORIES.length} 类`)
 }
 
 /** 允许声明的权限。 */
@@ -1867,6 +1952,167 @@ export function registerStoreRoutes(app: Express, options: StoreModuleOptions): 
       response.json(ok(record, '已删除插件及其包文件'))
     } catch (error) {
       sendStoreError(response, error, '删除失败')
+    }
+  })
+
+  /** 管理员：分类清单（含每个分类下现存插件数）。 */
+  app.get('/api/admin/plugin-categories', requireAuthenticatedRequest, async (request, response) => {
+    try {
+      if (!hasAdminPermission(request, 'plugins.view')) {
+        response.status(403).json({ code: 403, message: '缺少插件查看权限', data: null })
+        return
+      }
+      response.json(ok(await listStoreCategoriesWithCounts()))
+    } catch (error) {
+      sendStoreError(response, error, '读取分类失败')
+    }
+  })
+
+  /** 管理员：新增分类。排到末尾，需要换位时再调下面的移动接口。 */
+  app.post('/api/admin/plugin-categories', requireAuthenticatedRequest, async (request, response) => {
+    try {
+      if (!hasAdminPermission(request, 'plugins.operate')) {
+        response.status(403).json({ code: 403, message: '缺少插件运营权限', data: null })
+        return
+      }
+      const name = normalizeCategoryName((request.body as Record<string, unknown>)?.name)
+      // 规范化后的分类名。
+      const duplicated = listStoreCategories().find((item) => item.name === name)
+      // 同名分类。
+      if (duplicated) throw new StoreValidationError(['分类「' + name + '」已经存在'])
+      const db = getDb()
+      const nextOrder = listStoreCategories().reduce((max, item) => Math.max(max, item.sortOrder + 1), 0)
+      // 排到现有分类之后。
+      const now = new Date().toISOString()
+      // 当前时间。
+      await db.exec('INSERT INTO store_categories (name, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?)', [name, nextOrder, now, now])
+      await loadStoreCategories(db)
+      response.json(ok(await listStoreCategoriesWithCounts(), '已新增分类「' + name + '」'))
+    } catch (error) {
+      sendStoreError(response, error, '新增分类失败')
+    }
+  })
+
+  /**
+   * 管理员：改名。
+   *
+   * 只改这份清单，不动已经在用旧名字的插件——改名是个批量写，静默改掉别人的分类不合适。
+   * 接口把「还有几个插件用着旧名字」一并回给前端，页面据此提示要不要去插件列表逐个改。
+   */
+  app.put('/api/admin/plugin-categories/:id', requireAuthenticatedRequest, async (request, response) => {
+    try {
+      if (!hasAdminPermission(request, 'plugins.operate')) {
+        response.status(403).json({ code: 403, message: '缺少插件运营权限', data: null })
+        return
+      }
+      const record = findStoreCategory(request.params.id)
+      // 目标分类。
+      if (!record) {
+        response.status(404).json({ code: 404, message: '分类不存在', data: null })
+        return
+      }
+      const name = normalizeCategoryName((request.body as Record<string, unknown>)?.name)
+      // 规范化后的分类名。
+      const duplicated = listStoreCategories().find((item) => item.name === name && item.id !== record.id)
+      // 同名的另一个分类。
+      if (duplicated) throw new StoreValidationError(['分类「' + name + '」已经存在'])
+      const previousName = record.name
+      // 改名前的名字。
+      const stalePlugins = previousName === name ? 0 : ((await countPluginsByCategory()).get(previousName) || 0)
+      // 用着旧名字的插件数量（改名后它们会落到清单外）；没改名就不算。
+      const db = getDb()
+      await db.exec('UPDATE store_categories SET name = ?, updated_at = ? WHERE id = ?', [name, new Date().toISOString(), record.id])
+      await loadStoreCategories(db)
+      response.json(ok(
+        { categories: await listStoreCategoriesWithCounts(), previousName, stalePlugins },
+        stalePlugins > 0
+          ? `已改名为「${name}」，另有 ${stalePlugins} 个插件仍写着旧分类「${previousName}」，可在插件列表里逐个改`
+          : `已改名为「${name}」`
+      ))
+    } catch (error) {
+      sendStoreError(response, error, '修改分类失败')
+    }
+  })
+
+  /**
+   * 管理员：与前一个/后一个分类换位。
+   *
+   * 顺序就是客户端那排 pill 的顺序，所以只提供「上下移一位」这一个动作：
+   * 列表页的 ↑↓ 按钮直接对应它，不必让运营去填排序值。
+   */
+  app.post('/api/admin/plugin-categories/:id/move', requireAuthenticatedRequest, async (request, response) => {
+    try {
+      if (!hasAdminPermission(request, 'plugins.operate')) {
+        response.status(403).json({ code: 403, message: '缺少插件运营权限', data: null })
+        return
+      }
+      const record = findStoreCategory(request.params.id)
+      // 目标分类。
+      if (!record) {
+        response.status(404).json({ code: 404, message: '分类不存在', data: null })
+        return
+      }
+      const direction = String((request.body as Record<string, unknown>)?.direction || '').trim()
+      // 移动方向。
+      if (direction !== 'up' && direction !== 'down') throw new StoreValidationError(['direction 只支持 up / down'])
+      const ordered = listStoreCategories()
+      // 当前顺序。
+      const index = ordered.findIndex((item) => item.id === record.id)
+      // 目标分类的下标。
+      const swapWith = ordered[direction === 'up' ? index - 1 : index + 1]
+      // 要换位的邻居。
+      if (swapWith) {
+        const db = getDb()
+        const now = new Date().toISOString()
+        // 当前时间。
+        // 两步都写同一个 sort_order 会撞唯一索引（没有那个索引，但语义上也不该有并存的两步），
+        // 所以先把邻居挪到一个临时值上再落位。
+        await db.exec('UPDATE store_categories SET sort_order = ?, updated_at = ? WHERE id = ?', [record.sortOrder, now, swapWith.id])
+        await db.exec('UPDATE store_categories SET sort_order = ?, updated_at = ? WHERE id = ?', [swapWith.sortOrder, now, record.id])
+        await loadStoreCategories(db)
+      }
+      response.json(ok(await listStoreCategoriesWithCounts(), swapWith ? '顺序已调整' : '已经在边界上'))
+    } catch (error) {
+      sendStoreError(response, error, '调整顺序失败')
+    }
+  })
+
+  /**
+   * 管理员：删除分类。
+   *
+   * 还有插件在用就先拦住，把数量回给前端让运营确认；force=true 才真的删。
+   * 删掉只是从清单里去掉，那些插件保留自己的分类文字，在「所有分类」下仍然看得到。
+   */
+  app.delete('/api/admin/plugin-categories/:id', requireAuthenticatedRequest, async (request, response) => {
+    try {
+      if (!hasAdminPermission(request, 'plugins.operate')) {
+        response.status(403).json({ code: 403, message: '缺少插件运营权限', data: null })
+        return
+      }
+      const record = findStoreCategory(request.params.id)
+      // 目标分类。
+      if (!record) {
+        response.status(404).json({ code: 404, message: '分类不存在', data: null })
+        return
+      }
+      const force = String(request.query.force || '') === '1'
+      // 是否确认连正在使用的分类一起删。
+      const inUse = (await countPluginsByCategory()).get(record.name) || 0
+      // 当前有多少插件写着这个名字。
+      if (!force && inUse > 0) {
+        response.status(409).json({
+          code: 409,
+          message: `还有 ${inUse} 个插件在用「${record.name}」，确认删除请再点一次`,
+          data: { pluginCount: inUse, name: record.name }
+        })
+        return
+      }
+      const db = getDb()
+      await db.exec('DELETE FROM store_categories WHERE id = ?', [record.id])
+      await loadStoreCategories(db)
+      response.json(ok(await listStoreCategoriesWithCounts(), '已删除分类「' + record.name + '」'))
+    } catch (error) {
+      sendStoreError(response, error, '删除分类失败')
     }
   })
 }

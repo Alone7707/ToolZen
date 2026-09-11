@@ -13,7 +13,7 @@ import type { DbClient, DbConnection } from './db'
 import { buildInClause, buildInsert, quoteIdentifier, upsert } from './db/sql'
 import { ensureSchema } from './db/schema'
 import { dropColumn, dropTable, listTables } from './db/introspect'
-import { canManageAdmins, isStoreAdmin, isStoreDeveloper, isStoreFounder, registerStoreRoutes, seedOfficialStorePlugins } from './store'
+import { canManageAdmins, isStoreAdmin, isStoreDeveloper, isStoreFounder, registerStoreRoutes, seedOfficialStorePlugins, seedStoreCategories } from './store'
 import {
   ADMIN_PERMISSION_DEFINITIONS,
   ADMIN_PERMISSION_KEYS,
@@ -928,6 +928,8 @@ async function initializeDatabase(): Promise<void> {
   await dropTable(db, 'user_settings')
   // 客户端设置回归纯本地：快捷键、主题、透明度这些只描述这一台机器上的偏好，
   // 存到服务端只会在多设备之间互相覆盖，客户端也不再上传，连表带数据一起清掉。
+  await seedStoreCategories(db)
+  // 商店分类种子：首次部署灌入内置四类，之后完全由后台「插件分类」页维护。
   await seedOfficialStorePlugins(db)
   // 官方插件种子入库：元数据以代码内种子为准，保留库内下载量等运行时数据。
   await seedDeveloperGuide(db)

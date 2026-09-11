@@ -341,6 +341,28 @@ const storePluginsTable: TableDefinition = {
   ]
 }
 
+/**
+ * 商店分类表。
+ *
+ * 后台「插件分类」页维护：客户端与官网的分类筛选 pill、插件包上传校验都按这张表走，
+ * 改完不用发客户端版本。空表时由 seedStoreCategories 灌入内置四类。
+ */
+const storeCategoriesTable: TableDefinition = {
+  name: 'store_categories',
+  comment: '商店分类表',
+  columns: [
+    { name: 'id', kind: 'pk', comment: '分类ID' },
+    { name: 'name', kind: 'varchar', length: 50, comment: '分类名，全商店唯一' },
+    { name: 'sort_order', kind: 'int', default: 0, comment: '展示顺序，越小越靠前' },
+    { name: 'created_at', kind: 'datetime', defaultNow: true, comment: '创建时间' },
+    { name: 'updated_at', kind: 'datetime', defaultNow: true, onUpdateNow: true, comment: '更新时间' }
+  ],
+  indexes: [
+    { name: 'uk_name', columns: ['name'], unique: true },
+    { name: 'idx_sort_order', columns: ['sort_order'] }
+  ]
+}
+
 /** 注册邮箱验证码表。独立于用户表，验证通过后才会真正创建账号。 */
 const emailVerificationsTable: TableDefinition = {
   name: 'email_verifications',
@@ -529,6 +551,7 @@ export const TABLES: TableDefinition[] = [
   loginLogsTable,
   clientLogReportsTable,
   storePluginsTable,
+  storeCategoriesTable,
   emailVerificationsTable,
   systemSettingsTable,
   developerGuidesTable,

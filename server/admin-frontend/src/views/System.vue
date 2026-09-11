@@ -64,8 +64,7 @@ const GROUPS: { key: SettingGroup; title: string; description: string }[] = [
   { key: 'security', title: '登录安全', description: '后台登录页的滑块拼图验证码：关掉之后登录接口不再校验通行票' },
   { key: 'network', title: '网络与代理', description: '跨域白名单与前置反向代理层数' },
   { key: 'donation', title: '打赏', description: '客户端个人中心的打赏页：开关加两张收款码，图片存到上面那个图床' },
-  { key: 'release', title: '应用发布', description: '配好仓库与令牌后，「应用版本」页就能直接从私有仓库的 Release 导入安装包' },
-  { key: 'store', title: '插件商店', description: '插件分类清单：客户端与官网的筛选、插件包上传校验都按这里生效，改完不用发版' }
+  { key: 'release', title: '应用发布', description: '配好仓库与令牌后，「应用版本」页就能直接从私有仓库的 Release 导入安装包' }
 ]
 
 const info = ref<SystemInfo | null>(null)

@@ -139,6 +139,12 @@ const routes: RouteRecordRaw[] = [
         meta: { requiresAuth: true, title: 'SQLite 管理', icon: 'sqlite', keepAlive: false, roles: ['founder'] }
       },
       {
+        path: 'plugin-categories',
+        name: 'PluginCategories',
+        component: () => import('./views/PluginCategories.vue'),
+        meta: { requiresAuth: true, title: '插件分类', icon: 'categories', keepAlive: true, permission: 'plugins.view' }
+      },
+      {
         path: 'developer-plugins',
         name: 'DeveloperPlugins',
         component: () => import('./views/DeveloperPlugins.vue'),

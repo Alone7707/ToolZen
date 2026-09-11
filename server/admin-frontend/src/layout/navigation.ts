@@ -9,6 +9,7 @@ import {
   ReadOutlined,
   SafetyCertificateOutlined,
   SettingOutlined,
+  TagsOutlined,
   SolutionOutlined,
   TeamOutlined
 } from '@ant-design/icons-vue'
@@ -28,6 +29,7 @@ export const NAV_ICONS: Record<string, unknown> = {
   users: TeamOutlined,
   applications: SolutionOutlined,
   plugins: AppstoreOutlined,
+  categories: TagsOutlined,
   upload: CloudUploadOutlined,
   guide: ReadOutlined,
   feedback: MessageOutlined,
