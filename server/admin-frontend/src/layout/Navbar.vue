@@ -80,7 +80,12 @@ function handleLogout(): void {
 
     <div class="right">
       <a-tooltip :title="isDark ? '切换到浅色主题' : '切换到深色主题'">
-        <a-button type="text" class="theme-toggle" @click="toggleTheme">
+        <!--
+          类名带 navbar- 前缀是必须的：官网那份 style.css 里 .theme-toggle 是给官网导航自己的按钮用的，
+          图标由 ::before 的 content 画出来。这里如果也叫 .theme-toggle，两份样式会叠在一起，
+          按钮上会同时出现官网那个圆圈字符和这里的灯泡图标（曾经就是这个样子）。
+        -->
+        <a-button type="text" class="navbar-theme-toggle" @click="toggleTheme">
           <BulbFilled v-if="isDark" />
           <BulbOutlined v-else />
         </a-button>
@@ -156,7 +161,7 @@ function handleLogout(): void {
   flex-shrink: 0;
 }
 
-.theme-toggle {
+.navbar-theme-toggle {
   font-size: 16px;
 }
 
