@@ -426,7 +426,7 @@ export type ClientLogReportsResponse = Paged<ClientLogReportSummary>
 export type SettingType = 'string' | 'number' | 'boolean' | 'select' | 'list' | 'image'
 
 /** 配置分组，页面按此分区。maintenance 归到备份 tab 而不是配置 tab。 */
-export type SettingGroup = 'email' | 'imageBed' | 'rateLimit' | 'security' | 'network' | 'donation' | 'release' | 'maintenance' | 'site'
+export type SettingGroup = 'email' | 'imageBed' | 'rateLimit' | 'security' | 'network' | 'donation' | 'release' | 'store' | 'maintenance' | 'site'
 
 /** 配置值的来源：库里配的 / 环境变量 / 兜底默认值。 */
 export type SettingSource = 'db' | 'env' | 'default'

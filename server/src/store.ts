@@ -6,6 +6,7 @@ import type { AdminPermission } from './admin-permissions'
 import type { DbClient } from './db'
 import { getDb } from './db'
 import { upsert } from './db/sql'
+import { getSettingList } from './settings'
 
 /**
  * 插件商店模块：
@@ -116,8 +117,21 @@ export type StoreModuleOptions = {
   port: number
 }
 
-/** 商店类目（客户端侧栏保持一致）。 */
-export const STORE_CATEGORIES = ['开发工具', '效率办公', '媒体处理', '系统工具'] as const
+/** 商店分类的内置兜底：后台没配或把这一项清空时用它。 */
+const DEFAULT_STORE_CATEGORIES = ['开发工具', '效率办公', '媒体处理', '系统工具']
+
+/**
+ * 当前生效的商店分类。
+ *
+ * 后台「系统设置 - 插件商店」可改，客户端与官网的分类筛选、插件包校验都读它。
+ * 去重且保持书写顺序：排序就是界面上那颗 pill 的顺序。配成空的时候回落到内置四类——
+ * 分类为空会让上传直接没法过校验、客户端也少一排筛选，不该是「清空配置」的正常结果。
+ */
+export function readStoreCategories(): string[] {
+  const configured = [...new Set(getSettingList('STORE_CATEGORIES'))]
+  // 去重后的后台配置值。
+  return configured.length ? configured : [...DEFAULT_STORE_CATEGORIES]
+}
 
 /** 允许声明的权限。 */
 export const STORE_PERMISSIONS = ['clipboard:read', 'clipboard:write', 'network:fetch', 'file:dialog'] as const
@@ -480,9 +494,11 @@ export function validateStoreManifest(raw: unknown): {
   const runtime = readString(manifest.runtime, 'vue')
   if (runtime !== 'vue') issues.push('runtime 当前仅支持 "vue"')
 
-  const category = readString(manifest.category, STORE_CATEGORIES[0])
-  if (!(STORE_CATEGORIES as readonly string[]).includes(category)) {
-    issues.push('category 须为：' + STORE_CATEGORIES.join(' / '))
+  const categories = readStoreCategories()
+  // 当前生效的商店分类（后台可配）。
+  const category = readString(manifest.category, categories[0])
+  if (!categories.includes(category)) {
+    issues.push('category 须为：' + categories.join(' / '))
   }
 
   const readStringList = (value: unknown, field: string, maxItems: number, maxLength: number): string[] => {
@@ -1325,6 +1341,16 @@ export function registerStoreRoutes(app: Express, options: StoreModuleOptions): 
     }
   }))
 
+  /**
+   * 商店分类（公开）。
+   *
+   * 客户端与官网的分类筛选 pill 都按这份清单渲染，后台改了立刻生效，不用发客户端版本。
+   * 插件包校验用的也是同一份，所以「界面上点得到」和「上传得过」永远是同一批分类。
+   */
+  app.get('/api/store/categories', (_request, response) => {
+    response.json(ok({ categories: readStoreCategories() }))
+  })
+
   /** 商店目录列表（公开，无需登录）：官方种子 ∪ 已发布第三方插件。 */
   app.get('/api/store/plugins', async (request, response) => {
     try {
@@ -1790,10 +1816,12 @@ export function registerStoreRoutes(app: Express, options: StoreModuleOptions): 
       if (body.category !== undefined) {
         const category = readString(body.category)
         // 目标分类。
-        // 只收 STORE_CATEGORIES 里的值：客户端侧栏是按这份固定清单渲染的，
+        const categories = readStoreCategories()
+        // 当前生效的商店分类。
+        // 只收后台配过的分类：客户端与官网的筛选 pill 是按这份清单渲染的，
         // 写进一个清单外的分类，插件会落到一个用户点不到的格子里。
-        if (!(STORE_CATEGORIES as readonly string[]).includes(category)) {
-          throw new StoreValidationError([`category 必须是以下之一：${STORE_CATEGORIES.join('、')}`])
+        if (!categories.includes(category)) {
+          throw new StoreValidationError([`category 必须是以下之一：${categories.join('、')}`])
         }
         next.category = category
       }

@@ -30,7 +30,7 @@ async function run(): Promise<void> {
   assert(/\.(js|mjs)$/i.test(entryFile), '入口必须是 .js 或 .mjs')
   assert(!entryFile.split('/').some((s) => s === '..'), '入口路径不能跳出目录')
   assert(/^\d+\.\d+\.\d+$/.test(manifest.version), `version 必须是 semver 三段式：${manifest.version}`)
-  assert(['开发工具', '效率办公', '媒体处理', '系统工具'].includes(manifest.category), `category 必须四选一：${manifest.category}`)
+  assert(typeof manifest.category === 'string' && manifest.category.trim().length > 0, `category 不能为空：${manifest.category}`)
   assert(manifest.runtime === 'vue', 'runtime 必须是 vue')
   const allowedPermissions = ['clipboard:read', 'clipboard:write', 'network:fetch', 'file:dialog']
   for (const p of manifest.permissions || []) assert(allowedPermissions.includes(p), `权限不在白名单内：${p}`)

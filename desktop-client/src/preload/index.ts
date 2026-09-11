@@ -142,6 +142,8 @@ const api = {
   importPlugin: () => invoke('plugin:import'),
   installRemotePlugin: (payload: unknown) => invoke('plugin:install-remote', payload),
   listStorePlugins: (query?: unknown) => invoke('store:list-plugins', query),
+  /** 拉取商店分类（公开接口）；拉不到回空数组，渲染层自行回落。 */
+  getStoreCategories: () => invoke('store:categories'),
   getStorePlugin: (code: string) => invoke('store:get-plugin', code),
   reportStoreDownload: (code: string) => invoke('store:report-download', code),
   deletePlugin: (code: string) => invoke('plugin:delete', code),

@@ -546,6 +546,17 @@ export async function fetchPlugins(): Promise<DevPlugin[]> {
   return request('GET', '/api/dev/plugins')
 }
 
+/**
+ * 商店分类（公开接口）。
+ *
+ * 分类在「系统设置 - 插件商店」里配，这里读的是当前生效的那一份：后台的运营属性下拉、
+ * 客户端与官网的筛选 pill 都跟着它走。连不上时调用方自己回落到内置四类，不要把页面卡住。
+ */
+export async function fetchStoreCategories(): Promise<string[]> {
+  const result = await request<{ categories: string[] }>('GET', '/api/store/categories')
+  return Array.isArray(result?.categories) ? result.categories : []
+}
+
 /** 插件包上传的包体：整个 zip 的原始字节。 */
 export type PluginPackageZip = ArrayBuffer
 

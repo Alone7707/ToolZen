@@ -56,8 +56,12 @@ const navItems = [
   { mode: 'all', label: '全部插件', icon: Store },
   { mode: 'installed', label: '已安装', icon: Package }
 ] as const
+/** 后台没读到分类时的兜底；正常路径是 loadCatalog() 里从 /api/store/categories 拉当前清单。 */
+const FALLBACK_CATEGORIES = ['开发工具', '效率办公', '媒体处理', '系统工具']
+const storeCategories = ref<string[]>([...FALLBACK_CATEGORIES])
+// 当前生效的商店分类，后台「系统设置 - 插件商店」可改。
 /** 顶部分类 pill（'全部' 展示为“所有分类”）。 */
-const navCategories = ['全部', '开发工具', '效率办公', '媒体处理', '系统工具'] as const
+const navCategories = computed(() => ['全部', ...storeCategories.value])
 /** 排序标签（对齐 uTools：推荐 / 最新 / 热门）。 */
 const sortTabs = [
   { key: 'recommended', label: '推荐', icon: Sparkles },
@@ -98,12 +102,27 @@ function formatDate(iso?: string): string {
   return String(iso || '').slice(0, 10)
 }
 
+/** 拉取后台配置的商店分类；拿不到就保持内置四类，已经选中的分类不在新清单里时退回「全部」。 */
+async function loadStoreCategories(): Promise<void> {
+  try {
+    const categories = await window.toolzen.getStoreCategories()
+    // 后端当前生效的分类清单。
+    if (!categories.length) return
+    storeCategories.value = categories
+    if (activeCategory.value !== '全部' && !categories.includes(activeCategory.value)) activeCategory.value = '全部'
+  } catch {
+    /* 保持兜底清单 */
+  }
+}
+
 /**
  * 从后端拉取商店目录。
  */
 async function loadCatalog(): Promise<void> {
   loading.value = true
   loadError.value = ''
+  // 分类清单与目录分开拉：清单是公开接口，失败就沿用内置四类，不影响插件列表本身。
+  void loadStoreCategories()
   try {
     catalog.value = await window.toolzen.listStorePlugins()
   } catch (error) {

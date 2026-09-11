@@ -5,6 +5,7 @@ import DataCard from '../components/DataCard.vue'
 import PageHeader from '../components/PageHeader.vue'
 import {
   deletePlugin,
+  fetchStoreCategories,
   fetchPlugins,
   publishPlugin,
   rejectPlugin,
@@ -90,14 +91,10 @@ type OfficialPluginManifestPreview = {
 
 const STATUSES: PluginStatus[] = ['submitted', 'published', 'rejected', 'draft']
 
-/**
- * 商店类目。与服务端 STORE_CATEGORIES 保持一致（server/src/store.ts:123）。
- *
- * curation 接口只收这份清单里的值：客户端侧栏是按同一份固定清单渲染的，
- * 写进一个清单外的分类，插件会落到用户点不到的格子里。
- */
-const STORE_CATEGORIES = ['开发工具', '效率办公', '媒体处理', '系统工具']
-// 上传时保留 UTF-8 原文的文本扩展名。
+/** 后台没读到分类时的兜底；正常路径是 load() 里从 /api/store/categories 拉当前清单。 */
+const FALLBACK_STORE_CATEGORIES = ['开发工具', '效率办公', '媒体处理', '系统工具']
+const storeCategories = ref<string[]>([...FALLBACK_STORE_CATEGORIES])
+// 当前生效的商店分类。后台「系统设置 - 插件商店」可改，这一页的运营属性下拉跟着它走。
 
 /** 状态标签配色，与 a-tag 的预设色对齐。 */
 const STATUS_TAG_COLORS: Record<PluginStatus, string> = {
@@ -155,6 +152,15 @@ async function load(): Promise<void> {
     error.value = caught instanceof Error ? caught.message : '加载插件列表失败'
   } finally {
     loading.value = false
+  }
+  // 分类清单单独拉：它挂在公开接口上，拉不到（后端旧版本、网络抖）就用兜底四类，
+  // 不能因为这半路失败把整页的插件列表也判成失败。
+  try {
+    const categories = await fetchStoreCategories()
+    // 服务端返回的分类。
+    if (categories.length) storeCategories.value = categories
+  } catch {
+    /* 保持兜底清单 */
   }
 }
 
@@ -340,8 +346,8 @@ async function handleUnpublish(): Promise<void> {
 function openCuration(plugin: DevPlugin): void {
   curationTarget.value = plugin
   curationForm.value = {
-    // 库里的分类可能是清单外的历史值，落回第一项而不是把空值提交上去。
-    category: STORE_CATEGORIES.includes(plugin.category) ? plugin.category : STORE_CATEGORIES[0],
+    // 库里的分类可能是清单外的历史值（后台改过分类清单），落回第一项而不是把空值提交上去。
+    category: storeCategories.value.includes(plugin.category) ? plugin.category : storeCategories.value[0],
     featured: Boolean(plugin.featured),
     official: Boolean(plugin.official)
   }
@@ -695,7 +701,7 @@ onMounted(load)
     <a-form layout="vertical">
       <a-form-item label="分类">
         <a-select v-model:value="curationForm.category">
-          <a-select-option v-for="item in STORE_CATEGORIES" :key="item" :value="item">{{ item }}</a-select-option>
+          <a-select-option v-for="item in storeCategories" :key="item" :value="item">{{ item }}</a-select-option>
         </a-select>
       </a-form-item>
       <a-form-item label="官方标记">

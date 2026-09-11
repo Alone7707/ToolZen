@@ -610,6 +610,8 @@ type ToolZenApi = {
   }) => Promise<PluginRecord[]>
   /** 拉取官方商店目录。 */
   listStorePlugins: (query?: { keyword?: string; category?: string; sort?: string }) => Promise<StoreCatalogItem[]>
+  /** 拉取商店分类（后台可配）；拉不到时返回空数组，调用方回落到内置分类。 */
+  getStoreCategories: () => Promise<string[]>
   /** 拉取官方商店插件详情。 */
   getStorePlugin: (code: string) => Promise<StoreCatalogItem>
   /** 安装成功后上报商店下载计数（失败静默）。 */

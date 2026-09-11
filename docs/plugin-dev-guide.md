@@ -134,7 +134,7 @@ entryUrl: /store-packages/<code>/<version>/<entry>
   "entry": "index.js",
   // 当前固定 "vue"
   "runtime": "vue",
-  // 四选一：开发工具 / 效率办公 / 媒体处理 / 系统工具
+  // 商店分类：取后台「系统设置 - 插件商店」配置的那份清单（默认开发工具 / 效率办公 / 媒体处理 / 系统工具）
   "category": "效率办公",
   // 主搜索匹配词，≤10 项、单项 ≤30 字符；建议中英文都放
   "keywords": ["count", "word", "字数"],

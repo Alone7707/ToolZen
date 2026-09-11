@@ -8620,6 +8620,34 @@ function registerIpc(): void {
     return body.data
   })
   /**
+   * 拉取商店分类（公开接口）。
+   *
+   * 分类在后台「系统设置 - 插件商店」里配，客户端那排筛选 pill 按它渲染，改完不用发版。
+   * 拿不到就回空数组，由渲染层回落到内置四类：分类只影响筛选，不该因为它失败把商店页判成打不开，
+   * 也不进客户端日志——后端没升级时每开一次商店就记一条，纯噪音。
+   */
+  ipcMain.handle('store:categories', async () => {
+    const data = readData()
+    // 当前应用数据。
+    const baseUrl = String(data.settings.apiBaseUrl || defaultSettings.apiBaseUrl).replace(/\/$/, '')
+    // 后端地址。
+    try {
+      const response = await fetch(`${baseUrl}/api/store/categories`)
+      // HTTP 响应。
+      if (!response.ok) return []
+      const body = await response.json() as { code?: number; data?: { categories?: unknown } }
+      // 统一响应体。
+      if (body.code !== 200) return []
+      const categories = body.data?.categories
+      // 服务端返回的分类清单。
+      return Array.isArray(categories)
+        ? categories.map((item) => String(item).trim()).filter(Boolean)
+        : []
+    } catch {
+      return []
+    }
+  })
+  /**
    * 安装成功后上报商店下载计数（失败静默，不影响安装流程）。
    */
   ipcMain.handle('store:report-download', async (_event, code: string) => {

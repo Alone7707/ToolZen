@@ -476,6 +476,45 @@ async function run() {
     await request('DELETE', '/api/dev/plugins/' + cliCode, null, token)
     rmSync(cliDir, { recursive: true, force: true })
 
+    // 12. 分类后台可配：改设置 → 公开接口跟着变 → 上传校验按新清单走。
+    const defaults = await request('GET', '/api/store/categories', null)
+    // 默认分类清单（内置四类）。
+    assert(
+      JSON.stringify(defaults.payload.data.categories) === JSON.stringify(['开发工具', '效率办公', '媒体处理', '系统工具']),
+      '默认分类清单不对：' + JSON.stringify(defaults.payload.data.categories)
+    )
+    const categoryCode = 'smoke_category'
+    // 用自定义分类上传的插件编码。
+    await request('PUT', '/api/admin/system/settings', { settings: { STORE_CATEGORIES: '开发工具,效率办公,生活服务' } }, founderToken)
+    const custom = await request('GET', '/api/store/categories', null)
+    // 改完之后公开接口给出的清单。
+    assert(
+      JSON.stringify(custom.payload.data.categories) === JSON.stringify(['开发工具', '效率办公', '生活服务']),
+      '改了分类设置公开接口没跟着变：' + JSON.stringify(custom.payload.data.categories)
+    )
+    const withCategory = (files, category) => files.map((file) => (
+      file.path === 'manifest.json' ? { ...file, content: file.content.replace('"开发工具"', '"' + category + '"') } : file
+    ))
+    const customUploaded = await uploadZip(categoryCode, await buildPackageZip(withCategory(buildPackageFiles(categoryCode, '1.0.0'), '生活服务')), token)
+    // 新清单里分类的上传结果。
+    assert(customUploaded.payload.data.category === '生活服务', '自定义分类没写进记录：' + customUploaded.payload.data.category)
+    // 已经不在清单里的分类必须被拒。
+    await uploadZip(categoryCode, await buildPackageZip(withCategory(buildPackageFiles(categoryCode, '2.0.0'), '媒体处理')), token, [400])
+    // 运营属性那条路（后台运营下拉）同样只认当前清单。
+    const curated = await request('PUT', '/api/dev/plugins/' + categoryCode + '/curation', { category: '生活服务' }, founderToken)
+    // 改到清单内分类的运营结果。
+    assert(curated.payload.data.category === '生活服务', '运营属性没接受清单内的分类：' + curated.payload.data.category)
+    await request('PUT', '/api/dev/plugins/' + categoryCode + '/curation', { category: '系统工具' }, founderToken, [400])
+    // 清空覆盖 → 回落到内置四类。
+    await request('PUT', '/api/admin/system/settings', { settings: { STORE_CATEGORIES: null } }, founderToken)
+    const restored = await request('GET', '/api/store/categories', null)
+    // 清空设置之后的清单。
+    assert(
+      JSON.stringify(restored.payload.data.categories) === JSON.stringify(['开发工具', '效率办公', '媒体处理', '系统工具']),
+      '清空分类设置后没有回落到默认清单：' + JSON.stringify(restored.payload.data.categories)
+    )
+    await request('DELETE', '/api/dev/plugins/' + categoryCode, null, token)
+
     console.log('smoke-store: ok')
   } finally {
     if (process.platform === 'win32' && child.pid) {

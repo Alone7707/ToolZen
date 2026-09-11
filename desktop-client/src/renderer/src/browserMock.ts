@@ -650,6 +650,8 @@ function createBrowserApi(): ToolZenApi {
       return item
     },
     reportStoreDownload: async () => true,
+    // 浏览器预览没有后端可问，直接给内置四类。
+    getStoreCategories: async () => ['开发工具', '效率办公', '媒体处理', '系统工具'],
     deletePlugin: async (code) => {
       const data = readBrowserData()
       // Current preview data.
