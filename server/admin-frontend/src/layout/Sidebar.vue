@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { isDeveloper } from '../session'
 import { isDark } from '../stores/theme'
-import { visibleNavigationRoutes, NAV_ICONS } from './navigation'
+import { visibleNavigationGroups, NAV_ICONS } from './navigation'
 
 /**
  * 侧边栏导航。
@@ -21,6 +21,21 @@ const router = useRouter()
 
 /** 当前选中的菜单项。用数组是 a-menu 的要求。 */
 const selectedKeys = computed(() => [String(route.name || '')])
+
+/** 展开着的二级菜单。 */
+const openKeys = ref<string[]>([])
+
+/** 当前页面所在的那一组，用来把它默认展开。 */
+const activeGroupKey = computed(() => {
+  const group = visibleNavigationGroups.value.find((item) => item.items.some((child) => child.name === route.name))
+  // 命中当前路由的分组。
+  return group && group.items.length > 1 ? group.key : ''
+})
+
+// 切页面时把当前那一组展开；用户手动收起过的组，下一次切到别处再回来会重新展开。
+watch([activeGroupKey, () => props.collapsed], () => {
+  openKeys.value = activeGroupKey.value ? [activeGroupKey.value] : []
+}, { immediate: true })
 
 /** 点菜单跳转。 */
 function handleSelect(info: { key: string | number }): void {
@@ -41,16 +56,33 @@ function handleSelect(info: { key: string | number }): void {
       mode="inline"
       :theme="isDark ? 'dark' : 'light'"
       :selected-keys="selectedKeys"
+      :open-keys="props.collapsed ? [] : openKeys"
       :inline-collapsed="props.collapsed"
       class="menu"
       @click="handleSelect"
+      @open-change="(keys: (string | number)[]) => { openKeys = keys.map(String) }"
     >
-      <a-menu-item v-for="item in visibleNavigationRoutes" :key="item.name">
-        <template #icon>
-          <component :is="NAV_ICONS[item.icon]" />
-        </template>
-        {{ item.title }}
-      </a-menu-item>
+      <template v-for="group in visibleNavigationGroups" :key="group.key">
+        <!-- 只有一个页面的分组摊平成一级菜单：为「概览」多套一层展开没有意义。 -->
+        <a-menu-item v-if="group.items.length === 1" :key="group.items[0].name">
+          <template #icon>
+            <component :is="NAV_ICONS[group.items[0].icon]" />
+          </template>
+          {{ group.items[0].title }}
+        </a-menu-item>
+        <a-sub-menu v-else :key="group.key">
+          <template #icon>
+            <component :is="NAV_ICONS[group.icon]" />
+          </template>
+          <template #title>{{ group.title }}</template>
+          <a-menu-item v-for="item in group.items" :key="item.name">
+            <template #icon>
+              <component :is="NAV_ICONS[item.icon]" />
+            </template>
+            {{ item.title }}
+          </a-menu-item>
+        </a-sub-menu>
+      </template>
     </a-menu>
   </div>
 </template>

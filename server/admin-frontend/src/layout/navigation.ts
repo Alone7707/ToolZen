@@ -105,3 +105,53 @@ function canViewNavigationItem(item: NavigationItem): boolean {
 export const visibleNavigationRoutes = computed(() => navigationRoutes.filter(
   canViewNavigationItem
 ))
+
+/**
+ * 一级菜单分组。
+ *
+ * 只写「分组 + 归到组里的路由 name」，条目本身仍从 router.ts 推导：加页面还是只改
+ * router.ts 那一处，分组只是菜单怎么摆的问题。只有一个子项的分组在渲染时摊平成一级菜单
+ * （「概览」单独挂一层展开没有意义），客户端那排筛选条也是同理。
+ */
+const NAV_GROUP_DEFINITIONS: { key: string; title: string; icon: string; names: string[] }[] = [
+  { key: 'dashboard', title: '概览', icon: 'dashboard', names: ['Dashboard'] },
+  { key: 'plugins', title: '插件', icon: 'plugins', names: ['Plugins', 'PluginCategories', 'DeveloperGuide'] },
+  { key: 'users', title: '用户与权限', icon: 'users', names: ['Users', 'DeveloperApplications', 'Permissions'] },
+  { key: 'support', title: '反馈与日志', icon: 'feedback', names: ['Feedback', 'Logs'] },
+  { key: 'system', title: '系统', icon: 'system', names: ['System', 'ApplicationReleases', 'SqliteManager'] }
+]
+
+/** 侧边栏/底栏共用的一级菜单项。 */
+export type NavigationGroup = {
+  key: string
+  title: string
+  icon: string
+  /** 组里的页面，顺序按上面分组表里写的来。 */
+  items: NavigationItem[]
+}
+
+/** 当前账号可见的一级菜单。 */
+export const visibleNavigationGroups = computed<NavigationGroup[]>(() => {
+  const visible = visibleNavigationRoutes.value
+  // 当前可见的全部业务页面。
+  const remaining = new Map(visible.map((item) => [item.name, item]))
+  // 还没归组的页面。
+  const groups: NavigationGroup[] = []
+  for (const definition of NAV_GROUP_DEFINITIONS) {
+    const items = definition.names
+      .map((name) => remaining.get(name))
+      .filter((item): item is NavigationItem => Boolean(item))
+    // 这一组里当前账号看得见的页面。
+    if (!items.length) continue
+    for (const item of items) remaining.delete(item.name)
+    groups.push({ key: definition.key, title: definition.title, icon: definition.icon, items })
+  }
+  // 没被任何分组提到的页面各自成一项补在最后：加了页面忘了归组，只会显得没归类，
+  // 不会从菜单里凭空消失。
+  for (const item of visible) {
+    if (!remaining.has(item.name)) continue
+    groups.push({ key: item.name, title: item.title, icon: item.icon, items: [item] })
+    remaining.delete(item.name)
+  }
+  return groups
+})
