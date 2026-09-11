@@ -4,7 +4,7 @@ import { dirname, extname, join, normalize, sep } from 'node:path'
 import JSZip from 'jszip'
 import type { AdminPermission } from './admin-permissions'
 import type { DbClient } from './db'
-import { getDb } from './db'
+import { getDb, getStorePackagesDir } from './db'
 import { upsert } from './db/sql'
 
 /**
@@ -248,8 +248,7 @@ const PACKAGE_ZIP_MAX_BYTES = 8 * 1024 * 1024
 /** 允许承载插件包 zip 的 Content-Type。 */
 const PACKAGE_ZIP_CONTENT_TYPES = ['application/zip', 'application/octet-stream']
 
-const storePackagesDir = join(process.cwd(), 'data', 'store-packages')
-// 上传插件包落盘目录：<code>/<version>/**。
+// 上传插件包落盘目录：<code>/<version>/**，位置见 db/index.ts 的 getStorePackagesDir。
 
 /**
  * 从数据库读取开发者商店插件列表。
@@ -1416,7 +1415,7 @@ export function registerStoreRoutes(app: Express, options: StoreModuleOptions): 
   // 宿主依赖。数据库连接统一走 getDb()，不再由宿主注入。
 
   /** 上传插件包静态托管（.js/.mjs 显式按 ES 模块 MIME 下发）。 */
-  app.use('/store-packages', express.static(storePackagesDir, {
+  app.use('/store-packages', express.static(getStorePackagesDir(), {
     setHeaders: (response, filePath) => {
       const extension = extname(filePath).toLowerCase()
       // 文件扩展名。
@@ -1630,7 +1629,7 @@ export function registerStoreRoutes(app: Express, options: StoreModuleOptions): 
       if (existing?.publishedVersion === manifest.version) {
         throw new StoreValidationError([`版本 ${manifest.version} 已发布，内容不可覆盖，请在 manifest 中递增 version`])
       }
-      const versionDir = join(storePackagesDir, code, manifest.version)
+      const versionDir = join(getStorePackagesDir(), code, manifest.version)
       // 版本落盘目录。
       const normalizedVersionDir = normalize(versionDir) + sep
       // 越界检查基准。
@@ -1948,7 +1947,7 @@ export function registerStoreRoutes(app: Express, options: StoreModuleOptions): 
       // 目标记录。
       if (record.builtin) throw new StoreValidationError(['内置插件随客户端交付，不能从后台删除'])
       await deleteDevStorePlugin(code)
-      rmSync(join(storePackagesDir, code), { recursive: true, force: true })
+      rmSync(join(getStorePackagesDir(), code), { recursive: true, force: true })
       response.json(ok(record, '已删除插件及其包文件'))
     } catch (error) {
       sendStoreError(response, error, '删除失败')

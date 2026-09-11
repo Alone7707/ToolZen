@@ -34,8 +34,9 @@ let baseUrl = 'http://127.0.0.1:' + port
 // Smoke server base URL.
 const storePluginsPath = join(process.cwd(), 'data', 'store-plugins.json')
 // Dev store records path.
-const storePackagesDir = join(process.cwd(), 'data', 'store-packages')
-// Uploaded packages dir.
+const storePackagesDir = join(smokeDataDir, 'store-packages')
+// 上传插件包的落盘目录。必须跟着 DATA_DIR 算：服务端就是这么定的，
+// 按 cwd 算会清错地方——真正被读的那个目录留着上一轮的残留。
 const timeoutMs = 30000
 // Server startup timeout.
 

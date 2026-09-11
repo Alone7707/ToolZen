@@ -733,6 +733,43 @@ export async function deleteBackup(name: string): Promise<BackupsInfo> {
 }
 
 /**
+ * 把一份已有备份暂存为「待还原」，重启服务后生效（创始人）。
+ *
+ * 服务端刻意只暂存不当场换：换库会把正在操作的管理员自己的账号也换掉，中途失败留下
+ * 半截状态时，后台自己也跑在那个库上，连报错都没地方显示。详见 server/src/restore.ts。
+ */
+export async function stageBackupRestore(name: string): Promise<BackupsInfo> {
+  return request('POST', `/api/admin/system/backups/${encodeURIComponent(name)}/restore`)
+}
+
+/** 取消已暂存、尚未生效的还原（创始人）。 */
+export async function cancelBackupRestore(): Promise<BackupsInfo> {
+  return request('DELETE', '/api/admin/system/restore')
+}
+
+/**
+ * 上传一个还原包并暂存（创始人）。
+ *
+ * 正文直接是 File 对象，不先读成 ArrayBuffer：浏览器会流式发出去，几百 MB 的包不会
+ * 先在页面里占一份内存。文件名走查询串只是为了在页面上显示与记账，服务端会再清洗一遍。
+ */
+export async function uploadBackupRestore(file: File): Promise<BackupsInfo> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/octet-stream' }
+  // 请求头。
+  const token = getToken()
+  // 当前令牌。
+  if (token) headers.Authorization = 'Bearer ' + token
+
+  const response = await fetch(
+    resolveApiUrl(`/api/admin/system/restore/upload?name=${encodeURIComponent(file.name)}`),
+    { method: 'POST', headers, body: file }
+  )
+  // HTTP 响应。
+
+  return readEnvelope<BackupsInfo>(response)
+}
+
+/**
  * 下载备份文件。
  *
  * 走不了上面的 request()：它无条件 JSON.parse 响应体，而这里回的是二进制库文件。

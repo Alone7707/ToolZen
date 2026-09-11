@@ -28,6 +28,21 @@ export function getRuntimeConfigFile(): string {
   return join(getDataDir(), 'runtime-config.json')
 }
 
+/**
+ * 插件包落盘目录：`<数据目录>/store-packages/<插件 code>/<版本>/**`。
+ *
+ * 必须走 getDataDir() 而不是 `process.cwd()`：DATA_DIR 被指到别处时（Docker 里就是
+ * `/app/data`），库、插件包、备份必须待在同一卷里——它们要被同一个压缩包一起备份、
+ * 一起还原。Docker 下 cwd 恰好也是 /app，两种算法结果相同，所以这个差别一直没暴露；
+ * 换个目录部署就会分家，表现为备份包里没有插件包。
+ *
+ * 只在函数里算、不在模块顶层求值：ESM 的 import 先于模块体执行，而 DATA_DIR 是
+ * main.ts 的 loadEnvFiles() 在模块体里才写进 process.env 的，顶层求值会读到空值。
+ */
+export function getStorePackagesDir(): string {
+  return join(getDataDir(), 'store-packages')
+}
+
 /** 读取运行时配置，文件不存在或损坏时返回空配置。 */
 export function readRuntimeConfig(): RuntimeConfig {
   const file = getRuntimeConfigFile()

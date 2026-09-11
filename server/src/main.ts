@@ -6,9 +6,11 @@ import jwt from 'jsonwebtoken'
 import dotenv from 'dotenv'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomBytes } from 'node:crypto'
-import { existsSync } from 'node:fs'
+import { closeSync, createWriteStream, existsSync, openSync, readSync, rmSync, statSync } from 'node:fs'
 import { join, relative } from 'node:path'
-import { getDb, initDb, isDbReady } from './db'
+import { Transform } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
+import { getDataDir, getDb, initDb, isDbReady } from './db'
 import type { DbClient, DbConnection } from './db'
 import { buildInClause, buildInsert, quoteIdentifier, upsert } from './db/sql'
 import { ensureSchema } from './db/schema'
@@ -22,7 +24,25 @@ import {
   resolveAdminPermissions,
   type AdminPermission
 } from './admin-permissions'
-import { BackupBusyError, createBackup, deleteBackup, getBackupDir, getBackupRetention, listBackups, resolveBackupPath } from './backup'
+import {
+  BackupBusyError,
+  createBackup,
+  deleteBackup,
+  getBackupDir,
+  getBackupRetention,
+  listBackups,
+  readBackupManifest,
+  resolveBackupPath
+} from './backup'
+import {
+  applyPendingRestore,
+  cancelRestore,
+  getPendingRestore,
+  getPendingRestoreDir,
+  stageRestore,
+  warnLegacyPackagesDir,
+  type AppliedRestore
+} from './restore'
 import {
   findOccupancy,
   listDeletedUsers,
@@ -727,15 +747,21 @@ function readDatabase(): Database {
   return requireRequestScope().database
 }
 
-/** 写入快照并增量持久化到数据库。 */
-async function writeDatabase(database: Database): Promise<void> {
-  const scope = requireRequestScope()
-  // 当前请求作用域。
+/**
+ * 写入快照并增量持久化到数据库。
+ *
+ * scope 只在启动期由调用方显式传入：那时候还没有任何请求，requireRequestScope() 拿不到东西
+ * （它读的是 AsyncLocalStorage，抛的是「请求未进入数据快照作用域」）。平时的调用点不传，
+ * 走请求作用域。
+ */
+async function writeDatabase(database: Database, scope?: RequestScope): Promise<void> {
+  const target = scope || requireRequestScope()
+  // 目标作用域。
   normalizeOwnedData(database)
   database.userPlugins = normalizeUserPlugins(database.plugins, database.userPlugins, database.users)
   database.plugins = applyUserPluginStates(database.plugins, database.userPlugins)
-  scope.database = database
-  await persistDatabase(scope)
+  target.database = database
+  await persistDatabase(target)
 }
 
 /** 将 JSON 字符串安全解析为对象。*/
@@ -1369,7 +1395,47 @@ function isDatabaseConnectionError(error: unknown): boolean {
 }
 
 /** 初始化存储层：连接数据库，失败则终止进程。 */
+/**
+ * 本次启动实际应用过的还原。
+ *
+ * 记在这里是因为时间差：还原发生在库打开**之前**，那时候既没有数据库连接也没有内存快照，
+ * 写不进审计流水；等快照载入之后再回头把这条记录补上。补记进的是**还原之后**的那个库，
+ * 语义上也正是想要的——「这个库里发生过一次还原」这件事属于新库。
+ */
+let appliedRestoreOnBoot: AppliedRestore | null = null
+
+/**
+ * 把本次启动应用过的还原补记进审计流水。没有还原时什么都不做。
+ *
+ * 必须显式带上 scope：还原发生在库打开**之前**，那时候既没有请求也不在数据快照作用域里，
+ * readDatabase() / writeDatabase() 那套拿不到东西（会抛「请求未进入数据快照作用域」）。
+ * 补记进的是**还原之后**的那个库，语义上也正是想要的——「这个库里发生过一次还原」属于新库。
+ */
+async function logAppliedRestore(scope: RequestScope): Promise<void> {
+  const applied = appliedRestoreOnBoot
+  // 待补记的还原。
+  if (!applied) return
+  appliedRestoreOnBoot = null
+
+  appendLog(
+    scope.database,
+    'admin',
+    'db_restore',
+    `启动时应用了还原 ${applied.sourceName}（由 ${applied.requestedBy.username} 提交，换掉 ${applied.packageCount} 个插件包目录，原数据存底于 ${applied.rollbackDir}）`,
+    applied.requestedBy.id
+  )
+  await writeDatabase(scope.database, scope)
+}
+
 async function initializeStorage(): Promise<void> {
+  warnLegacyPackagesDir()
+  // 插件包目录若还留在旧位置，先说一句——不然表现为「插件包全没了」，比文件放错地方更难查。
+
+  appliedRestoreOnBoot = await applyPendingRestore()
+  // 还原必须排在 initializeDatabase() 之前：initDb() 一开库，换文件就没意义了，
+  // 而且这个进程里还常驻着一份数据库快照，它会用旧快照继续往新文件上写。
+  // 应用失败会抛出，启动中止——宁可不启动，也不要带着半截状态对外服务。
+
   let lastError: unknown = null
   // 最近一次数据库初始化错误。
   const retries = Math.max(1, dbConnectRetries)
@@ -1377,7 +1443,11 @@ async function initializeStorage(): Promise<void> {
   for (let attempt = 1; attempt <= retries; attempt += 1) {
     try {
       await initializeDatabase()
-      await persistDatabase(await loadRequestScope())
+      const scope = await loadRequestScope()
+      // 启动期的数据快照作用域，补记还原流水时要复用它。
+      await persistDatabase(scope)
+      await logAppliedRestore(scope)
+      // 快照就绪之后才能补记还原这条流水。
       return
     } catch (error) {
       lastError = error
@@ -3578,6 +3648,9 @@ app.post('/api/admin/system/settings/image', async (request, response) => {
  *
  * canDownload 逐个账号算而不是一个全局开关：这一页普通管理员也能进，
  * 但「把整库副本拿出去」是比「进后台」更高一档的动作，页面得据此决定按钮的死活。
+ *
+ * canRestore 与 canDownload 同为创始人专属，而且比它更狠：下载只是把账号库拿走，
+ * 还原是把整个库**换掉**，包括「谁是管理员」这件事本身。同一条闸门，理由写在下面对应的接口上。
  */
 function describeBackups(admin: User) {
   return {
@@ -3586,6 +3659,9 @@ function describeBackups(admin: User) {
     dir: getBackupDir(),
     retention: getBackupRetention(),
     canDownload: canManageAdmins(admin),
+    canRestore: canManageAdmins(admin),
+    /** 已暂存、待下次重启生效的还原任务；没有则为 null。 */
+    pendingRestore: getPendingRestore(),
     items: listBackups()
   }
 }
@@ -3711,6 +3787,209 @@ app.delete('/api/admin/system/backups/:name', async (request, response) => {
   await writeDatabase(database)
 
   response.json(ok(describeBackups(admin), `已删除 ${name}`))
+})
+
+/** 还原包上传的大小上限。整套数据（库 + 插件包）打出来通常只有几 MB，512MB 是防呆而不是实需。 */
+const RESTORE_UPLOAD_MAX_BYTES = 512 * 1024 * 1024
+
+/** 上传还原包时的临时落点：以 `.` 开头，不属于备份目录，也不参与任何保留策略。 */
+function restoreUploadTempPath(): string {
+  return join(getDataDir(), '.restore-upload')
+}
+
+/** 读一个文件开头的若干字节，用于辨认格式。整包读进来只为看 16 字节不划算。 */
+function readFileHead(file: string, length: number): Buffer {
+  const handle = openSync(file, 'r')
+  // 文件句柄。
+  try {
+    const buffer = Buffer.alloc(length)
+    // 读取缓冲。
+    const read = readSync(handle, buffer, 0, length, 0)
+    return buffer.subarray(0, read)
+  } finally {
+    closeSync(handle)
+  }
+}
+
+/** 上传时的展示名：只用于记账与审计，所以去掉分隔符并砍掉长度，不让它带任何路径含义。 */
+function sanitizeUploadName(raw: unknown): string {
+  const name = String(raw || '').trim().replace(/[\\/]/g, '').slice(0, 120)
+  // 清洗后的名字。
+  return name || '上传的还原包'
+}
+
+/**
+ * 管理员：把一份已有的备份暂存为「待还原」，下次启动时生效。
+ *
+ * 为什么只暂存、不当场换：换库等于把正在操作的管理员自己的账号也一并换掉，中途失败会留下
+ * 一半新一半旧的状态，而后台本身就跑在这个库上，连个显示错误的地方都没有。完整的理由写在
+ * server/src/restore.ts 的模块注释里。
+ *
+ * 这一道闸与下载同级（只看创始人）。下载是把账号库拿走，还原是把它换掉——包括换掉
+ * 「谁是管理员」这件事本身。能理解成「能下载的人自然能还原」的说法不成立：
+ * 下载是可审计的一次拷贝，还原是覆盖，出了错没有第二次机会。
+ */
+app.post('/api/admin/system/backups/:name/restore', async (request, response) => {
+  const admin = requireAdminPermission(request, response, 'system.backups')
+  // 当前具备备份管理权限的管理员。
+  if (!admin) return
+  if (!canManageAdmins(admin)) {
+    response.status(403).json({ code: 403, message: '还原会替换整个账号库，只有创始人可以操作', data: null })
+    return
+  }
+
+  const name = String(request.params.name || '')
+  // 待还原的备份文件名。resolveBackupPath 里有白名单正则 + 目录包含检查，越界的一律当不存在。
+  const filePath = resolveBackupPath(name)
+  // 目标文件的绝对路径。
+  if (!filePath) {
+    response.status(404).json({ code: 404, message: '备份文件不存在', data: null })
+    return
+  }
+
+  const kind = name.endsWith('.zip') ? 'full' : 'db'
+  // 备份形态。
+  // 完整包先把清单读一遍：格式不对当场拒掉，别等到下次启动、服务都起不来的时候才发现。
+  if (kind === 'full') {
+    try {
+      await readBackupManifest(filePath)
+    } catch (error) {
+      response.status(400).json({
+        code: 400,
+        message: error instanceof Error ? error.message : '备份包无法解析',
+        data: null
+      })
+      return
+    }
+  }
+
+  stageRestore(filePath, {
+    sourceName: name,
+    kind,
+    sizeBytes: statSync(filePath).size,
+    requestedAt: new Date().toISOString(),
+    requestedBy: { id: admin.id, username: admin.username }
+  })
+
+  const database = readDatabase()
+  // 当前数据库。
+  appendLog(database, 'admin', 'db_restore', `暂存还原 ${name}（${kind === 'full' ? '库与插件包' : '仅数据库'}），下次启动生效`, admin.id)
+  await writeDatabase(database)
+
+  response.json(ok(describeBackups(admin), `已暂存 ${name}，重启服务后生效`))
+})
+
+/**
+ * 管理员：上传一个还原包并暂存。
+ *
+ * 这条路是给「服务器已经重建、本机没有任何备份」准备的——后台自己列出备份的前提是
+ * 数据目录还在，而那种情况下它多半已经不在了。
+ *
+ * 正文按流写盘，不用 express.json / express.raw：那两个都是先把整个请求体收进内存再交给
+ * 处理器，几百 MB 的上传能直接把进程撑爆。这里边收边写、边数字节，超限就掐断。
+ */
+app.post('/api/admin/system/restore/upload', async (request, response) => {
+  const admin = requireAdminPermission(request, response, 'system.backups')
+  // 当前具备备份管理权限的管理员。
+  if (!admin) return
+  if (!canManageAdmins(admin)) {
+    response.status(403).json({ code: 403, message: '还原会替换整个账号库，只有创始人可以操作', data: null })
+    return
+  }
+
+  const temp = restoreUploadTempPath()
+  // 上传临时文件。
+  let written = 0
+  // 已接收字节数。
+  const counter = new Transform({
+    transform(chunk, _encoding, callback) {
+      written += chunk.length
+      if (written > RESTORE_UPLOAD_MAX_BYTES) {
+        callback(new Error('还原包超过 512MB 上限'))
+        return
+      }
+      callback(null, chunk)
+    }
+  })
+
+  try {
+    await pipeline(request, counter, createWriteStream(temp, { flags: 'w' }))
+  } catch (error) {
+    rmSync(temp, { force: true })
+    const reason = error instanceof Error ? error.message : String(error)
+    // 原因要透出来：超限、磁盘满、连接断掉，处理方式完全不同。
+    response.status(400).json({ code: 400, message: '还原包接收失败：' + reason, data: null })
+    return
+  }
+
+  try {
+    const head = readFileHead(temp, 16)
+    // 文件头。
+    const isZip = head.subarray(0, 4).toString('latin1') === 'PK'
+    // 是不是 zip。
+    const isSqlite = head.subarray(0, 15).toString('latin1') === 'SQLite format 3'
+    // 是不是裸库文件。
+
+    if (!isZip && !isSqlite) {
+      response.status(400).json({ code: 400, message: '无法识别的文件：既不是完整备份包（zip），也不是 SQLite 库文件', data: null })
+      return
+    }
+
+    const kind = isZip ? 'full' : 'db'
+    // 上传的形态。
+    if (isZip) {
+      // 与「暂存已有备份」同一道校验：清单读不出来的包不许进暂存区。
+      await readBackupManifest(temp)
+    }
+
+    const sourceName = sanitizeUploadName(request.query.name)
+    // 展示用文件名。
+    stageRestore(temp, {
+      sourceName,
+      kind,
+      sizeBytes: written,
+      requestedAt: new Date().toISOString(),
+      requestedBy: { id: admin.id, username: admin.username }
+    })
+
+    const database = readDatabase()
+    // 当前数据库。
+    appendLog(database, 'admin', 'db_restore', `上传并暂存还原包 ${sourceName}（${written} 字节，${kind === 'full' ? '库与插件包' : '仅数据库'}），下次启动生效`, admin.id)
+    await writeDatabase(database)
+
+    response.json(ok(describeBackups(admin), `已暂存 ${sourceName}，重启服务后生效`))
+  } catch (error) {
+    response.status(400).json({ code: 400, message: error instanceof Error ? error.message : '还原包校验失败', data: null })
+  } finally {
+    rmSync(temp, { force: true })
+  }
+})
+
+/** 管理员：取消已暂存、尚未生效的还原。 */
+app.delete('/api/admin/system/restore', async (request, response) => {
+  const admin = requireAdminPermission(request, response, 'system.backups')
+  // 当前具备备份管理权限的管理员。
+  if (!admin) return
+  if (!canManageAdmins(admin)) {
+    response.status(403).json({ code: 403, message: '还原会替换整个账号库，只有创始人可以操作', data: null })
+    return
+  }
+
+  const pending = getPendingRestore()
+  // 当前待还原的任务。
+  if (!pending) {
+    response.status(404).json({ code: 404, message: '当前没有待生效的还原', data: null })
+    return
+  }
+
+  cancelRestore()
+
+  const database = readDatabase()
+  // 当前数据库。
+  appendLog(database, 'admin', 'db_restore', `取消待生效的还原 ${pending.sourceName}`, admin.id)
+  await writeDatabase(database)
+
+  response.json(ok(describeBackups(admin), `已取消还原 ${pending.sourceName}`))
 })
 
 app.post('/api/auth/logout', async (request, response) => {

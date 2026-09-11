@@ -6,11 +6,14 @@ import SectionBlock from '../components/SectionBlock.vue'
 import SettingGroupBlock from '../components/SettingGroupBlock.vue'
 import SettingsNotices from '../components/SettingsNotices.vue'
 import {
+  cancelBackupRestore,
   createBackup,
   deleteBackup,
   downloadBackup,
   fetchBackups,
-  saveBlobAsFile
+  saveBlobAsFile,
+  stageBackupRestore,
+  uploadBackupRestore
 } from '../api'
 import { useSettingEditor } from '../composables/useSettingEditor'
 import { formatBytes, formatTime } from '../format'
@@ -60,8 +63,85 @@ const deleteTarget = ref<BackupFile | null>(null)
 const deletingName = ref('')
 // 正在删除的备份文件名。
 
+const restoreTarget = ref<BackupFile | null>(null)
+// 待还原的备份，非空时弹确认框。
+const restoreConfirmText = ref('')
+// 确认框里手打的文件名。要求逐字打对才放行，见下面 confirmRestore 的注释。
+const restoring = ref(false)
+// 正在提交暂存。
+const cancelingRestore = ref(false)
+// 正在取消已暂存的还原。
+const uploadingRestore = ref(false)
+// 正在上传还原包。
+const restoreError = ref('')
+// 还原相关的错误提示。与备份区的 backupError 分开：还原出错不该把列表那块的提示顶掉。
+
 /** 备份行上按钮的尺寸。手机端不用 small：24px 高的按钮在触屏上按不准。 */
 const actionSize = computed<'small' | 'middle'>(() => (isMobile.value ? 'middle' : 'small'))
+
+/** 手打的文件名是否与待还原的那份对得上。对不上就不让点确认。 */
+const restoreConfirmMatches = computed(() =>
+  Boolean(restoreTarget.value) && restoreConfirmText.value.trim() === restoreTarget.value?.name
+)
+
+/** 打开还原确认框。每次重开都把上一轮输过的字清掉。 */
+function openRestore(file: BackupFile): void {
+  restoreTarget.value = file
+  restoreConfirmText.value = ''
+  restoreError.value = ''
+}
+
+/** 提交暂存。 */
+async function confirmRestore(): Promise<void> {
+  const target = restoreTarget.value
+  // 待还原的备份。
+  if (!target || !restoreConfirmMatches.value) return
+
+  restoring.value = true
+  restoreError.value = ''
+  try {
+    backups.value = await stageBackupRestore(target.name)
+    restoreTarget.value = null
+    message.success(`已暂存 ${target.name}，重启服务后生效`)
+  } catch (caught) {
+    restoreError.value = caught instanceof Error ? caught.message : '暂存还原失败'
+  } finally {
+    restoring.value = false
+  }
+}
+
+/** 取消已暂存、尚未生效的还原。 */
+async function cancelPendingRestore(): Promise<void> {
+  cancelingRestore.value = true
+  restoreError.value = ''
+  try {
+    backups.value = await cancelBackupRestore()
+    message.success('已取消待生效的还原')
+  } catch (caught) {
+    restoreError.value = caught instanceof Error ? caught.message : '取消还原失败'
+  } finally {
+    cancelingRestore.value = false
+  }
+}
+
+/**
+ * 上传还原包并暂存。
+ *
+ * before-upload 返回 false 是 antd 里「我自己传，你别动」的写法——与图片上传那处同一个套路。
+ */
+async function handleRestoreUpload(file: File): Promise<boolean> {
+  uploadingRestore.value = true
+  restoreError.value = ''
+  try {
+    backups.value = await uploadBackupRestore(file)
+    message.success(`已暂存 ${file.name}，重启服务后生效`)
+  } catch (caught) {
+    restoreError.value = caught instanceof Error ? caught.message : '还原包上传失败'
+  } finally {
+    uploadingRestore.value = false
+  }
+  return false
+}
 
 /**
  * 拉取备份列表。
@@ -144,6 +224,16 @@ onMounted(refreshAll)
 <template>
   <PageHeader title="数据备份" subtitle="整库副本的生成、留存与下载">
     <template #actions>
+      <!-- 上传入口放在页头：它是「服务器已经重建、本机没有任何备份」时唯一的还原路子，
+           那种情况下列表里本来就没东西可点。 -->
+      <a-upload
+        v-if="backups?.canRestore"
+        :show-upload-list="false"
+        :before-upload="handleRestoreUpload"
+        accept=".zip,.db,application/zip,application/octet-stream"
+      >
+        <a-button :loading="uploadingRestore">上传还原包</a-button>
+      </a-upload>
       <a-button :loading="editor.loading || backupsLoading" @click="refreshAll">刷新</a-button>
     </template>
   </PageHeader>
@@ -161,11 +251,50 @@ onMounted(refreshAll)
     <a-spin :spinning="editor.loading">
       <template v-if="editor.info">
         <p class="pane-desc">
-          把整个数据库存成一份独立的库文件，用户、插件、配置、日志都在里面，不用停服。
-          自动保留最近 {{ backups?.retention ?? 10 }} 份，超出的从最旧的删起。
+          每次备份产出的是一个压缩包：整个数据库（用户、插件、配置、日志）加上全部插件包。
+          两者必须一起走——库里的插件只有元数据，包体在数据目录下，只备库的话还原出来是一堆
+          「商店里看得见、点进去取不到」的插件。备份过程不用停服，自动保留最近
+          {{ backups?.retention ?? 10 }} 份，超出的从最旧的删起。
         </p>
 
         <a-alert v-if="backupError" type="error" :message="backupError" show-icon closable class="alert" @close="backupError = ''" />
+        <a-alert v-if="restoreError" type="error" :message="restoreError" show-icon closable class="alert" @close="restoreError = ''" />
+
+        <!--
+          待生效的还原必须一眼看得见：它是个「下次重启就会发生」的定时事件，
+          而重启这个动作通常由别人（或 Docker）在别的时间点做。藏进列表里等于埋雷。
+        -->
+        <a-alert
+          v-if="backups?.pendingRestore"
+          type="warning"
+          show-icon
+          class="alert"
+          message="已暂存一份还原，重启服务后生效"
+        >
+          <template #description>
+            <p class="pending-line">
+              待还原：<span class="mono break">{{ backups.pendingRestore.sourceName }}</span>
+              （{{ backups.pendingRestore.kind === 'full' ? '数据库与插件包' : '仅数据库' }} ·
+              {{ formatBytes(backups.pendingRestore.sizeBytes) }}）
+            </p>
+            <p class="pending-line">
+              由 {{ backups.pendingRestore.requestedBy.username }} 于
+              {{ formatTime(backups.pendingRestore.requestedAt) }} 提交。
+              重启之后，这个库连同「谁是管理员」都会回到那一刻的状态——
+              若那次之后有过编辑、部署或发布，它们会被一并覆盖掉。
+            </p>
+            <a-button
+              v-if="backups.canRestore"
+              danger
+              size="small"
+              class="pending-cancel"
+              :loading="cancelingRestore"
+              @click="cancelPendingRestore"
+            >
+              取消这份还原
+            </a-button>
+          </template>
+        </a-alert>
 
         <SettingGroupBlock
           v-if="maintenanceItems.length"
@@ -202,9 +331,20 @@ onMounted(refreshAll)
               <div v-for="file in backups.items" :key="file.name" class="field backup">
                 <div class="backup-info">
                   <span class="mono break">{{ file.name }}</span>
-                  <span class="backup-meta">{{ formatTime(file.createdAt) }} · {{ formatBytes(file.sizeBytes) }}</span>
+                  <span class="backup-meta">
+                    {{ formatTime(file.createdAt) }} · {{ formatBytes(file.sizeBytes) }} ·
+                    {{ file.kind === 'full' ? '数据库 + 插件包' : '仅数据库（旧版备份）' }}
+                  </span>
                 </div>
                 <div class="backup-actions">
+                  <a-button
+                    v-if="backups.canRestore"
+                    :size="actionSize"
+                    :disabled="restoring || uploadingRestore"
+                    @click="openRestore(file)"
+                  >
+                    还原…
+                  </a-button>
                   <a-button
                     v-if="canManageBackups && backups.canDownload"
                     :size="actionSize"
@@ -253,6 +393,50 @@ onMounted(refreshAll)
         将从服务器上删除 <span class="mono break">{{ deleteTarget?.name }}</span>。
       </p>
       <p class="muted">此操作不可撤销。如果这是唯一一份备份，删掉后就没有回滚点了。</p>
+    </a-modal>
+
+    <!--
+      还原的确认框刻意比删除那一个重：删除删掉的是一份备份（还有别份），
+      还原换掉的是**整套正在用的数据**，而且换完之后这个库里的账号、权限、配置
+      全部回到那一刻——包括点下这个按钮的人自己是不是还有权限登进来。
+      所以要求手打文件名：让手指做一件不能靠回车带过的事。
+    -->
+    <a-modal
+      :open="Boolean(restoreTarget)"
+      title="还原这份备份"
+      ok-text="暂存这次还原"
+      cancel-text="取消"
+      :ok-button-props="{ danger: true, disabled: !restoreConfirmMatches }"
+      :confirm-loading="restoring"
+      :width="520"
+      @ok="confirmRestore"
+      @cancel="restoreTarget = null"
+    >
+      <a-alert
+        type="warning"
+        show-icon
+        class="alert"
+        message="这一步不换数据，只是把包暂存起来"
+        description="确认之后还需要重启服务才会生效。刻意分成两步：换库等于把正在操作的管理员自己的账号也一并换掉，中途失败会留下一半新一半旧的状态，而后台本身就跑在这个库上。"
+      />
+
+      <p class="confirm">
+        将还原 <span class="mono break">{{ restoreTarget?.name }}</span>
+        （{{ restoreTarget?.kind === 'full' ? '数据库 + 插件包' : '仅数据库' }}，
+        {{ restoreTarget ? formatBytes(restoreTarget.sizeBytes) : '' }}）。
+      </p>
+      <p class="muted">
+        重启后，用户、插件、配置、日志全部回到备份那一刻。
+        {{ restoreTarget?.kind === 'full'
+          ? '插件包也会一并换掉：备份之后新上架的插件会消失，改动过的包会退回旧版本。'
+          : '这是旧版备份，只换数据库，当前的插件包保持不动。' }}
+        现有数据会先存一份到 <span class="mono">backups/pre-restore-*</span> 下。
+      </p>
+
+      <p class="confirm-label">
+        输入文件名以确认：<span class="mono break">{{ restoreTarget?.name }}</span>
+      </p>
+      <a-input v-model:value="restoreConfirmText" :placeholder="restoreTarget?.name" allow-clear />
     </a-modal>
   </template>
 </template>
@@ -317,6 +501,21 @@ onMounted(refreshAll)
 
 .confirm {
   margin: 0 0 8px;
+}
+
+.confirm-label {
+  margin: 14px 0 6px;
+  font-size: 13px;
+}
+
+/* 待还原横幅里的两段说明各自成行：挤在一行会在窄屏上糊成一团。 */
+.pending-line {
+  margin: 0 0 6px;
+  line-height: 1.6;
+}
+
+.pending-cancel {
+  margin-top: 2px;
 }
 
 .placeholder {

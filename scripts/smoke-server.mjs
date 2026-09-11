@@ -1,8 +1,9 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { createServer } from 'node:net'
 import { createRequire } from 'node:module'
-import { rmSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import JSZip from 'jszip'
 
 const require = createRequire(join(process.cwd(), 'server/package.json'))
 // 从 server 的依赖树解析 dotenv（pnpm workspace 不会提升到仓库根）。
@@ -38,6 +39,11 @@ const smokeImageBedUrl = 'https://smoke-image-bed.invalid'
 // 冒烟环境的图床地址。必须显式钉住：配置写入用例要断言「撤销覆盖后回落到环境变量的这个值」，
 // 不钉的话本机 .env 里配了什么都会左右断言结果。
 const smokeSmtpPassword = 'smoke-smtp-password-must-not-leak'
+// 冒烟环境的 SMTP 口令，用于验证密钥类配置既不回给前端也不进审计流水。
+const smokePackageCode = 'smoke_restore_fixture'
+// 备份/还原用例放进去的插件包标识（目录名与包名都用它）。
+const smokePackageBody = 'export default { name: "smoke restore fixture" }\n'
+// 上面那个插件的包体内容。还原之后要比对它，确认搬回来的是同一份。'
 // 用来探「密钥不出进程」的哨兵值。它会被写进配置，然后在返回体与操作日志里逐个字面量搜。
 
 /** 探测端口能否真正绑定：Windows 上 WinNAT 保留区间会直接 EACCES。 */
@@ -709,7 +715,9 @@ async function verifySettingGroupPermissions(founderToken, adminId, adminToken) 
   console.log('设置分组鉴权校验通过：只有本组权限时本组可写、另外三组与图片上传各得 403、混合请求整发被拒')
 }
 
-/** 带令牌发一个不解析响应体的请求：下载回的是二进制，穿越探测回的可能是反代的 HTML。 */
+/**
+ * 带令牌发一个不解析响应体的请求：下载回的是二进制，穿越探测回的可能是反代的 HTML。
+ */
 async function rawGet(path, token) {
   const headers = {}
   // 请求头。
@@ -717,16 +725,41 @@ async function rawGet(path, token) {
   return await fetch(baseUrl + path, { headers })
 }
 
+/** 发一个正文是原始字节的请求：上传还原包走的就是这条路，正文不是 JSON 信封。 */
+async function requestRaw(method, path, buffer, token, expectedStatuses = [200]) {
+  const headers = { 'Content-Type': 'application/octet-stream' }
+  // 请求头。
+  if (token) headers.Authorization = 'Bearer ' + token
+
+  const response = await fetch(baseUrl + path, { method, headers, body: buffer })
+  // HTTP 响应。
+  const text = await response.text()
+  // 响应正文。
+  const payload = text ? JSON.parse(text) : null
+  // 解析后的信封。
+  assert(
+    expectedStatuses.includes(response.status),
+    method + ' ' + path + ' expected ' + expectedStatuses.join('/') + ' but got ' + response.status + ': ' + text
+  )
+  return { status: response.status, payload }
+}
+
 /**
  * 数据库备份：建 → 列 → 下载 → 删，以及不该放行的那几条。
  *
- * 重点不在「能备份」，而在这三条：下载回来的必须是一个真的 SQLite 库（不是空文件，
- * 也不是被 send 猜成别的类型的东西）；文件名只认白名单，编码过的 ../ 一律当不存在；
- * 取走整库这个动作必须留痕。冒烟跑完把自己建的那份删掉，不给 data/backups 里留垃圾。
+ * 重点不在「能备份」，而在这几条：下载回来的必须是一个结构正确的完整包（清单在、库在里面
+ * 且是真的 SQLite、插件包在列，而不是一个空的 zip）；文件名只认白名单，编码过的 ../
+ * 一律当不存在；取走整套数据这个动作必须留痕。冒烟跑完把自己建的那份删掉。
  */
 async function verifyBackups(founderToken) {
   await request('GET', '/api/admin/system/backups', null, null, [401])
   await request('POST', '/api/admin/system/backups', null, null, [401])
+
+  // 放一个可辨认的插件包进去，用来验证「包跟着库一起进压缩包」。
+  // 没有它的话，这个用例在一个插件包目录本来就空的实例上会全绿地放过漏包。
+  const fixtureDir = join(smokeDataDir, 'store-packages', smokePackageCode, '1.0.0')
+  mkdirSync(fixtureDir, { recursive: true })
+  writeFileSync(join(fixtureDir, 'index.js'), smokePackageBody, 'utf8')
 
   const listed = await request('GET', '/api/admin/system/backups', null, founderToken)
   const info = listed.payload.data
@@ -734,17 +767,19 @@ async function verifyBackups(founderToken) {
   assert(info && typeof info.dir === 'string' && info.dir, '备份信息缺少落盘目录')
   assert(info.retention > 0, `保留份数应为正数，实际 ${info.retention}`)
   assert(info.canDownload === true, '创始人应当可以下载备份')
+  assert(info.canRestore === true, '创始人应当可以还原备份')
+  assert(info.pendingRestore === null, '刚启动时不该有待生效的还原')
   assert(Array.isArray(info.items), '备份信息缺少 items')
 
   const created = await request('POST', '/api/admin/system/backups', null, founderToken)
   const file = created.payload.data.created
   // 刚生成的备份文件。
-  assert(file && /^toolzen-\d{8}-\d{6}(?:-\d+)?\.db$/.test(file.name), `备份文件名不符合约定：${file && file.name}`)
+  assert(file && /^toolzen-\d{8}-\d{6}(?:-\d+)?\.zip$/.test(file.name), `备份文件名不符合约定：${file && file.name}`)
+  assert(file.kind === 'full', `新建的备份应当是完整包，实际 ${file.kind}`)
   assert(file.sizeBytes > 0, '备份文件大小为 0，说明没真的写出来')
   assert(created.payload.data.items.some((entry) => entry.name === file.name), '新建的备份没有出现在列表里')
   assert(created.payload.data.items.length <= info.retention, `列表长度 ${created.payload.data.items.length} 超过了保留份数 ${info.retention}`)
 
-  // 下载回来的必须是一个独立可用的 SQLite 库：前 16 字节是固定魔数。
   const download = await rawGet(`/api/admin/system/backups/${file.name}/download`, founderToken)
   assert(download.ok, `下载备份失败：${download.status}`)
   assert(
@@ -753,8 +788,31 @@ async function verifyBackups(founderToken) {
   )
   const bytes = Buffer.from(await download.arrayBuffer())
   // 下载到的文件内容。
-  assert(bytes.subarray(0, 15).toString('latin1') === 'SQLite format 3', '下载到的不是 SQLite 库文件')
   assert(bytes.length === file.sizeBytes, `下载到 ${bytes.length} 字节，列表里报的是 ${file.sizeBytes}`)
+  assert(bytes.subarray(0, 4).toString('latin1') === 'PK', '下载到的不是一个 zip')
+
+  // 用真的解压器验结构，不靠搜字节：清单、库、插件包三样都要能解出来。
+  const zip = await JSZip.loadAsync(bytes)
+  const manifest = JSON.parse(await zip.file('manifest.json').async('string'))
+  assert(manifest.format === 'toolzen-backup', `清单格式不对：${manifest.format}`)
+  assert(manifest.packages.fileCount >= 1, '清单里记的插件包文件数为 0')
+
+  const databaseEntry = zip.file(manifest.database.name)
+  // 压缩包里的库条目。
+  assert(databaseEntry, `压缩包里没有清单声明的库条目 ${manifest.database.name}`)
+  const databaseBytes = await databaseEntry.async('nodebuffer')
+  assert(databaseBytes.subarray(0, 15).toString('latin1') === 'SQLite format 3', '压缩包里的库不是 SQLite 文件')
+
+  const fixtureEntry = zip.file(`store-packages/${smokePackageCode}/1.0.0/index.js`)
+  // 压缩包里的插件包条目。
+  assert(fixtureEntry, '压缩包里没有插件包；只备了库没备包')
+  assert((await fixtureEntry.async('string')) === smokePackageBody, '压缩包里的插件包内容对不上')
+
+  // 包内路径必须统一成 / 分隔。Windows 上拼路径会得到反斜杠，带进去的话这套备份
+  // 换到 Linux 上解出来的就是一整串名为 `store-packages\foo` 的怪文件。
+  const backslashEntries = Object.keys(zip.files).filter((entry) => entry.includes('\\'))
+  // 含反斜杠的条目。
+  assert(backslashEntries.length === 0, `压缩包内有反斜杠路径：${backslashEntries.join('、')}`)
 
   // 未登录不能下载，编码过的目录穿越一律 404（既不能读到库外文件，也不能靠报错区分存在与否）。
   assert((await rawGet(`/api/admin/system/backups/${file.name}/download`, null)).status === 401, '未登录竟然能下载备份')
@@ -776,7 +834,108 @@ async function verifyBackups(founderToken) {
     assert(details.includes(`${keyword} ${file.name}`), `${action}备份没有留下操作日志`)
   }
 
-  console.log('数据库备份校验通过：产物是可用的 SQLite 库、越界文件名与未登录下载被拒、建下删都留痕')
+  console.log('数据库备份校验通过：完整包含清单/库/插件包三样、越界文件名与未登录下载被拒、建下删都留痕')
+}
+
+/**
+ * 还原：暂存 → 重启 → 真的换掉库与插件包。
+ *
+ * 这是整条链路上唯一不能靠单点断言糊弄过去的地方——「暂存成功」和「重启后真的换回去了」
+ * 是两件事，只测前者的话，把 applyPendingRestore 整个删掉也照样绿。所以这里真的要重启一次
+ * 服务端：kill 掉子进程、用同一份环境重新拉起，再看数据是不是回到了备份那一刻。
+ *
+ * 顺序上排在最后：还原会把库退回备份那一刻，跑在它后面的用例会莫名其妙地失败。
+ */
+async function verifyRestore(founderToken, adminToken, adminId) {
+  // 一、先造出一个「可以辨认的旧状态」并备份：库里的图床地址 + 一个插件包文件。
+  const beforeValue = smokeImageBedUrl + '/before-restore'
+  await request('PUT', '/api/admin/system/settings', { settings: { IMAGE_BED_URL: beforeValue } }, founderToken)
+  const created = await request('POST', '/api/admin/system/backups', null, founderToken)
+  const backupName = created.payload.data.created.name
+  // 待还原的那份备份。
+
+  // 二、备份之后再做改动：这两个改动就是还原之后必须消失的东西。
+  const afterValue = smokeImageBedUrl + '/after-backup'
+  await request('PUT', '/api/admin/system/settings', { settings: { IMAGE_BED_URL: afterValue } }, founderToken)
+  rmSync(join(smokeDataDir, 'store-packages', smokePackageCode), { recursive: true, force: true })
+
+  // 三、闸门：还原与下载同级，只看创始人。临时管理员即便有 system.backups 也进不来。
+  await request('PUT', `/api/admin/users/${adminId}/role`, { role: 'admin' }, founderToken)
+  const denied = await request('POST', `/api/admin/system/backups/${backupName}/restore`, null, adminToken, [403])
+  // 被拒的还原请求。
+  assert(denied.payload.message.includes('创始人'), `还原被拒的理由应是仅限创始人，实际「${denied.payload.message}」`)
+  await request('PUT', `/api/admin/users/${adminId}/role`, { role: 'user' }, founderToken)
+
+  // 四、上传一个既不是 zip 也不是库的文件：必须当场拒掉，而不是等下次启动才发现起不来。
+  const garbage = await requestRaw('POST', '/api/admin/system/restore/upload', Buffer.from('这不是备份'), founderToken, [400])
+  assert(!garbage.payload.data, '垃圾文件竟然被暂存了')
+
+  // 四点五、上传一条**真的**备份包再取消掉。
+  // 这条走的是流式写盘（几百 MB 的上传不能先整个收进内存），只测拒绝分支的话，
+  // 把 pipeline 那段写坏了也照样绿。取消之后立刻回退到「没有待生效的还原」，
+  // 免得影响下面那条「从列表里挑一份」的路。
+  const uploadedBytes = readFileSync(join(smokeDataDir, 'backups', backupName))
+  // 备份包的实际字节。
+  const uploaded = await requestRaw(
+    'POST',
+    '/api/admin/system/restore/upload?name=' + encodeURIComponent(backupName),
+    uploadedBytes,
+    founderToken
+  )
+  assert(uploaded.payload.data.pendingRestore?.sourceName === backupName, '上传的还原包没有被暂存')
+  assert(
+    uploaded.payload.data.pendingRestore.sizeBytes === uploadedBytes.length,
+    `暂存记录的大小与实际不符：${uploaded.payload.data.pendingRestore.sizeBytes} vs ${uploadedBytes.length}`
+  )
+  const canceled = await request('DELETE', '/api/admin/system/restore', null, founderToken)
+  assert(canceled.payload.data.pendingRestore === null, '取消之后仍有待生效的还原')
+
+  // 五、暂存。这一步**不能**动任何数据。
+  const staged = await request('POST', `/api/admin/system/backups/${backupName}/restore`, null, founderToken)
+  assert(staged.payload.data.pendingRestore?.sourceName === backupName, '暂存后列表里没有待生效的还原')
+  const stillNow = await request('GET', '/api/admin/system', null, founderToken)
+  // 暂存之后、重启之前的图床地址。
+  assert(
+    findSetting(stillNow.payload.data.settings.items, 'IMAGE_BED_URL').value === afterValue,
+    '暂存阶段就把数据换掉了——这一步只该落到磁盘上'
+  )
+
+  // 六、重启。还原在开库之前应用。
+  const bootLog = await restartServer()
+  assert(bootLog.includes('已应用'), '启动日志里没有还原应用记录')
+  assert(bootLog.includes(backupName), '启动日志里的还原记录没有带上包名')
+
+  // 七、库回到了备份那一刻。
+  const restored = await request('GET', '/api/admin/system', null, founderToken)
+  const restoredValue = findSetting(restored.payload.data.settings.items, 'IMAGE_BED_URL').value
+  // 还原之后生效的图床地址。
+  assert(restoredValue === beforeValue, `库没被还原：期望 ${beforeValue}，实际 ${restoredValue}`)
+
+  // 八、插件包也回来了：这是「库 + 包一起备一起还」的核心断言。
+  const restoredPackage = join(smokeDataDir, 'store-packages', smokePackageCode, '1.0.0', 'index.js')
+  // 还原后的插件包文件。
+  assert(existsSync(restoredPackage), '插件包没有被还原回来')
+  assert(readFileSync(restoredPackage, 'utf8') === smokePackageBody, '还原回来的插件包内容对不上')
+
+  // 九、暂存标记已清掉，且原数据留下了存底。
+  const after = await request('GET', '/api/admin/system/backups', null, founderToken)
+  assert(after.payload.data.pendingRestore === null, '还原生效后暂存标记还在')
+  const rollbackRoot = join(smokeDataDir, 'backups')
+  // 存底目录所在的位置。
+  const rollbackDirs = readdirSync(rollbackRoot).filter((name) => name.startsWith('pre-restore-'))
+  assert(rollbackDirs.length >= 1, '还原没有留下 pre-restore 存底目录，出错了没有后悔药')
+  assert(
+    existsSync(join(rollbackRoot, rollbackDirs[0], 'database')),
+    '存底目录里没有原库文件'
+  )
+
+  // 十、这次还原要进审计流水——它是启动期补记的，比普通操作更容易漏。
+  const logs = await request('GET', '/api/admin/logs?keyword=db_restore&limit=50', null, founderToken)
+  const details = (logs.payload.data.items || []).map((entry) => entry.detail).join('\n')
+  // 还原相关的日志明细。
+  assert(details.includes(backupName), '还原没有进审计流水')
+
+  console.log('还原校验通过：非创始人被拒、垃圾包被拒、暂存不动数据、重启后库与插件包一起回到备份那一刻且留有存底')
 }
 
 /** 认证接口限流：打满单 IP 配额后必须出现 429，防撞库。 */
@@ -1084,60 +1243,123 @@ async function verifyUserExport(founderToken) {
   console.log('用户导出校验通过：CSV 带 BOM 与附件头、未登录被拒')
 }
 
+/**
+ * 服务端子进程的启动环境。
+ *
+ * 抽成常量是因为还原用例要重启一次，两次的环境必须一模一样——尤其是 DATA_DIR 与
+ * DB_SQLITE_FILE，差一个变量就是在另一套数据上做断言了。
+ */
+const serverEnv = {
+  ...process.env,
+  PORT: String(port),
+  DB_CONNECT_RETRIES: '3',
+  JWT_SECRET: 'smoke_secret',
+  DB_SQLITE_FILE: smokeSqliteFile,
+  // 备份落在 <DATA_DIR>/backups 下，隔到冒烟目录里，别去动本机开发时留的备份。
+  DATA_DIR: smokeDataDir,
+  // 显式固定为开发模式，避免外部 shell 的 NODE_ENV 影响断言结果。
+  NODE_ENV: 'development',
+  // 刻意清空 SMTP：开发模式下服务端会把注册验证码打到控制台，冒烟不给真实邮箱发信。
+  SMTP_HOST: '',
+  SMTP_USERNAME: '',
+  SMTP_USER: '',
+  SMTP_PASSWORD: '',
+  // 显式钉住：配置写入用例要断言撤销覆盖后回落到环境变量的这个值。
+  IMAGE_BED_URL: smokeImageBedUrl,
+  // 破窗开关必须确保是关的：打开时库内覆盖全部失效，写入用例会整片红掉。
+  SYSTEM_SETTINGS_DISABLED: '',
+  // 创始人播种参数必须钉死，不能继承本机的 server/.env.development：
+  // 那里的 ADMIN_USERNAME / ADMIN_PASSWORD 是开发者自己的口令，
+  // 而 verifyFounderInvariants 是拿 admin / admin123456 去登录的。
+  // 留空 ADMIN_PASSWORD 才会走「非生产环境固定弱口令 admin123456」这条分支。
+  ADMIN_USERNAME: 'admin',
+  ADMIN_PASSWORD: '',
+  ADMIN_EMAIL: '',
+  ADMIN_SEED_ENABLED: 'true',
+  CORS_ORIGINS: allowedOrigin,
+  // 限流总开关必须确保是关着的（即不禁用限流）：本机的 server/.env.development 常年开着
+  // RATE_LIMIT_DISABLED=true 方便压测，而下面的用例要的就是撞到 429，
+  // 不显式钉死这一项，限流断言会在开发者机器上静默失效、只在 CI 上红。
+  RATE_LIMIT_DISABLED: '',
+  RATE_LIMIT_WINDOW_MS: String(rateLimitWindowMs),
+  AUTH_RATE_LIMIT_MAX: String(authRateLimitMax),
+  API_RATE_LIMIT_MAX: '5000'
+}
+
+let child = null
+// 当前服务端子进程。还原用例要重启，所以它不能是 run() 里的一个 const。
+
+/** 起一个服务端子进程；输出继续往 serverOutput 里累积，重启之后还查得到上一轮。 */
+function startServer() {
+  const started = spawn(process.execPath, ['server/dist/main.js'], {
+    cwd: process.cwd(),
+    env: serverEnv,
+    stdio: ['ignore', 'pipe', 'pipe']
+  })
+  // 新起的子进程。
+
+  started.stdout.on('data', (chunk) => {
+    serverOutput += chunk.toString()
+    process.stdout.write('[server] ' + chunk.toString())
+  })
+  started.stderr.on('data', (chunk) => {
+    serverOutput += chunk.toString()
+    process.stderr.write('[server] ' + chunk.toString())
+  })
+
+  child = started
+  return started
+}
+
+/** 停掉当前子进程，并等到端口真的不再应答。 */
+async function stopServer() {
+  const running = child
+  // 待停的进程。
+  if (!running) return
+  child = null
+
+  if (process.platform === 'win32' && running.pid) {
+    spawnSync('taskkill', ['/PID', String(running.pid), '/T', '/F'], { stdio: 'ignore' })
+  } else {
+    running.kill('SIGKILL')
+  }
+  // 松掉句柄：不 unref 的话主进程会被这个已经死掉的子进程拖住不退出。
+  running.unref()
+
+  // 等它真的走干净再返回。
+  //
+  // 不等的话，还原用例会在旧进程还攥着库文件句柄时就让它松手去 rename——Windows 上会直接
+  // 报 EBUSY，而那个报错看起来像「还原功能坏了」，实际只是进程还没死透。
+  for (let attempt = 0; attempt < 40; attempt += 1) {
+    try {
+      await fetch(baseUrl + '/api/health/db')
+    } catch {
+      return
+    }
+    await delay(125)
+  }
+}
+
+/**
+ * 重启服务并返回**这一次启动**打出来的日志。
+ *
+ * 返回新增的那一段而不是全量：还原的断言要在启动日志里找「已应用」，
+ * 拿全量的话，上一轮跑过的痕迹会让断言永远为真。
+ */
+async function restartServer() {
+  await stopServer()
+  const from = serverOutput.length
+  // 重启前日志的长度，用来切出这一次启动的输出。
+  startServer()
+  await waitForServer()
+  return serverOutput.slice(from)
+}
+
 async function run() {
   await selectPort(port)
   await resetSmokeDatabase()
 
-  const child = spawn(process.execPath, ['server/dist/main.js'], {
-    cwd: process.cwd(),
-    env: {
-      ...process.env,
-      PORT: String(port),
-      DB_CONNECT_RETRIES: '3',
-      JWT_SECRET: 'smoke_secret',
-      DB_SQLITE_FILE: smokeSqliteFile,
-      // 备份落在 <DATA_DIR>/backups 下，隔到冒烟目录里，别去动本机开发时留的备份。
-      DATA_DIR: smokeDataDir,
-      // 显式固定为开发模式，避免外部 shell 的 NODE_ENV 影响断言结果。
-      NODE_ENV: 'development',
-      // 刻意清空 SMTP：开发模式下服务端会把注册验证码打到控制台，冒烟不给真实邮箱发信。
-      SMTP_HOST: '',
-      SMTP_USERNAME: '',
-      SMTP_USER: '',
-      SMTP_PASSWORD: '',
-      // 显式钉住：配置写入用例要断言撤销覆盖后回落到环境变量的这个值。
-      IMAGE_BED_URL: smokeImageBedUrl,
-      // 破窗开关必须确保是关的：打开时库内覆盖全部失效，写入用例会整片红掉。
-      SYSTEM_SETTINGS_DISABLED: '',
-      // 创始人播种参数必须钉死，不能继承本机的 server/.env.development：
-      // 那里的 ADMIN_USERNAME / ADMIN_PASSWORD 是开发者自己的口令，
-      // 而 verifyFounderInvariants 是拿 admin / admin123456 去登录的。
-      // 留空 ADMIN_PASSWORD 才会走「非生产环境固定弱口令 admin123456」这条分支。
-      ADMIN_USERNAME: 'admin',
-      ADMIN_PASSWORD: '',
-      ADMIN_EMAIL: '',
-      ADMIN_SEED_ENABLED: 'true',
-      CORS_ORIGINS: allowedOrigin,
-      // 限流总开关必须确保是关着的（即不禁用限流）：本机的 server/.env.development 常年开着
-      // RATE_LIMIT_DISABLED=true 方便压测，而下面的用例要的就是撞到 429，
-      // 不显式钉死这一项，限流断言会在开发者机器上静默失效、只在 CI 上红。
-      RATE_LIMIT_DISABLED: '',
-      RATE_LIMIT_WINDOW_MS: String(rateLimitWindowMs),
-      AUTH_RATE_LIMIT_MAX: String(authRateLimitMax),
-      API_RATE_LIMIT_MAX: '5000'
-    },
-    stdio: ['ignore', 'pipe', 'pipe']
-  })
-  // Server child process.
-
-  child.stdout.on('data', (chunk) => {
-    serverOutput += chunk.toString()
-    process.stdout.write('[server] ' + chunk.toString())
-  })
-  child.stderr.on('data', (chunk) => {
-    serverOutput += chunk.toString()
-    process.stderr.write('[server] ' + chunk.toString())
-  })
+  startServer()
 
   try {
     await waitForServer()
@@ -1262,15 +1484,12 @@ async function run() {
     await verifyCorsAllowlist()
     // 限流校验会打满认证配额，必须排在所有需要登录的用例之后。
     await verifyAuthRateLimit()
+    // 还原要重启服务、并把库退回备份那一刻，必须排在最后：跑在它后面的用例会莫名其妙地失败。
+    await verifyRestore(founderToken, tokenB, idB)
 
     console.log('smoke-server: ok')
   } finally {
-    if (process.platform === 'win32' && child.pid) {
-      spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' })
-    } else {
-      child.kill('SIGKILL')
-    }
-    child.unref()
+    await stopServer()
   }
 }
 

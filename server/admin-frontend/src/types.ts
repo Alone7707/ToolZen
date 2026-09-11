@@ -548,13 +548,26 @@ export type BackupFile = {
   name: string
   sizeBytes: number
   createdAt: string
+  /** `full` = 库 + 插件包的完整包；`db` = 改造前只备库的单文件。 */
+  kind: 'full' | 'db'
+}
+
+/** 已暂存、待下次重启生效的还原任务。 */
+export type PendingRestore = {
+  /** 原始备份文件名。 */
+  sourceName: string
+  kind: BackupFile['kind']
+  sizeBytes: number
+  requestedAt: string
+  requestedBy: { id: number; username: string }
 }
 
 /**
  * 备份区块（GET /api/admin/system/backups）。
  *
- * canDownload 由服务端逐个账号算：普通管理员能进这一页、能触发备份，但下载要更高一档
- * ——整库副本含全部用户的密码哈希，权限口径与「授予管理员」不是一回事。
+ * canDownload / canRestore 由服务端逐个账号算：普通管理员能进这一页、能触发备份，
+ * 但下载与还原都只放创始人——整库副本含全部用户的密码哈希，还原更是把整个库连同
+ * 「谁是管理员」一起换掉，权限口径与「授予管理员」不是一回事。
  */
 export type BackupsInfo = {
   /** 备份落盘目录的绝对路径，页面上标出来便于从宿主机取走。 */
@@ -562,6 +575,9 @@ export type BackupsInfo = {
   /** 自动保留份数，超出的在新建备份时按时间删掉最旧的。 */
   retention: number
   canDownload: boolean
+  canRestore: boolean
+  /** 已暂存、尚未生效的还原；没有则为 null。 */
+  pendingRestore: PendingRestore | null
   items: BackupFile[]
 }
 

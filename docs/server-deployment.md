@@ -26,8 +26,10 @@ data/
 ├── toolzen.db-wal      # WAL 日志，运行期存在
 ├── toolzen.db-shm      # 共享内存索引，运行期存在
 ├── runtime-config.json  # 运行时配置覆盖（可选）
-├── backups/             # 后台「数据备份」页生成的整库副本，只留最近 10 份
-├── store-packages/      # 商店插件包，按 <code>/<version>/ 分层
+├── backups/             # 后台「数据备份」页生成的完整包（库 + 插件包），只留最近 10 份；
+│                        # 另有 pre-restore-<时间戳>/ 存底目录，是还原过的后悔药（见 §9.2）
+├── restore-pending/     # 已暂存、待下次启动应用的还原包（见 §9.2）
+├── store-packages/      # 商店插件包，按 <code>/<version>/ 分层；跟着 DATA_DIR 走，见 §9.4
 └── app-releases/        # 桌面客户端安装包，按 <发布记录 id>/package<ext> 存放（见 §5.7，占盘最大的一项）
 ```
 
@@ -472,7 +474,7 @@ CI 只把安装包传到 GitHub Release。要让客户端看见新版本，得�
 - [ ] 反代后面 `TRUST_PROXY_HOPS=1`
 - [ ] 需要开放注册 → `SMTP_HOST` / `SMTP_USERNAME` / `SMTP_PASSWORD` 三项都已填：根 `.env`（Docker 部署改 `server/.env` 无效，见 §8.2），或后台「邮件设置」页
 - [ ] `data/` 目录已挂载/备份，且不在 Git 里（根 `.gitignore` 已忽略 `data/`、`backups/`、`.env` 与 `.env.*`）
-- [ ] 有把 `data/` 同步到另一台机器的手段：后台备份与主库同盘同卷，只防误删数据不防坏盘（见 §9.1）
+- [ ] 有把 `data/` 同步到另一台机器的手段：后台备份与主库同盘同卷，只防误删数据不防坏盘（见 §9.1）；后台的完整包可以直接下载或上传还原，是带走整套数据（库 + 插件包）的那条路
 - [ ] `server/.env` 及 `.env.development` / `.env.production` 未提交（`.gitignore` 的 `.env` + `.env.*` + `!.env.example` 三行一起才挡得住——裸 `.env` 匹配不到带后缀的分档文件）
 - [ ] 已跑 `pnpm smoke:docker-config` 校验编排与 Dockerfile 未被改坏
 - [ ] 统一前端已部署 `server/admin-frontend/dist`，并为 history 路由配置入口回退；`/`、`/plugins`、`/download` 与 `/admin` 均可打开
@@ -608,17 +610,45 @@ Compose 默认的 `pull_policy: missing` 意思是「本地已有这个镜像就
 
 ### 9.1 在后台点一下（日常用这个）
 
-以管理员登录 `/admin`，进「数据备份 → 立即备份」。它在服务运行中执行 `VACUUM INTO`，产出一个**独立完整**的 `.db` 文件落到 `data/backups/toolzen-YYYYMMDD-HHMMSS.db`，不需要停服，也不会像 `cp` 那样丢掉尚未 checkpoint 的 WAL 事务。
+以管理员登录 `/admin`，进「数据备份 → 立即备份」。它在服务运行中执行 `VACUUM INTO`，产出的是一个压缩包 `data/backups/toolzen-YYYYMMDD-HHMMSS.zip`，不需要停服，也不会像 `cp` 那样丢掉尚未 checkpoint 的 WAL 事务。
 
-- 只保留最近 **10** 份，新建时自动删掉更旧的；被删掉的文件名会写进操作日志。
+包里有三样：
+
+```
+manifest.json                        清单：格式版本、生成时间、库与包的大小与数量
+toolzen.db                           整库快照（VACUUM INTO 的产物，独立可用）
+store-packages/<code>/<version>/**    全部插件包
+```
+
+**插件包必须跟着库一起走**：库里的 `store_plugins` 只存元数据，包体在数据目录下。只备库的话，还原出来是一堆「商店里看得见、点进去取不到包」的插件；两者分开备份还会对不上时间点——库是昨天的、包是前天的。
+
+- 只保留最近 **10** 份（`.zip` 与改造前的 `.db` 一起计数），新建时自动删掉更旧的；被删掉的文件名会写进操作日志。
 - 备份期间其他数据库请求会排在它后面（同一条串行队列），库大时接口会短暂变慢，别在高峰点。
 - 备份与主库同盘同卷，**不能当异地副本用**。定期把 `data/backups/` 或整个 `data/` 同步到别的机器上才算数。
-- **下载**比创建多一道闸：只有创始人能下载。整库副本含全部用户的密码哈希与库内配好的 SMTP 口令 / 图床令牌，普通管理员在页面上只会看到「不可下载」的说明。谁下载过都会留在操作日志里。
-- 后台**没有**「一键恢复」，恢复只能在命令行做（见 9.3）——换库等于把正在操作的管理员自己的账号也一并换掉，中途失败会留下半截状态，而后台本身就跑在这个库上，连报错都没地方显示。
+- **下载**比创建多一道闸：只有创始人能下载。整套数据含全部用户的密码哈希与库内配好的 SMTP 口令 / 图床令牌，普通管理员在页面上只会看到「不可下载」的说明。谁下载过都会留在操作日志里。
 
-### 9.2 命令行备份
+### 9.2 在后台还原（同样只有创始人能点）
 
-停服冷备最稳妥（连插件包一起打包）：
+「数据备份」页的每一行都有「还原…」，也可以从页头「上传还原包」传一个外部副本上来（服务器已经重建、本机没有任何备份时走这条）。
+
+还原**分两步**，中间隔着一次重启：
+
+1. **暂存**：校验压缩包（清单格式、库文件头、包内路径不许越界）之后放进 `data/restore-pending/`。这一步**不碰任何现有数据**，页面上会出现一条醒目的待生效横幅，随时可以取消。
+2. **应用**：下次启动时、在打开数据库**之前**执行。顺序是「先把现有库与插件包挪进 `data/backups/pre-restore-<时间戳>/`，再把新的挪到位」，全是同一卷上的 rename；中途出错会回滚，并把原因打出来、中止本次启动。
+
+为什么不在一键里直接换：换库等于把正在操作的管理员自己的账号也一并换掉，中途失败会留下一半新一半旧的状态，而后台本身就跑在这个库上——出了错连个能显示错误的地方都没有。拆成两步之后，应用发生在没有任何请求在跑、也没有连接池的时刻，失败还能退回。
+
+几个要知道的点：
+
+- **暂存之后不重启，什么都不会发生。** Docker 部署里 `docker compose restart server` 即可。
+- 还原之后所有人的数据都回到备份那一刻，期间的注册、插件提交与配置改动全部丢失。**包括你自己的管理员账号**——备份里那个库的账号体系说了算。
+- 后悔药在 `data/backups/pre-restore-<时间戳>/`：里面有原来的 `database`（含 `-wal` / `-shm`）与 `store-packages/`，还原错了东西把这两样拷回去即可。
+- 旧的 `.db` 单文件备份也能还原，那种只换库、不动插件包（与改造前的行为一致）。
+- 审计流水里的这条记录是启动后补记的，因为应用还原时数据库还没打开。
+
+### 9.3 命令行备份与恢复
+
+后台的路子够用，但整卷冷备仍然是最稳妥的形态，也顺手带走了 `restore-pending` 之外的一切：
 
 ```bash
 docker compose stop server
@@ -635,15 +665,15 @@ docker compose exec server \
 
 直接 `cp` 单个 `.db` 文件而不带 `-wal` 是**不安全**的，会丢掉尚未 checkpoint 的事务。
 
-### 9.3 恢复
-
-从后台生成的单个备份文件恢复（只回滚库，插件包等其他文件不动）：
+用命令行恢复后台产出的包也可以，等价于上面的「应用」那一步：
 
 ```bash
-docker compose stop server
-cp data/backups/toolzen-YYYYMMDD-HHMMSS.db data/toolzen.db
-rm -f data/toolzen.db-wal data/toolzen.db-shm
-docker compose start server
+docker compose down
+rm -f data/toolzen.db data/toolzen.db-wal data/toolzen.db-shm
+unzip -o data/backups/toolzen-YYYYMMDD-HHMMSS.zip -d /tmp/restore
+mv /tmp/restore/toolzen.db data/toolzen.db
+rm -rf data/store-packages && mv /tmp/restore/store-packages data/store-packages
+docker compose up -d
 ```
 
 那两个 `-wal` / `-shm` 必须删：它们是**旧库**的运行期文件，留着会让 SQLite 拿新库配旧日志，比不恢复更糟。
@@ -657,9 +687,13 @@ tar xzf toolzen-backup-2026-08-06.tar.gz
 docker compose up -d
 ```
 
-恢复后所有人的数据都回到备份那一刻，期间的注册、插件提交与配置改动全部丢失。
+### 9.4 插件包放在哪
 
-### 9.4 表结构自愈
+`<DATA_DIR>/store-packages/<插件 code>/<版本>/**`。**跟着 `DATA_DIR` 走**——库、插件包、备份必须在同一个卷里，它们要被同一个压缩包一起备份、一起还原。
+
+改造前这里写死的是 `process.cwd()/data/store-packages`；Docker 部署下 cwd 是 `/app`、`DATA_DIR` 是 `/app/data`，两者恰好重合，所以一直没暴露。如果你把 `DATA_DIR` 指到了别处，启动日志会提示旧目录里还有东西没搬——不搬的话表现为「插件包全没了」，比文件放错地方更难查。
+
+### 9.5 表结构自愈
 
 `ensureSchema()` 在每次启动时按 `TABLES` 定义建表（`CREATE TABLE IF NOT EXISTS`），**从不执行 DROP**。所以：
 
@@ -782,7 +816,8 @@ docker compose exec server sh -c "sqlite3 /app/data/toolzen.db 'SELECT setting_k
 | `server/src/settings.ts` | 配置三层解析：后台配置 → 环境变量 → 默认值（见 §5.0） |
 | `server/src/site-seo.ts` | robots.txt 与 sitemap.xml API 输出 |
 | `server/admin-frontend/vite.config.ts` | 官网与后台统一前端构建配置 |
-| `server/src/backup.ts` | 数据库全量备份：`VACUUM INTO`、文件名与保留策略（见 §9.1） |
+| `server/src/backup.ts` | 全量备份：`VACUUM INTO` 的库快照 + 全部插件包打成一个 zip、文件名与保留策略（见 §9.1） |
+| `server/src/restore.ts` | 还原：暂存、校验、启动期应用与回滚（见 §9.2） |
 | `server/src/store.ts` | 插件商店与管理员校验 |
 | `server/src/email.ts` | SMTP 与验证码 |
 | `server/src/captcha.ts` | 后台登录滑块拼图：出题、判题、通行票，PNG 自己编（见 §5.9） |
