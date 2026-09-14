@@ -1,0 +1,193 @@
+// 轻量安全的 Markdown 渲染。
+//
+// 顺序:先整体 HTML 转义,再把“代码块 / 行内代码”替换为占位符保护起来,然后做块级与行内
+// 解析,最后还原占位符。因为所有用户可见文本在进入时就已转义,且只允许本文件生成的标签,
+// 即使模型输出的内容包含 <script> 或属性注入也不会执行(XSS 安全)。
+
+const ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }
+
+function escapeHtml(value) {
+  return String(value).replace(/[&<>"']/g, (c) => ESCAPES[c])
+}
+
+// 占位符用两个控制字符区分:代码块(整体保护)与行内代码。
+const BLOCK_MARK = String.fromCharCode(1)
+const INLINE_MARK = String.fromCharCode(2)
+const ALL_MARKS = String.fromCharCode(1) + String.fromCharCode(2)
+const PLACEHOLDER_RE = new RegExp(`[${ALL_MARKS}](\\d+)[${ALL_MARKS}]`, 'g')
+const CODE_LINE_RE = new RegExp(`^[${BLOCK_MARK}](\\d+)[${BLOCK_MARK}]$`)
+
+/** 行内格式:粗体 / 斜体 / 删除线 / 安全链接。占位符(控制字符)不受影响。 */
+function inline(value) {
+  let s = String(value)
+  s = s
+    .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/__([^_\n]+)__/g, '<strong>$1</strong>')
+    .replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, '$1<em>$2</em>')
+    .replace(/(^|[^_])_([^_\n]+)_(?!_)/g, '$1<em>$2</em>')
+    .replace(/~~([^~\n]+)~~/g, '<del>$1</del>')
+    .replace(
+      /\[([^\]\n]*)\]\(((?:https?:\/\/)[^)\s]+)\)/g,
+      (_match, title, url) =>
+        `<a class="tz-md-link" href="${url}" target="_blank" rel="noopener noreferrer">${title}</a>`
+    )
+  return s
+}
+
+/**
+ * 把模型输出的 Markdown 安全渲染为 HTML 片段(用于 v-html)。
+ * 不支持的能力(表格/嵌套列表/数学公式等)会以文本形式保留,不会损坏内容。
+ */
+export function renderMarkdown(source) {
+  if (!source) return ''
+  const text = escapeHtml(source)
+  const stored = []
+
+  // 1) 代码块(``` 或 ~~~)整体取出 → 占位
+  let body = text.replace(
+    /^((?:`{3,}|~{3,}))[ \t]*([^\n]*)\n([\s\S]*?)\n[ \t]*\1[ \t]*$/gm,
+    (_match, _fence, lang, code) => {
+      const safeLang = String(lang || '')
+        .replace(/[^a-zA-Z0-9_-]/g, '')
+        .slice(0, 24)
+      stored.push(
+        `<pre class="tz-md-code"><code${safeLang ? ` class="tz-md-lang-${safeLang}"` : ''}>${code.replace(/\s+$/, '')}\n</code></pre>`
+      )
+      return BLOCK_MARK + String(stored.length - 1) + BLOCK_MARK
+    }
+  )
+
+  // 2) 行内代码 `…` → 占位
+  body = body.replace(/`([^`\n]+)`/g, (_match, code) => {
+    stored.push(`<code class="tz-md-inline">${code}</code>`)
+    return INLINE_MARK + String(stored.length - 1) + INLINE_MARK
+  })
+
+  // 3) 逐行块级解析
+  const blocks = []
+  const lines = body.split('\n')
+  const push = (block) => blocks.push(block)
+
+  let paragraph = []
+  let list = null
+
+  const flushParagraph = () => {
+    if (paragraph.length) {
+      push({ type: 'p', html: paragraph.join('<br>') })
+      paragraph = []
+    }
+  }
+  const flushList = () => {
+    if (list) {
+      push(list)
+      list = null
+    }
+  }
+
+  let i = 0
+  while (i < lines.length) {
+    const line = lines[i]
+
+    // 代码块整行
+    const codeToken = line.match(CODE_LINE_RE)
+    if (codeToken) {
+      flushParagraph()
+      flushList()
+      push({ type: 'code', html: stored[Number(codeToken[1])] })
+      i += 1
+      continue
+    }
+
+    const trimmed = line.trim()
+    if (!trimmed) {
+      flushParagraph()
+      flushList()
+      i += 1
+      continue
+    }
+
+    // 标题
+    const heading = line.match(/^ {0,3}(#{1,6})[ \t]+(.*)$/)
+    if (heading) {
+      flushParagraph()
+      flushList()
+      const content = heading[2].replace(/[ \t]+#+[ \t]*$/, '')
+      push({ type: 'heading', level: heading[1].length, html: inline(content) })
+      i += 1
+      continue
+    }
+
+    // 分割线
+    if (/^ {0,3}(?:-{3,}|\*{3,}|_{3,})[ \t]*$/.test(line)) {
+      flushParagraph()
+      flushList()
+      push({ type: 'hr', html: '' })
+      i += 1
+      continue
+    }
+
+    // 引用(连续引用行合并为一块)
+    if (/^ {0,3}&gt; ?/.test(line)) {
+      flushParagraph()
+      flushList()
+      const quoteLines = []
+      while (i < lines.length && /^ {0,3}&gt; ?/.test(lines[i])) {
+        quoteLines.push(lines[i].replace(/^ {0,3}&gt; ?/, ''))
+        i += 1
+      }
+      push({ type: 'quote', html: inline(quoteLines.join('<br>')) })
+      continue
+    }
+
+    // 列表
+    let m = line.match(/^ {0,3}([-*+])\s+(.*)$/)
+    let ordered = false
+    if (!m) {
+      m = line.match(/^ {0,3}(\d+)[.)]\s+(.*)$/)
+      ordered = Boolean(m)
+    }
+    if (m) {
+      flushParagraph()
+      const kind = ordered ? 'ol' : 'ul'
+      if (!list || list.tag !== kind) {
+        flushList()
+        list = { type: 'list', tag: kind, items: [] }
+      }
+      list.items.push(inline(m[2]))
+      i += 1
+      continue
+    }
+
+    // 普通行 → 段落(保留单个换行)
+    flushList()
+    paragraph.push(inline(trimmed))
+    i += 1
+  }
+  flushParagraph()
+  flushList()
+
+  // 4) 组装
+  let html = ''
+  for (const block of blocks) {
+    if (block.type === 'code') {
+      html += block.html
+    } else if (block.type === 'hr') {
+      html += '<hr class="tz-md-hr">'
+    } else if (block.type === 'heading') {
+      const level = Math.min(block.level, 6)
+      html += `<h${level} class="tz-md-h tz-md-h${level}">${block.html}</h${level}>`
+    } else if (block.type === 'quote') {
+      html += `<blockquote class="tz-md-quote">${block.html}</blockquote>`
+    } else if (block.type === 'list') {
+      const tag = block.tag
+      html += `<${tag} class="tz-md-list">${block.items.map((item) => `<li>${item}</li>`).join('')}</${tag}>`
+    } else {
+      html += `<p class="tz-md-p">${block.html}</p>`
+    }
+  }
+
+  // 5) 还原占位符
+  html = html.replace(PLACEHOLDER_RE, (_m, index) => stored[Number(index)] ?? '')
+
+  return html
+}

@@ -1,0 +1,764 @@
+// 应用状态与业务逻辑(reactive 单例)。
+//
+// 职责:加载/保存设置与会话;会话增删改选;把用户消息发给模型并流式写入;
+// 全部持久化到宿主隔离存储(api.db)。api 不存在时(浏览器预览)自动退 localStorage。
+
+import { reactive } from 'vue'
+import { initStorage, loadValue, saveValue, KEYS } from './storage'
+import { setToastApi, toast } from './toast'
+import { streamChat, AIError, isAbortError } from './providers'
+import { genId, ts, autoTitle, estimateTokens, estimateContextLimit } from './util'
+
+const DEFAULTS = { systemPrompt: '', temperature: 0.7, maxTokens: null }
+const CONTEXT_WINDOW = 24 // 每次请求携带的最近消息数
+
+// 显式标注 any：这份 state 由 JS 推断出来的类型里含 never，宿主模板一引用就会让整份 SFC 的
+// 类型声明生成失败（表现为引用方报「找不到模块」），标注成 any 是最省事也最诚实的写法。
+export const state = reactive({
+  api: null,
+  ready: false,
+  view: 'chat', // 'chat' | 'settings'
+  settings: {
+    defaultProviderId: null,
+    providers: [],
+    defaults: { ...DEFAULTS }
+  },
+  sessions: [],
+  activeId: null,
+  // 输入框草稿(宿主进入事件会往里追加文本)
+  draftText: '',
+  draftTick: 0,
+  // 待发送的附件(图片 / 文本文件),发送成功后清空
+  pendingAttachments: [],
+  generating: false,
+  generatingSessionId: null,
+  abortController: null,
+  // 平台内置服务商的可用状态与今日额度(登录后由宿主下发,退出登录即失效)
+  platform: {
+    loaded: false,
+    enabled: false,
+    reason: '',
+    models: [],
+    defaultModel: '',
+    dailyFreeLimit: 0,
+    usedToday: 0,
+    remaining: 0
+  },
+  // 登录态:这个插件要求登录才能用,未登录时界面只给登录引导
+  account: {
+    loggedIn: false
+  },
+  // 是否已经跑在独立窗口里（由宿主传入的 props 决定）
+  detached: false
+})
+
+/** 平台服务商在列表里的固定 id。它不是用户添加的，也不进本地存储。 */
+export const PLATFORM_PROVIDER_ID = 'platform_builtin'
+
+let saveTimer = null
+let streamTimer = null
+
+function persistNow() {
+  if (!state.ready) return
+  saveValue(KEYS.settings, {
+    ...state.settings,
+    // 平台服务商不进本地存储：它的可用性由「登录态 + 后台配置」决定，
+    // 存下来只会在退出登录后留下一条点不动的幽灵服务商。
+    providers: state.settings.providers.filter((item) => item.kind !== 'platform')
+  })
+  saveValue(KEYS.sessions, state.sessions)
+  saveValue(KEYS.active, state.activeId)
+}
+
+function persistSoon() {
+  if (saveTimer) clearTimeout(saveTimer)
+  saveTimer = setTimeout(persistNow, 260)
+}
+
+/** 流式期间低频落盘(避免每个 token 都整写)。 */
+function persistStreamSoon() {
+  if (streamTimer) return
+  streamTimer = setTimeout(() => {
+    streamTimer = null
+    if (state.ready) saveValue(KEYS.sessions, state.sessions)
+  }, 200)
+}
+
+/** 立即冲刷未落盘数据(组件卸载/退出时调用)。 */
+export function flush() {
+  if (saveTimer) {
+    clearTimeout(saveTimer)
+    saveTimer = null
+  }
+  if (streamTimer) {
+    clearTimeout(streamTimer)
+    streamTimer = null
+  }
+  persistNow()
+}
+
+// ---------------- 初始化与持久化 ----------------
+
+export function init(api) {
+  if (state.ready) return
+  state.api = api || null
+  initStorage(api)
+  setToastApi(api)
+
+  const stored = loadValue(KEYS.settings, null)
+  const settings = stored && typeof stored === 'object' ? stored : {}
+  state.settings = {
+    defaultProviderId: settings.defaultProviderId || null,
+    // 过滤掉历史版本可能存下来的平台服务商：它每次都由 syncPlatform 重新注入。
+    providers: Array.isArray(settings.providers) ? settings.providers.filter((item) => item && item.kind !== 'platform') : [],
+    defaults: { ...DEFAULTS, ...(settings.defaults || {}) }
+  }
+
+  state.sessions = Array.isArray(loadValue(KEYS.sessions, null))
+    ? loadValue(KEYS.sessions, null)
+    : []
+  for (const session of state.sessions) {
+    if (!Array.isArray(session.messages)) session.messages = []
+    if (typeof session.title !== 'string' || !session.title) session.title = '新对话'
+    if (typeof session.reasoningEffort !== 'string') session.reasoningEffort = ''
+  }
+
+  const storedActive = loadValue(KEYS.active, null)
+  const hasStored = state.sessions.some((s) => s.id === storedActive)
+  state.activeId = hasStored ? storedActive : state.sessions.length ? state.sessions[0].id : null
+
+  state.ready = true
+  persistNow()
+  // 平台配置的同步不在这里做：调用方（插件组件）每次进入都会拉一次，
+  // 后台改了模型或额度时用户退出再进来就能看到，不必重启应用。见 AiChatPlugin.vue。
+}
+
+/** 依据当前平台状态，把平台服务商放进（或移出）服务商列表。 */
+function applyPlatformProvider() {
+  const others = state.settings.providers.filter((item) => item.kind !== 'platform')
+  // 用户自己添加的服务商。
+  if (!state.platform.enabled || !state.platform.models.length) {
+    state.settings.providers = others
+    // 平台服务商消失时（退出登录 / 后台关掉），把指着它的默认项与会话回落，
+    // 否则那些会话会卡在「服务商不存在」上，用户还看不出是为什么。
+    if (state.settings.defaultProviderId === PLATFORM_PROVIDER_ID) {
+      state.settings.defaultProviderId = others[0] ? others[0].id : null
+    }
+    for (const session of state.sessions) {
+      if (session.providerId !== PLATFORM_PROVIDER_ID) continue
+      session.providerId = pickProviderId()
+      session.modelId = pickModelId(session.providerId)
+    }
+    return
+  }
+
+  state.settings.providers = [
+    {
+      id: PLATFORM_PROVIDER_ID,
+      name: '平台内置服务',
+      kind: 'platform',
+      preset: 'platform',
+      // 地址与密钥都在服务端，这里刻意留空：插件拿不到，也没有可填的地方。
+      baseUrl: '',
+      apiKey: '',
+      models: state.platform.models.map((item) => ({ id: item.id, label: item.label || item.id }))
+    },
+    ...others
+  ]
+}
+
+/**
+ * 拉取平台服务配置并同步成一个服务商。
+ *
+ * 未登录时宿主会抛「请先登录账号」，这里按「平台不可用」处理——它不是错误，
+ * 而是这个插件对游客的正常状态，界面上会显示登录引导。
+ */
+export async function syncPlatform() {
+  const api = state.api
+  // 宿主桥。
+  if (!api || typeof api.getAiChatConfig !== 'function') {
+    state.platform.loaded = true
+    return null
+  }
+  try {
+    const config = await api.getAiChatConfig()
+    // 宿主下发的平台配置。
+    state.account.loggedIn = Boolean(config.loggedIn)
+    state.platform.enabled = Boolean(config.enabled)
+    state.platform.reason = String(config.reason || '')
+    state.platform.models = Array.isArray(config.models) ? config.models : []
+    state.platform.defaultModel = String(config.defaultModel || '')
+    state.platform.dailyFreeLimit = Number(config.dailyFreeLimit) || 0
+    state.platform.usedToday = Number(config.usedToday) || 0
+    state.platform.remaining = Number(config.remaining) || 0
+    state.platform.loaded = true
+    applyPlatformProvider()
+    return config
+  } catch (error) {
+    state.platform.loaded = true
+    // 能抛到这里的都不是「未登录」——那种情况宿主会正常返回 loggedIn:false，走上面那条路。
+    // 所以只在下过一次都没成功过时才标不可用；已经有清单就原样留着：既然每次进插件都会拉一次，
+    // 一次网络抖动就把平台服务从界面上抹掉、把正在聊的会话甩到别的服务商上，代价太大了。
+    if (!state.platform.models.length) {
+      state.platform.enabled = false
+      state.platform.reason = error instanceof Error ? error.message : '平台 AI 服务不可用'
+      applyPlatformProvider()
+    }
+    return null
+  }
+}
+
+/** 只刷今日额度，不动服务商列表（一轮对话结束后调用）。 */
+export async function refreshPlatformUsage() {
+  const api = state.api
+  // 宿主桥。
+  if (!api || typeof api.getAiChatUsage !== 'function' || !state.platform.enabled) return
+  try {
+    const usage = await api.getAiChatUsage()
+    // 宿主回的最新额度。
+    state.platform.dailyFreeLimit = Number(usage.dailyFreeLimit) || 0
+    state.platform.usedToday = Number(usage.usedToday) || 0
+    state.platform.remaining = Number(usage.remaining) || 0
+  } catch {
+    /* 额度刷新失败不该打断对话，下一次同步会补上 */
+  }
+}
+
+// 应用固定默认参数(用户不可改):温度与最大输出 Token 使用内置默认值。
+export const FIXED_TEMPERATURE = 0.7
+export const FIXED_MAX_TOKENS = 4096
+
+export function sessionParams() {
+  return {
+    systemPrompt: state.settings.defaults.systemPrompt || '',
+    temperature: FIXED_TEMPERATURE,
+    maxTokens: FIXED_MAX_TOKENS,
+    reasoningEffort: ''
+  }
+}
+
+// ---------------- 查询 ----------------
+
+export function getSession(id) {
+  return state.sessions.find((s) => s.id === id) || null
+}
+
+export function getActive() {
+  return getSession(state.activeId)
+}
+
+export function providerById(id) {
+  return state.settings.providers.find((p) => p.id === id) || null
+}
+
+/** 某会话当前真实使用的 provider / model;返回 { provider, model } 或 null。 */
+export function activeModelOf(session) {
+  if (!session) return null
+  const provider = providerById(session.providerId)
+  if (!provider) return null
+  let model = provider.models.find((m) => m.id === session.modelId)
+  if (!model) {
+    model = provider.models[0] || null
+    if (model) session.modelId = model.id
+    else session.modelId = null
+  }
+  return { provider, model }
+}
+
+export function isGenerating(id) {
+  return state.generating && state.generatingSessionId === id
+}
+
+/**
+ * 估算当前会话的上下文用量(粗略)。统计口径与实际请求一致:
+ * 系统提示词 + 最近 CONTEXT_WINDOW 条有效消息(不含报错/被截断的助手消息)。
+ * 返回 { used, limit, percent, over, systemTokens, messageTokens, messageCount, remaining }。
+ */
+export function contextStats(session) {
+  if (!session) {
+    return { used: 0, limit: 128000, percent: 0, over: false, systemTokens: 0, messageTokens: 0, messageCount: 0, remaining: 128000 }
+  }
+  // 上限优先级:网关 /models 给出的 contextLength → 模型名推断
+  const provider = providerById(session.providerId)
+  const model = provider ? provider.models.find((m) => m.id === session.modelId) : null
+  const declared = model && Number(model.contextLength)
+  const limit = Number.isFinite(declared) && declared > 0 ? declared : estimateContextLimit(session.modelId)
+  const valid = session.messages.filter((m) => {
+    if (m.role !== 'user' && m.role !== 'assistant') return false
+    if (!String(m.content || '').trim()) return false
+    if (m.role === 'assistant' && (m.error || m.stopped)) return false
+    return true
+  })
+  const counted = valid.slice(-CONTEXT_WINDOW)
+  const systemTokens = estimateTokens(session.systemPrompt || '')
+  let messageTokens = 0
+  for (const m of counted) {
+    messageTokens += estimateTokens(m.content) + 4 // +4 近似每条消息的角色/结构开销
+  }
+  const used = systemTokens + messageTokens
+  const percent = limit > 0 ? Math.min(100, Math.round((used / limit) * 100)) : 0
+  return {
+    used,
+    limit,
+    percent,
+    over: used > limit,
+    systemTokens,
+    messageTokens,
+    messageCount: counted.length,
+    remaining: Math.max(0, limit - used)
+  }
+}
+
+// ---------------- 会话操作 ----------------
+
+function pickProviderId() {
+  // 平台服务商排在列表最前且登录即得，新会话优先用它：进来就能问，不必先去配一个自己的。
+  const platform = state.settings.providers.find((p) => p.kind === 'platform')
+  if (platform) return platform.id
+  const def = state.settings.defaultProviderId
+  if (def && providerById(def)) return def
+  return state.settings.providers[0] ? state.settings.providers[0].id : null
+}
+
+function pickModelId(providerId) {
+  const provider = providerById(providerId)
+  return provider && provider.models.length ? provider.models[0].id : null
+}
+
+export function createSession() {
+  const params = sessionParams()
+  const providerId = pickProviderId()
+  const session = {
+    id: genId('s'),
+    title: '新对话',
+    createdAt: ts(),
+    updatedAt: ts(),
+    providerId,
+    modelId: pickModelId(providerId),
+    systemPrompt: params.systemPrompt,
+    temperature: params.temperature,
+    maxTokens: params.maxTokens,
+    reasoningEffort: params.reasoningEffort || '',
+    messages: []
+  }
+  state.sessions.unshift(session)
+  state.activeId = session.id
+  state.view = 'chat'
+  persistSoon()
+  // 返回响应式代理,便于调用方继续修改(原始对象不参与响应式追踪)
+  return state.sessions[0]
+}
+
+/** 保证存在一个活动会话(没有则新建)。 */
+export function ensureSession() {
+  let session = getActive()
+  if (!session) session = createSession()
+  return session
+}
+
+export function selectSession(id) {
+  if (!getSession(id)) return
+  state.activeId = id
+  state.view = 'chat'
+  saveValue(KEYS.active, id)
+}
+
+export function removeSession(id) {
+  const index = state.sessions.findIndex((s) => s.id === id)
+  if (index === -1) return false
+  if (state.generating && state.generatingSessionId === id) return false
+  state.sessions.splice(index, 1)
+  if (state.activeId === id) {
+    state.activeId = state.sessions.length ? state.sessions[0].id : null
+  }
+  persistSoon()
+  return true
+}
+
+export function renameSession(id, title) {
+  const session = getSession(id)
+  if (!session) return
+  session.title = String(title || '').trim().slice(0, 40) || '新对话'
+  persistSoon()
+}
+
+export function clearSessionMessages(id) {
+  const session = getSession(id)
+  if (!session || (state.generating && state.generatingSessionId === id)) return false
+  session.messages = []
+  session.updatedAt = ts()
+  persistSoon()
+  return true
+}
+
+export function setSessionProvider(session, providerId) {
+  if (!session) return
+  session.providerId = providerId || null
+  const provider = providerById(providerId)
+  const stillThere = provider && provider.models.some((m) => m.id === session.modelId)
+  session.modelId = provider ? (stillThere ? session.modelId : provider.models[0]?.id || null) : null
+  persistSoon()
+}
+
+export function setSessionModel(session, modelId) {
+  if (!session) return
+  session.modelId = modelId || null
+  session.updatedAt = ts()
+  persistSoon()
+}
+
+export function setSessionParams(session, partial) {
+  if (!session) return
+  // 温度与最大输出 Token 由应用固定默认,仅系统提示词可改
+  if (partial && typeof partial.systemPrompt === 'string') session.systemPrompt = partial.systemPrompt
+  session.updatedAt = ts()
+  persistSoon()
+}
+
+/** 设置本会话的推理强度('' 表示不指定,交由模型默认;支持 low/medium/high)。 */
+export function setSessionReasoning(session, value) {
+  if (!session) return
+  session.reasoningEffort = value && ['low', 'medium', 'high'].includes(value) ? value : ''
+  session.updatedAt = ts()
+  persistSoon()
+}
+
+export function pushDraftText(text) {
+  if (!text) return
+  state.draftText = state.draftText ? `${state.draftText.replace(/\s+$/, '')}\n${text}` : text
+  state.draftTick += 1
+  state.view = 'chat'
+}
+
+// ---------------- 待发送附件 ----------------
+// 附件形如:
+//   图片:{ kind:'image', name, mime, size, dataUrl }
+//   文本:{ kind:'text',  name, mime, size, text }
+
+export const MAX_ATTACHMENTS = 4
+export const MAX_IMAGE_BYTES = 2 * 1024 * 1024
+export const MAX_TEXT_BYTES = 200 * 1024
+
+/** 附件大小是否超限;返回错误文案或 null。 */
+export function attachmentError(attachment) {
+  if (attachment.kind === 'image' && attachment.size > MAX_IMAGE_BYTES) {
+    return `图片「${attachment.name}」超过 ${Math.round(MAX_IMAGE_BYTES / 1024 / 1024)}MB 限制`
+  }
+  if (attachment.kind === 'text' && attachment.size > MAX_TEXT_BYTES) {
+    return `文件「${attachment.name}」超过 ${Math.round(MAX_TEXT_BYTES / 1024)}KB 限制`
+  }
+  return null
+}
+
+/** 添加一个待发送附件。返回 null 表示成功,否则返回错误文案。 */
+export function addPendingAttachment(attachment) {
+  if (!attachment) return '附件无效'
+  if (state.pendingAttachments.length >= MAX_ATTACHMENTS) {
+    return `最多只能添加 ${MAX_ATTACHMENTS} 个附件`
+  }
+  const error = attachmentError(attachment)
+  if (error) return error
+  const duplicated = state.pendingAttachments.some(
+    (a) => a.name === attachment.name && a.size === attachment.size
+  )
+  if (duplicated) return `「${attachment.name}」已在附件列表中`
+  state.pendingAttachments.push(attachment)
+  return null
+}
+
+export function removePendingAttachment(index) {
+  if (index >= 0 && index < state.pendingAttachments.length) {
+    state.pendingAttachments.splice(index, 1)
+  }
+}
+
+export function clearPendingAttachments() {
+  state.pendingAttachments.splice(0)
+}
+
+// ---------------- 视图 ----------------
+
+export function goChat() {
+  state.view = 'chat'
+}
+
+export function goSettings() {
+  state.view = 'settings'
+}
+
+// ---------------- 设置操作 ----------------
+
+/** 规范化服务商:清理 model / baseUrl。返回 provider。 */
+function normalizeProvider(provider) {
+  provider.baseUrl = String(provider.baseUrl || '').trim()
+  provider.apiKey = String(provider.apiKey || '').trim()
+  provider.name = String(provider.name || '').trim()
+  provider.headers = (provider.headers || []).filter((h) => String(h.key || '').trim())
+  const seen = new Set()
+  provider.models = (provider.models || [])
+    .map((m) => {
+      const id = String(m.id || '').trim()
+      if (!id) return null
+      const key = id.toLowerCase()
+      if (seen.has(key)) return null
+      seen.add(key)
+      const entry = { id, label: String(m.label || '').trim() || id }
+      // 保留能力元数据(来自网关 /models 或后续手动标注)
+      if (m.vision === true || m.vision === false) entry.vision = m.vision
+      if (m.reasoning === true || m.reasoning === false) entry.reasoning = m.reasoning
+      const ctx = Number(m.contextLength)
+      if (Number.isFinite(ctx) && ctx > 0) entry.contextLength = ctx
+      const maxOut = Number(m.maxOutput)
+      if (Number.isFinite(maxOut) && maxOut > 0) entry.maxOutput = maxOut
+      return entry
+    })
+    .filter(Boolean)
+  return provider
+}
+
+/** 保存(新增或更新)一个服务商,返回其 id。 */
+export function saveProvider(provider) {
+  const draft = normalizeProvider({ ...provider })
+  const list = state.settings.providers
+  const existingIndex = list.findIndex((p) => p.id === draft.id)
+  if (existingIndex >= 0) {
+    list[existingIndex] = { ...list[existingIndex], ...draft }
+  } else {
+    draft.id = draft.id || genId('p')
+    list.push(draft)
+  }
+  // 保证存在一个默认服务商
+  const def = state.settings.defaultProviderId
+  if (!def || !providerById(def)) state.settings.defaultProviderId = draft.id
+  persistSoon()
+  return draft.id
+}
+
+export function removeProvider(id) {
+  const index = state.settings.providers.findIndex((p) => p.id === id)
+  if (index === -1) return false
+  state.settings.providers.splice(index, 1)
+  if (state.settings.defaultProviderId === id) {
+    state.settings.defaultProviderId = state.settings.providers[0]?.id || null
+  }
+  persistSoon()
+  return true
+}
+
+export function setDefaultProvider(id) {
+  if (id && !providerById(id)) return
+  state.settings.defaultProviderId = id || null
+  persistSoon()
+}
+
+export function updateDefaults(partial) {
+  const d = state.settings.defaults
+  if (partial && typeof partial.systemPrompt === 'string') d.systemPrompt = partial.systemPrompt
+  persistSoon()
+}
+
+// ---------------- 发送与生成 ----------------
+
+/** 构造请求历史:跳过带错误 / 被截断的助手消息,只取最近 N 条。 */
+function contextMessages(session) {
+  const valid = session.messages.filter((m) => {
+    if (m.role !== 'user' && m.role !== 'assistant') return false
+    const hasText = Boolean(String(m.content || '').trim())
+    const hasFiles = Array.isArray(m.attachments) && m.attachments.length > 0
+    if (!hasText && !hasFiles) return false
+    if (m.role === 'assistant' && (m.error || m.stopped)) return false
+    return true
+  })
+  return valid.slice(-CONTEXT_WINDOW)
+}
+
+function pushAssistantMessage(session, extra) {
+  session.messages.push({ role: 'assistant', content: '', ts: ts(), ...extra })
+  // 必须返回“读回来的响应式代理”,否则后续流式追加内容不会触发视图更新
+  // (表现为:等待很久,生成结束后才一次性显示全部内容)。
+  return session.messages[session.messages.length - 1]
+}
+
+/** 生成回复(需已存在最后一条用户消息)。 */
+async function generate(session) {
+  if (!session) return
+
+  // 在生成前定位服务商与模型
+  const resolved = activeModelOf(session)
+  if (!resolved) {
+    pushAssistantMessage(session, {
+      error: '还没有可用的服务商与模型。请先到右上角「设置」添加服务商并填写 API Key。'
+    })
+    session.updatedAt = ts()
+    persistNow()
+    return
+  }
+  const { provider, model } = resolved
+  const modelId = session.modelId
+  const fromLabel = `${provider.name} · ${model ? model.label || model.id : modelId || '模型'}`
+
+  // 让本轮提问也标注所用模型(重新生成时会更新为当前模型)
+  for (let i = session.messages.length - 1; i >= 0; i -= 1) {
+    const m = session.messages[i]
+    if (m.role === 'user') {
+      m.from = fromLabel
+      break
+    }
+  }
+
+  const history = contextMessages(session)
+  const assistant = pushAssistantMessage(session, { from: fromLabel })
+
+  const controller = new AbortController()
+  state.generating = true
+  state.generatingSessionId = session.id
+  state.abortController = controller
+  session.updatedAt = ts()
+  persistNow()
+
+  let hasContent = false
+  const append = (delta) => {
+    assistant.content += delta
+    hasContent = true
+    persistStreamSoon()
+  }
+  // 推理模型的思考过程(DeepSeek/SiliconFlow 的 reasoning_content、Anthropic thinking、Gemini thought)
+  const appendReasoning = (delta) => {
+    assistant.reasoning = (assistant.reasoning || '') + delta
+    persistStreamSoon()
+  }
+
+  // 推理模型的思考也计入输出预算:这里已统一不传 max_tokens(见上),
+  // 因此若仍被截断,基本是服务商/模型自身限制了输出长度。
+  let finishReason = ''
+
+  try {
+    await streamChat({
+      provider,
+      modelId,
+      systemPrompt: session.systemPrompt,
+      messages: history,
+      temperature: Number.isFinite(session.temperature) ? session.temperature : undefined,
+      // 不传输出上限:推理模型的思考也计入该上限,固定 4096 会让思考吃满、
+      // 正文没有余量(官方 curl 同样不传)。Anthropic 需要 max_tokens,
+      // 由协议层给默认值(4096);其它协议交由服务商默认。
+      maxTokens: null,
+      reasoningEffort: session.reasoningEffort || undefined,
+      signal: controller.signal,
+      onDelta: append,
+      onReasoning: appendReasoning,
+      onFinish: (reason) => {
+        finishReason = String(reason || '')
+      },
+      onRetry: (attempt, max, error) => {
+        const reason = error && error.status ? `HTTP ${error.status}` : '网络异常'
+        toast(`请求失败(${reason}),正在自动重试 ${attempt}/${max}…`, 2500)
+      }
+    })
+    const truncated = /length|max[_-]?tokens?/i.test(finishReason)
+    if (!assistant.content && assistant.reasoning) {
+      assistant.error = truncated
+        ? '输出被截断:思考过程已占满服务商允许的输出长度,没有余量给出正式回答。可点「重新生成」再试、换个输出上限更大的模型,或改用非推理模型。'
+        : '模型只返回了思考内容,没有正式回答(该模型或网关可能只回传思考字段)。可点「重新生成」再试,或更换模型。'
+      if (truncated) assistant.truncated = true
+    } else if (!assistant.content) {
+      assistant.error = '模型没有返回内容,请检查模型名称是否有效、是否支持该请求参数。'
+    } else if (truncated) {
+      // 有正文但被截断:提示但不当作错误
+      assistant.truncated = true
+    }
+  } catch (error) {
+    if (isAbortError(error)) {
+      assistant.stopped = true
+    } else {
+      assistant.error = error instanceof AIError ? error.message : String(error && error.message ? error.message : error)
+    }
+  } finally {
+    state.generating = false
+    state.generatingSessionId = null
+    state.abortController = null
+    session.updatedAt = ts()
+    // 既没有回答、也没有思考过程且无错误时才不留占位
+    const tail = session.messages[session.messages.length - 1]
+    if (tail === assistant && !assistant.content && !assistant.reasoning && !assistant.error) {
+      session.messages.pop()
+    }
+    persistNow()
+    // 走平台服务商的那一轮会扣掉一次额度，结束后把剩余次数拉回来；
+    // 自备密钥的请求不占额度，也就不必为此多打一次接口。
+    if (provider.kind === 'platform') void refreshPlatformUsage()
+  }
+}
+
+/** 在指定会话发送一条用户消息(可带附件)并等待模型回复。正在生成时忽略。 */
+export async function sendIn(sessionId, rawText, attachments) {
+  if (state.generating) return false
+  const text = String(rawText || '').trim()
+  const files = Array.isArray(attachments) ? attachments.filter(Boolean) : []
+  if (!text && !files.length) return false
+  const session = getSession(sessionId)
+  if (!session) return false
+
+  // 记录这条提问当时选中的模型(中途切模型时,历史消息仍能看到各自用的模型)
+  const resolved = activeModelOf(session)
+  const fromLabel = resolved
+    ? `${resolved.provider.name} · ${resolved.model ? resolved.model.label || resolved.model.id : session.modelId || '模型'}`
+    : ''
+
+  const message = { role: 'user', content: text, ts: ts(), from: fromLabel }
+  if (files.length) message.attachments = files.map((a) => ({ ...a }))
+  session.messages.push(message)
+  if (!session.title || session.title === '新对话') {
+    session.title = autoTitle(text || files[0]?.name || '附件')
+  }
+  session.updatedAt = ts()
+  persistNow()
+
+  await generate(session)
+  return true
+}
+
+/** 停止当前生成。 */
+export function stopGenerating() {
+  if (state.abortController) state.abortController.abort()
+}
+
+/**
+ * 从某条助手消息处重新生成:删掉它之前所属对话的尾部(该助手及其后),回到它前面那条
+ * 用户消息,再请求一次。仅在助手消息处于最后位置且有 error 时界面会展示按钮。
+ */
+export async function regenerateFromAssistant(sessionId, assistantIndex) {
+  if (state.generating) return false
+  const session = getSession(sessionId)
+  if (!session) return false
+  const target = session.messages[assistantIndex]
+  if (!target || target.role !== 'assistant') return false
+
+  // 从目标往前的最近一条用户消息(包含)
+  let userIndex = -1
+  for (let i = assistantIndex - 1; i >= 0; i -= 1) {
+    if (session.messages[i].role === 'user') {
+      userIndex = i
+      break
+    }
+  }
+  if (userIndex < 0) return false
+  session.messages.splice(userIndex + 1)
+  session.updatedAt = ts()
+  persistNow()
+  await generate(session)
+  return true
+}
+
+/** 发送当前输入框文本与待发送附件(供 ChatView 调用)。 */
+export async function sendDraft() {
+  const text = state.draftText
+  const files = state.pendingAttachments.slice()
+  const session = ensureSession()
+  const ok = await sendIn(session.id, text, files)
+  if (ok) {
+    state.draftText = ''
+    clearPendingAttachments()
+  }
+  return ok
+}

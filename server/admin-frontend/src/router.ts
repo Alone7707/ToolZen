@@ -141,6 +141,13 @@ const routes: RouteRecordRaw[] = [
         meta: { requiresAuth: true, title: '安全设置', icon: 'security', keepAlive: true, permission: 'system.view', roles: ['founder', 'admin'] }
       },
       {
+        path: 'ai-settings',
+        name: 'AiSettings',
+        component: () => import('./views/AiSettings.vue'),
+        // 缓存保住改一半的表单；今日用量那块在页面里手动刷新，不必靠 keepAlive 的失效重建。
+        meta: { requiresAuth: true, title: 'AI 服务', icon: 'aiChat', keepAlive: true, permission: 'system.view', roles: ['founder', 'admin'] }
+      },
+      {
         path: 'backups',
         name: 'Backups',
         component: () => import('./views/Backups.vue'),

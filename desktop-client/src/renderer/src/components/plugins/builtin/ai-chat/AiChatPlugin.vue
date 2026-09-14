@@ -1,0 +1,484 @@
+<script setup lang="ts">
+// @ts-nocheck —— 实现从独立插件工程整体搬来，保持原样不做类型检查，只要求能被解析与引用。
+import { onBeforeUnmount, onMounted, watch } from 'vue'
+// 插件的实现（store / providers / 三个协议解析等）整体放在 ./core 下。
+// 那个目录刻意不叫 lib：实测在 src 下名为 lib 的目录会让 vue-tsc 解析不出同级 .vue 的类型声明，
+// 引用它的组件一律报「找不到模块」，换个名字即恢复正常。
+import { state, init, flush, pushDraftText, syncPlatform } from './core/store'
+import { setToastApi } from './core/toast'
+import ChatView from './components/ChatView.vue'
+import SettingsView from './components/SettingsView.vue'
+
+defineOptions({ name: 'ToolZenAiChat' })
+
+const props = defineProps({
+  /** 宿主带入的初始文本。 */
+  initialText: { type: String, default: '' },
+  /** 当前是否已经跑在独立窗口里。 */
+  detached: { type: Boolean, default: false }
+})
+
+const emit = defineEmits(['status', 'detach'])
+// 状态提示与分离事件；与其它内置插件同一套契约。
+
+/** 取消订阅宿主的数据变更；未订阅时为空。 */
+let removeAppDataListener = null
+
+onMounted(() => {
+  // 内置插件直接用 window.toolzen：与远程插件拿到的是同一套能力，只是不必再经 props 转发一层。
+  const host = typeof window !== 'undefined' ? window.toolzen : null
+  init(host)
+  // 插件里的短提示走宿主的状态条：BuiltinPluginHost 把 status 事件接到了主窗体的 setStatus 上。
+  // 换掉 init 里注入的宿主对象，是为了让 toast 落到这条通道而不是插件自己的页内浮层。
+  setToastApi({ toast: (message) => emit('status', String(message)) })
+  state.detached = Boolean(props.detached)
+  pushDraftText(props.initialText || '')
+  // 每次进入都重新拉一次平台配置：后台改了模型清单、默认模型或额度，或者起了停某家服务商，
+  // 用户退出再进来就能看到，不必重启整个应用。init 只做一次性初始化，不负责这件事。
+  void syncPlatform()
+  // 登录、登出、换账号都会广播到这里：重新同步一次，否则用户点「去登录」登完回来，
+  // 界面还停在登录引导上，得关掉插件重开才认。
+  removeAppDataListener = host && typeof host.onAppDataChanged === 'function'
+    ? host.onAppDataChanged(() => { void syncPlatform() })
+    : null
+})
+
+// 宿主带着新文本再次进入（例如又从搜索结果点一次）时，把文本追加到输入框。
+watch(() => props.initialText, (text) => {
+  if (text) pushDraftText(text)
+})
+
+// 分离状态归宿主管：双击标题栏分离后，宿主会带着 detached 重新挂载这个组件。
+watch(() => props.detached, (value) => {
+  state.detached = Boolean(value)
+})
+
+/**
+ * 请宿主把当前插件分离成独立窗口。
+ *
+ * 顶栏双击落在 BuiltinPluginHost 身上，但「带走什么」只有插件自己知道，
+ * 所以载荷在这里组装，由宿主顺着 ref 调下来。
+ */
+function requestDetach() {
+  if (props.detached) return
+  emit('detach', { featureCode: 'main', initialText: state.draftText || '' })
+}
+
+defineExpose({ requestDetach })
+
+onBeforeUnmount(() => {
+  removeAppDataListener?.()
+  removeAppDataListener = null
+  flush()
+})
+</script>
+
+<template>
+  <div class="plugin-ai-chat">
+    <ChatView v-if="state.view === 'chat'" @detach="requestDetach" />
+    <SettingsView v-else />
+  </div>
+</template>
+
+<style>
+/* 主题令牌与全局基础样式。所有选择器都收在 .plugin-ai-chat 之下,避免污染宿主。 */
+.plugin-ai-chat {
+  /* 配色取自设计稿:主色 #2CB5F1,侧栏 #F4FBFE,主区 #ECF5FB,气泡 #D9EBF7 */
+  --tz-bg: #ecf5fb;
+  --tz-panel: #ffffff;
+  --tz-panel-2: #e3eff8;
+  --tz-panel-3: #f7fcff;
+  --tz-sidebar: #f4fbfe;
+  --tz-border: #dce9f3;
+  --tz-text: #1b222a;
+  --tz-text-2: #616d7a;
+  --tz-text-3: #97a0ab;
+  --tz-accent: #2cb5f1;
+  --tz-accent-soft: #e4f4fe;
+  --tz-accent-ink: #ffffff;
+  --tz-danger: #e5484d;
+  --tz-danger-soft: #fdecec;
+  --tz-user-bubble: #d9ebf7;
+  --tz-user-ink: #1b222a;
+  --tz-code-bg: #eef6fc;
+  --tz-shadow: 0 8px 24px rgba(16, 44, 68, 0.1);
+  --tz-shadow-sm: 0 1px 2px rgba(16, 44, 68, 0.05);
+  --tz-radius: 12px;
+  --tz-radius-lg: 16px;
+  --tz-success: #2ca470;
+  /* 标题字体:设计稿用 Outfit;本地缺失时回落到系统无衬线 */
+  --tz-font-head: 'Outfit', 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+
+  /* ---- 设置页(设计稿)专用令牌 ---- */
+  /* 品牌深色:用于分节小标题、数值、图标,取自设计稿 --brand-deep */
+  --tz-brand-deep: #0084c8;
+  /* 强调色的透明层:0.15 用于图标底/角标,0.20 用于滑轨,0.40 用于虚线框,0.50 用于悬停描边 */
+  --tz-primary-15: rgba(44, 181, 241, 0.15);
+  --tz-primary-20: rgba(44, 181, 241, 0.2);
+  --tz-primary-40: rgba(44, 181, 241, 0.4);
+  --tz-primary-50: rgba(44, 181, 241, 0.5);
+  /* 卡片底色:设计稿 --card 以 70% / 55% 透明度叠在页面底色上 */
+  --tz-card-70: rgba(255, 255, 255, 0.7);
+  --tz-card-55: rgba(255, 255, 255, 0.55);
+  /* 弱化区块底色:设计稿 --muted 40% */
+  --tz-muted-40: rgba(219, 232, 241, 0.4);
+  /* 极浅的交互悬停底色(设计稿 --accent) */
+  --tz-accent-tint: #c8e7f8;
+  --tz-accent-tint-ink: #034a6d;
+  /* 卡片阴影:设计稿 shadow-sm 的两段式 */
+  --tz-shadow-card: 0 1px 3px rgba(0, 0, 0, 0.1), 0 1px 2px -1px rgba(0, 0, 0, 0.1);
+  /* 分隔线 / 卡片描边:设计稿 border/70 */
+  --tz-border-soft: rgba(202, 214, 223, 0.7);
+  /* 设置页栅格:左标题列 / 右内容列 */
+  --tz-settings-label-col: 240px;
+
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  width: 100%;
+  height: 100%;
+  color: var(--tz-text);
+  background: var(--tz-bg);
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC',
+    'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+  font-size: 13px;
+  line-height: 1.55;
+  overflow: hidden;
+}
+
+.dark .plugin-ai-chat {
+  /* 深色面取自设计稿 .dark 令牌(oklch 12.9% .042 264.7 / 20.8% .042 265.8 等) */
+  --tz-bg: #020618;
+  --tz-panel: #0f172b;
+  --tz-panel-2: #1d293d;
+  --tz-panel-3: #131c31;
+  --tz-sidebar: #0b1224;
+  --tz-border: rgba(255, 255, 255, 0.1);
+  --tz-text: #f8fafc;
+  --tz-text-2: #90a1b9;
+  --tz-text-3: #64748b;
+  --tz-accent: #2cb5f1;
+  --tz-accent-soft: #10344a;
+  --tz-accent-ink: #ffffff;
+  --tz-danger: #ef6a64;
+  --tz-danger-soft: #3a2426;
+  --tz-user-bubble: #1d3b52;
+  --tz-user-ink: #e6edf3;
+  --tz-code-bg: #131c31;
+  --tz-shadow: 0 10px 40px rgba(0, 0, 0, 0.5);
+  --tz-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --tz-success: #3fbf8f;
+
+  /* ---- 设置页(设计稿)专用令牌 · 暗色 ---- */
+  /* 暗色下的品牌色保持同一色相,提亮以保证对比度 */
+  --tz-brand-deep: #4fc3f7;
+  --tz-primary-15: rgba(79, 195, 247, 0.15);
+  --tz-primary-20: rgba(79, 195, 247, 0.2);
+  --tz-primary-40: rgba(79, 195, 247, 0.4);
+  --tz-primary-50: rgba(79, 195, 247, 0.5);
+  /* 暗色卡片:设计稿用 --card 叠在 --background 上,这里直接给不透明色 */
+  --tz-card-70: #0f172b;
+  --tz-card-55: #131c31;
+  --tz-muted-40: rgba(255, 255, 255, 0.04);
+  --tz-accent-tint: #1d293d;
+  --tz-accent-tint-ink: #f8fafc;
+  --tz-shadow-card: none;
+  --tz-border-soft: rgba(255, 255, 255, 0.1);
+}
+
+.plugin-ai-chat,
+.plugin-ai-chat * {
+  box-sizing: border-box;
+}
+
+.plugin-ai-chat button,
+.plugin-ai-chat input,
+.plugin-ai-chat textarea,
+.plugin-ai-chat select {
+  font: inherit;
+  color: inherit;
+}
+
+.plugin-ai-chat button {
+  border: 0;
+  cursor: pointer;
+  background: none;
+}
+
+.plugin-ai-chat textarea,
+.plugin-ai-chat input,
+.plugin-ai-chat select {
+  outline: none;
+}
+
+/*
+ * 消息里的字要能划选复制。
+ *
+ * 宿主给整个桌面端设了 user-select: none（见 renderer/src/style.css 里 .app-shell 那条），
+ * 放行清单只有 input / textarea / pre / code；而助手回复是 markdown 渲染出的一串 p 与 span，
+ * 会继承到 none——回复里常带命令、链接、版本号，选不中等于让人对着屏幕手抄。
+ * 这里只解开消息区，插件的按钮与列表项仍按全局约定不给选。
+ */
+.plugin-ai-chat .plugin-msg,
+.plugin-ai-chat .plugin-md {
+  user-select: text;
+}
+
+/*
+ * 下面这些原本是全局裸类。作为远程插件时它们只影响插件自己的文档，但内置插件与宿主
+ * 共用同一个文档，不收进 .plugin-ai-chat 就会外溢出去（宿主里任何一个 .plugin-btn 都会被改样）。
+ *
+ * 用 :where() 收而不是直接嵌套：直接写成 `.plugin-ai-chat .plugin-btn` 会把特异性从 (0,1,0)
+ * 抬到 (0,2,0)，反过来盖住组件里那些 scoped 覆盖（它们带一个 data-v 属性，正好也是 (0,2,0)，
+ * 于是原本靠源码顺序取胜的规则全部翻盘——输入栏那一行的模型下拉就是这么被顶到第二行的）。
+ * :where() 本身不计特异性，包完仍是 (0,1,0)，与插件作为独立文档运行时完全一致。
+ */
+:where(.plugin-ai-chat) {
+  /* 通用按钮 */
+  .plugin-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    min-height: 32px;
+    padding: 5px 14px;
+    border-radius: 10px;
+    border: 1px solid transparent;
+    white-space: nowrap;
+    transition: background 0.15s, border-color 0.15s, color 0.15s, opacity 0.15s;
+    user-select: none;
+  }
+  .plugin-btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+  .plugin-btn--primary {
+    background: var(--tz-accent);
+    color: var(--tz-accent-ink);
+  }
+  .plugin-btn--primary:not(:disabled):hover {
+    filter: brightness(1.06);
+  }
+  .plugin-btn--ghost {
+    background: var(--tz-panel);
+    color: var(--tz-text-2);
+    border-color: var(--tz-border);
+  }
+  .plugin-btn--ghost:not(:disabled):hover {
+    background: var(--tz-panel-2);
+    color: var(--tz-text);
+  }
+  .plugin-btn--danger {
+    color: #fff;
+    background: var(--tz-danger);
+  }
+  .plugin-btn--danger:not(:disabled):hover {
+    filter: brightness(1.05);
+  }
+  .plugin-btn--sm {
+    min-height: 26px;
+    padding: 3px 10px;
+    font-size: 12px;
+    border-radius: 8px;
+  }
+  .plugin-btn--xs {
+    min-height: 22px;
+    padding: 2px 8px;
+    font-size: 11px;
+    border-radius: 7px;
+  }
+  
+  /* 图标小按钮 */
+  .plugin-icon-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
+    color: var(--tz-text-2);
+    font-size: 14px;
+    line-height: 1;
+  }
+  .plugin-icon-btn:hover {
+    background: var(--tz-panel-2);
+    color: var(--tz-text);
+  }
+  
+  /* 输入与选择 */
+  .plugin-input,
+  .plugin-textarea,
+  .plugin-select {
+    width: 100%;
+    background: var(--tz-panel);
+    border: 1px solid var(--tz-border);
+    border-radius: 7px;
+    padding: 6px 9px;
+    transition: border-color 0.15s;
+  }
+  .plugin-input:focus,
+  .plugin-textarea:focus,
+  .plugin-select:focus {
+    border-color: var(--tz-accent);
+  }
+  .plugin-textarea {
+    resize: vertical;
+    min-height: 54px;
+    line-height: 1.6;
+  }
+  .plugin-select {
+    height: 32px;
+    appearance: none;
+    padding-right: 26px;
+    background-image: linear-gradient(45deg, transparent 50%, var(--tz-text-3) 50%),
+      linear-gradient(135deg, var(--tz-text-3) 50%, transparent 50%);
+    background-position: calc(100% - 13px) 13px, calc(100% - 8px) 13px;
+    background-size: 5px 5px;
+    background-repeat: no-repeat;
+  }
+  .plugin-field-label {
+    display: block;
+    margin: 0 0 5px;
+    color: var(--tz-text-2);
+    font-size: 12px;
+  }
+  .plugin-hint {
+    color: var(--tz-text-3);
+    font-size: 11px;
+    line-height: 1.6;
+  }
+  
+  /* 面板 */
+  .plugin-card {
+    background: var(--tz-panel);
+    border: 1px solid var(--tz-border);
+    border-radius: var(--tz-radius);
+  }
+  
+  /* 状态点 */
+  .plugin-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    flex: none;
+    background: var(--tz-text-3);
+  }
+  .plugin-dot--ok {
+    background: var(--tz-success);
+  }
+  
+  /* 滚动条 */
+  .plugin-scroll::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  .plugin-scroll::-webkit-scrollbar-thumb {
+    background: var(--tz-panel-2);
+    border-radius: 4px;
+  }
+  .plugin-scroll::-webkit-scrollbar-thumb:hover {
+    background: var(--tz-text-3);
+  }
+  .plugin-scroll::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  
+  /* Markdown 渲染(md 输出经 v-html 插入,必须使用全局样式) */
+  .plugin-md {
+    word-break: break-word;
+    overflow-wrap: anywhere;
+  }
+  .plugin-md > :first-child {
+    margin-top: 0;
+  }
+  .plugin-md > :last-child {
+    margin-bottom: 0;
+  }
+  .plugin-md p,
+  .plugin-md h1,
+  .plugin-md h2,
+  .plugin-md h3,
+  .plugin-md h4,
+  .plugin-md h5,
+  .plugin-md h6,
+  .plugin-md ul,
+  .plugin-md ol,
+  .plugin-md pre,
+  .plugin-md blockquote {
+    margin: 10px 0;
+  }
+  .plugin-md .tz-md-h1,
+  .plugin-md h1 {
+    font-size: 17px;
+  }
+  .plugin-md .tz-md-h2,
+  .plugin-md h2 {
+    font-size: 16px;
+  }
+  .plugin-md .tz-md-h3,
+  .plugin-md h3 {
+    font-size: 15px;
+  }
+  .plugin-md .tz-md-h4,
+  .plugin-md h4 {
+    font-size: 14px;
+  }
+  .plugin-md .tz-md-h5,
+  .plugin-md h5,
+  .plugin-md h6 {
+    font-size: 13px;
+  }
+  .plugin-md ul,
+  .plugin-md ol {
+    padding-left: 22px;
+  }
+  .plugin-md li {
+    margin: 2px 0;
+  }
+  .plugin-md code.tz-md-inline {
+    padding: 1px 6px;
+    border-radius: 5px;
+    background: var(--tz-code-bg);
+    font-family: Consolas, 'Cascadia Code', 'SF Mono', Menlo, monospace;
+    font-size: 0.92em;
+    word-break: break-all;
+  }
+  .plugin-md pre.tz-md-code {
+    margin: 8px 0;
+    padding: 10px 12px;
+    overflow-x: auto;
+    border-radius: 8px;
+    background: var(--tz-code-bg);
+    border: 1px solid var(--tz-border);
+  }
+  .plugin-md pre.tz-md-code code {
+    display: block;
+    font-family: Consolas, 'Cascadia Code', 'SF Mono', Menlo, monospace;
+    font-size: 12px;
+    line-height: 1.6;
+    white-space: pre;
+  }
+  .plugin-md blockquote.tz-md-quote {
+    margin: 7px 0;
+    padding: 5px 12px;
+    color: var(--tz-text-2);
+    border-left: 3px solid var(--tz-border);
+  }
+  .plugin-md hr.tz-md-hr {
+    margin: 10px 0;
+    border: 0;
+    border-top: 1px solid var(--tz-border);
+  }
+  .plugin-md a.tz-md-link {
+    color: var(--tz-accent);
+    text-decoration: none;
+  }
+  .plugin-md a.tz-md-link:hover {
+    text-decoration: underline;
+  }
+  .plugin-md strong {
+    font-weight: 600;
+  }
+}
+</style>

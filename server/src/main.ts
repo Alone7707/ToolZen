@@ -87,6 +87,7 @@ import {
 import { countPendingFeedback } from './feedback'
 import { registerFeedbackRoutes } from './feedback-routes'
 import { registerClientLogRoutes } from './client-log-reports'
+import { migrateAiChatProviders, registerAiChatRoutes } from './ai-chat'
 import { registerSqliteAdminRoutes } from './sqlite-admin'
 import { buildRobotsTxt, buildSitemapXml } from './site-seo'
 import {
@@ -978,6 +979,9 @@ async function initializeDatabase(): Promise<void> {
   }
   applyTrustProxy()
   // 代理层数以载入后的生效值为准，覆盖启动早期按环境变量设的那一次。
+  await migrateAiChatProviders(db)
+  // 「AI 对话」的平台服务商从单套配置改成列表：把旧的那一套搬成第一条记录。
+  // 必须排在 loadSystemSettings 之后——它要读的正是刚载入的那几个旧配置项。
   await seedFounderUser(db)
   // 创始人播种：放在最后，创建横幅才不会被后续建表日志冲掉。
 }
@@ -4464,6 +4468,14 @@ registerFeedbackRoutes(app, {
 
 /** 客户端日志：桌面端上报、后台查看（见 server/src/client-log-reports.ts）。 */
 registerClientLogRoutes(app, {
+  ok,
+  getDb,
+  getAuthenticatedUser,
+  requireAdminPermission
+})
+
+/** AI 对话平台服务：配置下发、签名票据、流式代理与每日额度（见 server/src/ai-chat.ts）。 */
+registerAiChatRoutes(app, {
   ok,
   getDb,
   getAuthenticatedUser,

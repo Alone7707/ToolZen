@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch, type Component } from 'vue'
+import AiChatPlugin from './builtin/ai-chat/AiChatPlugin.vue'
 import ColorPickerPlugin from './builtin/ColorPickerPlugin.vue'
 import FloatImagePlugin from './builtin/FloatImagePlugin.vue'
 import JsonToolboxPlugin from './builtin/JsonToolboxPlugin.vue'
@@ -16,7 +17,8 @@ const emit = defineEmits<{
 const builtinPluginComponents: Record<string, Component> = {
   json_toolbox: JsonToolboxPlugin,
   color_picker: ColorPickerPlugin,
-  float_image: FloatImagePlugin
+  float_image: FloatImagePlugin,
+  ai_chat: AiChatPlugin
 }
 // 官方内置插件编码到组件的映射。
 

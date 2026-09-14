@@ -7,7 +7,7 @@ const previewApplicationIcon = 'data:image/svg+xml,%3Csvg xmlns=%22http://www.w3
 
 const removedBrowserBuiltinPluginCodes = new Set(['json_formatter', 'base64_tool', 'url_codec', 'timestamp_converter', 'qrcode_generator', 'text_tool', 'calculator'])
 // Removed legacy builtin plugin codes.
-const browserBuiltinPluginCodes = new Set(['encoding_assistant', 'json_toolbox', 'color_picker', 'float_image'])
+const browserBuiltinPluginCodes = new Set(['encoding_assistant', 'json_toolbox', 'color_picker', 'float_image', 'ai_chat'])
 // Official builtin plugin codes available in browser preview.
 
 /**
@@ -39,7 +39,8 @@ const initialData: AppData = {
     { id: 1, name: '编码助手', code: 'encoding_assistant', description: '编码、解码、哈希与常用格式转换', keywords: ['encode', 'decode', 'base64', 'url', 'unicode', 'hash', '编码', '解码'], enabled: true, pluginType: 'builtin', official: true, version: '1.0.0', author: 'system', icon: '<>', tone: 'sky' },
     { id: 2, name: 'JSON', code: 'json_toolbox', description: '官方内置插件：支持 JSON 美化、压缩、校验及 URL Params 转换。', keywords: ['json', 'format', 'pretty', 'compress', 'url params', 'JSON', '参数转换'], enabled: true, pluginType: 'builtin', official: true, version: '1.1.0', author: 'ToolZen Official', icon: '{}', tone: 'violet', permissions: ['clipboard:write'] },
     { id: 3, name: '取色器', code: 'color_picker', description: '官方内置插件：打开即全屏取色，取色完成自动复制 HEX 色值。', keywords: ['color', 'eyedropper', 'hex', 'rgb', '取色', '拾色'], enabled: true, pluginType: 'builtin', official: true, version: '1.1.0', author: 'ToolZen Official', icon: '🎨', tone: 'rose', permissions: ['clipboard:write'] },
-    { id: 4, name: '悬浮图片', code: 'float_image', description: '官方内置插件：把剪贴板或粘贴的图片悬浮在屏幕最上层。', keywords: ['image', 'pin', 'float', '悬浮', '图片', '贴图'], enabled: true, pluginType: 'builtin', official: true, version: '1.0.0', author: 'ToolZen Official', icon: '🖼️', tone: 'amber', permissions: ['clipboard:read'] }
+    { id: 4, name: '悬浮图片', code: 'float_image', description: '官方内置插件：把剪贴板或粘贴的图片悬浮在屏幕最上层。', keywords: ['image', 'pin', 'float', '悬浮', '图片', '贴图'], enabled: true, pluginType: 'builtin', official: true, version: '1.0.0', author: 'ToolZen Official', icon: '🖼️', tone: 'amber', permissions: ['clipboard:read'] },
+    { id: 5, name: 'AI 对话', code: 'ai_chat', description: '官方内置插件：多服务商、多模型的 AI 对话助手。登录后可直接用平台内置服务（每日有免费次数），也可以添加自己的服务商与密钥。', keywords: ['ai', 'chat', '对话', '聊天', '问答', 'gpt', 'claude', 'deepseek', '大模型', '助手'], enabled: true, pluginType: 'builtin', official: true, version: '1.0.0', author: 'ToolZen Official', icon: '💬', tone: 'violet', permissions: ['network:fetch', 'clipboard:write'] }
   ],
   logs: [],
   searchHistory: [],
@@ -290,6 +291,24 @@ function makePreviewUser(payload: { username: string; nickname?: string; email?:
 function createBrowserApi(): ToolZenApi {
   return {
     getData: async () => readBrowserData(),
+    // 浏览器预览没有服务端可以代理，平台 AI 服务统一按「未开启」处理：
+    // 插件里的平台服务商会显示不可用，用户自备密钥的那条路照常能跑。
+    getAiChatConfig: async () => ({
+      loggedIn: Boolean(readBrowserData().currentUser),
+      enabled: false,
+      reason: '浏览器预览模式没有服务端，平台 AI 服务不可用',
+      models: [],
+      defaultModel: '',
+      dailyFreeLimit: 0,
+      usedToday: 0,
+      remaining: 0
+    }),
+    getAiChatUsage: async () => ({ enabled: false, dailyFreeLimit: 0, usedToday: 0, remaining: 0 }),
+    startAiChat: async () => { throw new Error('浏览器预览模式不支持平台 AI 对话') },
+    abortAiChat: async () => false,
+    onAiChatChunk: () => () => {},
+    onAiChatDone: () => () => {},
+    onAiChatError: () => () => {},
     registerUser: async (payload) => {
       const data = readBrowserData()
       // Current preview data.

@@ -517,8 +517,49 @@ type AppData = {
   settings: Settings
 }
 
+/**
+ * 平台 AI 服务配置。
+ *
+ * 票据与签名密钥不在这里：它们只留在主进程，签名也在主进程现算，
+ * 所以渲染层即便被调试工具翻个遍，也拿不到能拿去别处用的凭证。
+ */
+type AiChatPublicConfig = {
+  /** 当前是否已登录。「AI 对话」插件整体要求登录，未登录时界面只给登录引导。 */
+  loggedIn: boolean
+  enabled: boolean
+  /** 不可用时的原因，直接展示给用户。 */
+  reason: string
+  /** 后台配好的模型清单，带显示名。 */
+  models: { id: string; label: string }[]
+  defaultModel: string
+  dailyFreeLimit: number
+  usedToday: number
+  remaining: number
+}
+
+/** 一次平台 AI 对话的请求体。 */
+type AiChatRequestPayload = {
+  model: string
+  messages: { role: string; content: unknown }[]
+  temperature?: number
+}
+
 type ToolZenApi = {
   getData: () => Promise<AppData>
+  /** 读取平台 AI 服务配置（模型清单与今日剩余额度）；票据与签名密钥留在主进程，不下发。 */
+  getAiChatConfig: () => Promise<AiChatPublicConfig>
+  /** 只读平台 AI 服务的今日额度，用于对话结束后刷新显示。 */
+  getAiChatUsage: () => Promise<{ enabled: boolean; dailyFreeLimit: number; usedToday: number; remaining: number }>
+  /** 发起一次平台 AI 流式对话，立刻返回本次请求 id；内容通过 onAiChatChunk 陆续推来。 */
+  startAiChat: (payload: AiChatRequestPayload) => Promise<string>
+  /** 中断一次平台 AI 对话；用户点「停止」时调用。 */
+  abortAiChat: (requestId: string) => Promise<boolean>
+  /** 订阅平台 AI 的流式增量；返回取消订阅函数。 */
+  onAiChatChunk: (callback: (payload: { requestId: string; chunk: string }) => void) => () => void
+  /** 订阅平台 AI 对话结束（含用户主动中断）；返回取消订阅函数。 */
+  onAiChatDone: (callback: (payload: { requestId: string; aborted: boolean }) => void) => () => void
+  /** 订阅平台 AI 对话失败；返回取消订阅函数。 */
+  onAiChatError: (callback: (payload: { requestId: string; message: string }) => void) => () => void
   registerUser: (payload: { username: string; password: string; nickname?: string; email: string; emailCode: string }) => Promise<UserProfile>
   /** 注册前请求邮箱验证码，返回有效期与重发冷却（秒）。 */
   sendRegisterEmailCode: (payload: { email: string }) => Promise<{ ttlSeconds: number; resendSeconds: number; devCodeLogged: boolean }>

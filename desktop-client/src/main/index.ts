@@ -1,5 +1,5 @@
-import { app, BrowserWindow, Menu, Notification, Tray, clipboard, desktopCapturer, dialog, globalShortcut, ipcMain, nativeImage, shell, type DesktopCapturerSource, type Display, type Rectangle } from 'electron'
-import { createHash, randomUUID } from 'node:crypto'
+import { app, BrowserWindow, Menu, Notification, Tray, clipboard, desktopCapturer, dialog, globalShortcut, ipcMain, nativeImage, shell, type DesktopCapturerSource, type Display, type Rectangle, type WebContents } from 'electron'
+import { createHash, createHmac, randomUUID } from 'node:crypto'
 import { screen } from 'electron'
 import { nativeTheme } from 'electron'
 import { spawn } from 'node:child_process'
@@ -466,7 +466,7 @@ const accountWindowMinimumHeight = 600
 // 个人中心窗口最小高度。
 const devPluginDropLimit = 8
 // 单次拖拽最多登记的插件目录数量，避免误把一个装满目录的父文件夹整批拖进来。
-const detachableBuiltinPluginCodes = new Set(['encoding_assistant', 'json_toolbox'])
+const detachableBuiltinPluginCodes = new Set(['encoding_assistant', 'json_toolbox', 'ai_chat'])
 // 当前提供独立窗口视图的内置插件编码。
 const encodingAssistantFeatureCodes = new Set(['date', 'uuid', 'guid', 'md5', 'sha1', 'sha224', 'sha256', 'sha384', 'sha512', 'base64_encode', 'base64_decode', 'url_encode', 'url_decode', 'unicode_encode', 'unicode_decode', 'number_convert', 'html_encode', 'html_decode'])
 // 编码助手允许作为独立窗口功能标识的编码。
@@ -475,7 +475,7 @@ const defaultPlugins: PluginRecord[] = [
   { id: 1, name: '编码助手', code: 'encoding_assistant', description: '编码、解码、哈希与常用格式转换', keywords: ['encode', 'decode', 'base64', 'url', 'unicode', 'hash', '编码', '解码'], enabled: true, pluginType: 'builtin', official: true, version: '1.0.0', author: 'system', icon: '<>', tone: 'sky' }
 ]
 // 内置插件清单。
-const builtinPluginCodes = new Set(['encoding_assistant', 'json_toolbox', 'color_picker', 'float_image'])
+const builtinPluginCodes = new Set(['encoding_assistant', 'json_toolbox', 'color_picker', 'float_image', 'ai_chat'])
 // 随客户端交付并允许保留的官方内置插件编码。
 const removedBuiltinPluginCodes = new Set(['json_formatter', 'base64_tool', 'url_codec', 'timestamp_converter', 'qrcode_generator', 'text_tool', 'calculator'])
 // 已删除的旧版内置插件编码。
@@ -1032,6 +1032,28 @@ const officialBuiltinPluginSeeds: OfficialBuiltinPluginSeed[] = [
         matchType: 'image'
       }
     ]
+  },
+  {
+    name: 'AI 对话',
+    code: 'ai_chat',
+    description: '官方内置插件：多服务商、多模型的 AI 对话助手。登录后可直接用平台内置服务（每日有免费次数），也可以添加自己的服务商与密钥。',
+    keywords: ['ai', 'chat', '对话', '聊天', '问答', 'gpt', 'claude', 'gemini', 'deepseek', 'kimi', '大模型', '助手'],
+    enabled: true,
+    pluginType: 'builtin',
+    official: true,
+    version: '1.0.0',
+    author: 'ToolZen Official',
+    icon: '💬',
+    tone: 'violet',
+    permissions: ['network:fetch', 'clipboard:write'],
+    features: [
+      { name: 'AI 对话', description: '与平台内置模型或自备服务商的模型对话', code: 'main', cmds: ['AI对话', 'AI助手', 'AI聊天', 'AI chat', '对话', 'chat'] },
+      { name: '流式回答', description: '回答逐字返回，生成过程中可随时停止' },
+      { name: '多会话管理', description: '会话独立保存，可随时切换、重命名与删除' },
+      { name: '图片与文件', description: '可粘贴图片、附带文本文件一起提问' },
+      { name: '多服务商', description: '支持 OpenAI、Anthropic、Gemini 及各类 OpenAI 兼容网关' }
+    ],
+    clipboardRules: []
   }
 ]
 
@@ -7931,11 +7953,200 @@ async function pickPluginDirectory(ownerWindow?: BrowserWindow | null): Promise<
   })
 }
 
+/** 平台服务商的一个模型：发给上游用 id，界面上显示 label。 */
+type AiChatModelOption = { id: string; label: string }
+
+/** 服务端下发的平台 AI 配置，含票据与签名密钥。 */
+type AiChatPlatformConfig = {
+  enabled: boolean
+  reason: string
+  models: AiChatModelOption[]
+  defaultModel: string
+  dailyFreeLimit: number
+  usedToday: number
+  remaining: number
+  ticket: string
+  signKey: string
+  expiresAt: number
+}
+
+/** 可以交给渲染层的平台 AI 配置：票据与签名密钥留在主进程，不下发。 */
+type AiChatPublicConfig = Omit<AiChatPlatformConfig, 'ticket' | 'signKey' | 'expiresAt'> & { loggedIn: boolean }
+
+/** 平台 AI 服务的票据与签名密钥，只活在主进程内存里。 */
+let aiChatTicket: { value: string; signKey: string; expiresAt: number } | null = null
+// 当前票据；为空时向服务端换一张。
+
+/** 进行中的平台 AI 流式请求，键是本次请求的业务 id。 */
+const aiChatStreams = new Map<string, AbortController>()
+
+/**
+ * 拉取平台 AI 配置并换一张票据。
+ *
+ * 票据与签名密钥到此为止：返回给渲染层的那份会被剥掉这两项。签名是要在下面 postSignedAiChat
+ * 里现算的，把密钥交给渲染层等于把「请求必须由本进程发起」这条约束自己拆掉。
+ */
+async function fetchAiChatPlatformConfig(): Promise<AiChatPlatformConfig> {
+  const data = readData()
+  // 当前应用数据。
+  if (data.currentUserId == null || !data.settings.serverToken) throw new Error('请先登录账号')
+  const config = await requestServer<AiChatPlatformConfig>(data.settings, '/api/user/ai-chat/config')
+  // 服务端下发的配置。
+  if (config.ticket && config.signKey) {
+    aiChatTicket = { value: config.ticket, signKey: config.signKey, expiresAt: config.expiresAt }
+  }
+  return config
+}
+
+/**
+ * 用票据签名发起一次 POST。
+ *
+ * 签名覆盖「时间戳 + nonce + 请求体摘要」三样，缺一样都会被服务端拒掉：抓包拿到的那一份请求
+ * 既出不了 60 秒的时间窗，也因为 nonce 已被记录而重放不了第二次。请求体必须是紧凑 JSON，
+ * 服务端拿解析后的对象重新 stringify 再算摘要，两边才对得上。
+ */
+async function postSignedAiChat(path: string, payload: unknown, signal: AbortSignal): Promise<Response> {
+  if (!aiChatTicket) await fetchAiChatPlatformConfig()
+  const ticket = aiChatTicket
+  // 本次使用的票据。
+  if (!ticket) throw new Error('AI 服务票据获取失败，请重试')
+  const data = readData()
+  // 当前应用数据。
+  const body = JSON.stringify(payload)
+  // 请求体。
+  const timestamp = String(Date.now())
+  // 请求时间戳。
+  const nonce = randomUUID()
+  // 一次性请求标识。
+  const bodyHash = createHash('sha256').update(body).digest('hex')
+  // 请求体摘要。
+  const signature = createHmac('sha256', ticket.signKey).update(`${timestamp}.${nonce}.${bodyHash}`).digest('hex')
+  // 请求签名。
+  const baseUrl = (data.settings.apiBaseUrl || defaultSettings.apiBaseUrl).replace(/\/+$/, '')
+  // 规范化后的服务端地址。
+  return fetch(baseUrl + path, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-AI-Ticket': ticket.value,
+      'X-AI-Timestamp': timestamp,
+      'X-AI-Nonce': nonce,
+      'X-AI-Body-Hash': bodyHash,
+      'X-AI-Signature': signature
+    },
+    body,
+    signal
+  })
+}
+
+/** 把服务端的错误响应转成一句用户能看懂的话。 */
+function describeAiChatError(status: number, raw: string): string {
+  try {
+    const parsed = JSON.parse(raw) as { message?: string }
+    // 服务端统一响应体。
+    if (parsed?.message) return parsed.message
+  } catch {
+    /* 正文不是 JSON，走下面的兜底 */
+  }
+  return `AI 服务返回异常（HTTP ${status}）`
+}
+
+/** 把一次平台对话跑到结束，边收边推给发起它的窗口。 */
+async function runAiChatStream(sender: WebContents, requestId: string, payload: unknown, controller: AbortController): Promise<void> {
+  const send = (channel: string, data: unknown): void => {
+    if (sender.isDestroyed()) return
+    sender.send(channel, data)
+  }
+  try {
+    let response = await postSignedAiChat('/api/user/ai-chat/stream', payload, controller.signal)
+    // 票据可能在服务端已经过期或被清理（服务端重启过），换一张重试一次就够了。
+    if (response.status === 401) {
+      await fetchAiChatPlatformConfig()
+      response = await postSignedAiChat('/api/user/ai-chat/stream', payload, controller.signal)
+    }
+    if (!response.ok || !response.body) {
+      const detail = await response.text().catch(() => '')
+      // 服务端返回的错误正文。
+      send('ai:chat-error', { requestId, message: describeAiChatError(response.status, detail) })
+      return
+    }
+    const decoder = new TextDecoder('utf-8')
+    // UTF-8 流式解码器：不按流解码的话，一个汉字正好跨在两个 chunk 的边界上就会变成乱码。
+    const reader = response.body.getReader()
+    // 上游响应体的读取器。
+    for (;;) {
+      const { done, value } = await reader.read()
+      // 本次读到的分块。
+      if (done) break
+      send('ai:chat-chunk', { requestId, chunk: decoder.decode(value, { stream: true }) })
+    }
+    send('ai:chat-done', { requestId, aborted: false })
+  } catch (error) {
+    if (controller.signal.aborted) {
+      send('ai:chat-done', { requestId, aborted: true })
+      return
+    }
+    send('ai:chat-error', { requestId, message: error instanceof Error ? error.message : 'AI 请求失败' })
+  } finally {
+    aiChatStreams.delete(requestId)
+  }
+}
+
 /**
  * 注册 IPC 接口。
  */
 function registerIpc(): void {
   ipcMain.handle('app:data', () => { const data = readData(); return { ...data, users: [], currentUser: toUserProfile(data.users.find((user) => user.id === data.currentUserId)), pinnedLaunchers: getCurrentUserPinnedLaunchers(data) } })
+  ipcMain.handle('ai:config', async (): Promise<AiChatPublicConfig> => {
+    const data = readData()
+    // 当前应用数据。
+    if (data.currentUserId == null || !data.settings.serverToken) {
+      // 未登录在这里就下结论，不往服务端跑一趟：插件要靠这个字段决定显示登录引导还是聊天界面。
+      return {
+        loggedIn: false,
+        enabled: false,
+        reason: '登录后即可使用平台 AI 服务',
+        models: [],
+        defaultModel: '',
+        dailyFreeLimit: 0,
+        usedToday: 0,
+        remaining: 0
+      }
+    }
+    const config = await fetchAiChatPlatformConfig()
+    // 服务端下发的完整配置。
+    const { ticket: _ticket, signKey: _signKey, expiresAt: _expiresAt, ...publicConfig } = config
+    // 剥掉票据与签名密钥后的下发内容。签名只在主进程现算，密钥不出这一层。
+    return { loggedIn: true, ...publicConfig }
+  })
+  ipcMain.handle('ai:usage', async () => {
+    const data = readData()
+    // 当前应用数据。
+    if (data.currentUserId == null || !data.settings.serverToken) throw new Error('请先登录账号')
+    return requestServer(data.settings, '/api/user/ai-chat/usage')
+  })
+  ipcMain.handle('ai:chat-start', async (event, payload: unknown): Promise<string> => {
+    const data = readData()
+    // 当前应用数据。
+    if (data.currentUserId == null || !data.settings.serverToken) throw new Error('请先登录账号')
+    const requestId = randomUUID()
+    // 本次流的业务 id，渲染层靠它把 chunk 认回自己那条请求（同一个窗口可能并发多条）。
+    const controller = new AbortController()
+    // 本次流的中断控制器。
+    aiChatStreams.set(requestId, controller)
+    // 发起它的窗口关掉时顺手掐掉上游请求，别让它在后台白跑。
+    event.sender.once('destroyed', () => controller.abort())
+    // 流本身在后台跑，这里立刻把 id 还给渲染层，否则 invoke 要等到模型说完整段话才 resolve。
+    void runAiChatStream(event.sender, requestId, payload, controller)
+    return requestId
+  })
+  ipcMain.handle('ai:chat-abort', (_event, requestId: string): boolean => {
+    const controller = aiChatStreams.get(requestId)
+    // 目标流的中断控制器。
+    if (!controller) return false
+    controller.abort()
+    return true
+  })
   ipcMain.handle('avatar:upload', async (_event, payload: { dataBase64: string; mimeType?: string; fileName?: string }) => {
     const result = await uploadImageToImageBed({ ...payload, scene: 'avatar' })
     // 图床上传结果。

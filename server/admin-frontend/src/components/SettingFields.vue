@@ -24,6 +24,14 @@ const props = defineProps<{
   revertingKey: string
   /** 只读模式：保留当前值与来源，但禁止修改和恢复。 */
   disabled?: boolean
+  /**
+   * 紧凑模式：只渲染标签与控件。
+   *
+   * 隐去来源标签、环境变量名与两行提示——它们回答的是「这个值从哪来、没配会怎样」，
+   * 对第一次搭这一页的人有用，但配完之后每次打开都看到一遍就成了噪音。
+   * 「恢复默认」是动作不是说明，跟着覆盖状态照常出现。
+   */
+  compact?: boolean
 }>()
 
 const emit = defineEmits<{ revert: [item: SettingItem] }>()
@@ -71,8 +79,13 @@ async function handleImage(item: SettingItem, file: File): Promise<boolean> {
     >
       <div class="field-head">
         <span class="field-label">{{ item.label }}</span>
-        <a-tag :color="sourceLabel(item).color" class="source">{{ sourceLabel(item).text }}</a-tag>
-        <a-tag v-if="item.secret" :color="item.configured ? 'green' : 'default'">
+        <template v-if="!props.compact">
+          <a-tag :color="sourceLabel(item).color" class="source">{{ sourceLabel(item).text }}</a-tag>
+          <a-tag v-if="item.secret" :color="item.configured ? 'green' : 'default'">
+            {{ item.configured ? '已配置' : '未配置' }}
+          </a-tag>
+        </template>
+        <a-tag v-else-if="item.secret" :color="item.configured ? 'green' : 'default'">
           {{ item.configured ? '已配置' : '未配置' }}
         </a-tag>
       </div>
@@ -157,8 +170,8 @@ async function handleImage(item: SettingItem, file: File): Promise<boolean> {
         <span v-if="settingValueNote(item, draft)" class="note">{{ settingValueNote(item, draft) }}</span>
       </div>
 
-      <div class="field-foot">
-        <span class="env">{{ item.envKeys.join(' / ') }}</span>
+      <div v-if="!props.compact || (item.dbConfigured && !props.disabled)" class="field-foot">
+        <span v-if="!props.compact" class="env">{{ item.envKeys.join(' / ') }}</span>
         <a-button
           v-if="item.dbConfigured && !props.disabled"
           type="link"
@@ -171,11 +184,13 @@ async function handleImage(item: SettingItem, file: File): Promise<boolean> {
         </a-button>
       </div>
 
-      <p v-if="item.hint" class="hint">{{ item.hint }}</p>
-      <p v-if="item.type === 'string' && !item.secret && !item.configured" class="hint">
-        未配置。留空时按默认值
-        <span class="mono">{{ item.fallback || '（空）' }}</span> 生效。
-      </p>
+      <template v-if="!props.compact">
+        <p v-if="item.hint" class="hint">{{ item.hint }}</p>
+        <p v-if="item.type === 'string' && !item.secret && !item.configured" class="hint">
+          未配置。留空时按默认值
+          <span class="mono">{{ item.fallback || '（空）' }}</span> 生效。
+        </p>
+      </template>
     </div>
   </div>
 </template>

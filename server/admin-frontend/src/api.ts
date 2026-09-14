@@ -643,7 +643,6 @@ export async function deletePlugin(code: string): Promise<DevPlugin> {
 export async function fetchSystemInfo(): Promise<SystemInfo> {
   return request('GET', '/api/admin/system')
 }
-
 /**
  * 保存系统配置（管理员）。
  *
@@ -652,6 +651,95 @@ export async function fetchSystemInfo(): Promise<SystemInfo> {
  */
 export async function saveSystemSettings(patch: Record<string, string | null>): Promise<SaveSettingsResult> {
   return request('PUT', '/api/admin/system/settings', { settings: patch })
+}
+
+/** 平台 AI 服务某一天的一条用户用量。 */
+export type AiChatUsageItem = {
+  userId: number
+  username: string
+  count: number
+  lastIp: string
+  updatedAt: string
+}
+
+/** 平台 AI 服务某一天的用量快照。 */
+export type AiChatUsageSnapshot = {
+  date: string
+  items: AiChatUsageItem[]
+  totalUsed: number
+  userCount: number
+  dailyFreeLimit: number
+}
+
+/**
+ * 读取平台 AI 服务的用量（管理员）。
+ *
+ * 只回当天有记录的账号，按用量倒序——这一页是用来看「谁把额度用满了」的，
+ * 把没用到的人一并列出来只会淹掉真正要看的那几行。
+ */
+export async function fetchAiChatUsage(date?: string): Promise<AiChatUsageSnapshot> {
+  const suffix = date ? `?date=${encodeURIComponent(date)}` : ''
+  // 可选的日期条件。
+  return request('GET', `/api/admin/ai-chat/usage${suffix}`)
+}
+
+/** 平台服务商的一个模型。 */
+export type AiChatProviderModel = { id: string; label: string }
+
+/** 后台看到的一条平台服务商；密钥只回「配没配」。 */
+export type AiChatProviderView = {
+  id: number
+  name: string
+  baseUrl: string
+  models: AiChatProviderModel[]
+  enabled: boolean
+  sortOrder: number
+  hasKey: boolean
+}
+
+/** 新增或更新服务商时提交的内容。 */
+export type AiChatProviderInput = {
+  name: string
+  baseUrl: string
+  /** 留空表示沿用原来的密钥，不会被清掉。 */
+  apiKey?: string
+  models: AiChatProviderModel[]
+  enabled: boolean
+  sortOrder: number
+}
+
+/** 读出全部平台服务商（管理员）。 */
+export async function fetchAiChatProviders(): Promise<{ items: AiChatProviderView[] }> {
+  return request('GET', '/api/admin/ai-chat/providers')
+}
+
+/** 新增一个平台服务商（管理员）。 */
+export async function createAiChatProvider(payload: AiChatProviderInput): Promise<{ id: number }> {
+  return request('POST', '/api/admin/ai-chat/providers', payload)
+}
+
+/** 保存一个平台服务商（管理员）。 */
+export async function updateAiChatProvider(id: number, payload: AiChatProviderInput): Promise<{ id: number }> {
+  return request('PUT', `/api/admin/ai-chat/providers/${id}`, payload)
+}
+
+/** 删除一个平台服务商（管理员）。 */
+export async function deleteAiChatProvider(id: number): Promise<{ id: number }> {
+  return request('DELETE', `/api/admin/ai-chat/providers/${id}`)
+}
+
+/**
+ * 拉取某个服务商的模型清单（管理员）。
+ *
+ * 已保存的传 providerId，密钥由服务端从库里取；还没保存的新服务商内联传地址与密钥——
+ * 新建时总得先拉一次才知道有什么模型可挑。
+ */
+export async function fetchProviderModels(payload: {
+  providerId?: number
+  baseUrl?: string
+  apiKey?: string
+}): Promise<{ models: string[] }> {
+  return request('POST', '/api/admin/ai-chat/models', payload)
 }
 
 /**

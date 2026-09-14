@@ -1,0 +1,1415 @@
+<script setup lang="ts">
+// @ts-nocheck —— 实现从独立插件工程整体搬来，保持原样不做类型检查，只要求能被解析与引用。
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import {
+  state,
+  getActive,
+  providerById,
+  isGenerating,
+  ensureSession,
+  sendDraft,
+  stopGenerating,
+  regenerateFromAssistant,
+  setSessionProvider,
+  setSessionModel,
+  setSessionReasoning,
+  goSettings,
+  flush,
+  contextStats,
+  addPendingAttachment,
+  removePendingAttachment,
+  MAX_ATTACHMENTS
+} from '../core/store'
+import { renderMarkdown } from '../core/markdown'
+import { formatClock, estimateTokens } from '../core/util'
+import { visionMark, modelVision, modelSupportsReasoning } from '../core/capabilities'
+import { toast } from '../core/toast'
+import SessionList from './SessionList.vue'
+import EffortSlider from './EffortSlider.vue'
+import ThinkingBlock from './ThinkingBlock.vue'
+import ContextRing from './ContextRing.vue'
+
+defineOptions({ name: 'ChatView' })
+
+const emit = defineEmits(['detach'])
+// 请求分离为独立窗口：内置插件的分离动作要由外层插件组件转给宿主，这里只往上抛一个信号。
+
+// ---------- 基础 ----------
+const scrollEl = ref(null)
+const composerEl = ref(null)
+const showRail = ref(true)
+const stickToBottom = ref(true)
+
+const session = computed(() => getActive())
+const providers = computed(() => state.settings.providers)
+const messages = computed(() => (session.value ? session.value.messages : []))
+
+// 服务商 + 模型合并成一个下拉:分组标题是服务商,其下是模型列表
+const choiceGroups = computed(() =>
+  providers.value.map((p) => ({
+    pid: p.id,
+    pname: p.name,
+    models: p.models.map((m) => ({ mid: m.id, label: m.label || m.id, mark: visionMark(m) ? ` ${visionMark(m)}` : '' }))
+  }))
+)
+const providerModelKey = computed({
+  get() {
+    const s = session.value
+    if (!s) return ''
+    const p = providerById(s.providerId)
+    if (!p) return ''
+    if (p.models.some((m) => m.id === s.modelId)) return `${p.id}::${s.modelId}`
+    return p.models.length ? `${p.id}::${p.models[0].id}` : ''
+  },
+  set(value) {
+    const s = session.value
+    if (!s || !value) return
+    const sep = value.indexOf('::')
+    if (sep < 0) return
+    const pid = value.slice(0, sep)
+    const mid = value.slice(sep + 2)
+    setSessionProvider(s, pid)
+    const p = providerById(pid)
+    if (p && p.models.some((m) => m.id === mid)) setSessionModel(s, mid)
+    else if (p && p.models.length) setSessionModel(s, p.models[0].id)
+  }
+})
+
+// 推理强度:仅对 OpenAI 兼容协议、且模型未被判定为“不支持推理”时显示
+const canReasoning = computed(() => {
+  const s = session.value
+  if (!s || state.generating) return false
+  const p = providerById(s.providerId)
+  if (!p || p.kind !== 'openai') return false
+  const model = p.models.find((m) => m.id === s.modelId) || null
+  return modelSupportsReasoning(model) !== 'no'
+})
+const reasoningEffort = computed({
+  get: () => (session.value ? session.value.reasoningEffort || '' : ''),
+  set: (v) => session.value && setSessionReasoning(session.value, v)
+})
+
+const nowLabel = computed(() => {
+  const s = session.value
+  if (!s) return ''
+  const provider = providerById(s.providerId)
+  const model = provider && provider.models.find((m) => m.id === s.modelId)
+  if (model) return `${provider.name} · ${model.label || model.id}`
+  if (provider) return provider.name
+  return '未选择服务商'
+})
+
+const currentProviderName = computed(() => {
+  const s = session.value
+  if (!s) return '未选择'
+  const p = providerById(s.providerId)
+  return p ? p.name : '未选择'
+})
+
+/** 当前会话选中的服务商。 */
+const currentProvider = computed(() => {
+  const s = session.value
+  return s ? providerById(s.providerId) : null
+})
+
+/** 当前会话使用的模型对象(含网关能力元数据)。 */
+const currentModel = computed(() => {
+  const s = session.value
+  if (!s) return null
+  const p = providerById(s.providerId)
+  return p ? p.models.find((m) => m.id === s.modelId) || null : null
+})
+
+// 附件里有图片,但当前模型判定为不支持图片输入 → 发送前提示
+const hasImageAttachments = computed(() => state.pendingAttachments.some((a) => a.kind === 'image'))
+const visionWarning = computed(
+  () => hasImageAttachments.value && Boolean(currentModel.value) && modelVision(currentModel.value) === 'no'
+)
+
+/** 当前会话是否正用着今日额度已用完的平台服务商。 */
+const platformExhausted = computed(() => {
+  const provider = currentProvider.value
+  if (!provider || provider.kind !== 'platform') return false
+  return state.platform.dailyFreeLimit > 0 && state.platform.remaining <= 0
+})
+
+const emptyReason = computed(() => {
+  // 平台配置还没同步回来时不下任何判断：否则会先闪一下「未登录」再跳成聊天界面。
+  if (!state.platform.loaded) return 'loading'
+  // 未登录排在第一位：这个插件整体要求登录，平台服务用不了，自建服务商也不放行，
+  // 与其让用户先看到输入框再被拒，不如一开始就说清要先登录。
+  if (!state.account.loggedIn) return 'not-logged-in'
+  if (platformExhausted.value) return 'quota-exhausted'
+  if (!providers.value.length) return 'no-provider'
+  if (!messages.value.length) return 'empty'
+  return 'none'
+})
+
+/**
+ * 平台服务商的额度文案；非平台服务商返回空串。
+ *
+ * 刻意写得很短：它和模型选择器、上下文圆环、发送按钮挤在同一行，主窗口那个宽度下
+ * 多几十像素就会把模型选择器顶到第二行去。完整说法放在 title 里，悬停能看到。
+ */
+const platformQuotaText = computed(() => {
+  const provider = currentProvider.value
+  if (!provider || provider.kind !== 'platform') return ''
+  if (!state.platform.enabled) return '不可用'
+  return `剩余 ${state.platform.remaining}/${state.platform.dailyFreeLimit}`
+})
+
+/** 额度的完整说明，用作 title。 */
+const platformQuotaTitle = computed(() => {
+  const provider = currentProvider.value
+  if (!provider || provider.kind !== 'platform') return ''
+  if (!state.platform.enabled) return state.platform.reason || '平台服务暂不可用'
+  return `今日剩余 ${state.platform.remaining} / ${state.platform.dailyFreeLimit} 次，零点重置`
+})
+
+// ---------- 上下文用量(圆环) ----------
+// 逐 token 重算会浪费性能,这里节流:新消息/换模型时立即刷新,生成中每 500ms 刷新一次。
+const contextUsage = ref({ used: 0, limit: 128000, percent: 0, systemTokens: 0, messageTokens: 0, messageCount: 0 })
+let contextTimer = null
+
+function refreshContext() {
+  contextUsage.value = contextStats(session.value)
+}
+
+watch(
+  () => {
+    const s = session.value
+    return s ? `${s.id}:${s.messages.length}:${s.providerId}:${s.modelId}` : ''
+  },
+  refreshContext
+)
+
+watch(
+  () => state.generating,
+  (now) => {
+    if (now) {
+      if (!contextTimer) contextTimer = setInterval(refreshContext, 500)
+    } else {
+      if (contextTimer) {
+        clearInterval(contextTimer)
+        contextTimer = null
+      }
+      refreshContext()
+    }
+  }
+)
+
+// ---------- 发送 ----------
+const canSend = computed(() => {
+  if (state.generating) return false
+  if (!state.draftText.trim() && !state.pendingAttachments.length) return false
+  // 平台服务商额度用尽时直接拦住：放行只会换来一个 429，不如在按钮上就说清楚。
+  if (platformExhausted.value) return false
+  return true
+})
+
+async function submit() {
+  if (!canSend.value) return
+  if (visionWarning.value) {
+    toast('当前模型可能不支持图片输入,若发送失败请切换到支持视觉的模型', 4000)
+  }
+  ensureSession()
+  const ok = await sendDraft()
+  if (ok) autoGrow()
+}
+
+function onComposerKeydown(event) {
+  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+    event.preventDefault()
+    submit()
+  }
+}
+
+function autoGrow() {
+  const el = composerEl.value
+  if (!el) return
+  el.style.height = 'auto'
+  const next = Math.min(Math.max(el.scrollHeight, 46), 176)
+  el.style.height = `${next}px`
+  el.style.overflowY = next >= 176 ? 'auto' : 'hidden'
+}
+
+// ---------- 附件(粘贴图片 / 选择文件) ----------
+const fileInputEl = ref(null)
+let pastedCount = 0
+
+function pickFiles() {
+  if (state.generating) return
+  if (fileInputEl.value) fileInputEl.value.click()
+}
+
+function readFile(file, as) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result || ''))
+    reader.onerror = () => reject(reader.error || new Error('读取失败'))
+    if (as === 'text') reader.readAsText(file)
+    else reader.readAsDataURL(file)
+  })
+}
+
+const TEXT_FILE_RE = /\.(txt|md|markdown|json|csv|tsv|log|ya?ml|xml|html?|css|s[ac]ss|less|js|mjs|cjs|ts|tsx|jsx|vue|py|java|kt|go|rs|c|cc|cpp|h|hpp|cs|rb|php|swift|sh|bash|zsh|sql|ini|conf|toml|env)$/i
+
+/** 把一个文件加入待发送附件(图片走多模态,文本类拼进正文)。 */
+async function attachFile(file) {
+  if (!file) return
+  const name = file.name || `粘贴的图片-${(pastedCount += 1)}.png`
+  try {
+    if (file.type && file.type.startsWith('image/')) {
+      const dataUrl = await readFile(file, 'dataURL')
+      const error = addPendingAttachment({ kind: 'image', name, mime: file.type, size: file.size, dataUrl })
+      if (error) toast(error)
+      return
+    }
+    if ((file.type && file.type.startsWith('text/')) || TEXT_FILE_RE.test(name)) {
+      const text = await readFile(file, 'text')
+      const error = addPendingAttachment({ kind: 'text', name, mime: file.type || 'text/plain', size: file.size, text })
+      if (error) toast(error)
+      return
+    }
+    toast('暂不支持该文件类型(仅支持图片与文本类文件)')
+  } catch (error) {
+    toast(`读取文件失败:${error && error.message ? error.message : error}`)
+  }
+}
+
+async function onFilesPicked(event) {
+  const files = Array.from((event.target && event.target.files) || [])
+  if (event.target) event.target.value = '' // 允许再次选择同一文件
+  for (const file of files) {
+    if (state.pendingAttachments.length >= MAX_ATTACHMENTS) {
+      toast(`最多只能添加 ${MAX_ATTACHMENTS} 个附件`)
+      break
+    }
+    await attachFile(file)
+  }
+}
+
+/** 输入框粘贴:优先接管图片,纯文本仍走默认粘贴。 */
+async function onComposerPaste(event) {
+  const items = Array.from((event.clipboardData && event.clipboardData.items) || [])
+  const imageItems = items.filter((item) => item.type && item.type.startsWith('image/'))
+  if (!imageItems.length) return
+  event.preventDefault()
+  for (const item of imageItems) {
+    if (state.pendingAttachments.length >= MAX_ATTACHMENTS) {
+      toast(`最多只能添加 ${MAX_ATTACHMENTS} 个附件`)
+      break
+    }
+    const file = item.getAsFile()
+    if (file) await attachFile(file)
+  }
+}
+
+async function copyMessage(content) {
+  const api = state.api
+  if (api && typeof api.copyText === 'function') {
+    try {
+      if (await api.copyText(content)) {
+        toast('已复制到剪贴板')
+        return
+      }
+    } catch {
+      /* 落到浏览器剪贴板 */
+    }
+  }
+  try {
+    await navigator.clipboard.writeText(content)
+    toast('已复制到剪贴板')
+  } catch {
+    toast('复制失败,请重试')
+  }
+}
+
+function regenerate(idx) {
+  if (!session.value || state.generating) return
+  regenerateFromAssistant(session.value.id, idx)
+}
+
+/**
+ * 打开个人中心的账号页。
+ *
+ * 未登录时那里就是登录/注册表单；登录成功会广播数据变更，插件模块挂载时会重新同步平台配置，
+ * 所以这里不必自己去轮询登录结果。
+ */
+function openLogin() {
+  const api = state.api
+  // 宿主桥。
+  if (!api || typeof api.openAccountWindow !== 'function') return
+  void api.openAccountWindow('account')
+}
+
+/**
+ * 请求分离为独立窗口。
+ *
+ * 内置插件的窗口由宿主开：这里只往上抛信号，由插件组件带上载荷交给 BuiltinPluginHost，
+ * 落回宿主原有的 openPluginWindow 通道（尺寸与标题也在那边定）。
+ */
+function detachWindow() {
+  if (state.detached) return
+  emit('detach')
+}
+
+// ---------- 滚动 ----------
+// 触底(距离底部 < 48px)= 自动跟随;用户手动往上滚则停止跟随并显示「回到底部」按钮。
+function onScroll() {
+  const el = scrollEl.value
+  if (!el) return
+  stickToBottom.value = el.scrollHeight - el.scrollTop - el.clientHeight < 48
+}
+
+function scrollToBottom(smooth) {
+  const el = scrollEl.value
+  if (!el) return
+  const top = el.scrollHeight
+  if (smooth && typeof el.scrollTo === 'function') {
+    try {
+      el.scrollTo({ top, behavior: 'smooth' })
+      return
+    } catch {
+      /* 不支持平滑滚动则直接跳转 */
+    }
+  }
+  el.scrollTop = top
+}
+
+/**
+ * 点「回到底部」:恢复跟随并直接滚到底。
+ * 这里用瞬时滚动而非平滑滚动 —— 平滑过程中的中间位置会反复把“跟随”判定为 false,
+ * 导致按钮闪烁、跟随时有时无。
+ */
+function backToBottom() {
+  stickToBottom.value = true
+  scrollToBottom(false)
+}
+
+const scrollSignal = computed(() => {
+  const msgs = messages.value
+  const last = msgs[msgs.length - 1]
+  const reasoningLen = last && last.reasoning ? last.reasoning.length : 0
+  return `${msgs.length}:${last ? last.content.length : 0}:${reasoningLen}:${last && last.error ? 1 : 0}:${state.generating ? 1 : 0}`
+})
+watch(scrollSignal, () => {
+  if (!stickToBottom.value) return
+  nextTick(() => scrollToBottom(false))
+})
+
+function focusComposer() {
+  nextTick(() => composerEl.value && composerEl.value.focus())
+}
+
+watch(
+  () => state.draftTick,
+  () => {
+    focusComposer()
+    autoGrow()
+  }
+)
+watch(
+  () => state.activeId,
+  () => focusComposer()
+)
+
+// 修正常旧会话:模型已删/未选时补到第一个
+watch(
+  () => {
+    const s = session.value
+    if (!s) return ''
+    const p = providerById(s.providerId)
+    return `${s.id}:${s.providerId}:${s.modelId}:${p ? p.models.length : 0}`
+  },
+  () => {
+    const s = session.value
+    if (!s || state.generating) return
+    if (!s.modelId) return
+    const p = providerById(s.providerId)
+    if (p && !p.models.some((m) => m.id === s.modelId)) {
+      setSessionModel(s, p.models[0] ? p.models[0].id : null)
+    }
+  }
+)
+
+onMounted(() => {
+  ensureSession()
+  autoGrow()
+  focusComposer()
+  nextTick(scrollToBottom)
+  refreshContext()
+})
+
+onBeforeUnmount(() => {
+  if (contextTimer) {
+    clearInterval(contextTimer)
+    contextTimer = null
+  }
+  flush()
+})
+
+function timeOf(msg) {
+  return formatClock(msg.ts)
+}
+
+// ---------- 单条发言的 token 估算 ----------
+// 结果按 (时间戳 + 各段长度) 缓存,避免流式过程中反复重算整段文本。
+const tokenMemo = new Map()
+
+function tokensOf(msg) {
+  const contentLen = msg.content ? msg.content.length : 0
+  const reasoningLen = msg.reasoning ? msg.reasoning.length : 0
+  const key = `${msg.ts}|${contentLen}|${reasoningLen}`
+  const cached = tokenMemo.get(key)
+  if (cached) return cached
+  const body = estimateTokens(msg.content || '')
+  const think = estimateTokens(msg.reasoning || '')
+  const value = { body, think, total: body + think }
+  if (tokenMemo.size > 500) tokenMemo.clear()
+  tokenMemo.set(key, value)
+  return value
+}
+
+function tokenLabel(msg) {
+  const info = tokensOf(msg)
+  return `≈ ${info.total} token`
+}
+
+function tokenTitle(msg) {
+  const info = tokensOf(msg)
+  if (info.think > 0) {
+    return `估算 token:正文 ${info.body} · 思考 ${info.think}(合计 ${info.total})`
+  }
+  return `估算 token:${info.total}`
+}
+</script>
+
+<template>
+  <div class="plugin-chat-root" :class="{ 'rail-closed': !showRail }">
+    <SessionList v-show="showRail" class="plugin-chat-root__rail" />
+
+    <section class="plugin-chat">
+      <!-- 顶栏 -->
+      <header class="plugin-chat__topbar">
+        <div class="plugin-chat__topbar-left">
+          <button class="plugin-icon-btn plugin-chat__rail-toggle" title="切换会话栏" @click="showRail = !showRail">
+            ☰
+          </button>
+          <div class="plugin-chat__title-block">
+            <div class="plugin-chat__title">{{ session ? session.title : '新对话' }}</div>
+            <div class="plugin-chat__subtitle">{{ nowLabel }}</div>
+          </div>
+        </div>
+        <div class="plugin-chat__topbar-right">
+          <span v-if="state.generating" class="plugin-chat__generating">
+            <span class="plugin-spin" />生成中
+          </span>
+          <span class="plugin-chat__provider">服务商 · {{ currentProviderName }}</span>
+          <button v-if="!state.detached" class="plugin-icon-btn plugin-chat__action" title="分离为独立窗口" @click="detachWindow">
+            ⛶
+          </button>
+        </div>
+      </header>
+
+      <!-- 平台配置同步中：给一处安静占位，免得先闪一下别的状态再跳走 -->
+      <div v-if="emptyReason === 'loading'" class="plugin-chat__empty plugin-scroll">
+        <p class="plugin-hint">正在加载…</p>
+      </div>
+
+      <!-- 未登录：这个插件整体要求登录，未登录时不给输入框 -->
+      <div v-else-if="emptyReason === 'not-logged-in'" class="plugin-chat__setup plugin-scroll">
+        <div class="plugin-card plugin-chat__setup-card">
+          <div class="plugin-chat__setup-icon">🔒</div>
+          <p class="plugin-chat__setup-title">登录后即可开始对话</p>
+          <p class="plugin-hint">
+            平台内置服务由本站提供，登录后每天有免费次数；也可以登录后添加自己的服务商与密钥，不受次数限制。
+          </p>
+          <div class="plugin-chat__setup-actions">
+            <button class="plugin-btn plugin-btn--primary" @click="openLogin">去登录</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 平台额度用完：历史消息仍可回看，但不放行新的提问 -->
+      <div v-else-if="emptyReason === 'quota-exhausted'" class="plugin-chat__setup plugin-scroll">
+        <div class="plugin-card plugin-chat__setup-card">
+          <div class="plugin-chat__setup-icon">⏳</div>
+          <p class="plugin-chat__setup-title">今日免费次数已用完</p>
+          <p class="plugin-hint">
+            平台服务每人每天 {{ state.platform.dailyFreeLimit }} 次，明天零点重置。想接着用，可以在设置里添加自己的服务商。
+          </p>
+          <div class="plugin-chat__setup-actions">
+            <button class="plugin-btn plugin-btn--primary" @click="goSettings()">添加自己的服务商</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 无服务商 -->
+      <div v-else-if="emptyReason === 'no-provider'" class="plugin-chat__setup plugin-scroll">
+        <div class="plugin-card plugin-chat__setup-card">
+          <div class="plugin-chat__setup-icon">🤖</div>
+          <p class="plugin-chat__setup-title">欢迎使用 AI 对话工作台</p>
+          <p class="plugin-hint">先添加一个 AI 服务商并填入 API Key,即可开始多模型对话。</p>
+          <div class="plugin-chat__setup-actions">
+            <button class="plugin-btn plugin-btn--primary" @click="goSettings()">前往添加服务商</button>
+          </div>
+        </div>
+      </div>
+
+      <template v-else>
+        <!-- 空会话 -->
+        <div v-if="emptyReason === 'empty'" class="plugin-chat__empty plugin-scroll">
+          <p class="plugin-chat__empty-icon">💬</p>
+          <p class="plugin-chat__empty-title">开始新的对话</p>
+          <p class="plugin-hint">在上方选择模型后,直接在下方输入问题。</p>
+          <div class="plugin-chat__empty-model plugin-hint">{{ nowLabel }}</div>
+        </div>
+
+        <!-- 消息列表 -->
+        <div v-else class="plugin-chat__scroll-wrap">
+          <div ref="scrollEl" class="plugin-chat__scroll plugin-scroll" @scroll.passive="onScroll">
+            <div class="plugin-chat__messages">
+            <template v-for="(msg, idx) in messages" :key="`${msg.ts}-${idx}`">
+              <!-- 用户:右侧气泡 -->
+              <div v-if="msg.role === 'user'" class="plugin-msg plugin-msg--user">
+                <div class="plugin-msg__user-stack">
+                  <!-- 该条消息携带的附件 -->
+                  <div v-if="msg.attachments && msg.attachments.length" class="plugin-msg__files">
+                    <template v-for="(file, fi) in msg.attachments" :key="fi">
+                      <img
+                        v-if="file.kind === 'image'"
+                        :src="file.dataUrl"
+                        :alt="file.name"
+                        :title="file.name"
+                        class="plugin-msg__file-img"
+                      />
+                      <span v-else class="plugin-msg__file-chip" :title="`${file.name}(${Math.round((file.size || 0) / 1024)}KB)`">
+                        📄 {{ file.name }}
+                      </span>
+                    </template>
+                  </div>
+                  <div v-if="msg.content" class="plugin-msg__user-bubble">{{ msg.content }}</div>
+                  <div class="plugin-msg__foot">
+                    <button
+                      v-if="msg.content"
+                      class="plugin-icon-btn plugin-msg__icon"
+                      title="复制"
+                      @click="copyMessage(msg.content)"
+                    >
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                        <rect x="9" y="9" width="11" height="11" rx="2" />
+                        <path d="M5 15V5a2 2 0 0 1 2-2h10" />
+                      </svg>
+                    </button>
+                    <span
+                      v-if="msg.from"
+                      class="plugin-msg__model"
+                      :title="`本条使用模型:${msg.from}`"
+                    >{{ msg.from }}</span>
+                    <span class="plugin-msg__tokens" :title="tokenTitle(msg)">{{ tokenLabel(msg) }}</span>
+                    <span class="plugin-msg__time">{{ timeOf(msg) }}</span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 助手 -->
+              <div v-else class="plugin-msg plugin-msg--assistant">
+                <div class="plugin-msg__assistant-head">
+                  <span class="plugin-msg__avatar">AI</span>
+                  <span v-if="msg.stopped" class="plugin-msg__state">已停止</span>
+                </div>
+
+                <!-- 正文气泡(与用户消息对称,缺口在左上角) -->
+                <div class="plugin-msg__bubble">
+                  <template v-if="msg.error">
+                    <ThinkingBlock
+                      v-if="msg.reasoning"
+                      :text="msg.reasoning"
+                      :streaming="false"
+                    />
+                    <div class="plugin-msg__error">{{ msg.error }}</div>
+                  </template>
+                  <template v-else>
+                    <ThinkingBlock
+                      v-if="msg.reasoning"
+                      :text="msg.reasoning"
+                      :streaming="isGenerating(session ? session.id : '') && !msg.content"
+                    />
+                    <div
+                      v-if="msg.content"
+                      class="plugin-md plugin-msg__content"
+                      v-html="renderMarkdown(msg.content)"
+                    />
+                    <div
+                      v-else-if="isGenerating(session ? session.id : '') && !msg.reasoning"
+                      class="plugin-msg__typing"
+                    >
+                      <span class="plugin-spin" />思考中…
+                    </div>
+                  </template>
+                </div>
+
+                <div class="plugin-msg__foot">
+                  <span class="plugin-msg__time">{{ timeOf(msg) }}</span>
+                  <span
+                    v-if="msg.from"
+                    class="plugin-msg__model"
+                    :title="`本条使用模型:${msg.from}`"
+                  >{{ msg.from }}</span>
+                  <span class="plugin-msg__tokens" :title="tokenTitle(msg)">{{ tokenLabel(msg) }}</span>
+                  <span v-if="msg.truncated" class="plugin-msg__truncated" title="输出达到上限被截断,可点「重新生成」或换个模型">已截断</span>
+                  <div class="plugin-msg__foot-actions">
+                    <button
+                      v-if="msg.content && !isGenerating(session ? session.id : '')"
+                      class="plugin-icon-btn plugin-msg__icon"
+                      title="复制"
+                      @click="copyMessage(msg.content)"
+                    >
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                        <rect x="9" y="9" width="11" height="11" rx="2" />
+                        <path d="M5 15V5a2 2 0 0 1 2-2h10" />
+                      </svg>
+                    </button>
+                    <button
+                      v-if="!isGenerating(session ? session.id : '')"
+                      class="plugin-icon-btn plugin-msg__icon"
+                      title="重新生成"
+                      @click="regenerate(idx)"
+                    >
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+                        <polyline points="21 3 21 9 15 9" />
+                      </svg>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </template>
+            <div v-if="!messages.length" class="plugin-msg__padding" />
+            </div>
+          </div>
+
+          <!-- 离开底部时出现的「回到底部」按钮 -->
+          <button
+            v-if="!stickToBottom && messages.length"
+            class="plugin-scroll-bottom"
+            title="回到底部"
+            @click="backToBottom()"
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 5v14" />
+              <path d="M19 12l-7 7-7-7" />
+            </svg>
+          </button>
+        </div>
+
+        <!-- 输入区 -->
+        <div class="plugin-composer">
+          <!-- 待发送附件 -->
+          <div v-if="state.pendingAttachments.length" class="plugin-composer__files">
+            <div
+              v-for="(file, fi) in state.pendingAttachments"
+              :key="`${file.name}-${fi}`"
+              class="plugin-file"
+              :title="`${file.name}(${Math.round((file.size || 0) / 1024)}KB)`"
+            >
+              <img v-if="file.kind === 'image'" :src="file.dataUrl" class="plugin-file__thumb" alt="" />
+              <span v-else class="plugin-file__icon">📄</span>
+              <span class="plugin-file__name">{{ file.name }}</span>
+              <button class="plugin-file__remove" title="移除附件" @click="removePendingAttachment(fi)">✕</button>
+            </div>
+          </div>
+
+          <div v-if="visionWarning" class="plugin-composer__warn">
+            ⚠ 当前模型「{{ currentModel ? currentModel.label || currentModel.id : '' }}」可能不支持图片输入,建议切换到带 🖼 标记的模型
+          </div>
+
+          <textarea
+            ref="composerEl"
+            v-model="state.draftText"
+            class="plugin-composer__input plugin-scroll"
+            rows="1"
+            placeholder="输入消息 · Enter 发送,Shift + Enter 换行;可直接粘贴图片"
+            @keydown="onComposerKeydown"
+            @input="autoGrow"
+            @paste="onComposerPaste"
+          />
+          <div class="plugin-composer__foot">
+            <div class="plugin-composer__left">
+              <!-- 添加附件 -->
+              <button
+                class="plugin-composer__attach"
+                :disabled="state.generating || state.pendingAttachments.length >= MAX_ATTACHMENTS"
+                title="添加图片或文本文件(也可直接粘贴图片)"
+                @click="pickFiles"
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M21.44 11.05l-9.19 9.19a5 5 0 0 1-7.07-7.07l9.19-9.19a3.5 3.5 0 0 1 4.95 4.95l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" />
+                </svg>
+              </button>
+              <input
+                ref="fileInputEl"
+                type="file"
+                class="plugin-composer__file-input"
+                multiple
+                accept="image/*,.txt,.md,.markdown,.json,.csv,.tsv,.log,.yaml,.yml,.xml,.html,.css,.js,.mjs,.cjs,.ts,.tsx,.jsx,.vue,.py,.java,.kt,.go,.rs,.c,.cpp,.h,.hpp,.cs,.rb,.php,.swift,.sh,.bash,.sql,.ini,.conf,.toml,.env"
+                @change="onFilesPicked"
+              />
+              <!-- 模型选择(服务商分组)+ 推理强度 -->
+              <select
+                v-model="providerModelKey"
+                class="plugin-select plugin-composer__model"
+                :disabled="state.generating"
+                title="服务商 · 模型"
+              >
+                <option v-if="!providerModelKey" value="" disabled>选择模型…</option>
+                <optgroup v-for="group in choiceGroups" :key="group.pid" :label="group.pname">
+                  <option v-for="m in group.models" :key="m.mid" :value="`${group.pid}::${m.mid}`">
+                    {{ m.label }}{{ m.mark }}
+                  </option>
+                </optgroup>
+              </select>
+              <EffortSlider v-if="canReasoning" v-model="reasoningEffort" />
+            </div>
+            <div class="plugin-composer__right">
+              <!-- 平台服务商的今日额度：自己填密钥的服务商不占次数，这里就不显示 -->
+              <span v-if="platformQuotaText" class="plugin-composer__quota" :title="platformQuotaTitle">
+                {{ platformQuotaText }}
+              </span>
+              <ContextRing
+                :used="contextUsage.used"
+                :limit="contextUsage.limit"
+                :system-tokens="contextUsage.systemTokens"
+                :message-tokens="contextUsage.messageTokens"
+                :message-count="contextUsage.messageCount"
+              />
+              <button
+                v-if="state.generating"
+                class="plugin-send plugin-send--stop"
+                title="停止生成"
+                @click="stopGenerating()"
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor" />
+                </svg>
+              </button>
+              <button
+                v-else
+                class="plugin-send"
+                :disabled="!canSend"
+                title="发送"
+                @click="submit"
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12 19V5" />
+                  <path d="M5 12l7-7 7 7" />
+                </svg>
+              </button>
+            </div>
+          </div>
+        </div>
+      </template>
+    </section>
+  </div>
+</template>
+
+<style scoped>
+.plugin-chat-root {
+  display: grid;
+  grid-template-columns: 272px minmax(0, 1fr);
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+}
+.plugin-chat-root.rail-closed {
+  grid-template-columns: 0 minmax(0, 1fr);
+}
+/* 显式指定列,避免侧栏隐藏(v-show)后主区被自动放进 0 宽的第一列而压成一条 */
+.plugin-chat-root__rail {
+  grid-column: 1;
+  min-width: 0;
+  overflow: hidden;
+}
+.plugin-chat-root > .plugin-chat {
+  grid-column: 2;
+}
+
+.plugin-chat {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  background: var(--tz-bg);
+}
+
+/* 顶栏 */
+.plugin-chat__topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 18px 10px 10px;
+  border-bottom: 1px solid var(--tz-border);
+  background: var(--tz-sidebar);
+}
+.plugin-chat__topbar-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.plugin-chat__title-block {
+  min-width: 0;
+}
+.plugin-chat__title {
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 340px;
+}
+.plugin-chat__subtitle {
+  display: none;
+}
+.plugin-chat__topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.plugin-chat__provider {
+  color: var(--tz-text-2);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.plugin-chat__generating {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--tz-accent);
+  font-size: 12px;
+}
+
+/* 空 / 引导 */
+.plugin-chat__setup,
+.plugin-chat__empty {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 20px;
+  text-align: center;
+  overflow-y: auto;
+}
+.plugin-chat__setup-card {
+  max-width: 400px;
+  padding: 26px 30px;
+  text-align: center;
+}
+.plugin-chat__setup-icon,
+.plugin-chat__empty-icon {
+  font-size: 44px;
+  line-height: 1;
+  margin: 0 0 8px;
+}
+.plugin-chat__setup-title,
+.plugin-chat__empty-title {
+  margin: 0 0 6px;
+  font-size: 17px;
+  font-weight: 700;
+}
+.plugin-chat__setup-actions {
+  margin-top: 14px;
+}
+.plugin-chat__empty-model {
+  margin-top: 6px;
+}
+
+/* 输入区(设计稿:白色圆角卡片,内含输入框 + 底部操作行) */
+.plugin-composer {
+  width: calc(100% - 40px);
+  max-width: 780px;
+  margin: 10px auto 16px;
+  background: var(--tz-panel);
+  border: 1px solid var(--tz-border);
+  border-radius: 12px;
+  padding: 10px 12px 8px;
+  box-shadow: 0 1px 2px rgba(16, 44, 68, 0.04);
+}
+.plugin-composer__input {
+  display: block;
+  width: 100%;
+  max-height: 176px;
+  min-height: 56px;
+  padding: 6px 10px 4px;
+  resize: none;
+  overflow-y: hidden;
+  border: 0;
+  background: transparent;
+  color: var(--tz-text);
+  font-size: 14px;
+  line-height: 1.7;
+}
+.plugin-composer__input::placeholder {
+  color: var(--tz-text-3);
+}
+.plugin-composer__input:focus {
+  outline: none;
+}
+
+/* 附件按钮与待发送附件 */
+.plugin-composer__attach {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  color: var(--tz-text-2);
+  flex: none;
+}
+.plugin-composer__attach:hover:not(:disabled) {
+  background: var(--tz-panel-2);
+  color: var(--tz-text);
+}
+.plugin-composer__attach:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.plugin-composer__attach svg {
+  width: 16px;
+  height: 16px;
+}
+.plugin-composer__file-input {
+  display: none;
+}
+/* 附件与当前模型不匹配时的提示 */
+.plugin-composer__warn {
+  margin: 2px 4px 6px;
+  padding: 5px 9px;
+  border-radius: 8px;
+  background: #fff6e5;
+  border: 1px solid #f5d9a5;
+  color: #8a5a00;
+  font-size: 12px;
+  line-height: 1.6;
+}
+.dark .plugin-ai-chat .plugin-composer__warn {
+  background: #3a2f1a;
+  border-color: #6b552c;
+  color: #f0c987;
+}
+/* 平台服务商的今日剩余次数 */
+.plugin-composer__quota {
+  font-size: 12px;
+  color: var(--tz-text-3, #97a0ab);
+  /* 不参与收缩：被压窄后数字会折行，比让模型选择器换行更难看 */
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.plugin-composer__files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 2px 4px 8px;
+}
+.plugin-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 190px;
+  padding: 4px 6px 4px 4px;
+  border: 1px solid var(--tz-border);
+  border-radius: 9px;
+  background: var(--tz-panel-3);
+}
+.plugin-file__thumb {
+  width: 30px;
+  height: 30px;
+  object-fit: cover;
+  border-radius: 6px;
+  flex: none;
+}
+.plugin-file__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 6px;
+  background: var(--tz-panel-2);
+  font-size: 14px;
+  flex: none;
+}
+.plugin-file__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--tz-text-2);
+  font-size: 12px;
+}
+.plugin-file__remove {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  color: var(--tz-text-3);
+  font-size: 10px;
+  line-height: 1;
+  flex: none;
+}
+.plugin-file__remove:hover {
+  background: var(--tz-danger-soft);
+  color: var(--tz-danger);
+}
+.plugin-composer__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 2px;
+  flex-wrap: wrap;
+}
+.plugin-composer__left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+  padding-left: 4px;
+}
+.plugin-composer__right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-left: auto;
+}
+.plugin-composer__model {
+  width: auto;
+  min-width: 170px;
+  max-width: 250px;
+  height: 28px;
+  font-size: 12px;
+}
+/* 圆形发送 / 停止按钮 */
+.plugin-send {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: var(--tz-accent);
+  color: #fff;
+  flex: none;
+  transition: filter 0.15s, opacity 0.15s;
+}
+.plugin-send:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+.plugin-send:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.plugin-send--stop {
+  background: var(--tz-danger);
+}
+.plugin-send svg {
+  width: 17px;
+  height: 17px;
+}
+
+/* 消息 */
+.plugin-chat__scroll-wrap {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+.plugin-chat__scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 22px 20px 8px;
+}
+/* 「回到底部」浮动按钮(出现时用 CSS 动画,移除是瞬时的,不依赖过渡状态机) */
+.plugin-scroll-bottom {
+  position: absolute;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: var(--tz-panel);
+  border: 1px solid var(--tz-border);
+  color: var(--tz-text-2);
+  box-shadow: 0 4px 14px rgba(16, 44, 68, 0.14);
+  z-index: 5;
+  animation: plugin-scroll-bottom-in 0.16s ease-out;
+}
+.plugin-scroll-bottom:hover {
+  color: var(--tz-accent);
+  border-color: var(--tz-accent);
+}
+.plugin-scroll-bottom svg {
+  width: 16px;
+  height: 16px;
+}
+@keyframes plugin-scroll-bottom-in {
+  from {
+    opacity: 0;
+    transform: translateX(-50%) translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+  }
+}
+.plugin-chat__messages {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  width: 100%;
+  max-width: 780px;
+  margin: 0 auto;
+  padding-bottom: 6px;
+}
+.plugin-msg__padding {
+  height: 2px;
+}
+
+.plugin-msg--user {
+  display: flex;
+  justify-content: flex-end;
+}
+.plugin-msg__user-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  max-width: 82%;
+}
+.plugin-msg__user-bubble {
+  padding: 10px 14px;
+  border-radius: 12px 12px 4px 12px;
+  background: var(--tz-user-bubble);
+  color: var(--tz-user-ink);
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  line-height: 1.7;
+}
+
+.plugin-msg--assistant {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  max-width: 100%;
+}
+/* 助手正文气泡:与用户气泡对称(左上角是缺口,朝向头像) */
+.plugin-msg__bubble {
+  max-width: 88%;
+  padding: 10px 14px;
+  background: var(--tz-panel);
+  border: 1px solid var(--tz-border);
+  border-radius: 4px 14px 14px 14px;
+  box-shadow: 0 1px 2px rgba(16, 44, 68, 0.04);
+}
+/* 思考卡片嵌在气泡里时去掉自身的边框与底色,避免“框中框” */
+.plugin-msg__bubble :deep(.plugin-thinking) {
+  border: 0;
+  background: var(--tz-panel-3);
+  margin-bottom: 8px;
+}
+.plugin-msg__assistant-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding-left: 2px;
+}
+.plugin-msg__avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--tz-accent-soft);
+  color: var(--tz-accent);
+  font-size: 10px;
+  font-weight: 700;
+  flex: none;
+}
+.plugin-msg__content {
+  font-size: 14px;
+  line-height: 1.85;
+}
+.plugin-msg__state {
+  padding: 0 6px;
+  border-radius: 5px;
+  background: var(--tz-panel-2);
+  color: var(--tz-text-3);
+  font-size: 11px;
+}
+.plugin-msg__error {
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--tz-danger-soft);
+  color: var(--tz-danger);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.plugin-msg__typing {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--tz-text-2);
+  font-size: 12px;
+  padding: 3px 0;
+}
+
+/* 每行消息底部操作条:常驻占位(布局稳定),图标悬停才显现 */
+.plugin-msg__foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 24px;
+  margin-top: 2px;
+  padding-left: 2px;
+}
+/* 用户消息:图标 + 时间靠右 */
+.plugin-msg--user .plugin-msg__foot {
+  justify-content: flex-end;
+  gap: 8px;
+  padding-left: 0;
+  padding-right: 2px;
+}
+.plugin-msg__foot-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.plugin-msg__icon {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  color: var(--tz-text-2);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s, color 0.15s, background 0.15s;
+}
+.plugin-msg:hover .plugin-msg__icon,
+.plugin-msg:focus-within .plugin-msg__icon {
+  opacity: 1;
+  pointer-events: auto;
+}
+.plugin-msg__icon:hover {
+  color: var(--tz-accent);
+  background: var(--tz-panel-2);
+}
+.plugin-msg__icon svg {
+  width: 14px;
+  height: 14px;
+}
+.plugin-msg__time {
+  color: var(--tz-text-3);
+  font-size: 11px;
+  line-height: 1;
+  white-space: nowrap;
+}
+/* 本次发言的 token 估算 */
+.plugin-msg__tokens {
+  color: var(--tz-text-3);
+  font-size: 11px;
+  line-height: 1;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  cursor: help;
+}
+/* 输出被截断的标记 */
+.plugin-msg__truncated {
+  padding: 0 6px;
+  border-radius: 5px;
+  background: #fff6e5;
+  border: 1px solid #f5d9a5;
+  color: #8a5a00;
+  font-size: 10px;
+  line-height: 1.6;
+  white-space: nowrap;
+  cursor: help;
+}
+.dark .plugin-ai-chat .plugin-msg__truncated {
+  background: #3a2f1a;
+  border-color: #6b552c;
+  color: #f0c987;
+}
+
+/* 本条消息使用的模型(中途切换模型时,历史消息各自保留) */.plugin-msg__model {
+  color: var(--tz-text-3);
+  font-size: 11px;
+  line-height: 1;
+  white-space: nowrap;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: help;
+}
+/* 用户消息里的附件 */
+.plugin-msg__files {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.plugin-msg__file-img {
+  max-width: 180px;
+  max-height: 180px;
+  border-radius: 10px;
+  border: 1px solid var(--tz-border);
+  object-fit: cover;
+}
+.plugin-msg__file-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 200px;
+  padding: 3px 9px;
+  border-radius: 8px;
+  background: var(--tz-panel);
+  border: 1px solid var(--tz-border);
+  color: var(--tz-text-2);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* spinner */
+.plugin-spin {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--tz-border);
+  border-top-color: var(--tz-accent);
+  border-radius: 50%;
+  animation: plugin-spin 0.8s linear infinite;
+}
+@keyframes plugin-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+</style>

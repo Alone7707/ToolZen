@@ -1,0 +1,417 @@
+<script setup lang="ts">
+import { onMounted, ref } from 'vue'
+import { message } from 'ant-design-vue'
+import SectionBlock from './SectionBlock.vue'
+import {
+  createAiChatProvider,
+  deleteAiChatProvider,
+  fetchAiChatProviders,
+  fetchProviderModels,
+  updateAiChatProvider,
+  type AiChatProviderView,
+  type AiChatProviderModel
+} from '../api'
+
+/**
+ * 平台服务商列表编辑器。
+ *
+ * 这里的每一条都是「服务端替用户垫付」的一台上游：地址与密钥都只存在服务端，
+ * 客户端看到的仍是一个平铺的模型清单（分组还是「平台内置服务」），不感知有几家。
+ * 所以两家都提供同名模型也不冲突——对外标识里编了服务商号。
+ *
+ * 状态不走 useSettingEditor：服务商是独立的一张表，不在 system_settings 里，
+ * 存取各有自己的接口。默认模型那一项仍是配置，由外层页面用 editor 渲染。
+ */
+
+defineProps<{ canManage: boolean }>()
+const emit = defineEmits<{ changed: [] }>()
+// changed：服务商增删改之后通知外层，默认模型的候选要跟着重算。
+
+/** 一条服务商的编辑态。 */
+type ProviderDraft = {
+  /** 0 表示还没保存过的新条目。 */
+  id: number
+  name: string
+  baseUrl: string
+  /** 留空表示沿用原来的密钥。 */
+  apiKey: string
+  hasKey: boolean
+  models: AiChatProviderModel[]
+  enabled: boolean
+  sortOrder: number
+  expanded: boolean
+  /** 上一轮拉到的候选模型。 */
+  candidates: string[]
+  fetching: boolean
+  saving: boolean
+}
+
+const providers = ref<ProviderDraft[]>([])
+// 全部服务商（含未启用的）。
+const loading = ref(false)
+// 正在加载列表。
+const error = ref('')
+// 页面级错误。
+
+/** 把接口返回的一条转成编辑态。 */
+function toDraft(item: AiChatProviderView): ProviderDraft {
+  return {
+    id: item.id,
+    name: item.name,
+    baseUrl: item.baseUrl,
+    apiKey: '',
+    hasKey: item.hasKey,
+    models: item.models.map((model) => ({ id: model.id, label: model.label })),
+    enabled: item.enabled,
+    sortOrder: item.sortOrder,
+    expanded: false,
+    candidates: [],
+    fetching: false,
+    saving: false
+  }
+}
+
+/** 拉取服务商列表。 */
+async function load(): Promise<void> {
+  loading.value = true
+  error.value = ''
+  try {
+    const result = await fetchAiChatProviders()
+    providers.value = (result.items || []).map(toDraft)
+  } catch (caught) {
+    error.value = caught instanceof Error ? caught.message : '加载服务商失败'
+  } finally {
+    loading.value = false
+  }
+}
+
+/** 追加一条还没保存的服务商。 */
+function addProvider(): void {
+  providers.value = [
+    {
+      id: 0,
+      name: '',
+      baseUrl: '',
+      apiKey: '',
+      hasKey: false,
+      models: [],
+      enabled: true,
+      sortOrder: providers.value.length,
+      expanded: true,
+      candidates: [],
+      fetching: false,
+      saving: false
+    },
+    ...providers.value
+  ]
+}
+
+/** 保存一条：没有 id 的走新增，有的走更新。 */
+async function save(draft: ProviderDraft): Promise<void> {
+  if (!draft.name.trim()) {
+    message.warning('请填写服务商名称')
+    return
+  }
+  if (!draft.baseUrl.trim()) {
+    message.warning('请填写接口地址')
+    return
+  }
+  draft.saving = true
+  try {
+    const payload = {
+      name: draft.name.trim(),
+      baseUrl: draft.baseUrl.trim(),
+      apiKey: draft.apiKey.trim(),
+      models: draft.models,
+      enabled: draft.enabled,
+      sortOrder: draft.sortOrder
+    }
+    // 提交内容；apiKey 为空表示不改密钥。
+    if (draft.id) await updateAiChatProvider(draft.id, payload)
+    else {
+      const created = await createAiChatProvider(payload)
+      // 新建返回的编号，回填后这条就变成已保存状态。
+      draft.id = created.id
+    }
+    draft.apiKey = ''
+    draft.hasKey = draft.hasKey || Boolean(payload.apiKey)
+    emit('changed')
+    message.success('已保存服务商')
+    await load()
+  } catch (caught) {
+    message.error(caught instanceof Error ? caught.message : '保存失败')
+  } finally {
+    draft.saving = false
+  }
+}
+
+/** 删除一条服务商；未保存的新条目直接丢掉。 */
+async function remove(draft: ProviderDraft, index: number): Promise<void> {
+  if (!draft.id) {
+    providers.value = providers.value.filter((_, position) => position !== index)
+    return
+  }
+  try {
+    await deleteAiChatProvider(draft.id)
+    providers.value = providers.value.filter((item) => item.id !== draft.id)
+    emit('changed')
+    message.success('已删除服务商')
+  } catch (caught) {
+    message.error(caught instanceof Error ? caught.message : '删除失败')
+  }
+}
+
+/** 拉取这条服务商的模型清单。 */
+async function pullModels(draft: ProviderDraft): Promise<void> {
+  draft.fetching = true
+  try {
+    const result = await fetchProviderModels({
+      providerId: draft.id || undefined,
+      baseUrl: draft.baseUrl.trim(),
+      apiKey: draft.apiKey.trim() || undefined
+    })
+    // apiKey 留空时服务端会用库里已保存的那把。
+    draft.candidates = Array.isArray(result.models) ? result.models : []
+    message.success(`拉到 ${draft.candidates.length} 个模型，点一下加进清单`)
+  } catch (caught) {
+    message.error(caught instanceof Error ? caught.message : '拉取模型失败')
+    draft.candidates = []
+  } finally {
+    draft.fetching = false
+  }
+}
+
+/** 还没进清单的候选。 */
+function pendingOf(draft: ProviderDraft): string[] {
+  const used = new Set(draft.models.map((model) => model.id))
+  return draft.candidates.filter((id) => !used.has(id))
+}
+
+function addModel(draft: ProviderDraft, id: string): void {
+  const clean = String(id || '').trim()
+  if (!clean || draft.models.some((model) => model.id === clean)) return
+  draft.models = [...draft.models, { id: clean, label: clean }]
+}
+
+function removeModel(draft: ProviderDraft, id: string): void {
+  draft.models = draft.models.filter((model) => model.id !== id)
+}
+
+/** 改显示名；清空即回落到模型名本身。 */
+function renameModel(draft: ProviderDraft, id: string, label: string): void {
+  const clean = String(label || '').trim()
+  draft.models = draft.models.map((model) => (model.id === id ? { ...model, label: clean || model.id } : model))
+}
+
+const manualId = ref<Record<number, string>>({})
+// 每条服务商手填模型 ID 的输入框内容，键是它在列表里的位置。
+
+function manualKey(draft: ProviderDraft, index: number): number {
+  return draft.id || -index - 1
+}
+
+onMounted(load)
+</script>
+
+<template>
+  <SectionBlock title="服务商">
+    <template #actions>
+      <a-button :disabled="!canManage" @click="addProvider">新增服务商</a-button>
+      <a-button :loading="loading" @click="load">刷新</a-button>
+    </template>
+
+    <a-alert v-if="error" type="error" :message="error" show-icon closable class="alert" @close="error = ''" />
+
+    <div v-for="(draft, index) in providers" :key="draft.id || `new-${index}`" class="provider">
+      <div class="provider__head">
+        <a-button type="text" class="provider__toggle" @click="draft.expanded = !draft.expanded">
+          {{ draft.expanded ? '▾' : '▸' }}
+        </a-button>
+        <span class="provider__name">{{ draft.name || '未命名服务商' }}</span>
+        <a-tag v-if="!draft.enabled" color="default">已停用</a-tag>
+        <a-tag v-else-if="draft.id && !draft.hasKey && !draft.apiKey" color="orange">缺密钥</a-tag>
+        <span class="provider__count">{{ draft.models.length }} 个模型</span>
+        <span class="provider__spacer" />
+        <a-button size="small" :loading="draft.fetching" :disabled="!canManage" @click="pullModels(draft)">
+          拉取模型
+        </a-button>
+        <a-button type="primary" size="small" :loading="draft.saving" :disabled="!canManage" @click="save(draft)">
+          保存
+        </a-button>
+        <a-button type="text" danger size="small" :disabled="!canManage" @click="remove(draft, index)">删除</a-button>
+      </div>
+
+      <div v-if="draft.expanded" class="provider__body">
+        <div class="grid">
+          <label class="grid__label">名称</label>
+          <a-input v-model:value="draft.name" :disabled="!canManage" placeholder="如 DeepSeek" />
+
+          <label class="grid__label">接口地址</label>
+          <a-input v-model:value="draft.baseUrl" :disabled="!canManage" placeholder="https://api.deepseek.com/v1" />
+
+          <label class="grid__label">密钥</label>
+          <a-input
+            v-model:value="draft.apiKey"
+            :disabled="!canManage"
+            :placeholder="draft.hasKey ? '已配置，留空表示不改' : 'sk-...'"
+          />
+
+          <label class="grid__label">启用</label>
+          <a-switch v-model:checked="draft.enabled" :disabled="!canManage" />
+        </div>
+
+        <div v-if="pendingOf(draft).length" class="chips">
+          <a-tag
+            v-for="id in pendingOf(draft)"
+            :key="id"
+            class="chip"
+            :title="`加入清单：${id}`"
+            @click="addModel(draft, id)"
+          >
+            + {{ id }}
+          </a-tag>
+        </div>
+
+        <div v-if="draft.models.length" class="models">
+          <div v-for="model in draft.models" :key="model.id" class="model">
+            <span class="model__id" :title="model.id">{{ model.id }}</span>
+            <a-input
+              class="model__label"
+              :value="model.label"
+              :disabled="!canManage"
+              placeholder="显示名"
+              @update:value="(value: string) => renameModel(draft, model.id, value)"
+            />
+            <a-button type="text" danger size="small" :disabled="!canManage" @click="removeModel(draft, model.id)">
+              移除
+            </a-button>
+          </div>
+        </div>
+
+        <div class="manual">
+          <a-input
+            v-model:value="manualId[manualKey(draft, index)]"
+            placeholder="模型 ID"
+            :disabled="!canManage"
+            @press-enter="addModel(draft, manualId[manualKey(draft, index)] || ''); manualId[manualKey(draft, index)] = ''"
+          />
+          <a-button
+            :disabled="!canManage || !(manualId[manualKey(draft, index)] || '').trim()"
+            @click="addModel(draft, manualId[manualKey(draft, index)] || ''); manualId[manualKey(draft, index)] = ''"
+          >
+            添加
+          </a-button>
+        </div>
+      </div>
+    </div>
+
+    <p v-if="!providers.length && !loading" class="pane-note">还没有服务商，点「新增服务商」开始。</p>
+  </SectionBlock>
+</template>
+
+<style scoped>
+.alert {
+  margin-bottom: 12px;
+}
+
+.provider {
+  border: 1px solid var(--border-color, #e5e7eb);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-bottom: 10px;
+}
+
+.provider__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.provider__toggle {
+  padding: 0 4px;
+  min-width: 24px;
+}
+
+.provider__name {
+  font-weight: 600;
+}
+
+.provider__count {
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.provider__spacer {
+  flex: 1;
+}
+
+.provider__body {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border-color, #e5e7eb);
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 520px);
+  align-items: center;
+  gap: 8px 12px;
+  margin-bottom: 12px;
+}
+
+.grid__label {
+  font-size: 13px;
+  color: var(--text-dim);
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.chip {
+  cursor: pointer;
+  margin: 0;
+}
+
+.models {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.model {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.model__id {
+  min-width: 180px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.model__label {
+  max-width: 240px;
+}
+
+.manual {
+  display: flex;
+  gap: 8px;
+  max-width: 460px;
+}
+
+.pane-note {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-dim);
+}
+</style>

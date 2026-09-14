@@ -28,6 +28,7 @@ export const ADMIN_PERMISSION_DEFINITIONS = [
   { key: 'system.settings', group: '系统设置', label: '修改系统配置', description: '修改图床、备份与日志保留策略；打赏收款码仍仅限创始人。' },
   { key: 'system.backups', group: '系统设置', label: '管理备份', description: '创建和删除数据库备份；整库下载仍仅限创始人。' },
   { key: 'releases.manage', group: '系统设置', label: '发布应用版本', description: '配置发布仓库、创建版本草稿、上传安装包并发布更新。' },
+  { key: 'ai.settings', group: '系统设置', label: '修改 AI 配置', description: '配置「AI 对话」插件的内置服务商地址、模型清单与每人每日免费次数；服务密钥仍仅限创始人。' },
   { key: 'permissions.manage', group: '权限管理', label: '分配权限', description: '为管理员配置后台权限，仅创始人拥有且不可转授。' }
 ] as const
 // 后台权限的唯一清单，服务端鉴权与前端配置页共用其接口输出。
@@ -61,7 +62,8 @@ const ADMIN_PERMISSION_DEPENDENCIES: Partial<Record<AdminPermission, AdminPermis
   'security.settings': 'system.view',
   'system.settings': 'system.view',
   'system.backups': 'system.view',
-  'releases.manage': 'system.view'
+  'releases.manage': 'system.view',
+  'ai.settings': 'system.view'
 }
 // 操作权限依赖的页面查看权限，避免生成无法进入对应页面的授权组合。
 

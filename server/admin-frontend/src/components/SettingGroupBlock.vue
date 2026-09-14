@@ -30,6 +30,8 @@ const props = defineProps<{
   canManage: boolean
   /** 本块整组都仅创始人可见可改，标题旁标出来。 */
   founderOnly?: boolean
+  /** 紧凑模式：透传给控件，只渲染标签与输入框。 */
+  compact?: boolean
 }>()
 
 /** 本块改动过的项。 */
@@ -69,6 +71,7 @@ const dirty = computed(() => props.editor.dirtyItems(props.items))
       :draft="editor.draft"
       :reverting-key="editor.revertingKey"
       :disabled="!canManage"
+      :compact="compact"
       @revert="editor.revert"
     />
   </SectionBlock>

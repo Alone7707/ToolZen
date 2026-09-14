@@ -38,6 +38,35 @@ function invoke(channel: string, ...args: unknown[]): Promise<unknown> {
 
 const api = {
   getData: () => invoke('app:data'),
+  /** 读取平台 AI 服务配置（模型清单与今日剩余额度）；票据与签名密钥留在主进程，不下发。 */
+  getAiChatConfig: () => invoke('ai:config'),
+  /** 只读平台 AI 服务的今日额度，用于对话结束后刷新显示。 */
+  getAiChatUsage: () => invoke('ai:usage'),
+  /** 发起一次平台 AI 流式对话，立刻返回本次请求 id；内容通过 onAiChatChunk 陆续推来。 */
+  startAiChat: (payload: unknown) => invoke('ai:chat-start', payload),
+  /** 中断一次平台 AI 对话；用户点「停止」时调用。 */
+  abortAiChat: (requestId: string) => invoke('ai:chat-abort', requestId),
+  /** 订阅平台 AI 的流式增量；返回取消订阅函数。 */
+  onAiChatChunk: (callback: (payload: { requestId: string; chunk: string }) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: { requestId: string; chunk: string }) => callback(payload)
+    // 主进程推来的分块内容。
+    ipcRenderer.on('ai:chat-chunk', listener)
+    return () => ipcRenderer.removeListener('ai:chat-chunk', listener)
+  },
+  /** 订阅平台 AI 对话结束（含用户主动中断）；返回取消订阅函数。 */
+  onAiChatDone: (callback: (payload: { requestId: string; aborted: boolean }) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: { requestId: string; aborted: boolean }) => callback(payload)
+    // 主进程推来的结束事件。
+    ipcRenderer.on('ai:chat-done', listener)
+    return () => ipcRenderer.removeListener('ai:chat-done', listener)
+  },
+  /** 订阅平台 AI 对话失败；返回取消订阅函数。 */
+  onAiChatError: (callback: (payload: { requestId: string; message: string }) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: { requestId: string; message: string }) => callback(payload)
+    // 主进程推来的失败事件。
+    ipcRenderer.on('ai:chat-error', listener)
+    return () => ipcRenderer.removeListener('ai:chat-error', listener)
+  },
   registerUser: (payload: unknown) => invoke('auth:register', payload),
   /** 注册前请求邮箱验证码。 */
   sendRegisterEmailCode: (payload: unknown) => invoke('auth:send-email-code', payload),

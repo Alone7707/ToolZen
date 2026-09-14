@@ -31,6 +31,7 @@ export type AdminPermission =
   | 'system.settings'
   | 'system.backups'
   | 'releases.manage'
+  | 'ai.settings'
   | 'permissions.manage'
 
 /** 服务端返回的用户资料（toUserProfile 的形状）。 */
@@ -441,7 +442,7 @@ export type PluginCategory = {
   updatedAt: string
 }
 
-export type SettingGroup = 'email' | 'imageBed' | 'rateLimit' | 'security' | 'network' | 'donation' | 'release' | 'maintenance' | 'site'
+export type SettingGroup = 'email' | 'imageBed' | 'rateLimit' | 'security' | 'network' | 'donation' | 'release' | 'maintenance' | 'site' | 'aiChat'
 
 /** 配置值的来源：库里配的 / 环境变量 / 兜底默认值。 */
 export type SettingSource = 'db' | 'env' | 'default'

@@ -43,7 +43,7 @@ export const ENV_ONLY_KEYS = [
 export type SettingType = 'string' | 'number' | 'boolean' | 'select' | 'list' | 'image'
 
 /** 配置分组，前端按此分区渲染。 */
-export type SettingGroup = 'email' | 'imageBed' | 'rateLimit' | 'security' | 'network' | 'donation' | 'release' | 'maintenance' | 'site'
+export type SettingGroup = 'email' | 'imageBed' | 'rateLimit' | 'security' | 'network' | 'donation' | 'release' | 'maintenance' | 'site' | 'aiChat'
 
 /** 官网允许通过公开接口返回的配置键。 */
 export const SITE_PUBLIC_KEYS = [
@@ -665,6 +665,80 @@ export const SETTING_DEFINITIONS: SettingDefinition[] = [
     min: 0,
     max: 3650,
     hint: '0 表示永久保留。操作日志是审计凭据，调短之前先确认合规上没有留存期要求'
+  },
+  {
+    key: 'AI_CHAT_ENABLED',
+    group: 'aiChat',
+    label: '启用平台 AI 服务',
+    type: 'boolean',
+    envKeys: ['AI_CHAT_ENABLED'],
+    fallback: 'false',
+    hint: '关闭后「AI 对话」插件不再提供平台服务商，已登录用户仍可自备 API Key 使用'
+  },
+  {
+    key: 'AI_CHAT_BASE_URL',
+    group: 'aiChat',
+    label: 'AI 服务地址',
+    type: 'string',
+    envKeys: ['AI_CHAT_BASE_URL'],
+    fallback: '',
+    placeholder: 'https://api.deepseek.com/v1',
+    // 下面这三项已被「服务商列表」取代（可以配多台上游）。定义留着只为首次启动时
+    // 把老部署的那一套配置迁成第一条服务商记录，之后不再参与任何判断，页面上也不显示。
+    hint: '已由「服务商」列表取代，这里只为迁移旧部署保留'
+  },
+  {
+    key: 'AI_CHAT_API_KEY',
+    group: 'aiChat',
+    label: 'AI 服务密钥',
+    type: 'string',
+    envKeys: ['AI_CHAT_API_KEY'],
+    fallback: '',
+    secret: true,
+    founderOnly: true,
+    hint: '已由「服务商」列表取代，这里只为迁移旧部署保留'
+  },
+  {
+    key: 'AI_CHAT_MODELS',
+    group: 'aiChat',
+    label: '可选模型',
+    type: 'list',
+    envKeys: ['AI_CHAT_MODELS'],
+    fallback: '',
+    hint: '已由「服务商」列表取代，这里只为迁移旧部署保留'
+  },
+  {
+    key: 'AI_CHAT_DEFAULT_MODEL',
+    group: 'aiChat',
+    label: '默认模型',
+    type: 'string',
+    envKeys: ['AI_CHAT_DEFAULT_MODEL'],
+    fallback: '',
+    hint: '填「可选模型」里的模型 ID（等号左边那串）。留空或填了不在清单里的，回落到第一项'
+  },
+  {
+    key: 'AI_CHAT_DAILY_FREE_LIMIT',
+    group: 'aiChat',
+    label: '每人每日免费次数',
+    type: 'number',
+    envKeys: ['AI_CHAT_DAILY_FREE_LIMIT'],
+    fallback: '20',
+    // 下限 0 是有意义的：0 表示平台服务完全不向普通用户开放，只保留自备密钥那条路。
+    min: 0,
+    max: 100000,
+    hint: '按服务器本地自然日计，零点重置。用满后平台服务商不可用，用户仍可自备密钥继续用'
+  },
+  {
+    key: 'AI_CHAT_RATE_LIMIT_PER_MINUTE',
+    group: 'aiChat',
+    label: '每分钟请求上限',
+    type: 'number',
+    envKeys: ['AI_CHAT_RATE_LIMIT_PER_MINUTE'],
+    fallback: '10',
+    // 下限 1：设成 0 等于把接口彻底关死，真要停用请用上面的「启用平台 AI 服务」。
+    min: 1,
+    max: 600,
+    hint: '按用户算，防止有人写脚本刷接口。正常对话发一次算一次'
   }
 ]
 
@@ -690,7 +764,8 @@ export const SETTING_GROUP_PERMISSIONS: Record<SettingGroup, AdminPermission> = 
   imageBed: 'system.settings',
   donation: 'system.settings',
   maintenance: 'system.settings',
-  release: 'releases.manage'
+  release: 'releases.manage',
+  aiChat: 'ai.settings'
 }
 
 /** 修改某个配置键所需的权限；未知键返回 null，交给写入侧按「不可配置项」拒掉。 */

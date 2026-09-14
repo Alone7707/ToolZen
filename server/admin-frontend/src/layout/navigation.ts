@@ -12,6 +12,7 @@ import {
   MessageOutlined,
   MonitorOutlined,
   ReadOutlined,
+  RobotOutlined,
   SafetyCertificateOutlined,
   SettingOutlined,
   TagsOutlined,
@@ -43,6 +44,7 @@ export const NAV_ICONS: Record<string, unknown> = {
   siteSettings: GlobalOutlined,
   mail: MailOutlined,
   security: LockOutlined,
+  aiChat: RobotOutlined,
   backups: HddOutlined,
   runtime: MonitorOutlined,
   releases: CloudDownloadOutlined,
@@ -133,8 +135,8 @@ const NAV_GROUP_DEFINITIONS: { key: string; title: string; icon: string; names: 
     title: '系统',
     icon: 'system',
     // 设置页按「改了会影响哪里」排：先是对外内容（官网），再是对外通路（邮件），
-    // 然后是访问防线（安全），最后才是运维向的备份、运行状态与发布。
-    names: ['SiteSettings', 'EmailSettings', 'SecuritySettings', 'System', 'Backups', 'Runtime', 'ApplicationReleases', 'SqliteManager']
+    // 然后是访问防线（安全），接着是花钱的 AI 服务，最后才是运维向的备份、运行状态与发布。
+    names: ['SiteSettings', 'EmailSettings', 'SecuritySettings', 'AiSettings', 'System', 'Backups', 'Runtime', 'ApplicationReleases', 'SqliteManager']
   }
 ]
 

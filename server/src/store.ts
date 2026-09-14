@@ -1121,6 +1121,35 @@ function getStoreCatalogSeed(): StoreCatalogItem[] {
           matchType: 'image'
         }
       ]
+    },
+    {
+      id: 'store-ai-chat',
+      name: 'AI 对话',
+      code: 'ai_chat',
+      // 这一条同时承担了「把旧的远程版收编成内置版」：商店里原本有一条同 code 的远程插件记录，
+      // 种子按 code 命中它并把 builtin / runtime / entryUrl 一并改写，旧包从此不再对外分发。
+      description: '官方内置插件：多服务商、多模型的 AI 对话助手。登录后可直接用平台内置服务（每日有免费次数），也可以添加自己的服务商与密钥。',
+      author: 'ToolZen Official',
+      version: '1.0.0',
+      category: '效率办公',
+      downloads: '内置',
+      icon: '💬',
+      tone: 'violet',
+      tags: ['AI', '对话', '官方'],
+      builtin: true,
+      official: true,
+      runtime: 'builtin',
+      packageHint: '随客户端内置，无需下载',
+      keywords: ['ai', 'chat', '对话', '聊天', '问答', 'gpt', 'claude', 'gemini', 'deepseek', 'kimi', '大模型', '助手'],
+      permissions: ['network:fetch', 'clipboard:write'],
+      features: [
+        { name: 'AI 对话', description: '与平台内置模型或自备服务商的模型对话', code: 'main', cmds: ['AI对话', 'AI助手', 'AI聊天', 'AI chat', '对话', 'chat'] },
+        { name: '流式回答', description: '回答逐字返回，生成过程中可随时停止' },
+        { name: '多会话管理', description: '会话独立保存，可随时切换、重命名与删除' },
+        { name: '图片与文件', description: '可粘贴图片、附带文本文件一起提问' },
+        { name: '多服务商', description: '支持 OpenAI、Anthropic、Gemini 及各类 OpenAI 兼容网关' }
+      ],
+      clipboardRules: []
     }
   ]
 }

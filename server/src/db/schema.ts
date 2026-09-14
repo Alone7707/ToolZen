@@ -290,6 +290,46 @@ const clientLogReportsTable: TableDefinition = {
   ]
 }
 
+/** AI 对话平台服务每日用量表。 */
+const aiChatUsageTable: TableDefinition = {
+  name: 'ai_chat_usage',
+  comment: 'AI 对话平台服务每日用量表',
+  columns: [
+    { name: 'id', kind: 'pk', comment: '用量记录ID' },
+    { name: 'user_id', kind: 'bigint', comment: '关联用户ID' },
+    // 用字符串日期而不是 datetime：这一列是「哪一天」的聚合维度，按自然日零点整点重置，
+    // 直接存 YYYY-MM-DD 才能让唯一索引精确表达「一个用户一天一行」，不必在 SQL 里做时区换算。
+    { name: 'usage_date', kind: 'varchar', length: 10, comment: '用量日期，服务器本地时区的 YYYY-MM-DD' },
+    { name: 'count', kind: 'int', default: 0, comment: '当日已用次数' },
+    { name: 'last_ip', kind: 'varchar', length: 512, nullable: true, comment: '最后一次请求来源IP，用于异常排查' },
+    { name: 'updated_at', kind: 'datetime', defaultNow: true, onUpdateNow: true, comment: '最后使用时间' }
+  ],
+  indexes: [
+    { name: 'uk_ai_chat_usage_user_date', columns: ['user_id', 'usage_date'], unique: true },
+    { name: 'idx_ai_chat_usage_date', columns: ['usage_date'] }
+  ]
+}
+
+/** 平台 AI 服务商表。 */
+const aiChatProvidersTable: TableDefinition = {
+  name: 'ai_chat_providers',
+  comment: '平台 AI 服务商表（「AI 对话」插件背后代客户端调用的那些上游）',
+  columns: [
+    { name: 'id', kind: 'pk', comment: '服务商ID' },
+    { name: 'name', kind: 'varchar', length: 100, default: '', comment: '展示名，只在后台与运维时用' },
+    { name: 'base_url', kind: 'varchar', length: 512, default: '', comment: 'OpenAI 兼容接口根地址' },
+    { name: 'api_key', kind: 'mediumtext', default: '', comment: '上游密钥；只存在服务端，任何接口都不下发' },
+    { name: 'models', kind: 'mediumtext', default: '[]', comment: '模型清单JSON：[{id,label}]' },
+    { name: 'enabled', kind: 'tinyint', default: 1, comment: '是否启用；停用后它的模型不再出现在客户端' },
+    { name: 'sort_order', kind: 'int', default: 0, comment: '展示顺序' },
+    { name: 'created_at', kind: 'datetime', defaultNow: true, comment: '创建时间' },
+    { name: 'updated_at', kind: 'datetime', defaultNow: true, onUpdateNow: true, comment: '更新时间' }
+  ],
+  indexes: [
+    { name: 'idx_ai_chat_providers_order', columns: ['sort_order', 'id'] }
+  ]
+}
+
 /** 商店插件表。 */
 const storePluginsTable: TableDefinition = {
   name: 'store_plugins',
@@ -558,7 +598,9 @@ export const TABLES: TableDefinition[] = [
   developerApplicationsTable,
   feedbackTable,
   feedbackRepliesTable,
-  appReleasesTable
+  appReleasesTable,
+  aiChatUsageTable,
+  aiChatProvidersTable
 ]
 
 /** 按表名取定义。 */
