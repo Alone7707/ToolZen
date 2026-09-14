@@ -47,7 +47,12 @@ export default defineConfig(({ command }) => ({
     }
   },
   server: {
-    port: 5174,
+    // 5174 与 vite 默认的 5173 都落在 Windows 的保留端口范围里（本机实测被圈进 5107-5206），
+    // 表现是启动时报 EACCES: permission denied —— 那不是端口被占用，是系统拒绝绑定，换端口才行；
+    // 而且这份范围每次重启还会漂移。这里挪到低段一个当前连续安全的区间。
+    // 哪天又起不来，先复查保留范围再改这一行：
+    //   netsh interface ipv4 show excludedportrange protocol=tcp
+    port: 3300,
     // 开发时把接口代理到本地 server，避免跨域；生产是同源，不走这段。
     proxy: {
       '/api': {
