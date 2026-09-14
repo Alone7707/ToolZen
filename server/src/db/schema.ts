@@ -135,6 +135,9 @@ const usersTable: TableDefinition = {
     { name: 'role', kind: 'varchar', length: 20, default: 'user', comment: '角色：founder 创始人（唯一），admin 管理员，developer 开发者，user 普通用户' },
     { name: 'admin_permissions_json', kind: 'text', nullable: true, comment: '管理员自定义权限JSON；为空时使用默认权限' },
     { name: 'last_login_time', kind: 'datetime', nullable: true, comment: '最后登录时间' },
+    // 三态：NULL 跟随全局配置，-1 不限量，>=0 是这个账号自己的每日上限。
+    // 用 NULL 而不是 0 表示「没单独设过」，否则「设成 0 次」和「没设过」分不开。
+    { name: 'ai_chat_daily_limit', kind: 'int', nullable: true, comment: '该账号每日平台AI次数：NULL跟随全局，-1不限量' },
     // 软删除标记。有值即视为已删除：不出现在任何列表里，不能登录，手上的 token 立即失效。
     // 行本身不动，username 与 email 也照旧占着唯一索引——审计链里不能出现「改过的用户名」，
     // 邮箱又是找回凭据。代价是同名同邮箱要先去回收站恢复或彻底删除才能腾出来。

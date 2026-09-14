@@ -46,6 +46,12 @@ const api = {
   startAiChat: (payload: unknown) => invoke('ai:chat-start', payload),
   /** 中断一次平台 AI 对话；用户点「停止」时调用。 */
   abortAiChat: (requestId: string) => invoke('ai:chat-abort', requestId),
+  /** 生成图片；返回 base64 内嵌的 data URL 列表。 */
+  generateAiImage: (payload: unknown) => invoke('ai:image', payload),
+  /** 把生成的图片保存到本地文件；用户取消返回 false。 */
+  saveAiImage: (payload: unknown) => invoke('ai:image-save', payload),
+  /** 读回一张已落盘的生成图（data URL）；文件不在了返回空串。 */
+  readAiImage: (payload: unknown) => invoke('ai:image-read', payload),
   /** 订阅平台 AI 的流式增量；返回取消订阅函数。 */
   onAiChatChunk: (callback: (payload: { requestId: string; chunk: string }) => void) => {
     const listener = (_event: Electron.IpcRendererEvent, payload: { requestId: string; chunk: string }) => callback(payload)

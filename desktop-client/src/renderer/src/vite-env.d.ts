@@ -529,12 +529,14 @@ type AiChatPublicConfig = {
   enabled: boolean
   /** 不可用时的原因，直接展示给用户。 */
   reason: string
-  /** 后台配好的模型清单，带显示名。 */
-  models: { id: string; label: string }[]
+  /** 后台配好的模型清单，带显示名与用途（对话 / 生图）。 */
+  models: { id: string; label: string; kind: 'chat' | 'image' }[]
   defaultModel: string
   dailyFreeLimit: number
   usedToday: number
   remaining: number
+  /** 该账号被单独设为不限量；为真时上面三个数字只作参考。 */
+  unlimited: boolean
 }
 
 /** 一次平台 AI 对话的请求体。 */
@@ -549,11 +551,17 @@ type ToolZenApi = {
   /** 读取平台 AI 服务配置（模型清单与今日剩余额度）；票据与签名密钥留在主进程，不下发。 */
   getAiChatConfig: () => Promise<AiChatPublicConfig>
   /** 只读平台 AI 服务的今日额度，用于对话结束后刷新显示。 */
-  getAiChatUsage: () => Promise<{ enabled: boolean; dailyFreeLimit: number; usedToday: number; remaining: number }>
+  getAiChatUsage: () => Promise<{ enabled: boolean; dailyFreeLimit: number; usedToday: number; remaining: number; unlimited: boolean }>
   /** 发起一次平台 AI 流式对话，立刻返回本次请求 id；内容通过 onAiChatChunk 陆续推来。 */
   startAiChat: (payload: AiChatRequestPayload) => Promise<string>
   /** 中断一次平台 AI 对话；用户点「停止」时调用。 */
   abortAiChat: (requestId: string) => Promise<boolean>
+  /** 生成图片；dataUrl 用于立即显示，fileUrl 是已落盘的本地路径（历史记录靠它）。 */
+  generateAiImage: (payload: { model: string; prompt: string; size?: string }) => Promise<{ images: { dataUrl: string; fileUrl: string }[] }>
+  /** 把生成的图片保存到本地文件；用户取消返回 false。 */
+  saveAiImage: (payload: { dataUrl: string; suggestedName?: string }) => Promise<boolean>
+  /** 读回一张已落盘的生成图（data URL）；文件不在了返回空串。 */
+  readAiImage: (payload: { fileUrl: string }) => Promise<string>
   /** 订阅平台 AI 的流式增量；返回取消订阅函数。 */
   onAiChatChunk: (callback: (payload: { requestId: string; chunk: string }) => void) => () => void
   /** 订阅平台 AI 对话结束（含用户主动中断）；返回取消订阅函数。 */

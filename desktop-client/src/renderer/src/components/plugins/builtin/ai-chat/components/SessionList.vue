@@ -8,9 +8,14 @@ import {
   removeSession,
   renameSession,
   isGenerating,
-  goSettings
+  goImage,
+  goSettings,
+  imageModels
 } from '../core/store'
 import { formatClock, dateGroupLabel } from '../core/util'
+
+/** 后台配过生图模型时才给生图入口。 */
+const hasImageModels = computed(() => imageModels().length > 0)
 
 defineOptions({ name: 'SessionList' })
 
@@ -196,8 +201,18 @@ function onRemove(session) {
       </div>
     </nav>
 
-    <!-- 底部:设置 -->
+    <!-- 底部:生图与设置 -->
     <div class="plugin-sessions__foot">
+      <!-- 只有后台标过生图模型时才出现：没配的话点进去也只会看到一句「还没有生图模型」。 -->
+      <button v-if="hasImageModels" class="plugin-sessions__setting" @click="goImage()">
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor"
+             stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="3" y="4" width="18" height="16" rx="2" />
+          <circle cx="8.5" cy="9.5" r="1.5" />
+          <path d="M21 16l-5-5-6 6-3-3-4 4" />
+        </svg>
+        生图
+      </button>
       <button class="plugin-sessions__setting" @click="goSettings()">
         <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor"
              stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">

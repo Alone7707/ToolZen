@@ -403,7 +403,7 @@ export async function createUser(payload: {
  */
 export async function updateUser(
   id: number,
-  payload: { nickname?: string; email?: string; password?: string }
+  payload: { nickname?: string; email?: string; password?: string; aiChatDailyLimit?: number | null }
 ): Promise<UserProfile> {
   return request('PUT', `/api/admin/users/${id}`, payload)
 }
@@ -684,7 +684,12 @@ export async function fetchAiChatUsage(date?: string): Promise<AiChatUsageSnapsh
 }
 
 /** 平台服务商的一个模型。 */
-export type AiChatProviderModel = { id: string; label: string }
+export type AiChatProviderModel = {
+  id: string
+  label: string
+  /** 用途：对话（默认）还是生图。 */
+  kind?: 'chat' | 'image'
+}
 
 /** 后台看到的一条平台服务商；密钥只回「配没配」。 */
 export type AiChatProviderView = {

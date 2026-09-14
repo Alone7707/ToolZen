@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { message, type FormInstance } from 'ant-design-vue'
+import { message, Modal, type FormInstance } from 'ant-design-vue'
 // Rule 没在包根导出，只能从子路径取；纯类型导入，不影响按需打包。
 import type { Rule } from 'ant-design-vue/es/form'
 import DataCard from '../components/DataCard.vue'
@@ -564,7 +564,26 @@ const editing = ref(false)
 // 编辑提交中。
 const editFormRef = ref<FormInstance>()
 // 编辑表单实例。
-const editForm = ref({ nickname: '', email: '', password: '' })
+/**
+ * 弹一个「你在改自己」的确认框，返回用户是否点了确认。
+ *
+ * 用命令式 Modal 而不是 Popconfirm：确认要落在「点保存」这一下上，而 Popconfirm 得挂在按钮上，
+ * 和表单校验、payload 计算的先后顺序也不好对齐——那样会出现「校验没过却已经问过一遍」。
+ */
+function confirmSelfEdit(): Promise<boolean> {
+  return new Promise((resolve) => {
+    Modal.confirm({
+      title: '正在修改你自己的账号',
+      content: '改完密码请记好，本次登录不会失效。确定要保存吗？',
+      okText: '确认修改',
+      cancelText: '取消',
+      onOk: () => resolve(true),
+      onCancel: () => resolve(false)
+    })
+  })
+}
+
+const editForm = ref({ nickname: '', email: '', password: '', aiChatDailyLimit: null as number | null })
 // 编辑表单数据。password 留空表示不重置。
 
 /** 编辑表单的校验规则。密码非必填，但填了就得合规。 */
@@ -580,7 +599,7 @@ const editRules: Record<string, Rule[]> = {
 /** 打开编辑弹窗，用当前值预填。 */
 function openEdit(user: UserProfile): void {
   editTarget.value = user
-  editForm.value = { nickname: user.nickname || '', email: user.email || '', password: '' }
+  editForm.value = { nickname: user.nickname || '', email: user.email || '', password: '', aiChatDailyLimit: user.aiChatDailyLimit ?? null }
   editFormRef.value?.clearValidate()
   error.value = ''
 }
@@ -602,7 +621,7 @@ async function handleEdit(): Promise<void> {
     return
   }
 
-  const payload: { nickname?: string; email?: string; password?: string } = {}
+  const payload: { nickname?: string; email?: string; password?: string; aiChatDailyLimit?: number | null } = {}
   // 变动字段。
   const nickname = editForm.value.nickname.trim()
   // 新昵称。
@@ -611,11 +630,26 @@ async function handleEdit(): Promise<void> {
   if (nickname !== (target.nickname || '')) payload.nickname = nickname
   if (email !== (target.email || '')) payload.email = email
   if (editForm.value.password) payload.password = editForm.value.password
+  // 空值表示「跟随全局」，与 0（一次都不给）和 -1（不限量）都不同，所以要和原值分开比。
+  const nextLimit = editForm.value.aiChatDailyLimit
+  // 表单里填的额度。
+  if (nextLimit !== (target.aiChatDailyLimit ?? null)) payload.aiChatDailyLimit = nextLimit
 
   if (!Object.keys(payload).length) {
     message.info('没有需要保存的修改')
     editTarget.value = null
     return
+  }
+
+  // 改的是自己时先弹一次确认再动手。
+  //
+  // 原先这里是在弹窗底部挂一条常驻提示，但那句话只在「真要保存」的那一刻才起作用：
+  // 挂在表单底下，改完密码点保存时人已经不太看它了，而这个操作不会踢掉当前登录，
+  // 一不留神就把自己锁在外面。改成确认框，正好落在需要它的那一步上。
+  if (target.id === session.user?.id) {
+    const confirmed = await confirmSelfEdit()
+    // 用户在确认框里是否点了确认。
+    if (!confirmed) return
   }
 
   editing.value = true
@@ -910,14 +944,18 @@ onMounted(load)
         <a-input-password v-model:value="editForm.password" placeholder="留空则不修改密码" autocomplete="new-password" />
         <div class="hint">重置后对方的登录票据仍然有效，直到自然过期。</div>
       </a-form-item>
-    </a-form>
 
-    <a-alert
-      v-if="editTarget && editTarget.id === session.user?.id"
-      type="info"
-      message="正在修改你自己的账号，改完密码请记好，本次登录不会失效。"
-      show-icon
-    />
+      <a-form-item label="AI 每日次数" name="aiChatDailyLimit">
+        <a-input-number
+          v-model:value="editForm.aiChatDailyLimit"
+          :min="-1"
+          :max="100000"
+          placeholder="留空跟随全局"
+          class="limit-input"
+        />
+        <div class="hint">填 -1 表示不限量；留空跟随「AI 服务」页里的全局额度。</div>
+      </a-form-item>
+    </a-form>
   </a-modal>
 
   <a-drawer
@@ -1281,6 +1319,11 @@ onMounted(load)
   font-size: 12px;
   margin-top: 4px;
   line-height: 1.5;
+}
+
+/* 额度输入框：默认会撑满整行，这里收窄到够放五位数即可。 */
+.limit-input {
+  width: 160px;
 }
 
 /* ---------- 手机端卡片 ---------- */

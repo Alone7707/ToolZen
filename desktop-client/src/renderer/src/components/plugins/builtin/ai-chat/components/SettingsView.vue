@@ -36,6 +36,7 @@ const platformQuotaText = computed(() => {
   const platform = providers.value.find((p) => p.kind === 'platform')
   if (!platform) return ''
   if (!state.platform.enabled) return state.platform.reason || '平台服务暂不可用'
+  if (state.platform.unlimited) return '无限量'
   return `今日剩余 ${state.platform.remaining} / ${state.platform.dailyFreeLimit} 次`
 })
 

@@ -301,12 +301,15 @@ function createBrowserApi(): ToolZenApi {
       defaultModel: '',
       dailyFreeLimit: 0,
       usedToday: 0,
-      remaining: 0
+      remaining: 0,
+      unlimited: false
     }),
-    getAiChatUsage: async () => ({ enabled: false, dailyFreeLimit: 0, usedToday: 0, remaining: 0 }),
+    getAiChatUsage: async () => ({ enabled: false, dailyFreeLimit: 0, usedToday: 0, remaining: 0, unlimited: false }),
     startAiChat: async () => { throw new Error('浏览器预览模式不支持平台 AI 对话') },
     abortAiChat: async () => false,
-    onAiChatChunk: () => () => {},
+    generateAiImage: async () => { throw new Error('浏览器预览模式不支持生图') },
+    saveAiImage: async () => false,
+    readAiImage: async () => '',    onAiChatChunk: () => () => {},
     onAiChatDone: () => () => {},
     onAiChatError: () => () => {},
     registerUser: async (payload) => {

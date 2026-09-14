@@ -42,7 +42,9 @@ export const state = reactive({
     defaultModel: '',
     dailyFreeLimit: 0,
     usedToday: 0,
-    remaining: 0
+    remaining: 0,
+    // 后台单独给这个账号开了不限量；为真时上面三个数字只作参考。
+    unlimited: false
   },
   // 登录态:这个插件要求登录才能用,未登录时界面只给登录引导
   account: {
@@ -161,7 +163,11 @@ function applyPlatformProvider() {
       // 地址与密钥都在服务端，这里刻意留空：插件拿不到，也没有可填的地方。
       baseUrl: '',
       apiKey: '',
-      models: state.platform.models.map((item) => ({ id: item.id, label: item.label || item.id }))
+      models: state.platform.models.map((item) => ({
+        id: item.id,
+        label: item.label || item.id,
+        kind: item.kind === 'image' ? 'image' : 'chat'
+      }))
     },
     ...others
   ]
@@ -191,6 +197,7 @@ export async function syncPlatform() {
     state.platform.dailyFreeLimit = Number(config.dailyFreeLimit) || 0
     state.platform.usedToday = Number(config.usedToday) || 0
     state.platform.remaining = Number(config.remaining) || 0
+    state.platform.unlimited = Boolean(config.unlimited)
     state.platform.loaded = true
     applyPlatformProvider()
     return config
@@ -219,6 +226,7 @@ export async function refreshPlatformUsage() {
     state.platform.dailyFreeLimit = Number(usage.dailyFreeLimit) || 0
     state.platform.usedToday = Number(usage.usedToday) || 0
     state.platform.remaining = Number(usage.remaining) || 0
+    state.platform.unlimited = Boolean(usage.unlimited)
   } catch {
     /* 额度刷新失败不该打断对话，下一次同步会补上 */
   }
@@ -480,6 +488,16 @@ export function clearPendingAttachments() {
 
 export function goChat() {
   state.view = 'chat'
+}
+
+/** 切到生图面板。 */
+export function goImage() {
+  state.view = 'image'
+}
+
+/** 平台配置里的生图模型；没有就返回空数组，界面据此决定要不要给入口。 */
+export function imageModels() {
+  return state.platform.models.filter((item) => item.kind === 'image')
 }
 
 export function goSettings() {

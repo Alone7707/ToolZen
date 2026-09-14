@@ -33,6 +33,9 @@ const MAX_NONCES_PER_TICKET = 512
 /** 上游请求超时；推理模型偶尔很慢，给足 5 分钟。 */
 const UPSTREAM_TIMEOUT_MS = 5 * 60 * 1000
 
+/** 生图的上游超时。出图比出字慢一个量级，排队加推理几分钟是常态。 */
+const IMAGE_TIMEOUT_MS = 3 * 60 * 1000
+
 /** 单次请求携带的历史消息条数上限（与客户端上下文窗口同量级，防畸形请求）。 */
 const MAX_MESSAGES = 200
 
@@ -74,6 +77,8 @@ export type AiChatConfigPayload = {
   dailyFreeLimit: number
   usedToday: number
   remaining: number
+  /** 该账号不受每日次数限制（后台单独给开的）。为真时上面三个数字只作参考。 */
+  unlimited: boolean
   ticket: string
   signKey: string
   expiresAt: number
@@ -98,12 +103,22 @@ function currentUsageDate(): string {
   return `${year}-${month}-${day}`
 }
 
+/** 模型的用途。 */
+export type AiChatModelKind = 'chat' | 'image'
+
 /** 模型清单里的一项。 */
 export type AiChatModelOption = {
   /** 发给调用方的标识。对外的清单里它是 `p{服务商ID}:{上游模型名}` 的复合形式。 */
   id: string
   /** 界面上展示的名字，没单独配就是上游模型名。 */
   label: string
+  /**
+   * 这个模型是拿来对话还是生图。
+   *
+   * 生图模型走的是另一条上游路径（/images/generations），界面上也是另一个入口，
+   * 所以清单里必须分得开——不然用户选中一个生图模型发消息，只会拿到一句看不懂的上游报错。
+   */
+  kind: AiChatModelKind
 }
 
 /** 一条平台服务商。 */
@@ -173,6 +188,25 @@ async function fetchUpstreamModels(baseUrl: string, apiKey: string): Promise<str
   }
 }
 
+/** 从上游 /images/generations 的响应里取出图片，兼容 base64 与临时链接两种回法。 */
+function extractUpstreamImages(payload: unknown): { dataUrl: string }[] {
+  const container = payload as { data?: unknown } | null
+  // 上游响应体。
+  const items = Array.isArray(container?.data) ? container.data : []
+  // 图片条目。
+  return items
+    .map((item) => {
+      if (!item || typeof item !== 'object') return null
+      const base64 = String((item as { b64_json?: unknown }).b64_json || '').trim()
+      // base64 内容。
+      if (base64) return { dataUrl: `data:image/png;base64,${base64}` }
+      const url = String((item as { url?: unknown }).url || '').trim()
+      // 临时链接。
+      return url ? { dataUrl: url } : null
+    })
+    .filter((item): item is { dataUrl: string } => Boolean(item))
+}
+
 /** 收窄后台提交的服务商内容；缺名称、缺地址、模型不成形时返回 null。 */
 function normalizeProviderInput(raw: unknown, requireBaseUrl: boolean): {
   name: string
@@ -234,7 +268,9 @@ function parseStoredModels(raw: unknown): AiChatModelOption[] {
       if (!id) return null
       const label = String((item as { label?: unknown }).label || '').trim()
       // 显示名。
-      return { id, label: label || id }
+      const kind = String((item as { kind?: unknown }).kind || '').trim()
+      // 用途；老数据没有这个字段，一律按对话模型算。
+      return { id, label: label || id, kind: kind === 'image' ? ('image' as const) : ('chat' as const) }
     })
     .filter((item): item is AiChatModelOption => Boolean(item))
 }
@@ -286,7 +322,7 @@ function flattenModels(providers: AiChatProvider[]): AiChatModelOption[] {
   const options: AiChatModelOption[] = []
   for (const provider of providers) {
     for (const model of provider.models) {
-      options.push({ id: publicModelId(provider.id, model.id), label: model.label })
+      options.push({ id: publicModelId(provider.id, model.id), label: model.label, kind: model.kind })
     }
   }
   return options
@@ -321,18 +357,18 @@ export async function migrateAiChatProviders(db: DbClient): Promise<void> {
   if (!baseUrl) return
 
   const models: AiChatModelOption[] = getSettingList('AI_CHAT_MODELS')
-    .map((item) => {
+    .map((item): AiChatModelOption | null => {
       const raw = item.trim()
       // 旧清单里的一项。
       if (!raw) return null
       const separator = raw.indexOf('=')
       // 分隔模型名与显示名的等号。
-      if (separator < 0) return { id: raw, label: raw }
+      if (separator < 0) return { id: raw, label: raw, kind: 'chat' }
       const id = raw.slice(0, separator).trim()
       // 上游模型名。
       const label = raw.slice(separator + 1).trim()
       // 显示名。
-      return id ? { id, label: label || id } : null
+      return id ? { id, label: label || id, kind: 'chat' } : null
     })
     .filter((item): item is AiChatModelOption => Boolean(item))
 
@@ -420,16 +456,40 @@ async function readUsageCount(db: DbClient, userId: number, date: string): Promi
 }
 
 /**
+ * 读某个账号当天的可用次数。
+ *
+ * 三态：库里单独设过就用它的（-1 表示不限量），没设过才回落到全局配置。
+ */
+async function resolveDailyLimit(db: DbClient, userId: number): Promise<number> {
+  const rows = await db.query<{ ai_chat_daily_limit: number | null }>(
+    'SELECT ai_chat_daily_limit FROM users WHERE id = ?',
+    [userId]
+  )
+  const raw = rows[0] ? rows[0].ai_chat_daily_limit : null
+  // 该账号自己的上限；没设过是 null。
+  if (raw !== null && raw !== undefined) return Number(raw)
+  return getSettingNumber('AI_CHAT_DAILY_FREE_LIMIT')
+}
+
+/**
  * 原子占用一次额度。
  *
  * 返回 false 表示已经用满。写成带 `count < ?` 条件的 UPDATE 而不是「先读再写」，
  * 是因为后者在并发下会让多个请求同时看到「还剩 1 次」而一起放行。
+ * limit 为负数表示这个账号不限量：照常计数（后台要看得到用量），但不设上限。
  */
 async function reserveUsage(db: DbClient, userId: number, date: string, limit: number, ip: string): Promise<boolean> {
   await db.exec(
     'INSERT INTO ai_chat_usage (user_id, usage_date, count, last_ip) VALUES (?, ?, 0, ?) ON CONFLICT(user_id, usage_date) DO NOTHING',
     [userId, date, ip]
   )
+  if (limit < 0) {
+    await db.exec(
+      'UPDATE ai_chat_usage SET count = count + 1, last_ip = ? WHERE user_id = ? AND usage_date = ?',
+      [ip, userId, date]
+    )
+    return true
+  }
   const result = await db.exec(
     'UPDATE ai_chat_usage SET count = count + 1, last_ip = ? WHERE user_id = ? AND usage_date = ? AND count < ?',
     [ip, userId, date, limit]
@@ -568,15 +628,23 @@ export function registerAiChatRoutes(app: Express, dependencies: AiChatRouteDepe
       // 配置齐全的服务商。
       const usableModels = flattenModels(usable)
       // 真正能用的模型清单。
+      const chatModels = usableModels.filter((model) => model.kind === 'chat')
+      // 其中的对话模型。默认模型只能从这里挑——生图模型不走会话，把它设成默认会让新会话一开口就失败。
+
+      const dailyLimit = await resolveDailyLimit(db, user.id)
+      // 这个账号今天的可用次数；负数表示不限量。
+      const unlimited = dailyLimit < 0
+      // 是否不限量。
 
       const payload: AiChatConfigPayload = {
         enabled: false,
         reason: '',
         models: usableModels,
-        defaultModel: readDefaultModel(usableModels),
-        dailyFreeLimit: getSettingNumber('AI_CHAT_DAILY_FREE_LIMIT'),
+        defaultModel: readDefaultModel(chatModels),
+        dailyFreeLimit: unlimited ? 0 : dailyLimit,
         usedToday: 0,
         remaining: 0,
+        unlimited,
         ticket: '',
         signKey: '',
         expiresAt: 0
@@ -595,7 +663,7 @@ export function registerAiChatRoutes(app: Express, dependencies: AiChatRouteDepe
       const date = currentUsageDate()
       // 今天的用量日期。
       payload.usedToday = await readUsageCount(db, user.id, date)
-      payload.remaining = Math.max(0, payload.dailyFreeLimit - payload.usedToday)
+      payload.remaining = unlimited ? 0 : Math.max(0, dailyLimit - payload.usedToday)
 
       if (!payload.reason) {
         const issued = issueTicket(user.id, Date.now())
@@ -625,12 +693,15 @@ export function registerAiChatRoutes(app: Express, dependencies: AiChatRouteDepe
       // 当前数据库客户端。
       const usedToday = await readUsageCount(db, user.id, currentUsageDate())
       // 今天的已用次数。
-      const dailyFreeLimit = getSettingNumber('AI_CHAT_DAILY_FREE_LIMIT')
-      // 今日额度上限。
+      const dailyLimit = await resolveDailyLimit(db, user.id)
+      // 这个账号今天的可用次数；负数表示不限量。
+      const unlimited = dailyLimit < 0
+      // 是否不限量。
       response.json(ok({
-        dailyFreeLimit,
+        dailyFreeLimit: unlimited ? 0 : dailyLimit,
         usedToday,
-        remaining: Math.max(0, dailyFreeLimit - usedToday),
+        remaining: unlimited ? 0 : Math.max(0, dailyLimit - usedToday),
+        unlimited,
         enabled: getSettingBoolean('AI_CHAT_ENABLED')
       }))
     } catch (error) {
@@ -689,15 +760,15 @@ export function registerAiChatRoutes(app: Express, dependencies: AiChatRouteDepe
 
     const date = currentUsageDate()
     // 今天的用量日期。
-    const dailyFreeLimit = getSettingNumber('AI_CHAT_DAILY_FREE_LIMIT')
-    // 今日额度上限。
+    const dailyLimit = await resolveDailyLimit(db, ticket.userId)
+    // 这个账号今天的可用次数；负数表示后台给开了不限量。
     const ip = (Array.isArray(request.ips) && request.ips.length ? request.ips.join(', ') : request.ip || 'unknown').slice(0, 512)
     // 经过代理解析后的来源地址链。
 
-    if (!(await reserveUsage(db, ticket.userId, date, dailyFreeLimit, ip))) {
+    if (!(await reserveUsage(db, ticket.userId, date, dailyLimit, ip))) {
       response.status(429).json({
         code: 429,
-        message: `今日免费次数已用完（${dailyFreeLimit} 次），可在插件里改用自备密钥的服务商`,
+        message: `今日免费次数已用完（${dailyLimit} 次），可在插件里改用自备密钥的服务商`,
         data: null
       })
       return
@@ -785,8 +856,124 @@ export function registerAiChatRoutes(app: Express, dependencies: AiChatRouteDepe
     }
   })
 
-  /** 后台：读出全部服务商（密钥只回「配没配」）。 */
-  app.get('/api/admin/ai-chat/providers', async (request, response, next: NextFunction) => {
+  /**
+   * 生图。
+   *
+   * 与对话不同，这条链路是一次性的：上游把图算完才回，中间没有流可转。所以它返回 JSON
+   * 而不是 SSE，客户端那边也只需要一个「等待 — 出图」的交互。
+   */
+  app.post('/api/user/ai-chat/images', async (request, response, next: NextFunction) => {
+    const ticket = authenticateSignedRequest(request, response)
+    // 通过签名校验的票据；失败时响应已经写好。
+    if (!ticket) return
+
+    const body = (request.body || {}) as Record<string, unknown>
+    // 请求体。
+    const parsedModel = parsePublicModelId(String(body.model || ''))
+    // 解析出的服务商与上游模型名。
+    if (!parsedModel) {
+      response.status(400).json({ code: 400, message: '请求的模型不在可选清单内', data: null })
+      return
+    }
+
+    const prompt = String(body.prompt || '').trim().slice(0, 4000)
+    // 提示词；给个长度上限，免得有人拿它当文件传输。
+    if (!prompt) {
+      response.status(400).json({ code: 400, message: '请填写提示词', data: null })
+      return
+    }
+
+    const db = getDb()
+    // 当前数据库客户端。
+    const provider = (await readProviders(db, true)).find((item) => item.id === parsedModel.providerId)
+    // 这个模型属于哪家服务商。
+    const modelConfig = provider ? provider.models.find((item) => item.id === parsedModel.modelId) : null
+    // 清单里对应的那一项。
+    if (!provider || !provider.baseUrl || !provider.apiKey || !modelConfig || modelConfig.kind !== 'image') {
+      response.status(400).json({ code: 400, message: '请求的模型不是可用的生图模型', data: null })
+      return
+    }
+
+    const rateLimit = getSettingNumber('AI_CHAT_RATE_LIMIT_PER_MINUTE')
+    // 每分钟请求上限。
+    if (!takeMinuteSlot(ticket.userId, rateLimit)) {
+      response.status(429).json({ code: 429, message: '请求过于频繁，请稍后再试', data: null })
+      return
+    }
+
+    const date = currentUsageDate()
+    // 今天的用量日期。
+    const dailyLimit = await resolveDailyLimit(db, ticket.userId)
+    // 这个账号今天的可用次数；负数表示后台给开了不限量。
+    const ip = (Array.isArray(request.ips) && request.ips.length ? request.ips.join(', ') : request.ip || 'unknown').slice(0, 512)
+    // 经过代理解析后的来源地址链。
+    if (!(await reserveUsage(db, ticket.userId, date, dailyLimit, ip))) {
+      response.status(429).json({
+        code: 429,
+        message: `今日免费次数已用完（${dailyLimit} 次），可在插件里改用自备密钥的服务商`,
+        data: null
+      })
+      return
+    }
+
+    const size = String(body.size || '').trim()
+    // 尺寸；不填就交给上游的默认值。
+    const controller = new AbortController()
+    // 上游请求的中断控制器。
+    const timer = setTimeout(() => controller.abort(), IMAGE_TIMEOUT_MS)
+    // 生图超时定时器。
+    try {
+      const upstream = await fetch(`${provider.baseUrl.replace(/\/+$/, '')}/images/generations`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${provider.apiKey}`
+        },
+        body: JSON.stringify({
+          model: parsedModel.modelId,
+          prompt,
+          n: 1,
+          // 要 base64 而不是临时链接：上游给的 URL 大多一小时就失效，
+          // 不管是存进会话还是转发给别人，回头都会变成坏图。
+          response_format: 'b64_json',
+          ...(size ? { size } : {})
+        }),
+        signal: controller.signal
+      })
+      if (!upstream.ok) {
+        const detail = await upstream.text().catch(() => '')
+        // 上游返回的错误正文。
+        await releaseUsage(db, ticket.userId, date)
+        response.status(502).json({
+          code: 502,
+          message: `上游服务返回异常（HTTP ${upstream.status}）${detail ? '：' + detail.slice(0, 300) : ''}`,
+          data: null
+        })
+        return
+      }
+      const payload = await upstream.json().catch(() => null)
+      // 上游响应体。
+      const images = extractUpstreamImages(payload)
+      // 取出的图片。
+      if (!images.length) {
+        await releaseUsage(db, ticket.userId, date)
+        response.status(502).json({ code: 502, message: '上游没有返回图片', data: null })
+        return
+      }
+      response.json(ok({ images }))
+    } catch (error) {
+      await releaseUsage(db, ticket.userId, date)
+      response.status(502).json({
+        code: 502,
+        message: `生图失败：${error instanceof Error ? error.message : String(error)}`,
+        data: null
+      })
+    } finally {
+      clearTimeout(timer)
+    }
+  })
+
+  /** 后台：读出全部服务商（密钥只回「配没配」）。 */  app.get('/api/admin/ai-chat/providers', async (request, response, next: NextFunction) => {
     const admin = requireAdminPermission(request, response, 'ai.settings')
     // 具备 AI 配置权限的管理员。
     if (!admin) return

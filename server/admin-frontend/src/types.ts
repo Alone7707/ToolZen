@@ -54,6 +54,8 @@ export type UserProfile = {
   /** 当前账号实际生效的后台权限。 */
   adminPermissions: AdminPermission[]
   lastLoginTime: string | null
+  /** AI 每日次数：null 跟随全局配置，-1 不限量，>=0 是这个账号自己的上限。 */
+  aiChatDailyLimit?: number | null
   /** 注册时间。用于概览的新增用户趋势；老库里可能为空，聚合时要跳过。 */
   createdAt: string | null
 }

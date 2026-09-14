@@ -7,6 +7,7 @@ import { onBeforeUnmount, onMounted, watch } from 'vue'
 import { state, init, flush, pushDraftText, syncPlatform } from './core/store'
 import { setToastApi } from './core/toast'
 import ChatView from './components/ChatView.vue'
+import ImagePanel from './components/ImagePanel.vue'
 import SettingsView from './components/SettingsView.vue'
 
 defineOptions({ name: 'ToolZenAiChat' })
@@ -76,6 +77,7 @@ onBeforeUnmount(() => {
 <template>
   <div class="plugin-ai-chat">
     <ChatView v-if="state.view === 'chat'" @detach="requestDetach" />
+    <ImagePanel v-else-if="state.view === 'image'" />
     <SettingsView v-else />
   </div>
 </template>

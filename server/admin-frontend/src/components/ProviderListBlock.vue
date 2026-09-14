@@ -46,6 +46,15 @@ type ProviderDraft = {
   saving: boolean
 }
 
+/** 模型清单的列定义。 */
+const MODEL_COLUMNS = [
+  // 模型 ID 不给固定宽度：让它按内容自适应，显示名与勾选框才能对齐。
+  { title: '模型 ID', key: 'id', dataIndex: 'id' },
+  { title: '显示名', key: 'label', width: 240 },
+  { title: '生图', key: 'kind', width: 84 },
+  { title: '', key: 'actions', width: 76 }
+]
+
 const providers = ref<ProviderDraft[]>([])
 // 全部服务商（含未启用的）。
 const loading = ref(false)
@@ -61,7 +70,13 @@ function toDraft(item: AiChatProviderView): ProviderDraft {
     baseUrl: item.baseUrl,
     apiKey: '',
     hasKey: item.hasKey,
-    models: item.models.map((model) => ({ id: model.id, label: model.label })),
+    // kind 一定要带上：漏了它，勾过的「生图」在保存后重新拉取时会被抹回对话模型，
+    // 看起来就像勾选没生效。
+    models: item.models.map((model) => ({
+      id: model.id,
+      label: model.label,
+      kind: model.kind === 'image' ? ('image' as const) : ('chat' as const)
+    })),
     enabled: item.enabled,
     sortOrder: item.sortOrder,
     expanded: false,
@@ -190,7 +205,14 @@ function pendingOf(draft: ProviderDraft): string[] {
 function addModel(draft: ProviderDraft, id: string): void {
   const clean = String(id || '').trim()
   if (!clean || draft.models.some((model) => model.id === clean)) return
-  draft.models = [...draft.models, { id: clean, label: clean }]
+  draft.models = [...draft.models, { id: clean, label: clean, kind: 'chat' }]
+}
+
+/** 切换模型的用途。生图模型在插件里走另一个入口，不参与对话。 */
+function toggleImage(draft: ProviderDraft, id: string): void {
+  draft.models = draft.models.map((model) =>
+    model.id === id ? { ...model, kind: model.kind === 'image' ? 'chat' : 'image' } : model
+  )
 }
 
 function removeModel(draft: ProviderDraft, id: string): void {
@@ -272,21 +294,45 @@ onMounted(load)
           </a-tag>
         </div>
 
-        <div v-if="draft.models.length" class="models">
-          <div v-for="model in draft.models" :key="model.id" class="model">
-            <span class="model__id" :title="model.id">{{ model.id }}</span>
-            <a-input
-              class="model__label"
-              :value="model.label"
-              :disabled="!canManage"
-              placeholder="显示名"
-              @update:value="(value: string) => renameModel(draft, model.id, value)"
-            />
-            <a-button type="text" danger size="small" :disabled="!canManage" @click="removeModel(draft, model.id)">
-              移除
-            </a-button>
-          </div>
-        </div>
+        <!-- 用表格排而不是自己拉 flex：模型 ID 长短不一会让后面的输入框、勾选框、按钮挨个错开，
+             光靠 min-width 撑不住（ID 一长就把整列顶宽）。表格天然对齐。 -->
+        <a-table
+          v-if="draft.models.length"
+          :data-source="draft.models"
+          :columns="MODEL_COLUMNS"
+          :pagination="false"
+          row-key="id"
+          size="small"
+          class="models"
+        >
+          <template #bodyCell="{ column, record }">
+            <template v-if="column.key === 'id'">
+              <span class="model-id" :title="record.id">{{ record.id }}</span>
+            </template>
+            <template v-else-if="column.key === 'label'">
+              <a-input
+                :value="record.label"
+                :disabled="!canManage"
+                placeholder="显示名"
+                @update:value="(value: string) => renameModel(draft, record.id, value)"
+              />
+            </template>
+            <template v-else-if="column.key === 'kind'">
+              <a-checkbox
+                :checked="record.kind === 'image'"
+                :disabled="!canManage"
+                @change="toggleImage(draft, record.id)"
+              >
+                生图
+              </a-checkbox>
+            </template>
+            <template v-else-if="column.key === 'actions'">
+              <a-button type="text" danger size="small" :disabled="!canManage" @click="removeModel(draft, record.id)">
+                移除
+              </a-button>
+            </template>
+          </template>
+        </a-table>
 
         <div class="manual">
           <a-input
@@ -377,29 +423,13 @@ onMounted(load)
 }
 
 .models {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
   margin-bottom: 10px;
 }
 
-.model {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.model__id {
-  min-width: 180px;
+.model-id {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 13px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.model__label {
-  max-width: 240px;
+  word-break: break-all;
 }
 
 .manual {

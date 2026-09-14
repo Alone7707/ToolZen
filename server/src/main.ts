@@ -186,6 +186,12 @@ type User = {
   lastLoginTime?: string
   /** 注册时间。库里由 users.created_at 的默认值写入，此后不可变（upsert 的 update 列表不含它）。 */
   createdAt?: string
+  /**
+   * 该账号每日可用的平台 AI 次数。
+   *
+   * 三态：null / undefined 跟随全局配置，-1 不限量，>=0 是这个账号自己的上限。
+   */
+  aiChatDailyLimit?: number | null
 }
 type AuthPayload = {
   id: number
@@ -716,7 +722,8 @@ function toUserProfile(user: User) {
     isDeveloper: isStoreDeveloper(user),
     canManageAdmins: canManageAdmins(user),
     adminPermissions,
-    lastLoginTime: user.lastLoginTime || null,
+    // AI 每日次数：null 跟随全局配置，-1 不限量。后台的用户列表与编辑弹窗都要读它。
+    aiChatDailyLimit: user.aiChatDailyLimit === undefined ? null : user.aiChatDailyLimit,    lastLoginTime: user.lastLoginTime || null,
     createdAt: user.createdAt || null
   }
 }
@@ -1011,7 +1018,8 @@ async function readDatabaseSnapshot(): Promise<Database> {
       ? undefined
       : normalizeAdminPermissions(parseJsonValue<unknown>(row.admin_permissions_json, [])),
     lastLoginTime: row.last_login_time ? toIsoString(row.last_login_time) : undefined,
-    createdAt: row.created_at ? toIsoString(row.created_at) : undefined
+    createdAt: row.created_at ? toIsoString(row.created_at) : undefined,
+    aiChatDailyLimit: row.ai_chat_daily_limit == null ? null : Number(row.ai_chat_daily_limit)
   }))
   // 用户数据。
   const plugins = (pluginRows as any[]).map((row) => ({
@@ -1233,14 +1241,16 @@ async function persistDatabase(scope: RequestScope): Promise<void> {
             status: user.status ?? 1,
             role: normalizeUserRole(user.role),
             admin_permissions_json: user.adminPermissions == null ? null : JSON.stringify(normalizeAdminPermissions(user.adminPermissions)),
-            last_login_time: user.lastLoginTime ? new Date(user.lastLoginTime) : null
+            last_login_time: user.lastLoginTime ? new Date(user.lastLoginTime) : null,
+            // 三态：null 跟随全局、-1 不限量、>=0 是这个账号自己的上限。
+            ai_chat_daily_limit: user.aiChatDailyLimit == null ? null : Math.trunc(user.aiChatDailyLimit)
           },
           {
             // deleted_at 刻意不在 update 名单里，也不在写入列里：软删除只由 users.ts 的直接 SQL 改动。
             // 列进来的话，任何一个「先取快照、后写回」的并发请求都会把别人刚打上的删除标记刷回 NULL，
             // 被删的账号就这么自己活回来了——写回时它还在这份快照的 users 数组里。
             conflicts: [['id'], ['username'], ['email']],
-            update: ['username', 'password', 'nickname', 'avatar', 'email', 'status', 'role', 'admin_permissions_json', 'last_login_time']
+            update: ['username', 'password', 'nickname', 'avatar', 'email', 'status', 'role', 'admin_permissions_json', 'last_login_time', 'ai_chat_daily_limit']
           }
         )
       }
@@ -2873,12 +2883,30 @@ app.put('/api/admin/users/:id', async (request, response) => {
     return
   }
 
-  const body = (request.body || {}) as { nickname?: unknown; email?: unknown; password?: unknown }
+  const body = (request.body || {}) as { nickname?: unknown; email?: unknown; password?: unknown; aiChatDailyLimit?: unknown }
   // 请求体。
   const changes: Partial<User> = {}
   // 待写入的字段。
   const changed: string[] = []
   // 变更项名称，写进操作日志便于审计。
+
+  if (body.aiChatDailyLimit !== undefined) {
+    if (body.aiChatDailyLimit === null) {
+      // 传 null 是「清掉单独设定，回到跟随全局」——和设成 0 是两码事。
+      changes.aiChatDailyLimit = null
+      changed.push('AI 每日次数')
+    } else {
+      // -1 是不限量，0 是「一次都不给」，两者都是有意义的设定，不能混。
+      const raw = Number(body.aiChatDailyLimit)
+      // 提交的额度值。
+      if (!Number.isFinite(raw) || raw < -1 || raw > 100000) {
+        response.status(400).json({ code: 400, message: 'AI 每日次数需在 -1（不限量）到 100000 之间', data: null })
+        return
+      }
+      changes.aiChatDailyLimit = Math.trunc(raw)
+      changed.push('AI 每日次数')
+    }
+  }
 
   if (body.nickname !== undefined) {
     const nickname = String(body.nickname).trim()

@@ -7965,6 +7965,8 @@ type AiChatPlatformConfig = {
   dailyFreeLimit: number
   usedToday: number
   remaining: number
+  /** 该账号被单独设为不限量；为真时上面三个数字只作参考。 */
+  unlimited: boolean
   ticket: string
   signKey: string
   expiresAt: number
@@ -8110,7 +8112,8 @@ function registerIpc(): void {
         defaultModel: '',
         dailyFreeLimit: 0,
         usedToday: 0,
-        remaining: 0
+        remaining: 0,
+        unlimited: false
       }
     }
     const config = await fetchAiChatPlatformConfig()
@@ -8145,6 +8148,79 @@ function registerIpc(): void {
     // 目标流的中断控制器。
     if (!controller) return false
     controller.abort()
+    return true
+  })
+  ipcMain.handle('ai:image', async (_event, payload: unknown): Promise<{ images: { dataUrl: string; fileUrl: string }[] }> => {
+    const data = readData()
+    // 当前应用数据。
+    if (data.currentUserId == null || !data.settings.serverToken) throw new Error('请先登录账号')
+    // 生图是一次性的：上游算完才回，没有流可转，所以这里直接等到结果。给足 3 分钟——
+    // 出图比出字慢一个量级，排队加推理几分钟是常态。
+    let response = await postSignedAiChat('/api/user/ai-chat/images', payload, AbortSignal.timeout(3 * 60 * 1000))
+    // 票据可能已过期，换一张重试一次。
+    if (response.status === 401) {
+      await fetchAiChatPlatformConfig()
+      response = await postSignedAiChat('/api/user/ai-chat/images', payload, AbortSignal.timeout(3 * 60 * 1000))
+    }
+    const text = await response.text()
+    // 服务端响应正文。
+    if (!response.ok) throw new Error(describeAiChatError(response.status, text))
+    const parsed = JSON.parse(text) as { data?: { images?: { dataUrl: string }[] } }
+    // 解析后的响应体。
+    const rawImages = parsed?.data?.images
+    // 服务端回来的图片列表。
+    const images = Array.isArray(rawImages) ? rawImages : []
+    // 顺手把图落成文件：历史记录要能留得住，而图片本身不能进插件的本地存储
+    // （那是 localStorage 语义，只有几 MB，存两张 1024 的图就满了）。
+    const directory = join(app.getPath('userData'), 'ai-images')
+    // 生成图的存放目录。
+    mkdirSync(directory, { recursive: true })
+    return {
+      images: images.map((image, index) => {
+        const matched = /^data:image\/([a-z0-9.+-]+);base64,(.+)$/i.exec(String(image.dataUrl || ''))
+        // base64 内嵌的图才能落盘；上游给临时链接的照原样放行，只是留不下来。
+        if (!matched) return { dataUrl: image.dataUrl, fileUrl: '' }
+        const extension = matched[1].toLowerCase() === 'jpeg' ? 'jpg' : matched[1].toLowerCase()
+        // 文件扩展名。
+        const filePath = join(directory, `ai-${Date.now()}-${index}.${extension}`)
+        // 落盘路径。
+        writeFileSync(filePath, Buffer.from(matched[2], 'base64'))
+        return { dataUrl: image.dataUrl, fileUrl: `file:///${filePath.replace(/\\/g, '/')}` }
+      })
+    }
+  })
+  ipcMain.handle('ai:image-read', async (_event, payload: { fileUrl?: string }): Promise<string> => {
+    const matched = /^file:\/\/\/(.+)$/i.exec(String(payload?.fileUrl || ''))
+    // file URL 里的路径部分。
+    if (!matched) return ''
+    const filePath = decodeURIComponent(matched[1])
+    // 解码后的本地路径。
+    try {
+      // 渲染层不能直接加载 file://：dev 下页面是 http://，跨协议取本地文件会被 Chromium 拦掉
+      // （打包后是 file:// 页面，能取，但两种模式要一致），所以统一由主进程读出来喂回去。
+      const buffer = readFileSync(filePath)
+      // 文件内容。
+      const extension = (filePath.split('.').pop() || 'png').toLowerCase()
+      // 扩展名，用来拼 MIME。
+      const mime = extension === 'jpg' || extension === 'jpeg' ? 'image/jpeg' : `image/${extension}`
+      return `data:${mime};base64,${buffer.toString('base64')}`
+    } catch {
+      // 文件被删了或读不到：回空串，界面显示占位即可。
+      return ''
+    }
+  })
+  ipcMain.handle('ai:image-save', async (_event, payload: { dataUrl?: string; suggestedName?: string }): Promise<boolean> => {
+    const matched = /^data:image\/([a-z0-9.+-]+);base64,(.+)$/i.exec(String(payload?.dataUrl || ''))
+    // data URL 的解析结果；只认 base64 内嵌的图，上游返回的临时链接不走这条路。
+    if (!matched) return false
+    const extension = matched[1].toLowerCase() === 'jpeg' ? 'jpg' : matched[1].toLowerCase()
+    // 文件扩展名。
+    const result = await dialog.showSaveDialog({
+      defaultPath: payload.suggestedName || `ai-image.${extension}`,
+      filters: [{ name: '图片', extensions: [extension] }]
+    })
+    if (result.canceled || !result.filePath) return false
+    writeFileSync(result.filePath, Buffer.from(matched[2], 'base64'))
     return true
   })
   ipcMain.handle('avatar:upload', async (_event, payload: { dataBase64: string; mimeType?: string; fileName?: string }) => {

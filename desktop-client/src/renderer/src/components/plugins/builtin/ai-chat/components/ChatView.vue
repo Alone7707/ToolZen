@@ -46,11 +46,17 @@ const messages = computed(() => (session.value ? session.value.messages : []))
 
 // 服务商 + 模型合并成一个下拉:分组标题是服务商,其下是模型列表
 const choiceGroups = computed(() =>
-  providers.value.map((p) => ({
-    pid: p.id,
-    pname: p.name,
-    models: p.models.map((m) => ({ mid: m.id, label: m.label || m.id, mark: visionMark(m) ? ` ${visionMark(m)}` : '' }))
-  }))
+  providers.value
+    .map((p) => ({
+      pid: p.id,
+      pname: p.name,
+      // 生图模型不进对话的模型下拉：它们走的是另一条上游路径，选中了也只会换回一句上游报错。
+      // 生图有自己的入口，那里单独列。
+      models: p.models
+        .filter((m) => m.kind !== 'image')
+        .map((m) => ({ mid: m.id, label: m.label || m.id, mark: visionMark(m) ? ` ${visionMark(m)}` : '' }))
+    }))
+    .filter((group) => group.models.length > 0)
 )
 const providerModelKey = computed({
   get() {
@@ -155,6 +161,9 @@ const platformQuotaText = computed(() => {
   const provider = currentProvider.value
   if (!provider || provider.kind !== 'platform') return ''
   if (!state.platform.enabled) return '不可用'
+  // 后台给这个账号开了不限量时直接说「无限量」：这时候已用次数只是个流水，
+  // 摆在额度位上反而让人以为快用完了。
+  if (state.platform.unlimited) return '无限量'
   return `剩余 ${state.platform.remaining}/${state.platform.dailyFreeLimit}`
 })
 
@@ -163,6 +172,7 @@ const platformQuotaTitle = computed(() => {
   const provider = currentProvider.value
   if (!provider || provider.kind !== 'platform') return ''
   if (!state.platform.enabled) return state.platform.reason || '平台服务暂不可用'
+  if (state.platform.unlimited) return '本账号不限量'
   return `今日剩余 ${state.platform.remaining} / ${state.platform.dailyFreeLimit} 次，零点重置`
 })
 
