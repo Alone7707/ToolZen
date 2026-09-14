@@ -3143,9 +3143,15 @@ function showMainWindow(options: MainWindowShowOptions = {}): void {
 /**
  * 获取主窗口可见性锁。
  */
-function acquireMainWindowVisibilityLock(): boolean {
+function acquireMainWindowVisibilityLock(reveal = true): boolean {
   windowVisibilityLockCount += 1
-  showMainWindow()
+  // reveal 为 false 时只保持、不显示。
+  //
+  // 这把锁的语义是「持锁期间别让主窗口失焦收起」——它是**保持**，不是**显示**。
+  // 混在一起会出事：下载更新是在个人中心独立窗口里发起的，那里加锁等于把主窗体顶到前台，
+  // 用户点一下「立即更新」就被从他正待着的窗口里拽走。默认仍是 true，因为登录、注册
+  // 那几处加锁本来就是为了把窗口叫出来。
+  if (reveal) showMainWindow()
   return true
 }
 
@@ -7346,8 +7352,11 @@ function compareApplicationVersions(left: string, right: string): number {
 function emitApplicationUpdateState(): void {
   // 悬浮球那颗红点不跟主窗体共命运，先推它：主窗体没建好或已销毁不该连红点一起吞掉。
   sendFloatBallUpdateState()
-  if (!mainWindow || mainWindow.isDestroyed()) return
-  mainWindow.webContents.send('settings:update-state-changed', applicationUpdateState)
+  // 主窗体与个人中心窗口都要推。
+  //
+  // 「立即更新」这个入口就在个人中心里，而个人中心是独立窗口——只推主窗体的话，
+  // 用户在那儿点完更新，进度与结果一个都看不到，只能自己发现要去盯悬浮球那颗红点。
+  broadcastToAppWindows('settings:update-state-changed', applicationUpdateState)
 }
 
 /** 从完整状态中提取手动检查接口的稳定返回字段。 */
@@ -7641,7 +7650,9 @@ async function performApplicationUpdate(): Promise<boolean> {
   // 本次下载的中止句柄，「取消下载」按钮通过它掐断 fetch 与落盘管道。
   applicationUpdateAbortController = abortController
   // 下载期间锁住主窗口可见性：安装包动辄几百 MB，用户切去干别的不该让进度弹窗跟着窗口一起消失。
-  acquireMainWindowVisibilityLock()
+  // 传 false 是关键——这里只「保持」不「显示」：更新是从个人中心独立窗口点的，
+  // 把主窗体顶出来会把用户从那个窗口里拽走。
+  acquireMainWindowVisibilityLock(false)
   try {
     const response = await fetch(downloadUrl, { signal: abortController.signal })
     // 安装包下载响应。
