@@ -133,6 +133,8 @@ function handleSelect(info: { key: string | number }): void {
   flex: 1;
   padding-top: 8px;
   overflow-y: auto;
+  /* 与 .app-main 同理：菜单项增减时不让滚动条把菜单文字挤动。 */
+  scrollbar-gutter: stable;
   border-inline-end: none !important;
   background: transparent;
 }

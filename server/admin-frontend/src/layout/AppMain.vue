@@ -28,6 +28,14 @@ import { cachedViews, viewKey } from '../stores/tagsView'
 .app-main {
   flex: 1;
   overflow-y: auto;
+  /*
+   * 预留出滚动条的位置：从一个长页面切到短页面时，滚动条会出现或消失，
+   * 不预留的话右边会突然被吃掉 10px，标题、列宽、按钮跟着跳一下。
+   *
+   * 只加在这类主滚动区上，不写成全局——antd 的下拉、选择器、表格内部到处都是
+   * overflow: auto 的容器，全局预留会让它们统统多出一条空白，比原来的跳动更碍眼。
+   */
+  scrollbar-gutter: stable;
   padding: 20px 24px 28px;
   background: var(--bg);
   transition: background-color 0.2s;
