@@ -542,7 +542,7 @@ async function runRecentLauncher(item: RecentLauncher): Promise<void> {
  * 商店卡片与所有插件入口共用同一实现。
  */
 function pluginTileIcon(plugin?: PluginRecord, fallbackTitle = ''): string {
-  return resolvePluginIconSource(plugin?.icon, plugin?.tone, fallbackTitle || plugin?.name || '')
+  return resolvePluginIconSource(plugin?.icon, plugin?.tone, fallbackTitle || plugin?.name || '', plugin?.code)
 }
 
 /**
@@ -551,7 +551,7 @@ function pluginTileIcon(plugin?: PluginRecord, fallbackTitle = ''): string {
 function encodingTileIcon(): string {
   const plugin = plugins.value.find((item) => item.code === 'encoding_assistant')
   // 内置编码助手记录。
-  return resolvePluginIconSource(plugin?.icon || '<>', plugin?.tone || 'sky', '编码助手')
+  return resolvePluginIconSource(plugin?.icon || '<>', plugin?.tone || 'sky', '编码助手', 'encoding_assistant')
 }
 
 /**
@@ -577,7 +577,7 @@ function resolveLauncherTileVisual(item: { itemType: string; itemKey: string; ti
     if (plugin) {
       const tone = plugin.tone || getLauncherTone(index)
       // 插件主题色（旧记录回退轮换色）。
-      return { icon: getLauncherIcon(item.title), iconUrl: resolvePluginIconSource(plugin.icon || item.icon, tone, item.title), tone }
+      return { icon: getLauncherIcon(item.title), iconUrl: resolvePluginIconSource(plugin.icon || item.icon, tone, item.title, plugin.code), tone }
     }
   }
   return { icon: getLauncherIcon(item.title), iconUrl: item.icon, tone: getLauncherTone(index) }

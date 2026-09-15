@@ -1,10 +1,34 @@
 /**
  * 插件图标统一渲染（图标 + 底色一体）：
+ * - 内置插件：直接用它自己的那张图（见 BUILTIN_PLUGIN_ICONS）
  * - 字符 / emoji 图标：连同 tone 渐变底色一起烘焙成 SVG data URL
  * - 图片图标（data: / http(s) / file:）：原样使用，透明底，不再叠加任何底色
  *
  * 商店卡片与启动器磁贴共用本模块，保证两处图标与底色逐像素一致。
  */
+import aiChatIcon from '../assets/plugin-icons/ai-chat.png'
+import encodingAssistantIcon from '../assets/plugin-icons/encoding-assistant.png'
+import jsonToolboxIcon from '../assets/plugin-icons/json-toolbox.png'
+import colorPickerIcon from '../assets/plugin-icons/color-picker.png'
+import floatImageIcon from '../assets/plugin-icons/float-image.png'
+
+/**
+ * 内置插件的图标，按插件 code 索引。
+ *
+ * 官方那几张图是设计好的整图（自带圆角底色），不是字符图标，也不该走 tone 渐变烘焙，
+ * 所以在这里按 code 直接顶掉——比塞进 manifest 强：内置插件是随客户端走的，
+ * 图跟着打进渲染层产物，离线也在；换成外链则会因为断网变成裂图。
+ *
+ * 图在 assets/plugin-icons 下，256×256（最大显示到 60px，够 3 倍屏）。
+ * 换图直接替换那几个 png，不用动代码。
+ */
+const BUILTIN_PLUGIN_ICONS: Record<string, string> = {
+  ai_chat: aiChatIcon,
+  encoding_assistant: encodingAssistantIcon,
+  json_toolbox: jsonToolboxIcon,
+  color_picker: colorPickerIcon,
+  float_image: floatImageIcon
+}
 
 /** tone → 渐变起止色（商店与磁贴唯一色板）。 */
 const TONE_GRADIENTS: Record<string, [string, string]> = {
@@ -86,9 +110,15 @@ export function buildBakedIconDataUrl(icon: string, tone?: string): string {
 
 /**
  * 解析插件图标为最终图片地址：
- * 图片图标透明底原样返回；字符图标烘焙底色；无图标时用名称首字符烘焙。
+ * 内置插件按 code 取自带的那张图；图片图标透明底原样返回；
+ * 字符图标烘焙底色；无图标时用名称首字符烘焙。
+ *
+ * code 是可选的：只有内置插件需要它，其余调用点传不传都一样。
  */
-export function resolvePluginIconSource(icon?: string, tone?: string, fallbackTitle = ''): string {
+export function resolvePluginIconSource(icon?: string, tone?: string, fallbackTitle = '', code = ''): string {
+  const builtin = BUILTIN_PLUGIN_ICONS[String(code || '').trim()]
+  // 内置插件自带的整图。
+  if (builtin) return builtin
   const trimmed = String(icon || '').trim()
   // 插件声明的图标。
   if (isImageIconSource(trimmed)) return trimmed

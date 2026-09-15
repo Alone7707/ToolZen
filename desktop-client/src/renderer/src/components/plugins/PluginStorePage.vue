@@ -77,10 +77,10 @@ function categoryLabel(category: string): string {
 }
 
 /**
- * 插件图标地址（图标与底色一体；图片图标透明底原样使用）。
+ * 插件图标地址（图标与底色一体；图片图标透明底原样使用；内置插件用它自带的整图）。
  */
 function iconSource(item: StoreCatalogItem): string {
-  return resolvePluginIconSource(item.icon, item.tone, item.name)
+  return resolvePluginIconSource(item.icon, item.tone, item.name, item.code)
 }
 
 /**
