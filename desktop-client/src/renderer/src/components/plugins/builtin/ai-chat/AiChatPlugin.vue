@@ -147,6 +147,19 @@ onBeforeUnmount(() => {
   font-size: 13px;
   line-height: 1.55;
   overflow: hidden;
+  /*
+   * 尺寸不跟内容走，这一条不能删。
+   *
+   * 宿主那两层是 `.builtin-plugin-host { display: grid; height: 100%; overflow: auto }`，
+   * 行高是 auto：给插件算「能有多高」时，里面 `height: 100%` 的百分比还没法解析，
+   * 于是一路退成按内容撑高，插件里那张长列表就把行顶到了几千像素——.plugin-page、
+   * .workspace 一直到 .app-shell 全被顶破，整页跟着滚，插件内层的滚动区反倒不滚了。
+   *
+   * contain: size 让本节点按「没有内容」参与父级的尺寸计算，链条到此为止；
+   * 主窗口与独立窗口都给得出确定的高度（.workspace 的 1fr 行、.plugin-window-shell 的
+   * minmax(0, 1fr) 行），所以这里的 height: 100% 解析得掉，不会塌成 0。
+   */
+  contain: size;
 }
 
 .dark .plugin-ai-chat {
