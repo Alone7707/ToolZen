@@ -7620,12 +7620,27 @@ function cleanupApplicationUpdateDirectory(keepPath?: string): void {
 
 /** 流式下载安装包、校验 SHA-256 并启动系统安装流程。 */
 async function performApplicationUpdate(): Promise<boolean> {
-  const release = availableApplicationRelease
-  // 用户确认安装的当前候选版本。
-  if (!release || !release.downloadUrl) throw new Error('没有可安装的新版本，请重新检查更新')
-  if (!/^[a-f0-9]{64}$/i.test(release.sha256)) throw new Error('服务端未提供有效的安装包校验值')
   const settings = readData().settings
   // 当前服务端连接设置。
+
+  /*
+   * 下载前先重新拉一次发布信息，把候选版本刷新到最新的那一条。
+   *
+   * 「立即更新」用的候选版本来自上一次「检查更新」，那可能是几分钟甚至几小时前的。
+   * 这中间管理员重新打包并上传了安装包的话，sizeBytes 与 sha256 都跟着变了——
+   * 继续拿旧元数据去校验刚下下来的新文件，必然以「安装包下载不完整」告终，
+   * 而用户完全不知道为什么，只能反复重试。
+   *
+   * 拉取失败不阻断：网络抖一下不该连重试的机会都没有，退回用现有的候选版本继续。
+   * 拉取成功但确实没有新版本了（管理员下架了那个发布）时，下面的 release 会是 null，
+   * 照常报「没有可安装的新版本」。
+   */
+  await checkApplicationUpdate(settings).catch(() => null)
+
+  const release = availableApplicationRelease
+  // 用户确认安装的当前候选版本；上面刚刷新过。
+  if (!release || !release.downloadUrl) throw new Error('没有可安装的新版本，请重新检查更新')
+  if (!/^[a-f0-9]{64}$/i.test(release.sha256)) throw new Error('服务端未提供有效的安装包校验值')
   const downloadUrl = resolveApplicationUpdateUrl(settings, release.downloadUrl)
   // 受控的安装包下载地址。
   const updateDirectory = getApplicationUpdateDirectory()
