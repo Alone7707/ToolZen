@@ -9,6 +9,7 @@ import {
   uploadDeveloperPluginPackage
 } from '../api'
 import DataCard from '../components/DataCard.vue'
+import PluginIcon from '../components/PluginIcon.vue'
 import PageHeader from '../components/PageHeader.vue'
 import { STATUS_LABELS, formatTime } from '../format'
 import { readPluginZipPreview } from '../pluginZip'
@@ -241,7 +242,7 @@ onMounted(loadPlugins)
     <template #bodyCell="{ column, record }">
       <template v-if="column.key === 'card'">
         <DataCard>
-          <template #title>{{ record.icon }} {{ record.name }}</template>
+          <template #title><PluginIcon :icon="record.icon" /> {{ record.name }}</template>
           <template #extra>
             <a-tag :color="STATUS_TAG_COLORS[record.status as PluginStatus]">
               {{ STATUS_LABELS[record.status as PluginStatus] }}
@@ -286,7 +287,7 @@ onMounted(loadPlugins)
       </template>
 
       <template v-else-if="column.key === 'plugin'">
-        <strong>{{ record.icon }} {{ record.name }}</strong>
+        <strong><PluginIcon :icon="record.icon" /> {{ record.name }}</strong>
         <div class="mono muted">{{ record.code }}</div>
         <a-tooltip v-if="record.reviewNote" :title="record.reviewNote">
           <div class="review-note">{{ record.reviewNote }}</div>

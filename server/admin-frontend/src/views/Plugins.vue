@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { message } from 'ant-design-vue'
 import DataCard from '../components/DataCard.vue'
+import PluginIcon from '../components/PluginIcon.vue'
 import PageHeader from '../components/PageHeader.vue'
 import {
   deletePlugin,
@@ -428,7 +429,7 @@ onMounted(load)
       <template v-if="column.key === 'card'">
         <DataCard>
           <template #title>
-            <div>{{ record.icon }} {{ record.name }}</div>
+            <div><PluginIcon :icon="record.icon" /> {{ record.name }}</div>
             <div class="mono muted card-code">{{ record.code }}</div>
           </template>
           <template #extra>
@@ -503,7 +504,7 @@ onMounted(load)
       <template v-else-if="column.key === 'plugin'">
         <!-- 名字做成按钮而不是纯文本：这一格是详情抽屉唯一的入口，操作列已经放不下第五个按钮了。 -->
         <a-button type="link" class="name-link" @click="detailTarget = record">
-          {{ record.icon }} {{ record.name }}
+          <PluginIcon :icon="record.icon" /> {{ record.name }}
         </a-button>
         <div class="badges">
           <a-tag v-if="record.featured" color="magenta">平台推荐</a-tag>
@@ -724,7 +725,7 @@ onMounted(load)
 
   <a-drawer
     :open="Boolean(detailTarget)"
-    :title="detailTarget ? `${detailTarget.icon} ${detailTarget.name}` : ''"
+    :title="detailTarget ? `${detailTarget.name}` : ''"
     :width="isMobile ? '100%' : 520"
     placement="right"
     @close="detailTarget = null"

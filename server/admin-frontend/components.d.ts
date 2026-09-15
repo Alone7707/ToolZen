@@ -62,6 +62,7 @@ declare module 'vue' {
     IpAddressCell: typeof import('./src/components/IpAddressCell.vue')['default']
     ModelListBlock: typeof import('./src/components/ModelListBlock.vue')['default']
     PageHeader: typeof import('./src/components/PageHeader.vue')['default']
+    PluginIcon: typeof import('./src/components/PluginIcon.vue')['default']
     ProviderListBlock: typeof import('./src/components/ProviderListBlock.vue')['default']
     RouterLink: typeof import('vue-router')['RouterLink']
     RouterView: typeof import('vue-router')['RouterView']

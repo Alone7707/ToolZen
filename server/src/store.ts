@@ -233,7 +233,10 @@ const CHANGELOG_MAX_ITEMS = 30
 const CLIPBOARD_MATCH_TYPES = ['json', 'regex', 'url', 'timestamp', 'color', 'image'] as const
 
 /** 插件包文件扩展名白名单。 */
-const PACKAGE_FILE_EXTENSIONS = ['.js', '.mjs', '.json', '.css', '.md', '.svg', '.txt', '.png', '.jpg', '.jpeg', '.webp', '.gif'] as const
+const PACKAGE_FILE_EXTENSIONS = ['.js', '.mjs', '.json', '.css', '.md', '.svg', '.txt', '.png', '.jpg', '.jpeg', '.webp', '.gif', '.ico'] as const
+
+/** 没声明或声明了取不到的图标时的兜底字符图标。 */
+const DEFAULT_PLUGIN_ICON = '◆'
 
 /** 单文件大小上限（解码后）。 */
 const PACKAGE_FILE_MAX_BYTES = 512 * 1024
@@ -265,7 +268,7 @@ async function readDevStorePlugins(): Promise<DevStorePluginRecord[]> {
       version: row.version,
       category: row.category,
       downloads: row.downloads || '0',
-      icon: row.icon || '◆',
+      icon: row.icon || DEFAULT_PLUGIN_ICON,
       tone: row.tone || 'slate',
       tags: parseJsonValue<string[]>(row.tags, []),
       builtin: Boolean(row.builtin),
@@ -509,7 +512,51 @@ function resolveMediaList(list: string[] | undefined, origin: string): string[] 
   return (list || []).map((url) => resolveMediaUrl(url, origin)).filter(Boolean) as string[]
 }
 
+/**
+ * 图标地址补全：只有真的是地址（外链 / 站内路径 / data:）才补 origin，字符图标原样返回。
+ *
+ * 不能直接套 resolveMediaUrl：字符图标「🎨」会被它当成站内相对路径，拼成 http://host/🎨，
+ * 客户端拿到这个地址就渲染成裂图了。
+ */
+function resolveIconUrl(value: string | undefined, origin: string): string {
+  const trimmed = String(value || '').trim()
+  // 插件声明的图标。
+  if (!trimmed) return DEFAULT_PLUGIN_ICON
+  if (!/^(https?:\/\/|\/|data:)/i.test(trimmed)) return trimmed
+  return resolveMediaUrl(trimmed, origin) || DEFAULT_PLUGIN_ICON
+}
 
+
+
+/**
+ * 是否是图片路径（图标的三种写法里占两种）：包内相对路径，或已经补全过的站内绝对路径。
+ *
+ * 两种都要认：上传时先把包内相对路径补成 `/store-packages/...`，紧接着 normalizeDevStorePayload
+ * 会拿补全后的记录再跑一遍 manifest 校验——只认相对路径的话，刚补好的图标会被自己拦下。
+ *
+ * 都要求带图片扩展名：字符图标最多 8 个字符，一个「字母 + 点 + 扩展名」形状的字符图标没有意义，
+ * 判成路径不会有歧义；反过来也正好把 `/` 这种光杆斜杠挡在外面。
+ */
+function isIconImagePath(value: string): boolean {
+  if (!value || value.includes('://') || value.includes('..')) return false
+  return /^\/?[A-Za-z0-9_\-][A-Za-z0-9_\-/.]*\.(png|jpe?g|webp|gif|svg|ico)$/i.test(value)
+}
+
+/**
+ * 图标落成最终地址。
+ *
+ * 三种写法各有去向：外链与站内绝对路径原样留着；包内相对路径补成版本静态路径；
+ * 字符图标（🎨 这种）原样返回，绝不能当路径拼——它是要渲染成字的，不是地址。
+ * 声明了包内路径但文件没打进去时退回默认字符，比留个裂图好，作者也一眼看得出漏包了。
+ */
+function resolvePackageIcon(icon: string, uploadedPaths: Set<string>, versionBase: string): string {
+  const value = String(icon || '').trim().replace(/^\.\//, '')
+  // 归一化后的写法。
+  if (!value) return DEFAULT_PLUGIN_ICON
+  if (/^https?:\/\//i.test(value) || value.startsWith('/')) return value
+  if (!isIconImagePath(value)) return value
+  return uploadedPaths.has(value) ? versionBase + value : DEFAULT_PLUGIN_ICON
+}
 
 /** 校验错误（聚合多条信息，返回 400）。 */
 export class StoreValidationError extends Error {
@@ -600,9 +647,9 @@ export function validateStoreManifest(raw: unknown): {
   const keywords = readStringList(manifest.keywords, 'keywords', 10, 30)
   const tags = readStringList(manifest.tags, 'tags', 10, 30)
 
-  const icon = readString(manifest.icon, '◆')
-  if (/^https?:\/\//i.test(icon) ? icon.length > 300 : icon.length > 8) {
-    issues.push('icon 须为不超过 8 字符的字符图标，或不超过 300 字符的 http(s) URL')
+  const icon = readString(manifest.icon, DEFAULT_PLUGIN_ICON)
+  if (!isIconImagePath(icon) && (/^https?:\/\//i.test(icon) ? icon.length > 300 : icon.length > 8)) {
+    issues.push('icon 须为不超过 8 字符的字符图标、不超过 300 字符的 http(s) 图片地址，或包内图片的相对路径（如 icon.png）')
   }
 
   const permissions = readStringList(manifest.permissions, 'permissions', STORE_PERMISSIONS.length, 40)
@@ -1267,6 +1314,7 @@ function toPublicCatalogItem(record: DevStorePluginRecord, origin: string): Stor
   return {
     ...catalog,
     version: publishedVersion,
+    icon: resolveIconUrl(catalog.icon, origin),
     entryUrl: record.builtin ? undefined : resolveEntryUrl(publishedEntryUrl || record.entryUrl, origin),
     screenshots: resolveMediaList(record.screenshots, origin),
     // 下载量为 0 时保留展示文案（官方 / 内置），避免官方插件显示成 "0"。
@@ -1680,11 +1728,13 @@ export function registerStoreRoutes(app: Express, options: StoreModuleOptions): 
         .map((shotPath) => (/^https?:\/\//i.test(shotPath) || shotPath.startsWith('/') ? shotPath : uploadedPaths.has(shotPath) ? versionBase + shotPath : ''))
         .filter(Boolean)
       // 包内相对截图补全为站内绝对路径（不存在的相对图片丢弃）。
+      const resolvedIcon = resolvePackageIcon(manifest.icon, uploadedPaths, versionBase)
+      // 图标：包内图片补成版本静态路径，其余原样。
       const now = new Date().toISOString()
       // 当前时间。
       const packageHint = officialUpload ? '官方托管远程 Vue 插件' : existing?.packageHint || '第三方远程 Vue ESM · 商店托管'
       // 商店中展示的插件包来源说明。
-      const catalog = normalizeDevStorePayload({ ...manifest, entryUrl, screenshots: resolvedScreenshots, packageHint } as unknown as Record<string, unknown>, existing)
+      const catalog = normalizeDevStorePayload({ ...manifest, icon: resolvedIcon, entryUrl, screenshots: resolvedScreenshots, packageHint } as unknown as Record<string, unknown>, existing)
       // 由 manifest 驱动的目录字段。
       const featuredFlag = readOptionalFlag(request.query.featured)
       // 本次上传携带的推荐开关；未传时为 undefined，官方插件沿用已有运营配置。

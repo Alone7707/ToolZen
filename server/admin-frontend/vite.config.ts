@@ -58,6 +58,12 @@ export default defineConfig(({ command }) => ({
       '/api': {
         target: 'http://127.0.0.1:4392',
         changeOrigin: true
+      },
+      // 插件包静态目录也一起代理：图标可以是包内的图片，列表里要按 /store-packages/...
+      // 直接显示出来；不代理的话开发时全是裂图，生产同源没这个问题。
+      '/store-packages': {
+        target: 'http://127.0.0.1:4392',
+        changeOrigin: true
       }
     }
   }
