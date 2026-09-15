@@ -529,14 +529,17 @@ type AiChatPublicConfig = {
   enabled: boolean
   /** 不可用时的原因，直接展示给用户。 */
   reason: string
-  /** 后台配好的模型清单，带显示名与用途（对话 / 生图）。 */
-  models: { id: string; label: string; kind: 'chat' | 'image' }[]
+  /** 后台配好的模型清单；每条都带着这个账号今天在它上面的额度。 */
+  models: {
+    id: string
+    label: string
+    kind: 'chat' | 'image'
+    dailyFreeLimit: number
+    usedToday: number
+    remaining: number
+    unlimited: boolean
+  }[]
   defaultModel: string
-  dailyFreeLimit: number
-  usedToday: number
-  remaining: number
-  /** 该账号被单独设为不限量；为真时上面三个数字只作参考。 */
-  unlimited: boolean
 }
 
 /** 一次平台 AI 对话的请求体。 */
@@ -550,8 +553,8 @@ type ToolZenApi = {
   getData: () => Promise<AppData>
   /** 读取平台 AI 服务配置（模型清单与今日剩余额度）；票据与签名密钥留在主进程，不下发。 */
   getAiChatConfig: () => Promise<AiChatPublicConfig>
-  /** 只读平台 AI 服务的今日额度，用于对话结束后刷新显示。 */
-  getAiChatUsage: () => Promise<{ enabled: boolean; dailyFreeLimit: number; usedToday: number; remaining: number; unlimited: boolean }>
+  /** 只读平台 AI 服务的今日额度（按模型），用于对话结束后刷新显示。 */
+  getAiChatUsage: () => Promise<{ enabled: boolean; models: AiChatPublicConfig['models'] }>
   /** 发起一次平台 AI 流式对话，立刻返回本次请求 id；内容通过 onAiChatChunk 陆续推来。 */
   startAiChat: (payload: AiChatRequestPayload) => Promise<string>
   /** 中断一次平台 AI 对话；用户点「停止」时调用。 */

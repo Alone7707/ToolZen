@@ -33,18 +33,14 @@ export const state = reactive({
   generating: false,
   generatingSessionId: null,
   abortController: null,
-  // 平台内置服务商的可用状态与今日额度(登录后由宿主下发,退出登录即失效)
+  // 平台内置服务商的可用状态；额度是按**模型**算的，逐条挂在 models 里
   platform: {
     loaded: false,
     enabled: false,
     reason: '',
+    // 每项形如 { id, label, kind, dailyFreeLimit, usedToday, remaining, unlimited }。
     models: [],
-    defaultModel: '',
-    dailyFreeLimit: 0,
-    usedToday: 0,
-    remaining: 0,
-    // 后台单独给这个账号开了不限量；为真时上面三个数字只作参考。
-    unlimited: false
+    defaultModel: ''
   },
   // 登录态:这个插件要求登录才能用,未登录时界面只给登录引导
   account: {
@@ -194,10 +190,6 @@ export async function syncPlatform() {
     state.platform.reason = String(config.reason || '')
     state.platform.models = Array.isArray(config.models) ? config.models : []
     state.platform.defaultModel = String(config.defaultModel || '')
-    state.platform.dailyFreeLimit = Number(config.dailyFreeLimit) || 0
-    state.platform.usedToday = Number(config.usedToday) || 0
-    state.platform.remaining = Number(config.remaining) || 0
-    state.platform.unlimited = Boolean(config.unlimited)
     state.platform.loaded = true
     applyPlatformProvider()
     return config
@@ -222,11 +214,14 @@ export async function refreshPlatformUsage() {
   if (!api || typeof api.getAiChatUsage !== 'function' || !state.platform.enabled) return
   try {
     const usage = await api.getAiChatUsage()
-    // 宿主回的最新额度。
-    state.platform.dailyFreeLimit = Number(usage.dailyFreeLimit) || 0
-    state.platform.usedToday = Number(usage.usedToday) || 0
-    state.platform.remaining = Number(usage.remaining) || 0
-    state.platform.unlimited = Boolean(usage.unlimited)
+    // 宿主回的最新额度；按模型整份替换。
+    if (!Array.isArray(usage.models)) return
+    const before = state.platform.models.map((item) => item.id).join('|')
+    // 换之前的模型清单指纹。
+    state.platform.models = usage.models
+    // 后台在这期间加减过模型时，服务商里的清单也要跟着变；只比对 id，
+    // 单纯是次数变了就别去重建服务商对象，那会让选择器无谓地重渲染。
+    if (state.platform.models.map((item) => item.id).join('|') !== before) applyPlatformProvider()
   } catch {
     /* 额度刷新失败不该打断对话，下一次同步会补上 */
   }
@@ -498,6 +493,37 @@ export function goImage() {
 /** 平台配置里的生图模型；没有就返回空数组，界面据此决定要不要给入口。 */
 export function imageModels() {
   return state.platform.models.filter((item) => item.kind === 'image')
+}
+
+/**
+ * 查某个平台模型今天的额度。
+ *
+ * 额度是按模型算的，界面上要显示的是「当前选中的这个模型」还剩几次，而不是一个总数。
+ * 传进来的可以是会话里的 modelId；不是平台模型（用户自备服务商的）就返回 null，
+ * 调用方据此不显示额度——那条路花的是用户自己的钱，不受这里限制。
+ */
+export function platformModelStat(modelId) {
+  const id = String(modelId || '')
+  // 要查的模型标识。
+  if (!id) return null
+  return state.platform.models.find((item) => item.id === id) || null
+}
+
+/** 这个平台模型今天是不是已经用完了。非平台模型永远返回 false。 */
+export function platformModelExhausted(modelId) {
+  const stat = platformModelStat(modelId)
+  // 该模型的额度。
+  if (!stat || stat.unlimited) return false
+  return stat.dailyFreeLimit >= 0 && stat.remaining <= 0
+}
+
+/** 把一个模型的额度写成一行短文案，给按钮旁边的角标用。 */
+export function platformQuotaLabel(modelId) {
+  const stat = platformModelStat(modelId)
+  // 该模型的额度。
+  if (!stat) return ''
+  if (stat.unlimited) return '无限量'
+  return `剩余 ${stat.remaining}/${stat.dailyFreeLimit}`
 }
 
 export function goSettings() {

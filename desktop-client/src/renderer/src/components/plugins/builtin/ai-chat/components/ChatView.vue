@@ -18,6 +18,7 @@ import {
   contextStats,
   addPendingAttachment,
   removePendingAttachment,
+  platformModelStat,
   MAX_ATTACHMENTS
 } from '../core/store'
 import { renderMarkdown } from '../core/markdown'
@@ -28,6 +29,7 @@ import SessionList from './SessionList.vue'
 import EffortSlider from './EffortSlider.vue'
 import ThinkingBlock from './ThinkingBlock.vue'
 import ContextRing from './ContextRing.vue'
+import ModelSelect from './ModelSelect.vue'
 
 defineOptions({ name: 'ChatView' })
 
@@ -44,19 +46,46 @@ const session = computed(() => getActive())
 const providers = computed(() => state.settings.providers)
 const messages = computed(() => (session.value ? session.value.messages : []))
 
+/**
+ * 下拉里每个模型右侧那截剩余次数。
+ *
+ * 只有平台模型有额度：自备密钥的服务商花的是用户自己的钱，这里返回空，行里就只剩模型名。
+ * 写得很短（「剩 3/5」而不是「今日剩余 3/5 次」）——它和模型名挤在一行里，长了会把名字挤没。
+ */
+function modelQuotaNote(provider, model) {
+  if (!provider || provider.kind !== 'platform') return null
+  const stat = platformModelStat(model.id)
+  // 模型对不上（后台刚下架）就不显示，别摆个 0 让人以为额度没了。
+  if (!stat) return null
+  const name = stat.label || stat.id
+  if (stat.unlimited || stat.dailyFreeLimit < 0) {
+    return { note: '无限量', noteTone: 'free', title: `「${name}」不限量` }
+  }
+  return {
+    note: `剩 ${stat.remaining}/${stat.dailyFreeLimit}`,
+    // 用完了只换个颜色、不换文案：格式一致才好横向比较，红色已经足够说明问题。
+    noteTone: stat.remaining <= 0 ? 'danger' : 'muted',
+    title: `「${name}」今日剩余 ${stat.remaining} / ${stat.dailyFreeLimit} 次，零点重置。额度按模型单独计算。`
+  }
+}
+
 // 服务商 + 模型合并成一个下拉:分组标题是服务商,其下是模型列表
 const choiceGroups = computed(() =>
   providers.value
     .map((p) => ({
-      pid: p.id,
-      pname: p.name,
+      label: p.name,
       // 生图模型不进对话的模型下拉：它们走的是另一条上游路径，选中了也只会换回一句上游报错。
       // 生图有自己的入口，那里单独列。
-      models: p.models
+      options: p.models
         .filter((m) => m.kind !== 'image')
-        .map((m) => ({ mid: m.id, label: m.label || m.id, mark: visionMark(m) ? ` ${visionMark(m)}` : '' }))
+        .map((m) => ({
+          value: `${p.id}::${m.id}`,
+          label: m.label || m.id,
+          mark: visionMark(m) ? ` ${visionMark(m)}` : '',
+          ...(modelQuotaNote(p, m) || {})
+        }))
     }))
-    .filter((group) => group.models.length > 0)
+    .filter((group) => group.options.length > 0)
 )
 const providerModelKey = computed({
   get() {
@@ -132,12 +161,31 @@ const visionWarning = computed(
   () => hasImageAttachments.value && Boolean(currentModel.value) && modelVision(currentModel.value) === 'no'
 )
 
-/** 当前会话是否正用着今日额度已用完的平台服务商。 */
-const platformExhausted = computed(() => {
+/**
+ * 当前会话选中的这个平台模型今天的额度。
+ *
+ * 额度按模型算：同一个账号在 A 模型上用完了，B 模型该给的还照给。所以这里认的是
+ * 「会话当前选中的模型」，换个模型这一整套显示都会跟着变。
+ */
+const platformStat = computed(() => {
   const provider = currentProvider.value
-  if (!provider || provider.kind !== 'platform') return false
-  return state.platform.dailyFreeLimit > 0 && state.platform.remaining <= 0
+  if (!provider || provider.kind !== 'platform') return null
+  return platformModelStat(session.value?.modelId)
 })
+
+/** 当前会话是否正用着今日额度已用完的平台模型。 */
+const platformExhausted = computed(() => {
+  const stat = platformStat.value
+  if (!stat || stat.unlimited) return false
+  return stat.dailyFreeLimit >= 0 && stat.remaining <= 0
+})
+
+/** 额度用完时还剩几个能用的平台模型，用来提示「换一个」是否有意义。 */
+const platformSpareModels = computed(() =>
+  state.platform.models.filter(
+    (item) => item.kind !== 'image' && (item.unlimited || item.dailyFreeLimit < 0 || item.remaining > 0)
+  )
+)
 
 const emptyReason = computed(() => {
   // 平台配置还没同步回来时不下任何判断：否则会先闪一下「未登录」再跳成聊天界面。
@@ -161,10 +209,13 @@ const platformQuotaText = computed(() => {
   const provider = currentProvider.value
   if (!provider || provider.kind !== 'platform') return ''
   if (!state.platform.enabled) return '不可用'
-  // 后台给这个账号开了不限量时直接说「无限量」：这时候已用次数只是个流水，
+  const stat = platformStat.value
+  // 模型对不上（后台刚把它下了架）就不显示额度，别摆个 0 让人以为额度没了。
+  if (!stat) return ''
+  // 后台给这个模型开了不限量时直接说「无限量」：这时候已用次数只是个流水，
   // 摆在额度位上反而让人以为快用完了。
-  if (state.platform.unlimited) return '无限量'
-  return `剩余 ${state.platform.remaining}/${state.platform.dailyFreeLimit}`
+  if (stat.unlimited) return '无限量'
+  return `剩余 ${stat.remaining}/${stat.dailyFreeLimit}`
 })
 
 /** 额度的完整说明，用作 title。 */
@@ -172,8 +223,12 @@ const platformQuotaTitle = computed(() => {
   const provider = currentProvider.value
   if (!provider || provider.kind !== 'platform') return ''
   if (!state.platform.enabled) return state.platform.reason || '平台服务暂不可用'
-  if (state.platform.unlimited) return '本账号不限量'
-  return `今日剩余 ${state.platform.remaining} / ${state.platform.dailyFreeLimit} 次，零点重置`
+  const stat = platformStat.value
+  if (!stat) return ''
+  const name = stat.label || stat.id
+  // 模型显示名，说明里要点出来——额度是按模型算的，不写清是哪个模型会让人误以为是总额度。
+  if (stat.unlimited) return `「${name}」不限量`
+  return `「${name}」今日剩余 ${stat.remaining} / ${stat.dailyFreeLimit} 次，零点重置。额度按模型单独计算，换个模型有各自的次数。`
 })
 
 // ---------- 上下文用量(圆环) ----------
@@ -545,10 +600,29 @@ function tokenTitle(msg) {
       <div v-else-if="emptyReason === 'quota-exhausted'" class="plugin-chat__setup plugin-scroll">
         <div class="plugin-card plugin-chat__setup-card">
           <div class="plugin-chat__setup-icon">⏳</div>
-          <p class="plugin-chat__setup-title">今日免费次数已用完</p>
+          <p class="plugin-chat__setup-title">这个模型今日次数已用完</p>
+          <!-- 额度按模型算，所以先说换模型：别的模型往往还有次数，比让用户去配密钥省事得多。 -->
           <p class="plugin-hint">
-            平台服务每人每天 {{ state.platform.dailyFreeLimit }} 次，明天零点重置。想接着用，可以在设置里添加自己的服务商。
+            「{{ platformStat?.label || platformStat?.id }}」每天 {{ platformStat?.dailyFreeLimit }} 次，明天零点重置。
+            <template v-if="platformSpareModels.length">
+              额度按模型单独算，换成下面这些模型还能继续用。
+            </template>
+            <template v-else> 也可以在设置里添加自己的服务商。 </template>
           </p>
+          <div v-if="platformSpareModels.length" class="plugin-chat__setup-models">
+            <button
+              v-for="item in platformSpareModels"
+              :key="item.id"
+              class="plugin-btn plugin-chat__setup-model"
+              :title="item.unlimited ? '不限量' : `剩余 ${item.remaining}/${item.dailyFreeLimit}`"
+              @click="setSessionModel(session, item.id)"
+            >
+              {{ item.label || item.id }}
+              <span class="plugin-chat__setup-model-quota">
+                {{ item.unlimited ? '无限量' : `剩 ${item.remaining}` }}
+              </span>
+            </button>
+          </div>
           <div class="plugin-chat__setup-actions">
             <button class="plugin-btn plugin-btn--primary" @click="goSettings()">添加自己的服务商</button>
           </div>
@@ -766,20 +840,15 @@ function tokenTitle(msg) {
                 accept="image/*,.txt,.md,.markdown,.json,.csv,.tsv,.log,.yaml,.yml,.xml,.html,.css,.js,.mjs,.cjs,.ts,.tsx,.jsx,.vue,.py,.java,.kt,.go,.rs,.c,.cpp,.h,.hpp,.cs,.rb,.php,.swift,.sh,.bash,.sql,.ini,.conf,.toml,.env"
                 @change="onFilesPicked"
               />
-              <!-- 模型选择(服务商分组)+ 推理强度 -->
-              <select
+              <!-- 模型选择(服务商分组,右侧带各自的剩余次数)+ 推理强度 -->
+              <ModelSelect
                 v-model="providerModelKey"
-                class="plugin-select plugin-composer__model"
+                class="plugin-composer__model"
+                :groups="choiceGroups"
                 :disabled="state.generating"
-                title="服务商 · 模型"
-              >
-                <option v-if="!providerModelKey" value="" disabled>选择模型…</option>
-                <optgroup v-for="group in choiceGroups" :key="group.pid" :label="group.pname">
-                  <option v-for="m in group.models" :key="m.mid" :value="`${group.pid}::${m.mid}`">
-                    {{ m.label }}{{ m.mark }}
-                  </option>
-                </optgroup>
-              </select>
+                placeholder="选择模型…"
+                hint="服务商 · 模型"
+              />
               <EffortSlider v-if="canReasoning" v-model="reasoningEffort" />
             </div>
             <div class="plugin-composer__right">
@@ -937,6 +1006,23 @@ function tokenTitle(msg) {
 }
 .plugin-chat__setup-actions {
   margin-top: 14px;
+}
+/* 额度用完时列出还有次数的模型，点一下就换过去。窄窗口下会换行排。 */
+.plugin-chat__setup-models {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 12px;
+}
+.plugin-chat__setup-model {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.plugin-chat__setup-model-quota {
+  font-size: 11px;
+  color: var(--tz-text-3);
 }
 .plugin-chat__empty-model {
   margin-top: 6px;

@@ -298,13 +298,9 @@ function createBrowserApi(): ToolZenApi {
       enabled: false,
       reason: '浏览器预览模式没有服务端，平台 AI 服务不可用',
       models: [],
-      defaultModel: '',
-      dailyFreeLimit: 0,
-      usedToday: 0,
-      remaining: 0,
-      unlimited: false
+      defaultModel: ''
     }),
-    getAiChatUsage: async () => ({ enabled: false, dailyFreeLimit: 0, usedToday: 0, remaining: 0, unlimited: false }),
+    getAiChatUsage: async () => ({ enabled: false, models: [] }),
     startAiChat: async () => { throw new Error('浏览器预览模式不支持平台 AI 对话') },
     abortAiChat: async () => false,
     generateAiImage: async () => { throw new Error('浏览器预览模式不支持生图') },

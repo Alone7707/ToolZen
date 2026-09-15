@@ -7964,8 +7964,22 @@ async function pickPluginDirectory(ownerWindow?: BrowserWindow | null): Promise<
   })
 }
 
-/** 平台服务商的一个模型：发给上游用 id，界面上显示 label。 */
-type AiChatModelOption = { id: string; label: string }
+/**
+ * 平台服务商的一个模型：发给上游用 id，界面上显示 label。
+ *
+ * 额度是按模型算的，所以每条自带今天的用量——后台既能给单个模型设次数，也能给
+ * 整个账号设总数，服务端取更严的那个填进来，客户端照着显示就行。
+ */
+type AiChatModelOption = {
+  id: string
+  label: string
+  kind?: 'chat' | 'image'
+  dailyFreeLimit: number
+  usedToday: number
+  remaining: number
+  /** 这个模型对当前账号不限量；为真时上面三个数字只作参考。 */
+  unlimited: boolean
+}
 
 /** 服务端下发的平台 AI 配置，含票据与签名密钥。 */
 type AiChatPlatformConfig = {
@@ -7973,11 +7987,6 @@ type AiChatPlatformConfig = {
   reason: string
   models: AiChatModelOption[]
   defaultModel: string
-  dailyFreeLimit: number
-  usedToday: number
-  remaining: number
-  /** 该账号被单独设为不限量；为真时上面三个数字只作参考。 */
-  unlimited: boolean
   ticket: string
   signKey: string
   expiresAt: number
@@ -8120,11 +8129,7 @@ function registerIpc(): void {
         enabled: false,
         reason: '登录后即可使用平台 AI 服务',
         models: [],
-        defaultModel: '',
-        dailyFreeLimit: 0,
-        usedToday: 0,
-        remaining: 0,
-        unlimited: false
+        defaultModel: ''
       }
     }
     const config = await fetchAiChatPlatformConfig()

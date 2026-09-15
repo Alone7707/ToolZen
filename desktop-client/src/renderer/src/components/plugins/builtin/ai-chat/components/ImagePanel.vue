@@ -4,6 +4,7 @@ import { computed, ref, watch } from 'vue'
 import { state, goChat, imageModels, refreshPlatformUsage } from '../core/store'
 import { loadValue, saveValue } from '../core/storage'
 import { toast } from '../core/toast'
+import ModelSelect from './ModelSelect.vue'
 
 /**
  * 生图面板。
@@ -85,6 +86,51 @@ const preview = ref(null)
 /** 平台不可用时的原因；可用时为空串。 */
 const unavailable = computed(() => (state.platform.enabled ? '' : state.platform.reason || '平台服务暂不可用'))
 
+// 额度是按模型算的：换个模型就是另一份次数，所以下面这几个都跟着 current 走，
+// 不存在一个「生图总额度」。
+/** 当前选中模型今天的额度；模型对不上就是 null。 */
+const quota = computed(() => (current.value ? models.value.find((item) => item.id === current.value.id) || null : null))
+
+/** 当前模型今天是否已经用完。 */
+const exhausted = computed(() => {
+  const stat = quota.value
+  if (!stat || stat.unlimited) return false
+  return stat.dailyFreeLimit >= 0 && stat.remaining <= 0
+})
+
+/** 额度角标文案；模型对不上就不显示，别摆个 0 让人误会。 */
+const quotaText = computed(() => {
+  const stat = quota.value
+  if (!stat) return ''
+  if (stat.unlimited) return '无限量'
+  return `剩余 ${stat.remaining}/${stat.dailyFreeLimit}`
+})
+
+/**
+ * 下拉里每一项右侧那截剩余次数——不标的话用户得逐个切换才知道哪个还能用。
+ *
+ * 只有一组（平台的生图模型），所以分组标题留空不画。
+ */
+const modelGroups = computed(() => [
+  {
+    label: '',
+    options: models.value.map((item) => {
+      const name = item.label || item.id
+      if (item.unlimited || item.dailyFreeLimit < 0) {
+        return { value: item.id, label: name, note: '无限量', noteTone: 'free', title: `「${name}」不限量` }
+      }
+      return {
+        value: item.id,
+        label: name,
+        note: `剩 ${item.remaining}/${item.dailyFreeLimit}`,
+        // 用完了只换颜色不换文案：格式一致才好横向比较。
+        noteTone: item.remaining <= 0 ? 'danger' : 'muted',
+        title: `「${name}」今日剩余 ${item.remaining} / ${item.dailyFreeLimit} 次，零点重置。`
+      }
+    })
+  }
+])
+
 /**
  * 从插件存储里读历史。
  *
@@ -120,6 +166,11 @@ async function generate() {
   }
   if (!text) {
     toast('请先写提示词')
+    return
+  }
+  // 本地先挡一道：服务端也会挡，但先在这里说清是哪个模型用完了，省一趟往返。
+  if (exhausted.value) {
+    toast(`「${model.label || model.id}」今日次数已用完，换个模型试试`)
     return
   }
   const api = state.api
@@ -263,11 +314,11 @@ watch(
       </button>
       <h1 class="plugin-image__title">生成图片</h1>
       <span
-        v-if="state.platform.enabled"
+        v-if="state.platform.enabled && quotaText"
         class="plugin-image__quota"
-        :title="state.platform.unlimited ? '本账号不限量' : '每天零点重置'"
+        :title="quota?.unlimited ? '这个模型不限量' : '额度按模型单独计算，每天零点重置'"
       >
-        {{ state.platform.unlimited ? '无限量' : `剩余 ${state.platform.remaining}/${state.platform.dailyFreeLimit}` }}
+        {{ quotaText }}
       </span>
     </header>
 
@@ -278,9 +329,14 @@ watch(
 
     <template v-else>
       <div class="plugin-image__form">
-        <select v-model="selectedId" class="plugin-select plugin-image__model" :disabled="generating" title="生图模型">
-          <option v-for="item in models" :key="item.id" :value="item.id">{{ item.label }}</option>
-        </select>
+        <ModelSelect
+          v-model="selectedId"
+          class="plugin-image__model"
+          :groups="modelGroups"
+          :disabled="generating"
+          placeholder="选择模型…"
+          hint="生图模型"
+        />
         <textarea
           v-model="prompt"
           class="plugin-textarea plugin-image__prompt plugin-scroll"
@@ -382,6 +438,8 @@ watch(
   width: auto;
   min-width: 180px;
   max-width: 280px;
+  /* 高度要在这儿定死：下拉的触发器是撑满父级的，父级不给高度它就缩成一行字的样子 */
+  height: 32px;
 }
 
 .plugin-image__prompt {

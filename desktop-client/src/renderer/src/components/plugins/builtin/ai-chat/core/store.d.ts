@@ -48,3 +48,8 @@ export const sendIn: any
 export const stopGenerating: any
 export const regenerateFromAssistant: any
 export const sendDraft: any
+export const goImage: any
+export const imageModels: any
+export const platformModelStat: any
+export const platformModelExhausted: any
+export const platformQuotaLabel: any

@@ -31,14 +31,30 @@ const providers = computed(() => state.settings.providers)
 /** 可用的服务商数,用于页头状态点。平台服务商没有密钥可填,只要登录可用就算一个。 */
 const usableCount = computed(() => providers.value.filter((p) => p.kind === 'platform' || p.apiKey).length)
 
-/** 平台服务商的额度文案;当前列表里没有平台服务商时返回空串。 */
+/**
+ * 平台服务商的额度文案;当前列表里没有平台服务商时返回空串。
+ *
+ * 额度按模型算，这里没有「一个总数」可报，所以报的是「还有几个模型能用」，
+ * 逐个模型的剩余次数放在 title 里（见 platformQuotaTitle），悬停能看全。
+ */
 const platformQuotaText = computed(() => {
   const platform = providers.value.find((p) => p.kind === 'platform')
   if (!platform) return ''
   if (!state.platform.enabled) return state.platform.reason || '平台服务暂不可用'
-  if (state.platform.unlimited) return '无限量'
-  return `今日剩余 ${state.platform.remaining} / ${state.platform.dailyFreeLimit} 次`
+  const models = state.platform.models
+  if (!models.length) return '没有可用模型'
+  if (models.every((item) => item.unlimited || item.dailyFreeLimit < 0)) return '全部模型不限量'
+  const spare = models.filter((item) => item.unlimited || item.dailyFreeLimit < 0 || item.remaining > 0).length
+  // 今天还有次数的模型数。
+  return `今日 ${spare}/${models.length} 个模型还有次数`
 })
+
+/** 逐个模型的剩余次数，给上面那行当 title。 */
+const platformQuotaTitle = computed(() =>
+  state.platform.models
+    .map((item) => `${item.label || item.id}：${item.unlimited || item.dailyFreeLimit < 0 ? '不限量' : `${item.remaining}/${item.dailyFreeLimit}`}`)
+    .join('\n')
+)
 
 /** 温度滑杆位置(设计稿滑杆量程 0–2)。 */
 const tempPercent = computed(() => Math.round((FIXED_TEMPERATURE / 2) * 100))
@@ -235,7 +251,7 @@ async function runTest(provider) {
             <div class="plugin-pcard__meta">
               <!-- 平台服务商没有本地地址与密钥可看：这两格换成今日额度与密钥去向 -->
               <template v-if="provider.kind === 'platform'">
-                <div class="plugin-pcard__field">
+                <div class="plugin-pcard__field" :title="platformQuotaTitle">
                   <span aria-hidden="true">⚡</span>
                   <span>{{ platformQuotaText }}</span>
                 </div>
