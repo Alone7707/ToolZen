@@ -719,14 +719,14 @@ export const SETTING_DEFINITIONS: SettingDefinition[] = [
   {
     key: 'AI_CHAT_DAILY_FREE_LIMIT',
     group: 'aiChat',
-    label: '每人每日免费次数',
+    label: '每个模型每日免费次数',
     type: 'number',
     envKeys: ['AI_CHAT_DAILY_FREE_LIMIT'],
     fallback: '20',
     // 下限 0 是有意义的：0 表示平台服务完全不向普通用户开放，只保留自备密钥那条路。
     min: 0,
     max: 100000,
-    hint: '按服务器本地自然日计，零点重置。用满后平台服务商不可用，用户仍可自备密钥继续用'
+    hint: '每个模型各算一份，按服务器本地自然日计、零点重置。服务商里给某个模型单独填了次数就以那个为准；用户管理里给某个账号单独设了上限则取更严的一个'
   },
   {
     key: 'AI_CHAT_RATE_LIMIT_PER_MINUTE',

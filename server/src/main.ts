@@ -189,7 +189,7 @@ type User = {
   /**
    * 该账号每日可用的平台 AI 次数。
    *
-   * 三态：null / undefined 跟随全局配置，-1 不限量，>=0 是这个账号自己的上限。
+   * 三态：null / undefined 不额外限制（改由各模型自己的次数说话），-1 不限量，>=0 是这个账号自己的上限。
    */
   aiChatDailyLimit?: number | null
 }
@@ -722,7 +722,7 @@ function toUserProfile(user: User) {
     isDeveloper: isStoreDeveloper(user),
     canManageAdmins: canManageAdmins(user),
     adminPermissions,
-    // AI 每日次数：null 跟随全局配置，-1 不限量。后台的用户列表与编辑弹窗都要读它。
+    // AI 每日次数：null 不额外限制，-1 不限量。后台的用户列表与编辑弹窗都要读它。
     aiChatDailyLimit: user.aiChatDailyLimit === undefined ? null : user.aiChatDailyLimit,    lastLoginTime: user.lastLoginTime || null,
     createdAt: user.createdAt || null
   }
@@ -963,6 +963,10 @@ async function initializeDatabase(): Promise<void> {
   await dropTable(db, 'user_settings')
   // 客户端设置回归纯本地：快捷键、主题、透明度这些只描述这一台机器上的偏好，
   // 存到服务端只会在多设备之间互相覆盖，客户端也不再上传，连表带数据一起清掉。
+  await db.exec('DROP INDEX IF EXISTS uk_ai_chat_usage_user_date')
+  // AI 用量表改为按模型计数，旧的 (用户, 日期) 唯一索引会拦住同一天的第二个模型，必须删掉。
+  // SQLite 不支持 ALTER INDEX，只能先删旧的、再让 ensureSchema 建新的那条四列索引
+  // （它在上面已经跑过了，两条索引此刻并存，删掉旧的正好）。
   await seedStoreCategories(db)
   // 商店分类种子：首次部署灌入内置四类，之后完全由后台「插件分类」页维护。
   await seedOfficialStorePlugins(db)
@@ -1242,7 +1246,7 @@ async function persistDatabase(scope: RequestScope): Promise<void> {
             role: normalizeUserRole(user.role),
             admin_permissions_json: user.adminPermissions == null ? null : JSON.stringify(normalizeAdminPermissions(user.adminPermissions)),
             last_login_time: user.lastLoginTime ? new Date(user.lastLoginTime) : null,
-            // 三态：null 跟随全局、-1 不限量、>=0 是这个账号自己的上限。
+            // 三态：null 不额外限制、-1 不限量、>=0 是这个账号自己的上限。
             ai_chat_daily_limit: user.aiChatDailyLimit == null ? null : Math.trunc(user.aiChatDailyLimit)
           },
           {
@@ -2892,7 +2896,7 @@ app.put('/api/admin/users/:id', async (request, response) => {
 
   if (body.aiChatDailyLimit !== undefined) {
     if (body.aiChatDailyLimit === null) {
-      // 传 null 是「清掉单独设定，回到跟随全局」——和设成 0 是两码事。
+      // 传 null 是「清掉单独设定，交回给各模型自己的次数」——和设成 0 是两码事。
       changes.aiChatDailyLimit = null
       changed.push('AI 每日次数')
     } else {

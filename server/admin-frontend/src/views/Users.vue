@@ -14,14 +14,17 @@ import {
   fetchLoginLogs,
   fetchLogs,
   fetchPlugins,
+  fetchUserModelLimits,
   fetchUsers,
   purgeUser,
   restoreUser,
   saveBlobAsFile,
+  saveUserModelLimits,
   updateUser,
   updateUserRole,
   updateUsersStatus,
-  updateUserStatus
+  updateUserStatus,
+  type AiChatUserModelLimit
 } from '../api'
 import { ROLE_LABELS, STATUS_LABELS, formatTime, logTypeLabel, loginStatusLabel } from '../format'
 import { hasAdminPermission, session, setSessionUser } from '../session'
@@ -596,12 +599,74 @@ const editRules: Record<string, Rule[]> = {
   password: [{ min: 6, max: 128, message: '密码长度需在 6-128 之间', trigger: 'blur' }]
 }
 
+// ---------- 按模型单独设的每日次数 ----------
+const modelLimits = ref<AiChatUserModelLimit[]>([])
+// 当前编辑对象逐个模型的次数设定。
+const modelLimitDraft = ref<Record<string, number | null>>({})
+// 表单里填的值，按模型标识索引；null 表示留空。
+const modelLimitsLoading = ref(false)
+// 正在拉取。
+const modelLimitsError = ref('')
+// 拉取失败的原因；失败只影响这一块，不挡资料本身的修改。
+
+/** 留空时这个模型会落到几次：拿表单里当前的账号上限现算，而不是用服务端那份快照。 */
+function fallbackLimitOf(item: AiChatUserModelLimit): number {
+  const account = editForm.value.aiChatDailyLimit
+  // 表单里正在编辑的账号总上限；null 表示不额外限制。
+  const layers = [account, item.modelLimit].filter(
+    (value): value is number => value !== null && Number.isFinite(value) && value >= 0
+  )
+  // 参与取严的层。
+  return layers.length ? Math.min(...layers) : -1
+}
+
+/** 输入框里的灰字：告诉管理员留空等于几次。 */
+function fallbackLimitText(item: AiChatUserModelLimit): string {
+  const value = fallbackLimitOf(item)
+  // 留空时的实际次数。
+  return value < 0 ? '默认不限量' : `默认 ${value} 次`
+}
+
+/** 已经单独设过的模型个数，用来在标题上标一下。 */
+const modelLimitSetCount = computed(
+  () => modelLimits.value.filter((item) => (modelLimitDraft.value[item.id] ?? null) !== null).length
+)
+
+/** 拉这个账号逐个模型的次数。失败只记下来，不影响资料修改。 */
+async function loadModelLimits(userId: number): Promise<void> {
+  modelLimits.value = []
+  modelLimitDraft.value = {}
+  modelLimitsError.value = ''
+  modelLimitsLoading.value = true
+  try {
+    const snapshot = await fetchUserModelLimits(userId)
+    // 服务端给的那一份。
+    modelLimits.value = snapshot.items
+    const draft: Record<string, number | null> = {}
+    // 预填的表单值。
+    for (const item of snapshot.items) draft[item.id] = item.limit
+    modelLimitDraft.value = draft
+  } catch (caught) {
+    modelLimitsError.value = caught instanceof Error ? caught.message : '读取模型次数失败'
+  } finally {
+    modelLimitsLoading.value = false
+  }
+}
+
+/** 挑出真正改动过的那几个模型：服务端按「传了才改」处理，全量提交会把没碰过的也写一遍。 */
+function collectModelLimitChanges(): { id: string; limit: number | null }[] {
+  return modelLimits.value
+    .filter((item) => (modelLimitDraft.value[item.id] ?? null) !== item.limit)
+    .map((item) => ({ id: item.id, limit: modelLimitDraft.value[item.id] ?? null }))
+}
+
 /** 打开编辑弹窗，用当前值预填。 */
 function openEdit(user: UserProfile): void {
   editTarget.value = user
   editForm.value = { nickname: user.nickname || '', email: user.email || '', password: '', aiChatDailyLimit: user.aiChatDailyLimit ?? null }
   editFormRef.value?.clearValidate()
   error.value = ''
+  void loadModelLimits(user.id)
 }
 
 /**
@@ -630,12 +695,14 @@ async function handleEdit(): Promise<void> {
   if (nickname !== (target.nickname || '')) payload.nickname = nickname
   if (email !== (target.email || '')) payload.email = email
   if (editForm.value.password) payload.password = editForm.value.password
-  // 空值表示「跟随全局」，与 0（一次都不给）和 -1（不限量）都不同，所以要和原值分开比。
+  // 空值表示「不额外限制」，与 0（一次都不给）和 -1（不限量）都不同，所以要和原值分开比。
   const nextLimit = editForm.value.aiChatDailyLimit
   // 表单里填的额度。
   if (nextLimit !== (target.aiChatDailyLimit ?? null)) payload.aiChatDailyLimit = nextLimit
 
-  if (!Object.keys(payload).length) {
+  const limitChanges = collectModelLimitChanges()
+  // 改动过的模型次数。
+  if (!Object.keys(payload).length && !limitChanges.length) {
     message.info('没有需要保存的修改')
     editTarget.value = null
     return
@@ -646,7 +713,7 @@ async function handleEdit(): Promise<void> {
   // 原先这里是在弹窗底部挂一条常驻提示，但那句话只在「真要保存」的那一刻才起作用：
   // 挂在表单底下，改完密码点保存时人已经不太看它了，而这个操作不会踢掉当前登录，
   // 一不留神就把自己锁在外面。改成确认框，正好落在需要它的那一步上。
-  if (target.id === session.user?.id) {
+  if (target.id === session.user?.id && Object.keys(payload).length) {
     const confirmed = await confirmSelfEdit()
     // 用户在确认框里是否点了确认。
     if (!confirmed) return
@@ -655,11 +722,16 @@ async function handleEdit(): Promise<void> {
   editing.value = true
   error.value = ''
   try {
-    const updated = await updateUser(target.id, payload)
-    users.value = users.value.map((item) => (item.id === target.id ? updated : item))
-    // 改的是自己就同步一份到会话，否则侧边栏还显示旧昵称。
-    if (target.id === session.user?.id) setSessionUser(updated)
-    message.success(`已更新 ${target.username} 的资料`)
+    if (Object.keys(payload).length) {
+      const updated = await updateUser(target.id, payload)
+      // 服务端回的那一份最新资料。
+      users.value = users.value.map((item) => (item.id === target.id ? updated : item))
+      // 改的是自己就同步一份到会话，否则侧边栏还显示旧昵称。
+      if (target.id === session.user?.id) setSessionUser(updated)
+    }
+    // 模型次数不属于用户资料，走的是另一条接口。
+    if (limitChanges.length) await saveUserModelLimits(target.id, limitChanges)
+    message.success(`已更新 ${target.username} 的${Object.keys(payload).length ? '资料' : '模型次数'}`)
     editTarget.value = null
   } catch (caught) {
     error.value = caught instanceof Error ? caught.message : '修改资料失败'
@@ -950,10 +1022,43 @@ onMounted(load)
           v-model:value="editForm.aiChatDailyLimit"
           :min="-1"
           :max="100000"
-          placeholder="留空跟随全局"
+          placeholder="留空则不额外限制"
           class="limit-input"
         />
-        <div class="hint">填 -1 表示不限量；留空跟随「AI 服务」页里的全局额度。</div>
+        <div class="hint">填 -1 表示不限量；留空表示这个账号不额外设限，按「AI 服务」页里每个模型各自的次数算。两边都填了则取更严的那个。</div>
+      </a-form-item>
+
+      <a-form-item v-if="modelLimitsLoading || modelLimits.length || modelLimitsError">
+        <template #label>
+          按模型单独设
+          <a-tag v-if="modelLimitSetCount" color="blue" class="model-limit-count">{{ modelLimitSetCount }} 个已设</a-tag>
+        </template>
+        <a-alert v-if="modelLimitsError" type="warning" :message="modelLimitsError" show-icon class="model-limit-alert" />
+        <a-spin :spinning="modelLimitsLoading">
+          <div class="model-limits">
+            <div v-for="item in modelLimits" :key="item.id" class="model-limit">
+              <div class="model-limit-name">
+                <span class="model-limit-label">
+                  {{ item.label }}
+                  <a-tag v-if="item.kind === 'image'" class="model-limit-kind">生图</a-tag>
+                  <a-tag v-if="!item.providerEnabled" color="orange" class="model-limit-kind">服务商已停用</a-tag>
+                </span>
+                <span class="model-limit-meta">{{ item.providerName }} · 今日已用 {{ item.usedToday }} 次</span>
+              </div>
+              <a-input-number
+                v-model:value="modelLimitDraft[item.id]"
+                :min="-1"
+                :max="100000"
+                :placeholder="fallbackLimitText(item)"
+                class="limit-input"
+              />
+            </div>
+          </div>
+        </a-spin>
+        <div class="hint">
+          这里填了就以它为准，连上面那个总上限也一并盖掉——给某人某个模型多放几次或单独掐掉，都靠它。
+          留空则按灰字里那个默认值走；填 -1 不限量，填 0 是一次都不给。
+        </div>
       </a-form-item>
     </a-form>
   </a-modal>
@@ -1324,6 +1429,58 @@ onMounted(load)
 /* 额度输入框：默认会撑满整行，这里收窄到够放五位数即可。 */
 .limit-input {
   width: 160px;
+}
+
+/* ---------- 按模型单独设的次数 ---------- */
+
+.model-limit-count {
+  margin-inline-start: 6px;
+}
+
+.model-limit-alert {
+  margin-bottom: 8px;
+}
+
+/* 模型多起来时这块会很长，给它自己一条滚动条，别把保存按钮顶出屏幕。 */
+.model-limits {
+  max-height: 260px;
+  overflow-y: auto;
+  border: 1px solid var(--border-color, #e5e7eb);
+  border-radius: 8px;
+}
+
+.model-limit {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+}
+
+.model-limit + .model-limit {
+  border-top: 1px solid var(--border-color, #e5e7eb);
+}
+
+.model-limit-name {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.model-limit-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.model-limit-kind {
+  margin-inline-start: 4px;
+}
+
+.model-limit-meta {
+  color: var(--text-faint);
+  font-size: 12px;
 }
 
 /* ---------- 手机端卡片 ---------- */

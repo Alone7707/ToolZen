@@ -689,6 +689,8 @@ export type AiChatProviderModel = {
   label: string
   /** 用途：对话（默认）还是生图。 */
   kind?: 'chat' | 'image'
+  /** 这个模型每天免费几次：不填跟随全局，-1 不限量，>=0 是具体次数。 */
+  dailyLimit?: number
 }
 
 /** 后台看到的一条平台服务商；密钥只回「配没配」。 */
@@ -745,6 +747,54 @@ export async function fetchProviderModels(payload: {
   apiKey?: string
 }): Promise<{ models: string[] }> {
   return request('POST', '/api/admin/ai-chat/models', payload)
+}
+
+/** 后台看到的一行「这个账号在这个模型上给几次」。 */
+export type AiChatUserModelLimit = {
+  /** 复合标识 `p{服务商ID}:{上游模型名}`，提交时原样回传。 */
+  id: string
+  providerId: number
+  providerName: string
+  /** 服务商是否启用；停用的也会列出来，但界面上要标出来。 */
+  providerEnabled: boolean
+  modelId: string
+  label: string
+  kind: 'chat' | 'image'
+  /** 模型那一层的次数（模型没单独设就是全局那个默认值）。-1 不限量。 */
+  modelLimit: number
+  /** 不单独设时会落到多少（模型层与账号层取更严的）。-1 不限量。 */
+  fallbackLimit: number
+  /** 单独设的次数；null 表示没设过。 */
+  limit: number | null
+  /** 三层定下来的最终次数。-1 不限量。 */
+  effectiveLimit: number
+  usedToday: number
+}
+
+/** 某个账号逐个模型的次数设定。 */
+export type AiChatUserLimitSnapshot = {
+  /** 这个账号的总上限；null 表示没单独设过。 */
+  accountLimit: number | null
+  /** 全局的「每个模型每日免费次数」。 */
+  globalLimit: number
+  items: AiChatUserModelLimit[]
+}
+
+/** 读某个账号逐个模型的次数设定（管理员）。 */
+export async function fetchUserModelLimits(userId: number): Promise<AiChatUserLimitSnapshot> {
+  return request('GET', `/api/admin/ai-chat/users/${userId}/limits`)
+}
+
+/**
+ * 保存某个账号逐个模型的次数（管理员）。
+ *
+ * 只动传上去的那几个模型；limit 传 null 表示清掉单独设定，交回给模型与账号那两层。
+ */
+export async function saveUserModelLimits(
+  userId: number,
+  items: { id: string; limit: number | null }[]
+): Promise<{ changed: number }> {
+  return request('PUT', `/api/admin/ai-chat/users/${userId}/limits`, { items })
 }
 
 /**

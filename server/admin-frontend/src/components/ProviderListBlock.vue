@@ -50,9 +50,10 @@ type ProviderDraft = {
 const MODEL_COLUMNS = [
   // 模型 ID 不给固定宽度：让它按内容自适应，显示名与勾选框才能对齐。
   { title: '模型 ID', key: 'id', dataIndex: 'id' },
-  { title: '显示名', key: 'label', width: 240 },
-  { title: '生图', key: 'kind', width: 84 },
-  { title: '', key: 'actions', width: 76 }
+  { title: '显示名', key: 'label', width: 200 },
+  { title: '生图', key: 'kind', width: 76 },
+  { title: '每日次数', key: 'limit', width: 132 },
+  { title: '', key: 'actions', width: 72 }
 ]
 
 const providers = ref<ProviderDraft[]>([])
@@ -75,7 +76,8 @@ function toDraft(item: AiChatProviderView): ProviderDraft {
     models: item.models.map((model) => ({
       id: model.id,
       label: model.label,
-      kind: model.kind === 'image' ? ('image' as const) : ('chat' as const)
+      kind: model.kind === 'image' ? ('image' as const) : ('chat' as const),
+      ...(typeof model.dailyLimit === 'number' ? { dailyLimit: model.dailyLimit } : {})
     })),
     enabled: item.enabled,
     sortOrder: item.sortOrder,
@@ -215,6 +217,20 @@ function toggleImage(draft: ProviderDraft, id: string): void {
   )
 }
 
+/** 改模型的每日次数；清空即跟随全局配置（删掉字段而不是记成 0，0 是「一次都不给」）。 */
+function setModelLimit(draft: ProviderDraft, id: string, value: unknown): void {
+  const raw = value === null || value === undefined || value === '' ? null : Number(value)
+  // 表单里填的值；null 表示跟随全局。
+  draft.models = draft.models.map((model) => {
+    if (model.id !== id) return model
+    const next = { ...model }
+    // 新的一项。
+    if (raw === null || !Number.isFinite(raw)) delete next.dailyLimit
+    else next.dailyLimit = Math.trunc(raw)
+    return next
+  })
+}
+
 function removeModel(draft: ProviderDraft, id: string): void {
   draft.models = draft.models.filter((model) => model.id !== id)
 }
@@ -326,6 +342,18 @@ onMounted(load)
                 生图
               </a-checkbox>
             </template>
+            <template v-else-if="column.key === 'limit'">
+              <a-input-number
+                :value="typeof record.dailyLimit === 'number' ? record.dailyLimit : null"
+                :min="-1"
+                :max="100000"
+                :disabled="!canManage"
+                placeholder="跟随全局"
+                title="留空按「AI 服务」页里的全局次数算；填 -1 不限量。若用户管理里给某个账号另外设了上限，两者取更严的那个。"
+                class="limit-input"
+                @change="(value: unknown) => setModelLimit(draft, record.id, value)"
+              />
+            </template>
             <template v-else-if="column.key === 'actions'">
               <a-button type="text" danger size="small" :disabled="!canManage" @click="removeModel(draft, record.id)">
                 移除
@@ -430,6 +458,11 @@ onMounted(load)
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 13px;
   word-break: break-all;
+}
+
+/* 每日次数：撑满列宽，短数字也点得着。 */
+.limit-input {
+  width: 100%;
 }
 
 .manual {

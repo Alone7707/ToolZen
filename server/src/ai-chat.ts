@@ -18,7 +18,7 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypt
 import type { Express, NextFunction, Request, Response } from 'express'
 import type { AdminPermission } from './admin-permissions'
 import type { DbClient } from './db'
-import { buildInsert } from './db/sql'
+import { buildInsert, buildInClause } from './db/sql'
 import { getSettingBoolean, getSettingList, getSettingNumber, getSettingString } from './settings'
 
 /** 票据有效期：够一次连续对话，又不至于让抓到的凭证长期有效。 */
@@ -71,14 +71,14 @@ export type AiChatConfigPayload = {
   enabled: boolean
   /** 不可用时的原因，直接展示给用户。 */
   reason: string
-  /** 后台配好的模型清单，带显示名；客户端只在这里挑，挑不中清单外的会被服务端拒掉。 */
-  models: AiChatModelOption[]
+  /**
+   * 后台配好的模型清单，每条都带上这个账号今天在它上面的额度。
+   *
+   * 额度是**按模型**算的，所以不在这里另给一个总数——客户端按用户当下选中的那个模型
+   * 去清单里取它自己的剩余次数即可。
+   */
+  models: AiChatModelStat[]
   defaultModel: string
-  dailyFreeLimit: number
-  usedToday: number
-  remaining: number
-  /** 该账号不受每日次数限制（后台单独给开的）。为真时上面三个数字只作参考。 */
-  unlimited: boolean
   ticket: string
   signKey: string
   expiresAt: number
@@ -119,6 +119,44 @@ export type AiChatModelOption = {
    * 所以清单里必须分得开——不然用户选中一个生图模型发消息，只会拿到一句看不懂的上游报错。
    */
   kind: AiChatModelKind
+  /**
+   * 这个模型每天免费几次。三态：不填跟随全局的「每个模型每日免费次数」，-1 不限量，>=0 是具体次数。
+   *
+   * 成本差异大的模型靠它分开给量：贵的少给几次，便宜的敞开用。
+   */
+  dailyLimit?: number
+}
+
+/** 下发给客户端的模型，带这个账号今天在这个模型上的额度。 */
+export type AiChatModelStat = AiChatModelOption & {
+  dailyFreeLimit: number
+  usedToday: number
+  remaining: number
+  /** 这个模型不限量（模型自己设了 -1，或两层都不限）。 */
+  unlimited: boolean
+}
+
+/** 后台看到的一行「这个账号在这个模型上给几次」。 */
+export type AiChatUserModelLimitRow = {
+  /** 复合标识 `p{服务商ID}:{上游模型名}`，提交时原样回传。 */
+  id: string
+  providerId: number
+  providerName: string
+  /** 服务商是否启用。停用的也列出来，但后台要标出来，免得配了半天发现没生效。 */
+  providerEnabled: boolean
+  modelId: string
+  label: string
+  kind: AiChatModelKind
+  /** 模型那一层的次数（模型没单独设就是全局那个默认值）。-1 不限量。 */
+  modelLimit: number
+  /** 不单独设时会落到多少（模型层 ∩ 账号层，取更严的）。-1 不限量。 */
+  fallbackLimit: number
+  /** 这个账号在这个模型上单独设的次数；null 表示没设过。 */
+  limit: number | null
+  /** 三层定下来的最终次数。-1 不限量。 */
+  effectiveLimit: number
+  /** 今天已经用掉几次。 */
+  usedToday: number
 }
 
 /** 一条平台服务商。 */
@@ -270,7 +308,14 @@ function parseStoredModels(raw: unknown): AiChatModelOption[] {
       // 显示名。
       const kind = String((item as { kind?: unknown }).kind || '').trim()
       // 用途；老数据没有这个字段，一律按对话模型算。
-      return { id, label: label || id, kind: kind === 'image' ? ('image' as const) : ('chat' as const) }
+      const limit = Number((item as { dailyLimit?: unknown }).dailyLimit)
+      // 这个模型自己的每日次数；非数字表示没设过。
+      return {
+        id,
+        label: label || id,
+        kind: kind === 'image' ? ('image' as const) : ('chat' as const),
+        ...(Number.isFinite(limit) ? { dailyLimit: Math.trunc(limit) } : {})
+      }
     })
     .filter((item): item is AiChatModelOption => Boolean(item))
 }
@@ -445,30 +490,117 @@ function takeMinuteSlot(userId: number, limit: number): boolean {
   return true
 }
 
-/** 读取某用户某天的已用次数。 */
-async function readUsageCount(db: DbClient, userId: number, date: string): Promise<number> {
+/** 读取某账号某天在某个模型上的已用次数。 */
+async function readUsageCount(db: DbClient, userId: number, date: string, providerId: number, modelId: string): Promise<number> {
   const rows = await db.query<{ count: number }>(
-    'SELECT count FROM ai_chat_usage WHERE user_id = ? AND usage_date = ?',
-    [userId, date]
+    'SELECT count FROM ai_chat_usage WHERE user_id = ? AND usage_date = ? AND provider_id = ? AND model_id = ?',
+    [userId, date, providerId, modelId]
   )
   // 当天的用量行。
   return Number(rows[0]?.count || 0)
 }
 
+/** 一次读出某账号某天各模型的已用次数，键是 `服务商ID:模型名`。 */
+async function readUsageMap(db: DbClient, userId: number, date: string): Promise<Map<string, number>> {
+  const rows = await db.query<{ provider_id: number; model_id: string; count: number }>(
+    'SELECT provider_id, model_id, count FROM ai_chat_usage WHERE user_id = ? AND usage_date = ?',
+    [userId, date]
+  )
+  const map = new Map<string, number>()
+  // 按模型索引的用量。
+  for (const row of rows) map.set(`${Number(row.provider_id)}:${String(row.model_id || '')}`, Number(row.count || 0))
+  return map
+}
+
 /**
- * 读某个账号当天的可用次数。
+ * 读账号自己那一层的额度。返回 null 表示这个账号没单独设过，不参与取严。
  *
- * 三态：库里单独设过就用它的（-1 表示不限量），没设过才回落到全局配置。
+ * 刻意不在这里回落到全局配置：全局那个值是**模型**那一层的默认值（见 resolveDailyLimit），
+ * 两层都拿它兜底的话，全局值会被算两遍——后台把某个模型设成 -1（不限量）时，
+ * 账号那一层仍会拿全局值来收紧它，那个 -1 就永远生效不了。
  */
-async function resolveDailyLimit(db: DbClient, userId: number): Promise<number> {
+async function readAccountLimit(db: DbClient, userId: number): Promise<number | null> {
   const rows = await db.query<{ ai_chat_daily_limit: number | null }>(
     'SELECT ai_chat_daily_limit FROM users WHERE id = ?',
     [userId]
   )
   const raw = rows[0] ? rows[0].ai_chat_daily_limit : null
-  // 该账号自己的上限；没设过是 null。
-  if (raw !== null && raw !== undefined) return Number(raw)
-  return getSettingNumber('AI_CHAT_DAILY_FREE_LIMIT')
+  // 账号自己的额度；没设过是 null。
+  return raw === null || raw === undefined ? null : Number(raw)
+}
+
+/**
+ * 读这个账号单独设过的「某个模型给几次」，一次查完。
+ *
+ * 键是 `${服务商ID}:${上游模型名}`，与用量表那边同一套口径。没设过的模型压根不在表里，
+ * 交回给模型与账号那两层去算。
+ */
+async function readUserModelLimits(db: DbClient, userId: number): Promise<Map<string, number>> {
+  const rows = await db.query<{ provider_id: number; model_id: string; daily_limit: number }>(
+    'SELECT provider_id, model_id, daily_limit FROM ai_chat_user_model_limits WHERE user_id = ?',
+    [userId]
+  )
+  const map = new Map<string, number>()
+  // 这个账号单独设过的那些模型。
+  for (const row of rows) map.set(`${Number(row.provider_id)}:${String(row.model_id || '')}`, Number(row.daily_limit))
+  return map
+}
+
+/** 读单个模型上的单独设定。没设过返回 null。 */
+async function readUserModelLimit(db: DbClient, userId: number, providerId: number, modelId: string): Promise<number | null> {
+  const rows = await db.query<{ daily_limit: number }>(
+    'SELECT daily_limit FROM ai_chat_user_model_limits WHERE user_id = ? AND provider_id = ? AND model_id = ?',
+    [userId, providerId, modelId]
+  )
+  return rows[0] ? Number(rows[0].daily_limit) : null
+}
+
+/**
+ * 两层取更严的。
+ *
+ * 不参与取严的有两种：账号那一层没设过（null），以及某一层填了负数（不限量）。
+ * 两层都不设限才真不限量，返回 -1。
+ */
+function strictestLimit(accountLimit: number | null, modelLimit: number): number {
+  const candidates = [accountLimit, modelLimit].filter(
+    (value): value is number => value !== null && Number.isFinite(value) && value >= 0
+  )
+  // 参与取严的层。
+  return candidates.length ? Math.min(...candidates) : -1
+}
+
+/**
+ * 定下这个账号今天在这个模型上能用几次。-1 表示不限量。
+ *
+ * 三层，越具体越优先：
+ *   1. 账号 × 模型的单独设定（后台用户管理里逐个模型填的那些）——填了就以它为准；
+ *   2. 没填过才轮到「模型那一层 ∩ 账号那一层」取更严的。
+ *
+ * 第一层刻意盖掉账号总上限，而不是一起取严：不然「给某个人的某个贵模型多放几次」
+ * 这件事永远做不到，最细的那层就只剩收紧一个用途了。想卡死某人某个模型时填 0 即可。
+ */
+function effectiveLimit(override: number | null, accountLimit: number | null, modelLimit: number): number {
+  if (override !== null && Number.isFinite(override)) return override < 0 ? -1 : Math.trunc(override)
+  return strictestLimit(accountLimit, modelLimit)
+}
+
+/** 算出这个账号今天在这个模型上能用几次；三层的取舍见 effectiveLimit。 */
+async function resolveDailyLimit(
+  db: DbClient,
+  userId: number,
+  providerId: number,
+  modelId: string,
+  model: AiChatModelOption | null
+): Promise<number> {
+  const fallback = getSettingNumber('AI_CHAT_DAILY_FREE_LIMIT')
+  // 模型那一层没单独设过时的默认值。
+  const override = await readUserModelLimit(db, userId, providerId, modelId)
+  // 账号 × 模型那一层；null 表示没设过。
+  const accountLimit = await readAccountLimit(db, userId)
+  // 账号那一层；null 表示没设过。
+  const modelLimit = model && typeof model.dailyLimit === 'number' ? model.dailyLimit : fallback
+  // 模型那一层。
+  return effectiveLimit(override, accountLimit, modelLimit)
 }
 
 /**
@@ -476,32 +608,42 @@ async function resolveDailyLimit(db: DbClient, userId: number): Promise<number> 
  *
  * 返回 false 表示已经用满。写成带 `count < ?` 条件的 UPDATE 而不是「先读再写」，
  * 是因为后者在并发下会让多个请求同时看到「还剩 1 次」而一起放行。
- * limit 为负数表示这个账号不限量：照常计数（后台要看得到用量），但不设上限。
+ * limit 为负数表示这个账号在这个模型上不限量：照常计数（后台要看得到用量），但不设上限。
  */
-async function reserveUsage(db: DbClient, userId: number, date: string, limit: number, ip: string): Promise<boolean> {
+async function reserveUsage(
+  db: DbClient,
+  userId: number,
+  date: string,
+  providerId: number,
+  modelId: string,
+  limit: number,
+  ip: string
+): Promise<boolean> {
   await db.exec(
-    'INSERT INTO ai_chat_usage (user_id, usage_date, count, last_ip) VALUES (?, ?, 0, ?) ON CONFLICT(user_id, usage_date) DO NOTHING',
-    [userId, date, ip]
+    `INSERT INTO ai_chat_usage (user_id, usage_date, provider_id, model_id, count, last_ip)
+     VALUES (?, ?, ?, ?, 0, ?)
+     ON CONFLICT(user_id, usage_date, provider_id, model_id) DO NOTHING`,
+    [userId, date, providerId, modelId, ip]
   )
   if (limit < 0) {
     await db.exec(
-      'UPDATE ai_chat_usage SET count = count + 1, last_ip = ? WHERE user_id = ? AND usage_date = ?',
-      [ip, userId, date]
+      'UPDATE ai_chat_usage SET count = count + 1, last_ip = ? WHERE user_id = ? AND usage_date = ? AND provider_id = ? AND model_id = ?',
+      [ip, userId, date, providerId, modelId]
     )
     return true
   }
   const result = await db.exec(
-    'UPDATE ai_chat_usage SET count = count + 1, last_ip = ? WHERE user_id = ? AND usage_date = ? AND count < ?',
-    [ip, userId, date, limit]
+    'UPDATE ai_chat_usage SET count = count + 1, last_ip = ? WHERE user_id = ? AND usage_date = ? AND provider_id = ? AND model_id = ? AND count < ?',
+    [ip, userId, date, providerId, modelId, limit]
   )
   return Number(result.affectedRows || 0) > 0
 }
 
 /** 上游调用失败时把占用的额度退回去，避免用户为一次失败请求买单。 */
-async function releaseUsage(db: DbClient, userId: number, date: string): Promise<void> {
+async function releaseUsage(db: DbClient, userId: number, date: string, providerId: number, modelId: string): Promise<void> {
   await db.exec(
-    'UPDATE ai_chat_usage SET count = CASE WHEN count > 0 THEN count - 1 ELSE 0 END WHERE user_id = ? AND usage_date = ?',
-    [userId, date]
+    'UPDATE ai_chat_usage SET count = CASE WHEN count > 0 THEN count - 1 ELSE 0 END WHERE user_id = ? AND usage_date = ? AND provider_id = ? AND model_id = ?',
+    [userId, date, providerId, modelId]
   )
 }
 
@@ -599,6 +741,52 @@ function readSamplingParams(body: Record<string, unknown>): Record<string, unkno
   return params
 }
 
+/**
+ * 算出这批模型在这个账号上的额度与今日用量。
+ *
+ * config 与 usage 两个接口共用：前者顺带换票、后者只刷数字，但两者给出的额度必须是同一份，
+ * 否则用户在「换了票」和「刚聊完一轮」这两个时刻看到的剩余次数会不一样。
+ */
+async function buildModelStats(
+  db: DbClient,
+  userId: number,
+  providers: AiChatProvider[],
+  models: AiChatModelOption[]
+): Promise<AiChatModelStat[]> {
+  const usageMap = await readUsageMap(db, userId, currentUsageDate())
+  // 这个账号今天各模型的已用次数，一次查完。
+  const accountLimit = await readAccountLimit(db, userId)
+  // 账号那一层的额度；null 表示没设过，循环里不用反复查库。
+  const overrides = await readUserModelLimits(db, userId)
+  // 这个账号逐个模型单独设过的次数，同样一次查完。
+  const globalLimit = getSettingNumber('AI_CHAT_DAILY_FREE_LIMIT')
+  // 模型那一层没单独设过时的默认值。
+
+  return models.map((model) => {
+    const parsed = parsePublicModelId(model.id)
+    // 这个对外标识对应的服务商与上游模型名。
+    const provider = parsed ? providers.find((item) => item.id === parsed.providerId) : null
+    // 它属于哪家服务商。
+    const option = provider && parsed ? provider.models.find((item) => item.id === parsed.modelId) || null : null
+    // 清单里这个模型自己的配置（含它设的每日次数）。
+    const key = parsed ? `${parsed.providerId}:${parsed.modelId}` : ''
+    // 这个模型在覆盖表与用量表里的键。
+    const override = overrides.has(key) ? Number(overrides.get(key)) : null
+    // 账号 × 模型那一层；null 表示没设过。
+    const limit = effectiveLimit(override, accountLimit, option && typeof option.dailyLimit === 'number' ? option.dailyLimit : globalLimit)
+    // 三层定下来之后，这个模型今天还能用几次。
+    const used = key ? Number(usageMap.get(key) || 0) : 0
+    // 今天在这个模型上用掉的次数。
+    return {
+      ...model,
+      dailyFreeLimit: limit < 0 ? 0 : limit,
+      usedToday: used,
+      remaining: limit < 0 ? 0 : Math.max(0, limit - used),
+      unlimited: limit < 0
+    }
+  })
+}
+
 /** 注册平台 AI 服务接口。 */
 export function registerAiChatRoutes(app: Express, dependencies: AiChatRouteDependencies): void {
   const { ok, getDb, getAuthenticatedUser, requireAdminPermission } = dependencies
@@ -631,20 +819,14 @@ export function registerAiChatRoutes(app: Express, dependencies: AiChatRouteDepe
       const chatModels = usableModels.filter((model) => model.kind === 'chat')
       // 其中的对话模型。默认模型只能从这里挑——生图模型不走会话，把它设成默认会让新会话一开口就失败。
 
-      const dailyLimit = await resolveDailyLimit(db, user.id)
-      // 这个账号今天的可用次数；负数表示不限量。
-      const unlimited = dailyLimit < 0
-      // 是否不限量。
+      const stats = await buildModelStats(db, user.id, usable, usableModels)
+      // 每个模型带上它自己的额度与今日用量。
 
       const payload: AiChatConfigPayload = {
         enabled: false,
         reason: '',
-        models: usableModels,
+        models: stats,
         defaultModel: readDefaultModel(chatModels),
-        dailyFreeLimit: unlimited ? 0 : dailyLimit,
-        usedToday: 0,
-        remaining: 0,
-        unlimited,
         ticket: '',
         signKey: '',
         expiresAt: 0
@@ -659,11 +841,6 @@ export function registerAiChatRoutes(app: Express, dependencies: AiChatRouteDepe
           ? '服务商的地址或密钥还没填齐'
           : '管理员尚未在服务商里配置模型'
       }
-
-      const date = currentUsageDate()
-      // 今天的用量日期。
-      payload.usedToday = await readUsageCount(db, user.id, date)
-      payload.remaining = unlimited ? 0 : Math.max(0, dailyLimit - payload.usedToday)
 
       if (!payload.reason) {
         const issued = issueTicket(user.id, Date.now())
@@ -691,18 +868,13 @@ export function registerAiChatRoutes(app: Express, dependencies: AiChatRouteDepe
       }
       const db = getDb()
       // 当前数据库客户端。
-      const usedToday = await readUsageCount(db, user.id, currentUsageDate())
-      // 今天的已用次数。
-      const dailyLimit = await resolveDailyLimit(db, user.id)
-      // 这个账号今天的可用次数；负数表示不限量。
-      const unlimited = dailyLimit < 0
-      // 是否不限量。
+      const usable = (await readProviders(db, true)).filter((provider) => provider.baseUrl && provider.apiKey)
+      // 配置齐全的服务商。
+      const stats = await buildModelStats(db, user.id, usable, flattenModels(usable))
+      // 每个模型各自的额度与今日用量。
       response.json(ok({
-        dailyFreeLimit: unlimited ? 0 : dailyLimit,
-        usedToday,
-        remaining: unlimited ? 0 : Math.max(0, dailyLimit - usedToday),
-        unlimited,
-        enabled: getSettingBoolean('AI_CHAT_ENABLED')
+        enabled: getSettingBoolean('AI_CHAT_ENABLED'),
+        models: stats
       }))
     } catch (error) {
       next(error)
@@ -760,15 +932,17 @@ export function registerAiChatRoutes(app: Express, dependencies: AiChatRouteDepe
 
     const date = currentUsageDate()
     // 今天的用量日期。
-    const dailyLimit = await resolveDailyLimit(db, ticket.userId)
-    // 这个账号今天的可用次数；负数表示后台给开了不限量。
+    const modelLimit = provider.models.find((item) => item.id === parsedModel.modelId) || null
+    // 清单里这个模型自己的配置，含它设的每日次数。
+    const dailyLimit = await resolveDailyLimit(db, ticket.userId, provider.id, parsedModel.modelId, modelLimit)
+    // 这个账号在这个模型上的可用次数；负数表示不限量。
     const ip = (Array.isArray(request.ips) && request.ips.length ? request.ips.join(', ') : request.ip || 'unknown').slice(0, 512)
     // 经过代理解析后的来源地址链。
 
-    if (!(await reserveUsage(db, ticket.userId, date, dailyLimit, ip))) {
+    if (!(await reserveUsage(db, ticket.userId, date, provider.id, parsedModel.modelId, dailyLimit, ip))) {
       response.status(429).json({
         code: 429,
-        message: `今日免费次数已用完（${dailyLimit} 次），可在插件里改用自备密钥的服务商`,
+        message: `「${modelLimit ? modelLimit.label : parsedModel.modelId}」今日免费次数已用完（${dailyLimit} 次），可以换个模型，或在插件里改用自备密钥的服务商`,
         data: null
       })
       return
@@ -811,7 +985,7 @@ export function registerAiChatRoutes(app: Express, dependencies: AiChatRouteDepe
       if (!upstream.ok || !upstream.body) {
         const detail = await upstream.text().catch(() => '')
         // 上游返回的错误正文。
-        await releaseUsage(db, ticket.userId, date)
+        await releaseUsage(db, ticket.userId, date, provider.id, parsedModel.modelId)
         reserved = false
         response.status(502).json({
           code: 502,
@@ -837,7 +1011,7 @@ export function registerAiChatRoutes(app: Express, dependencies: AiChatRouteDepe
       // 用户主动停止不算失败：上游请求已经中断，这一轮不该把额度扣掉。
       const aborted = abortController.signal.aborted || (error instanceof Error && error.name === 'AbortError')
       if (reserved && !response.headersSent) {
-        await releaseUsage(db, ticket.userId, date)
+        await releaseUsage(db, ticket.userId, date, provider.id, parsedModel.modelId)
         response.status(aborted ? 499 : 502).json({
           code: aborted ? 499 : 502,
           message: aborted ? '请求已取消' : '上游服务连接失败',
@@ -903,14 +1077,14 @@ export function registerAiChatRoutes(app: Express, dependencies: AiChatRouteDepe
 
     const date = currentUsageDate()
     // 今天的用量日期。
-    const dailyLimit = await resolveDailyLimit(db, ticket.userId)
-    // 这个账号今天的可用次数；负数表示后台给开了不限量。
+    const dailyLimit = await resolveDailyLimit(db, ticket.userId, provider.id, parsedModel.modelId, modelConfig)
+    // 这个账号在这个生图模型上的可用次数；负数表示不限量。
     const ip = (Array.isArray(request.ips) && request.ips.length ? request.ips.join(', ') : request.ip || 'unknown').slice(0, 512)
     // 经过代理解析后的来源地址链。
-    if (!(await reserveUsage(db, ticket.userId, date, dailyLimit, ip))) {
+    if (!(await reserveUsage(db, ticket.userId, date, provider.id, parsedModel.modelId, dailyLimit, ip))) {
       response.status(429).json({
         code: 429,
-        message: `今日免费次数已用完（${dailyLimit} 次），可在插件里改用自备密钥的服务商`,
+        message: `「${modelConfig.label}」今日免费次数已用完（${dailyLimit} 次），可以换个模型，或在插件里改用自备密钥的服务商`,
         data: null
       })
       return
@@ -943,7 +1117,7 @@ export function registerAiChatRoutes(app: Express, dependencies: AiChatRouteDepe
       if (!upstream.ok) {
         const detail = await upstream.text().catch(() => '')
         // 上游返回的错误正文。
-        await releaseUsage(db, ticket.userId, date)
+        await releaseUsage(db, ticket.userId, date, provider.id, parsedModel.modelId)
         response.status(502).json({
           code: 502,
           message: `上游服务返回异常（HTTP ${upstream.status}）${detail ? '：' + detail.slice(0, 300) : ''}`,
@@ -956,13 +1130,13 @@ export function registerAiChatRoutes(app: Express, dependencies: AiChatRouteDepe
       const images = extractUpstreamImages(payload)
       // 取出的图片。
       if (!images.length) {
-        await releaseUsage(db, ticket.userId, date)
+        await releaseUsage(db, ticket.userId, date, provider.id, parsedModel.modelId)
         response.status(502).json({ code: 502, message: '上游没有返回图片', data: null })
         return
       }
       response.json(ok({ images }))
     } catch (error) {
-      await releaseUsage(db, ticket.userId, date)
+      await releaseUsage(db, ticket.userId, date, provider.id, parsedModel.modelId)
       response.status(502).json({
         code: 502,
         message: `生图失败：${error instanceof Error ? error.message : String(error)}`,
@@ -973,7 +1147,8 @@ export function registerAiChatRoutes(app: Express, dependencies: AiChatRouteDepe
     }
   })
 
-  /** 后台：读出全部服务商（密钥只回「配没配」）。 */  app.get('/api/admin/ai-chat/providers', async (request, response, next: NextFunction) => {
+  /** 后台：读出全部服务商（密钥只回「配没配」）。 */
+  app.get('/api/admin/ai-chat/providers', async (request, response, next: NextFunction) => {
     const admin = requireAdminPermission(request, response, 'ai.settings')
     // 具备 AI 配置权限的管理员。
     if (!admin) return
@@ -1047,6 +1222,19 @@ export function registerAiChatRoutes(app: Express, dependencies: AiChatRouteDepe
           id
         ]
       )
+      // 模型清单里被删掉的那些，顺手清掉它们在「按账号按模型」表里的设定：
+      // 留着也永远不会再命中，只会在后台查这张表时看见一堆认不出来的行。
+      const keptIds = input.models.map((item) => item.id)
+      // 这次保留下来的模型名。
+      if (keptIds.length) {
+        const kept = buildInClause('model_id', keptIds)
+        await db.exec(
+          `DELETE FROM ai_chat_user_model_limits WHERE provider_id = ? AND NOT ${kept.sql}`,
+          [id, ...kept.params]
+        )
+      } else {
+        await db.exec('DELETE FROM ai_chat_user_model_limits WHERE provider_id = ?', [id])
+      }
       response.json(ok({ id }, '已保存服务商'))
     } catch (error) {
       next(error)
@@ -1065,6 +1253,8 @@ export function registerAiChatRoutes(app: Express, dependencies: AiChatRouteDepe
         response.status(404).json({ code: 404, message: '服务商不存在', data: null })
         return
       }
+      // 这家没了，它下面按账号设的额度也一并清掉。
+      await getDb().exec('DELETE FROM ai_chat_user_model_limits WHERE provider_id = ?', [id])
       response.json(ok({ id }, '已删除服务商'))
     } catch (error) {
       next(error)
@@ -1150,6 +1340,152 @@ export function registerAiChatRoutes(app: Express, dependencies: AiChatRouteDepe
         userCount: items.length,
         dailyFreeLimit: getSettingNumber('AI_CHAT_DAILY_FREE_LIMIT')
       }))
+    } catch (error) {
+      next(error)
+    }
+  })
+
+  /**
+   * 后台：读某个账号逐个模型的次数设定。
+   *
+   * 除了它自己设过的那些，还一并给出「不单独设时会落到多少」与今天已用多少，
+   * 否则后台只能看见一堆空输入框，不知道留空到底等于几次。
+   */
+  app.get('/api/admin/ai-chat/users/:id/limits', async (request, response, next: NextFunction) => {
+    const admin = requireAdminPermission(request, response, 'users.manage')
+    // 具备用户编辑权限的管理员。
+    if (!admin) return
+    try {
+      const userId = Number(request.params.id)
+      // 目标账号。
+      if (!Number.isFinite(userId) || userId <= 0) {
+        response.status(400).json({ code: 400, message: '用户 ID 不合法', data: null })
+        return
+      }
+      const db = getDb()
+      // 当前数据库客户端。
+      // 连未启用的服务商一起列出来：后台常常是先把额度配好，再把服务商打开。
+      const providers = await readProviders(db)
+      const accountLimit = await readAccountLimit(db, userId)
+      // 账号那一层。
+      const overrides = await readUserModelLimits(db, userId)
+      // 这个账号逐个模型单独设过的次数。
+      const usageMap = await readUsageMap(db, userId, currentUsageDate())
+      // 今天各模型已用次数。
+      const globalLimit = getSettingNumber('AI_CHAT_DAILY_FREE_LIMIT')
+      // 模型那一层没设过时的默认值。
+
+      const items: AiChatUserModelLimitRow[] = []
+      for (const provider of providers) {
+        for (const model of provider.models) {
+          const key = `${provider.id}:${model.id}`
+          // 覆盖表与用量表共用的键。
+          const modelLimit = typeof model.dailyLimit === 'number' ? model.dailyLimit : globalLimit
+          // 模型那一层。
+          const override = overrides.has(key) ? Number(overrides.get(key)) : null
+          // 账号 × 模型那一层；null 表示没设过。
+          items.push({
+            id: publicModelId(provider.id, model.id),
+            providerId: provider.id,
+            providerName: provider.name,
+            providerEnabled: provider.enabled,
+            modelId: model.id,
+            label: model.label || model.id,
+            kind: model.kind,
+            modelLimit,
+            fallbackLimit: strictestLimit(accountLimit, modelLimit),
+            limit: override,
+            effectiveLimit: effectiveLimit(override, accountLimit, modelLimit),
+            usedToday: Number(usageMap.get(key) || 0)
+          })
+        }
+      }
+      response.json(ok({ accountLimit, globalLimit, items }))
+    } catch (error) {
+      next(error)
+    }
+  })
+
+  /**
+   * 后台：改某个账号逐个模型的次数。
+   *
+   * 只动提交上来的那几个模型，没提到的保持原样；limit 传 null 表示清掉单独设定、
+   * 交回给模型与账号那两层。整批先校验完再落库，避免中途报错留下改了一半的状态。
+   */
+  app.put('/api/admin/ai-chat/users/:id/limits', async (request, response, next: NextFunction) => {
+    const admin = requireAdminPermission(request, response, 'users.manage')
+    if (!admin) return
+    try {
+      const userId = Number(request.params.id)
+      // 目标账号。
+      if (!Number.isFinite(userId) || userId <= 0) {
+        response.status(400).json({ code: 400, message: '用户 ID 不合法', data: null })
+        return
+      }
+      const db = getDb()
+      // 当前数据库客户端。
+      const exists = await db.query<{ id: number }>('SELECT id FROM users WHERE id = ? AND deleted_at IS NULL', [userId])
+      if (!exists.length) {
+        response.status(404).json({ code: 404, message: '用户不存在', data: null })
+        return
+      }
+
+      const body = (request.body || {}) as { items?: unknown }
+      // 提交上来的内容。
+      const list = Array.isArray(body.items) ? body.items : []
+      // 待处理的条目。
+      const known = new Set<string>()
+      // 当前确实存在的模型，用来挡下写向不存在模型的脏数据。
+      for (const provider of await readProviders(db)) {
+        for (const model of provider.models) known.add(`${provider.id}:${model.id}`)
+      }
+
+      const pending: { providerId: number; modelId: string; limit: number | null }[] = []
+      // 校验通过、待落库的改动。
+      for (const raw of list) {
+        const item = (raw || {}) as { id?: unknown; limit?: unknown }
+        const parsed = parsePublicModelId(String(item.id || ''))
+        // 复合标识拆出来的服务商与模型名。
+        if (!parsed) {
+          response.status(400).json({ code: 400, message: `模型标识不合法：${String(item.id || '')}`, data: null })
+          return
+        }
+        if (!known.has(`${parsed.providerId}:${parsed.modelId}`)) {
+          response.status(400).json({ code: 400, message: `模型不存在：${String(item.id || '')}`, data: null })
+          return
+        }
+        const value = item.limit
+        // 填的次数；空值表示清掉。
+        if (value === null || value === undefined || value === '') {
+          pending.push({ providerId: parsed.providerId, modelId: parsed.modelId, limit: null })
+          continue
+        }
+        const limit = Math.trunc(Number(value))
+        // 收窄成整数后的次数。
+        if (!Number.isFinite(limit) || limit < -1 || limit > 100000) {
+          response.status(400).json({ code: 400, message: '每日次数需在 -1（不限量）到 100000 之间', data: null })
+          return
+        }
+        pending.push({ providerId: parsed.providerId, modelId: parsed.modelId, limit })
+      }
+
+      for (const item of pending) {
+        if (item.limit === null) {
+          await db.exec(
+            'DELETE FROM ai_chat_user_model_limits WHERE user_id = ? AND provider_id = ? AND model_id = ?',
+            [userId, item.providerId, item.modelId]
+          )
+          continue
+        }
+        await db.exec(
+          `INSERT INTO ai_chat_user_model_limits (user_id, provider_id, model_id, daily_limit)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT(user_id, provider_id, model_id)
+           DO UPDATE SET daily_limit = excluded.daily_limit, updated_at = CURRENT_TIMESTAMP`,
+          [userId, item.providerId, item.modelId, item.limit]
+        )
+      }
+      response.json(ok({ changed: pending.length }, '已保存'))
     } catch (error) {
       next(error)
     }

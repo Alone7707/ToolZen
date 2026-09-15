@@ -135,9 +135,9 @@ const usersTable: TableDefinition = {
     { name: 'role', kind: 'varchar', length: 20, default: 'user', comment: '角色：founder 创始人（唯一），admin 管理员，developer 开发者，user 普通用户' },
     { name: 'admin_permissions_json', kind: 'text', nullable: true, comment: '管理员自定义权限JSON；为空时使用默认权限' },
     { name: 'last_login_time', kind: 'datetime', nullable: true, comment: '最后登录时间' },
-    // 三态：NULL 跟随全局配置，-1 不限量，>=0 是这个账号自己的每日上限。
+    // 三态：NULL 不额外限制（改由各模型自己的次数说话），-1 不限量，>=0 是这个账号自己的每日上限。
     // 用 NULL 而不是 0 表示「没单独设过」，否则「设成 0 次」和「没设过」分不开。
-    { name: 'ai_chat_daily_limit', kind: 'int', nullable: true, comment: '该账号每日平台AI次数：NULL跟随全局，-1不限量' },
+    { name: 'ai_chat_daily_limit', kind: 'int', nullable: true, comment: '该账号每日平台AI次数：NULL不额外限制，-1不限量' },
     // 软删除标记。有值即视为已删除：不出现在任何列表里，不能登录，手上的 token 立即失效。
     // 行本身不动，username 与 email 也照旧占着唯一索引——审计链里不能出现「改过的用户名」，
     // 邮箱又是找回凭据。代价是同名同邮箱要先去回收站恢复或彻底删除才能腾出来。
@@ -296,19 +296,22 @@ const clientLogReportsTable: TableDefinition = {
 /** AI 对话平台服务每日用量表。 */
 const aiChatUsageTable: TableDefinition = {
   name: 'ai_chat_usage',
-  comment: 'AI 对话平台服务每日用量表',
+  comment: 'AI 对话平台服务用量表（按用户、日期、服务商与模型分别计数）',
   columns: [
     { name: 'id', kind: 'pk', comment: '用量记录ID' },
     { name: 'user_id', kind: 'bigint', comment: '关联用户ID' },
     // 用字符串日期而不是 datetime：这一列是「哪一天」的聚合维度，按自然日零点整点重置，
     // 直接存 YYYY-MM-DD 才能让唯一索引精确表达「一个用户一天一行」，不必在 SQL 里做时区换算。
     { name: 'usage_date', kind: 'varchar', length: 10, comment: '用量日期，服务器本地时区的 YYYY-MM-DD' },
-    { name: 'count', kind: 'int', default: 0, comment: '当日已用次数' },
+    // 这两列是后加的：老记录没按模型拆分，一律是 0 与空串，代表「迁移前的汇总」。
+    { name: 'provider_id', kind: 'int', default: 0, comment: '服务商ID；迁移前的老记录为 0' },
+    { name: 'model_id', kind: 'varchar', length: 200, default: '', comment: '上游模型名；迁移前的老记录为空' },
+    { name: 'count', kind: 'int', default: 0, comment: '当日该模型已用次数' },
     { name: 'last_ip', kind: 'varchar', length: 512, nullable: true, comment: '最后一次请求来源IP，用于异常排查' },
     { name: 'updated_at', kind: 'datetime', defaultNow: true, onUpdateNow: true, comment: '最后使用时间' }
   ],
   indexes: [
-    { name: 'uk_ai_chat_usage_user_date', columns: ['user_id', 'usage_date'], unique: true },
+    { name: 'uk_ai_chat_usage_user_date_model', columns: ['user_id', 'usage_date', 'provider_id', 'model_id'], unique: true },
     { name: 'idx_ai_chat_usage_date', columns: ['usage_date'] }
   ]
 }
@@ -330,6 +333,27 @@ const aiChatProvidersTable: TableDefinition = {
   ],
   indexes: [
     { name: 'idx_ai_chat_providers_order', columns: ['sort_order', 'id'] }
+  ]
+}
+
+/** 单个账号在单个模型上的每日次数覆盖表。 */
+const aiChatUserModelLimitsTable: TableDefinition = {
+  name: 'ai_chat_user_model_limits',
+  comment: 'AI 每日次数按账号按模型的单独设定（越具体越优先，填了就盖掉模型与账号那两层）',
+  columns: [
+    { name: 'id', kind: 'pk', comment: '记录ID' },
+    { name: 'user_id', kind: 'bigint', comment: '关联用户ID' },
+    // 带上服务商：两家服务商可以配同名模型，只认模型名会把它们的额度串到一起。
+    { name: 'provider_id', kind: 'int', default: 0, comment: '服务商ID' },
+    { name: 'model_id', kind: 'varchar', length: 200, default: '', comment: '上游模型名' },
+    // 这里不设三态：没设过就不写行，写了行就一定是个有效数字。-1 不限量，0 是一次都不给。
+    { name: 'daily_limit', kind: 'int', default: 0, comment: '该账号在该模型上的每日次数：-1不限量，0一次都不给' },
+    { name: 'created_at', kind: 'datetime', defaultNow: true, comment: '创建时间' },
+    { name: 'updated_at', kind: 'datetime', defaultNow: true, onUpdateNow: true, comment: '更新时间' }
+  ],
+  indexes: [
+    { name: 'uk_ai_chat_user_model_limit', columns: ['user_id', 'provider_id', 'model_id'], unique: true },
+    { name: 'idx_ai_chat_user_model_limit_user', columns: ['user_id'] }
   ]
 }
 
@@ -603,7 +627,8 @@ export const TABLES: TableDefinition[] = [
   feedbackRepliesTable,
   appReleasesTable,
   aiChatUsageTable,
-  aiChatProvidersTable
+  aiChatProvidersTable,
+  aiChatUserModelLimitsTable
 ]
 
 /** 按表名取定义。 */
