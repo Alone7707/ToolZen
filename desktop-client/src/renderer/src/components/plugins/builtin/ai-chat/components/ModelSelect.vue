@@ -21,7 +21,9 @@ const props = defineProps({
   disabled: { type: Boolean, default: false },
   placeholder: { type: String, default: '选择…' },
   /** 触发器的悬停说明。 */
-  hint: { type: String, default: '' }
+  hint: { type: String, default: '' },
+  /** 触发器最左边加一个状态圆点（生图面板那种大号表单控件的样子）。 */
+  dot: { type: Boolean, default: false }
 })
 const emit = defineEmits(['update:modelValue'])
 
@@ -179,6 +181,7 @@ onBeforeUnmount(() => {
       :aria-expanded="open ? 'true' : 'false'"
       @click="toggle"
     >
+      <span v-if="dot" class="tz-select__dot" aria-hidden="true"></span>
       <span class="tz-select__current">
         {{ selected ? `${selected.label}${selected.mark || ''}` : placeholder }}
       </span>
@@ -271,6 +274,15 @@ onBeforeUnmount(() => {
   text-overflow: ellipsis;
   white-space: nowrap;
   text-align: left;
+}
+/* 「当前有这个模型」的小圆点，外面再套一圈同色淡光 */
+.tz-select__dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--tz-accent);
+  box-shadow: 0 0 0 4px var(--tz-primary-15, rgba(44, 181, 241, 0.15));
 }
 .tz-select__caret {
   flex: none;
