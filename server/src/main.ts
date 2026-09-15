@@ -14,7 +14,7 @@ import { getDataDir, getDb, initDb, isDbReady } from './db'
 import type { DbClient, DbConnection } from './db'
 import { buildInClause, buildInsert, quoteIdentifier, upsert } from './db/sql'
 import { ensureSchema } from './db/schema'
-import { dropColumn, dropTable, listTables } from './db/introspect'
+import { dropColumn, dropTable, dropUniqueIndexOn, listTables } from './db/introspect'
 import { canManageAdmins, isStoreAdmin, isStoreDeveloper, isStoreFounder, registerStoreRoutes, seedOfficialStorePlugins, seedStoreCategories } from './store'
 import {
   ADMIN_PERMISSION_DEFINITIONS,
@@ -963,10 +963,11 @@ async function initializeDatabase(): Promise<void> {
   await dropTable(db, 'user_settings')
   // 客户端设置回归纯本地：快捷键、主题、透明度这些只描述这一台机器上的偏好，
   // 存到服务端只会在多设备之间互相覆盖，客户端也不再上传，连表带数据一起清掉。
-  await db.exec('DROP INDEX IF EXISTS uk_ai_chat_usage_user_date')
+  await dropUniqueIndexOn(db, 'ai_chat_usage', ['user_id', 'usage_date'])
   // AI 用量表改为按模型计数，旧的 (用户, 日期) 唯一索引会拦住同一天的第二个模型，必须删掉。
   // SQLite 不支持 ALTER INDEX，只能先删旧的、再让 ensureSchema 建新的那条四列索引
   // （它在上面已经跑过了，两条索引此刻并存，删掉旧的正好）。
+  // 按列认而不是按名字认：真名带表名前缀，写死字符串曾经在这里静默落空过一次。
   await seedStoreCategories(db)
   // 商店分类种子：首次部署灌入内置四类，之后完全由后台「插件分类」页维护。
   await seedOfficialStorePlugins(db)

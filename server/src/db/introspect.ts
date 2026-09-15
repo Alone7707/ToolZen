@@ -77,3 +77,31 @@ export async function ensureIndex(db: DbClient, table: string, indexName: string
   // 索引列。
   await db.exec(`CREATE ${unique ? 'UNIQUE ' : ''}INDEX IF NOT EXISTS ${quoteIdentifier(name)} ON ${quoteIdentifier(table)} (${columnSql})`)
 }
+
+/**
+ * 删掉某张表上「列正好就是这几列」的唯一索引。
+ *
+ * 按列认，不按名字认。索引真名会被 resolveIndexName 加上表名前缀（SQLite 的索引名整库唯一，
+ * 而表定义里那些 idx_user_id 被好几张表共用），手写字符串太容易写漏——AI 用量表那条
+ * 按 (用户, 日期) 的唯一键就是这么漏掉的：DROP 写的是没有前缀的名字，一句 no-op，
+ * 旧索引留在库里，同一天的第二个模型直接撞 UNIQUE 约束，生图一按就 500。
+ *
+ * 列顺序也要一致才算命中：唯一索引换个列序就是另一条约束，不该误删。
+ */
+export async function dropUniqueIndexOn(db: DbClient, table: string, columns: string[]): Promise<void> {
+  const wanted = columns.map((column) => column.toLowerCase()).join(',')
+  const indexes = await db.query<{ name?: string; unique?: number }>(`PRAGMA index_list(${quoteIdentifier(table)})`)
+  // 该表上的索引清单。
+  for (const index of indexes) {
+    if (!Number(index.unique)) continue
+    const name = String(index.name || '')
+    // 索引真名。
+    if (!name) continue
+    const info = await db.query<{ name?: string }>(`PRAGMA index_info(${quoteIdentifier(name)})`)
+    // 这条索引覆盖的列，表达式索引会有 null 名，join 出来自然对不上。
+    const actual = info.map((row) => String(row.name || '').toLowerCase()).join(',')
+    if (actual !== wanted) continue
+    await db.exec(`DROP INDEX IF EXISTS ${quoteIdentifier(name)}`)
+    console.log(`[db] 已删除过时的唯一索引 ${table}.${name}`)
+  }
+}
