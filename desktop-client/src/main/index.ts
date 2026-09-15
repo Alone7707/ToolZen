@@ -423,8 +423,8 @@ const mainWindowTopOffsetRatio = 0.2
 // 主窗口顶部距离占当前显示器工作区高度的比例。
 const mainWindowMinimumTopOffset = 48
 // 低分辨率屏幕使用的最小顶部距离。
-const mainWindowBottomMargin = 16
-// 主窗口与当前显示器工作区底部保留的最小距离。
+const mainWindowBottomMargin = 32
+// 主窗口与当前显示器工作区底部保留的最小距离，与渲染层高度上限计算保持一致。
 const mainWindowHeightAnimationDuration = 120
 // 主窗口高度过渡动画默认时长（内容增删等轻微变化）。
 const mainWindowHeightAnimationMaxDuration = 600
