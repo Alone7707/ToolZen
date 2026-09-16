@@ -19,6 +19,7 @@ import {
   addPendingAttachment,
   removePendingAttachment,
   platformModelStat,
+  syncPlatform,
   MAX_ATTACHMENTS
 } from '../core/store'
 import { renderMarkdown } from '../core/markdown'
@@ -74,6 +75,8 @@ const choiceGroups = computed(() =>
   providers.value
     .map((p) => ({
       label: p.name,
+      // 平台那组的模型由后台维护，可能在你开着插件的时候被增删，所以给这一组配个刷新按钮。
+      refreshable: p.kind === 'platform',
       // 生图模型不进对话的模型下拉：它们走的是另一条上游路径，选中了也只会换回一句上游报错。
       // 生图有自己的入口，那里单独列。
       options: p.models
@@ -87,6 +90,21 @@ const choiceGroups = computed(() =>
     }))
     .filter((group) => group.options.length > 0)
 )
+
+const refreshingModels = ref(false)
+// 是否正在重拉平台模型清单。
+
+/** 重新拉一次平台的模型清单与额度：后台加了模型，不用关掉插件再进来。 */
+async function refreshPlatformModels() {
+  if (refreshingModels.value) return
+  refreshingModels.value = true
+  try {
+    await syncPlatform()
+  } finally {
+    // syncPlatform 自己吞掉异常（网络抖动时保留原清单），这里只管把转圈停下。
+    refreshingModels.value = false
+  }
+}
 const providerModelKey = computed({
   get() {
     const s = session.value
@@ -846,8 +864,10 @@ function tokenTitle(msg) {
                 class="plugin-composer__model"
                 :groups="choiceGroups"
                 :disabled="state.generating"
+                :refreshing="refreshingModels"
                 placeholder="选择模型…"
                 hint="服务商 · 模型"
+                @refresh="refreshPlatformModels"
               />
               <EffortSlider v-if="canReasoning" v-model="reasoningEffort" />
             </div>

@@ -14,8 +14,9 @@ const props = defineProps({
   modelValue: { type: String, default: '' },
   /**
    * 分组后的选项：
-   * `[{ label, options: [{ value, label, mark, note, noteTone, title, disabled }] }]`
+   * `[{ label, refreshable, options: [{ value, label, mark, note, noteTone, title, disabled }] }]`
    * label 留空则不画分组标题（生图那边只有一组，画出来是多余的）。
+   * refreshable 为真时，分组标题右侧多一个刷新按钮，点击时抛 refresh 事件。
    */
   groups: { type: Array, default: () => [] },
   disabled: { type: Boolean, default: false },
@@ -23,9 +24,11 @@ const props = defineProps({
   /** 触发器的悬停说明。 */
   hint: { type: String, default: '' },
   /** 触发器最左边加一个状态圆点（生图面板那种大号表单控件的样子）。 */
-  dot: { type: Boolean, default: false }
+  dot: { type: Boolean, default: false },
+  /** 刷新中：按钮转起来并禁用，免得连点。 */
+  refreshing: { type: Boolean, default: false }
 })
-const emit = defineEmits(['update:modelValue'])
+const emit = defineEmits(['update:modelValue', 'refresh'])
 
 const open = ref(false)
 const rootEl = ref(null)
@@ -199,7 +202,24 @@ onBeforeUnmount(() => {
       role="listbox"
     >
       <template v-for="(group, gi) in groups" :key="group.label || `g${gi}`">
-        <div v-if="group.label" class="tz-select__group">{{ group.label }}</div>
+        <div v-if="group.label || group.refreshable" class="tz-select__group">
+          <span class="tz-select__group-label">{{ group.label }}</span>
+          <!-- 平台那组的模型由后台维护，可能在你开着的时候被改动，给个就地重拉的口子 -->
+          <button
+            v-if="group.refreshable"
+            type="button"
+            class="tz-select__group-refresh"
+            :class="{ 'is-busy': refreshing }"
+            :disabled="refreshing"
+            :title="refreshing ? '正在拉取…' : '重新拉取后台的模型清单'"
+            @click.stop="emit('refresh')"
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+              <path d="M21 3v6h-6" />
+            </svg>
+          </button>
+        </div>
         <div
           v-for="option in group.options"
           :key="option.value"
@@ -315,11 +335,54 @@ onBeforeUnmount(() => {
 .tz-select__panel.is-down {
   top: calc(100% + 6px);
 }
+/* 分组标题行：左边是服务商名，右边可能挂一个刷新按钮 */
 .tz-select__group {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   padding: 6px 8px 3px;
   color: var(--tz-text-3);
   font-size: 11px;
   letter-spacing: 0.02em;
+}
+.tz-select__group-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tz-select__group-refresh {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin: -3px -2px -3px 0;
+  border-radius: 6px;
+  /* 比分组标题稍深一档：它是个能点的控件，不该读起来像标题的一部分 */
+  color: var(--tz-text-2);
+}
+.tz-select__group-refresh:hover:not(:disabled) {
+  background: var(--tz-panel-2);
+  color: var(--tz-text);
+}
+.tz-select__group-refresh:disabled {
+  cursor: default;
+}
+.tz-select__group-refresh svg {
+  width: 13px;
+  height: 13px;
+}
+/* 拉取中让图标转着，用户才知道点到了、正在等 */
+.tz-select__group-refresh.is-busy svg {
+  animation: tz-select-spin 0.8s linear infinite;
+}
+@keyframes tz-select-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 /* 关键的一行：模型名靠左、剩余次数靠右 */
 .tz-select__option {
