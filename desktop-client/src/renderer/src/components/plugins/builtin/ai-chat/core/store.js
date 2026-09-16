@@ -21,7 +21,9 @@ export const state = reactive({
   settings: {
     defaultProviderId: null,
     providers: [],
-    defaults: { ...DEFAULTS }
+    defaults: { ...DEFAULTS },
+    // 上次用过的模型（{ providerId, modelId }）：新会话接着用它，除非服务商或模型已经没了。
+    lastModel: null
   },
   sessions: [],
   activeId: null,
@@ -109,7 +111,9 @@ export function init(api) {
     defaultProviderId: settings.defaultProviderId || null,
     // 过滤掉历史版本可能存下来的平台服务商：它每次都由 syncPlatform 重新注入。
     providers: Array.isArray(settings.providers) ? settings.providers.filter((item) => item && item.kind !== 'platform') : [],
-    defaults: { ...DEFAULTS, ...(settings.defaults || {}) }
+    defaults: { ...DEFAULTS, ...(settings.defaults || {}) },
+    // 上次用过的模型；老版本存下来的那份里没有这一项，取不到就是 null（退回默认值那一层）。
+    lastModel: settings.lastModel && typeof settings.lastModel === 'object' ? settings.lastModel : null
   }
 
   state.sessions = Array.isArray(loadValue(KEYS.sessions, null))
@@ -261,9 +265,10 @@ export function activeModelOf(session) {
   if (!provider) return null
   let model = provider.models.find((m) => m.id === session.modelId)
   if (!model) {
-    model = provider.models[0] || null
-    if (model) session.modelId = model.id
-    else session.modelId = null
+    // 选中的模型没了（后台下架、或刚点了刷新）：换一个还在的。
+    // 生图模型不算数——拿它开会话，上游一定报错，和 pickModelId 保持同一套口径。
+    model = provider.models.filter((item) => item.kind !== 'image')[0] || null
+    session.modelId = model ? model.id : null
   }
   return { provider, model }
 }
@@ -315,6 +320,9 @@ export function contextStats(session) {
 // ---------------- 会话操作 ----------------
 
 function pickProviderId() {
+  // 上次用过的服务商还在，就接着用它：每回新建会话都退回平台、得重选一遍太烦。
+  const last = state.settings.lastModel
+  if (last && last.providerId && providerById(last.providerId)) return last.providerId
   // 平台服务商排在列表最前且登录即得，新会话优先用它：进来就能问，不必先去配一个自己的。
   const platform = state.settings.providers.find((p) => p.kind === 'platform')
   if (platform) return platform.id
@@ -323,9 +331,34 @@ function pickProviderId() {
   return state.settings.providers[0] ? state.settings.providers[0].id : null
 }
 
+/**
+ * 新会话用哪个模型。三层，越靠前越优先：
+ *   1. 上次用过的那个——用户刚选过，新建会话就该接着用，除非它或它的服务商已经没了；
+ *   2. 后台给平台服务商设的默认模型（服务端算好放在 state.platform.defaultModel 里）；
+ *   3. 第一个对话模型。
+ *
+ * 生图模型一律排除：它走的是另一条上游路径，拿去当会话模型一开口就报错。服务端算默认模型时
+ * 也是这么滤的，客户端这份清单里两者是混在一起的，不能直接取第一个。
+ * 自建服务商的模型没有 kind，会被全部保留。
+ */
 function pickModelId(providerId) {
   const provider = providerById(providerId)
-  return provider && provider.models.length ? provider.models[0].id : null
+  if (!provider) return null
+  const chatModels = provider.models.filter((item) => item.kind !== 'image')
+  // 这个服务商名下能用来对话的模型。
+  if (!chatModels.length) return null
+  const last = state.settings.lastModel
+  // 上次用过的那个模型。
+  if (last && last.providerId === providerId && last.modelId) {
+    const remembered = chatModels.find((item) => item.id === last.modelId)
+    if (remembered) return remembered.id
+  }
+  if (provider.kind === 'platform' && state.platform.defaultModel) {
+    const preferred = chatModels.find((item) => item.id === state.platform.defaultModel)
+    // 后台指定的默认模型；被下架或停用时这里就对不上，往下走。
+    if (preferred) return preferred.id
+  }
+  return chatModels[0].id
 }
 
 export function createSession() {
@@ -407,6 +440,10 @@ export function setSessionModel(session, modelId) {
   if (!session) return
   session.modelId = modelId || null
   session.updatedAt = ts()
+  // 用户选过的模型记下来，下次新建会话接着用它（见 pickModelId）。
+  if (session.modelId && session.providerId) {
+    state.settings.lastModel = { providerId: session.providerId, modelId: session.modelId }
+  }
   persistSoon()
 }
 
