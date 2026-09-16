@@ -180,13 +180,31 @@ onMounted(async () => {
             :scroll="{ x: 'max-content' }"
           >
             <a-table-column key="username" title="账号" data-index="username" />
-            <a-table-column key="count" title="次数" :width="110">
+            <a-table-column key="count" title="次数" :width="110" align="center">
               <template #default="{ record }">
                 <!-- 用量是按模型存的，服务端已按账号合并；逐模型的明细挂在悬停里 -->
-                <a-tooltip v-if="record.models && record.models.length" placement="right">
+                <a-tooltip
+                  v-if="record.models && record.models.length"
+                  placement="right"
+                  :overlay-style="{ maxWidth: '480px' }"
+                >
                   <template #title>
-                    <div v-for="m in record.models" :key="`${m.providerId}:${m.modelId}`" class="usage-model-line">
-                      {{ m.providerName ? `${m.providerName} · ` : '' }}{{ m.label }}：{{ m.count }} 次
+                    <div class="usage-pop">
+                      <div class="usage-pop__row usage-pop__row--head">
+                        <span>模型</span>
+                        <span class="usage-pop__num">次数</span>
+                      </div>
+                      <div v-for="m in record.models" :key="`${m.providerId}:${m.modelId}`" class="usage-pop__row">
+                        <span class="usage-pop__name">
+                          {{ m.label }}
+                          <em v-if="m.providerName">{{ m.providerName }}</em>
+                        </span>
+                        <span class="usage-pop__num">{{ m.count }}</span>
+                      </div>
+                      <div class="usage-pop__row usage-pop__row--total">
+                        <span>合计</span>
+                        <span class="usage-pop__num">{{ record.count }}</span>
+                      </div>
                     </div>
                   </template>
                   <span class="usage-count">{{ record.count }}</span>
@@ -243,9 +261,61 @@ onMounted(async () => {
   border-bottom: 1px dashed var(--border);
 }
 
-/* 悬停明细：一行一个模型 */
-.usage-model-line {
-  white-space: nowrap;
+/*
+ * 悬停明细：做成一张对齐的小表，别用一串「A · B：3 次」——
+ * 那样模型名长短不一，数字全错开，扫一眼看不出谁多谁少。
+ * 数字用等宽数字（tabular-nums），位数不同也能对齐。
+ */
+.usage-pop {
+  min-width: 200px;
+}
+
+.usage-pop__row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  /* 模型名可能很长（如 [稳定]deepseek-v4-flash-0731），挨着数字太挤 */
+  gap: 28px;
+}
+
+.usage-pop__row + .usage-pop__row {
+  margin-top: 3px;
+}
+
+.usage-pop__row--head {
+  margin-bottom: 5px;
+  padding-bottom: 5px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.18);
+  font-size: 11px;
+  opacity: 0.6;
+}
+
+.usage-pop__row--total {
+  margin-top: 5px;
+  padding-top: 5px;
+  border-top: 1px solid rgba(255, 255, 255, 0.18);
+  font-weight: 600;
+}
+
+/* 模型名过长时换行，服务商名跟在后面小一号 */
+.usage-pop__name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.usage-pop__name em {
+  margin-left: 8px;
+  font-size: 11px;
+  font-style: normal;
+  opacity: 0.6;
+}
+
+/* 次数自成一列：定宽 + 居中，表头与各行数字竖着对齐 */
+.usage-pop__num {
+  flex: none;
+  width: 56px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
 }
 
 .placeholder {
