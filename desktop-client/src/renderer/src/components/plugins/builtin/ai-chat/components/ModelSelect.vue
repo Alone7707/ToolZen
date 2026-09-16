@@ -26,21 +26,54 @@ const props = defineProps({
   /** 触发器最左边加一个状态圆点（生图面板那种大号表单控件的样子）。 */
   dot: { type: Boolean, default: false },
   /** 刷新中：按钮转起来并禁用，免得连点。 */
-  refreshing: { type: Boolean, default: false }
+  refreshing: { type: Boolean, default: false },
+  /** 顶部要不要一条搜索框。模型少的地方（生图）不摆，省得空占一行。 */
+  searchable: { type: Boolean, default: false },
+  /** 搜索框的占位文案。 */
+  searchPlaceholder: { type: String, default: '搜索模型…' }
 })
 const emit = defineEmits(['update:modelValue', 'refresh'])
 
 const open = ref(false)
 const rootEl = ref(null)
 const panelEl = ref(null)
+const listEl = ref(null)
+// 选项所在的滚动容器；粘性分组标题、键盘滚动都认它。
+const searchEl = ref(null)
+// 搜索输入框。
+const query = ref('')
+// 当前搜索词。
 // 键盘高亮的序号，按拉平后的顺序算；-1 表示没有高亮项。
 const activeIndex = ref(-1)
 const dropUp = ref(true)
 // 浮层能占的高度，展开时按当前位置算一次。
 const panelMaxHeight = ref(264)
 
+/** 这一项是否命中搜索词。模型显示名与上游模型名都算——用户记得住哪个就搜哪个。 */
+function optionMatches(option, keyword) {
+  const label = String(option.label || '').toLowerCase()
+  // 模型显示名。
+  const id = String(option.value || '').split('::').pop().toLowerCase()
+  // 上游模型名（值形如 `服务商ID::模型ID`）。
+  return label.includes(keyword) || id.includes(keyword)
+}
+
+/** 过滤后的分组；没搜时就原样。命不中的整组不画，免得留一串空标题。 */
+const visibleGroups = computed(() => {
+  const keyword = query.value.trim().toLowerCase()
+  if (!keyword) return props.groups
+  return props.groups
+    .map((group) => {
+      // 分组名（服务商名）命中的话整组留下：搜「平台内置」就该把这组模型全列出来，
+      // 而不是一个都不剩——用户记得住服务商名、未必记得住具体模型叫什么。
+      if (String(group.label || '').toLowerCase().includes(keyword)) return group
+      return { ...group, options: (group.options || []).filter((option) => optionMatches(option, keyword)) }
+    })
+    .filter((group) => group.options.length > 0)
+})
+
 /** 拉平成一维：上下键和高亮都按这个顺序走，不用管它落在哪一组里。 */
-const flatOptions = computed(() => props.groups.flatMap((group) => group.options || []))
+const flatOptions = computed(() => visibleGroups.value.flatMap((group) => group.options || []))
 
 /** 当前选中项；值对不上（模型被下架了）就返回 null，触发器显示占位文案。 */
 const selected = computed(() => flatOptions.value.find((item) => item.value === props.modelValue) || null)
@@ -52,9 +85,9 @@ function indexOfValue(value) {
 
 /** 把高亮项滚进可视区，键盘翻到列表外时不至于「没反应」。 */
 function scrollActiveIntoView() {
-  const panel = panelEl.value
-  if (!panel || activeIndex.value < 0) return
-  const node = panel.querySelector(`[data-index="${activeIndex.value}"]`)
+  const list = listEl.value
+  if (!list || activeIndex.value < 0) return
+  const node = list.querySelector(`[data-index="${activeIndex.value}"]`)
   if (node && typeof node.scrollIntoView === 'function') node.scrollIntoView({ block: 'nearest' })
 }
 
@@ -71,16 +104,21 @@ async function openPanel() {
     // 所以窗口矮的时候把浮层压到放得下的高度，让它自己滚，而不是被裁掉一半。
     panelMaxHeight.value = Math.max(150, Math.min(264, (dropUp.value ? above : below) - 14))
   }
+  query.value = ''
   open.value = true
   const current = indexOfValue(props.modelValue)
   activeIndex.value = current >= 0 ? current : 0
   await nextTick()
+  // 有搜索框就把光标放进去：想筛就打字，不想筛直接上下键也行（键盘事件冒泡到根节点统一处理）。
+  if (props.searchable && searchEl.value) searchEl.value.focus()
   scrollActiveIntoView()
 }
 
 function close() {
   open.value = false
   activeIndex.value = -1
+  // 收起时清掉搜索词：下次打开又看到完整清单，而不是上次筛剩下的。
+  query.value = ''
 }
 
 function toggle() {
@@ -111,19 +149,23 @@ async function move(step) {
 function onKeydown(event) {
   if (props.disabled) return
   const key = event.key
+  // 焦点在搜索框里时，空格与 Home/End 得留给输入本身（打空格、跳到行首行尾），
+  // 上下键和回车则照旧用来在列表里走并选中——这也是各家可搜索下拉的通行做法。
+  const typing = event.target instanceof HTMLInputElement
   if (key === 'ArrowDown' || key === 'ArrowUp') {
     event.preventDefault()
     void move(key === 'ArrowDown' ? 1 : -1)
     return
   }
   if (key === 'Home' || key === 'End') {
-    if (!open.value) return
+    if (typing || !open.value) return
     event.preventDefault()
     activeIndex.value = key === 'Home' ? 0 : flatOptions.value.length - 1
     void nextTick(scrollActiveIntoView)
     return
   }
   if (key === 'Enter' || key === ' ') {
+    if (key === ' ' && typing) return
     event.preventDefault()
     if (!open.value) void openPanel()
     else pick(flatOptions.value[activeIndex.value])
@@ -151,8 +193,22 @@ watch(open, (value) => {
 })
 
 // 选项没了（换了账号 / 后台下架）就把浮层关掉，别留个空壳浮在界面上。
-watch(flatOptions, (list) => {
-  if (open.value && !list.length) close()
+// 认的是原始分组而不是过滤后的：搜索没命中时过滤结果也是空的，那种情况该留在原地提示「没找到」，
+// 不能把浮层一起收掉。
+watch(
+  () => props.groups,
+  (list) => {
+    if (open.value && !list.length) close()
+  }
+)
+
+// 换了搜索词就重新从头开始：高亮落在第一条命中项上，列表也滚回顶部，
+// 否则上一个词留下的高亮位置在新结果里毫无意义（甚至越界）。
+watch(query, async () => {
+  if (!open.value) return
+  activeIndex.value = 0
+  await nextTick()
+  if (listEl.value) listEl.value.scrollTop = 0
 })
 
 // 展开着的时候被禁用（开始生成回复了），顺手收起来：留在那儿也点不动了。
@@ -196,57 +252,86 @@ onBeforeUnmount(() => {
     <div
       v-if="open"
       ref="panelEl"
-      class="tz-select__panel plugin-scroll"
+      class="tz-select__panel"
       :class="dropUp ? 'is-up' : 'is-down'"
       :style="{ maxHeight: `${panelMaxHeight}px` }"
       role="listbox"
     >
-      <template v-for="(group, gi) in groups" :key="group.label || `g${gi}`">
-        <div v-if="group.label || group.refreshable" class="tz-select__group">
-          <span class="tz-select__group-label">{{ group.label }}</span>
-          <!-- 平台那组的模型由后台维护，可能在你开着的时候被改动，给个就地重拉的口子 -->
-          <button
-            v-if="group.refreshable"
-            type="button"
-            class="tz-select__group-refresh"
-            :class="{ 'is-busy': refreshing }"
-            :disabled="refreshing"
-            :title="refreshing ? '正在拉取…' : '重新拉取后台的模型清单'"
-            @click.stop="emit('refresh')"
+      <!-- 搜索框摆在滚动区之外：列表滚到底也还看得见、点得到 -->
+      <div v-if="searchable" class="tz-select__search">
+        <svg class="tz-select__search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="11" cy="11" r="7" />
+          <path d="m20 20-3.5-3.5" />
+        </svg>
+        <input
+          ref="searchEl"
+          v-model="query"
+          class="tz-select__search-input"
+          type="text"
+          autocomplete="off"
+          spellcheck="false"
+          :placeholder="searchPlaceholder"
+          aria-label="搜索模型"
+        />
+        <button v-if="query" type="button" class="tz-select__search-clear" title="清空" @click="query = ''">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M18 6 6 18" />
+            <path d="m6 6 12 12" />
+          </svg>
+        </button>
+      </div>
+
+      <div ref="listEl" class="tz-select__list plugin-scroll">
+        <template v-for="(group, gi) in visibleGroups" :key="group.label || `g${gi}`">
+          <div v-if="group.label || group.refreshable" class="tz-select__group">
+            <span class="tz-select__group-label">{{ group.label }}</span>
+            <!-- 平台那组的模型由后台维护，可能在你开着的时候被改动，给个就地重拉的口子 -->
+            <button
+              v-if="group.refreshable"
+              type="button"
+              class="tz-select__group-refresh"
+              :class="{ 'is-busy': refreshing }"
+              :disabled="refreshing"
+              :title="refreshing ? '正在拉取…' : '重新拉取后台的模型清单'"
+              @click.stop="emit('refresh')"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+                <path d="M21 3v6h-6" />
+              </svg>
+            </button>
+          </div>
+          <div
+            v-for="option in group.options"
+            :key="option.value"
+            class="tz-select__option"
+            :class="{
+              'is-active': indexOfValue(option.value) === activeIndex,
+              'is-selected': option.value === modelValue,
+              'is-disabled': option.disabled
+            }"
+            :data-index="indexOfValue(option.value)"
+            role="option"
+            :aria-selected="option.value === modelValue ? 'true' : 'false'"
+            :title="option.title || ''"
+            @mouseenter="activeIndex = indexOfValue(option.value)"
+            @click="pick(option)"
           >
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M21 12a9 9 0 1 1-2.64-6.36" />
-              <path d="M21 3v6h-6" />
-            </svg>
-          </button>
+            <span class="tz-select__label">{{ option.label }}{{ option.mark || '' }}</span>
+            <span
+              v-if="option.note"
+              class="tz-select__note"
+              :class="`is-${option.noteTone || 'muted'}`"
+            >
+              {{ option.note }}
+            </span>
+          </div>
+        </template>
+        <!-- 搜不到和真没有是两回事，文案分开说，免得让人以为模型被删了 -->
+        <div v-if="!flatOptions.length" class="tz-select__empty">
+          {{ query.trim() ? `没有匹配「${query.trim()}」的模型` : '没有可用的模型' }}
         </div>
-        <div
-          v-for="option in group.options"
-          :key="option.value"
-          class="tz-select__option"
-          :class="{
-            'is-active': indexOfValue(option.value) === activeIndex,
-            'is-selected': option.value === modelValue,
-            'is-disabled': option.disabled
-          }"
-          :data-index="indexOfValue(option.value)"
-          role="option"
-          :aria-selected="option.value === modelValue ? 'true' : 'false'"
-          :title="option.title || ''"
-          @mouseenter="activeIndex = indexOfValue(option.value)"
-          @click="pick(option)"
-        >
-          <span class="tz-select__label">{{ option.label }}{{ option.mark || '' }}</span>
-          <span
-            v-if="option.note"
-            class="tz-select__note"
-            :class="`is-${option.noteTone || 'muted'}`"
-          >
-            {{ option.note }}
-          </span>
-        </div>
-      </template>
-      <div v-if="!flatOptions.length" class="tz-select__empty">没有可用的模型</div>
+      </div>
     </div>
   </div>
 </template>
@@ -320,9 +405,12 @@ onBeforeUnmount(() => {
   position: absolute;
   left: 0;
   z-index: 40;
+  display: flex;
+  flex-direction: column;
   min-width: 100%;
   max-width: 340px;
-  overflow-y: auto;
+  /* 滚动交给里面那层：搜索框要一直看得见，分组标题要能粘在它的正下方 */
+  overflow: hidden;
   padding: 4px;
   border: 1px solid var(--tz-border);
   border-radius: 10px;
@@ -335,13 +423,71 @@ onBeforeUnmount(() => {
 .tz-select__panel.is-down {
   top: calc(100% + 6px);
 }
-/* 分组标题行：左边是服务商名，右边可能挂一个刷新按钮 */
+/* 搜索框固定在滚动区之外：列表滚到底它还在 */
+.tz-select__search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  /* 负外边距抵消面板的 padding，让下面那条分隔线通到浮层两边 */
+  margin: -4px -4px 4px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--tz-border);
+  color: var(--tz-text-3);
+}
+.tz-select__search-icon {
+  flex: none;
+  width: 13px;
+  height: 13px;
+}
+.tz-select__search-input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: none;
+  color: var(--tz-text);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.tz-select__search-input::placeholder {
+  color: var(--tz-text-3);
+}
+.tz-select__search-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  color: var(--tz-text-3);
+}
+.tz-select__search-clear:hover {
+  background: var(--tz-panel-2);
+  color: var(--tz-text);
+}
+.tz-select__search-clear svg {
+  width: 11px;
+  height: 11px;
+}
+/* 选项区：唯一滚动的地方 */
+.tz-select__list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+/* 分组标题：粘在列表顶部。模型一多就得滚，滚下去之后得知道自己在哪个服务商底下 */
 .tz-select__group {
+  position: sticky;
+  top: 0;
+  z-index: 1;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
   padding: 6px 8px 3px;
+  /* 粘住时必须是不透明底，不然下面的行会透上来 */
+  background: var(--tz-panel);
   color: var(--tz-text-3);
   font-size: 11px;
   letter-spacing: 0.02em;

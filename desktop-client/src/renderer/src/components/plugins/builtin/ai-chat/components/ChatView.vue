@@ -867,6 +867,7 @@ function tokenTitle(msg) {
                 :refreshing="refreshingModels"
                 placeholder="选择模型…"
                 hint="服务商 · 模型"
+                searchable
                 @refresh="refreshPlatformModels"
               />
               <EffortSlider v-if="canReasoning" v-model="reasoningEffort" />

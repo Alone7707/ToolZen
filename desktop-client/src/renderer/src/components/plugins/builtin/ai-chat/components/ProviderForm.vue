@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // @ts-nocheck —— 实现从独立插件工程整体搬来，保持原样不做类型检查，只要求能被解析与引用。
-import { computed, reactive, ref } from 'vue'
+import { computed, nextTick, reactive, ref } from 'vue'
 import { KIND_META, KIND_ORDER, PROVIDER_PRESETS, presetProvider, blankProvider, kindMeta } from '../core/presets'
 import { testProvider, listProviderModels } from '../core/providers'
 import { toast } from '../core/toast'
@@ -46,6 +46,20 @@ const modelsLoading = ref(false)
 const pickOpen = ref(false)
 const pickForRow = ref(null)
 const pickPos = ref({ top: 0, left: 0 })
+const pickQuery = ref('')
+// 候选列表的搜索词。候选动辄几十上百个（上游 /models 全量返回），没有搜索只能一路翻。
+const pickSearchEl = ref(null)
+// 搜索输入框，展开时把光标放进去。
+
+/** 过滤后的候选：显示名与模型 ID 都算，用户记得住哪个就搜哪个。 */
+const pickCandidates = computed(() => {
+  const keyword = pickQuery.value.trim().toLowerCase()
+  // 当前搜索词。
+  if (!keyword) return candidateModels.value
+  return candidateModels.value.filter(
+    (item) => String(item.label || '').toLowerCase().includes(keyword) || String(item.id || '').toLowerCase().includes(keyword)
+  )
+})
 let lastBaseWhenKindChanged = ''
 
 // 用户修改 kind 后,若地址仍是上个协议的示例,清空以免误配
@@ -124,12 +138,17 @@ function onTogglePick(event, index) {
     ? { up: true, bottom: window.innerHeight - rect.top + GAP, left, maxHeight }
     : { up: false, top: rect.bottom + GAP, left, maxHeight }
   pickForRow.value = index
+  pickQuery.value = ''
   pickOpen.value = true
+  // 展开后把光标放进搜索框：想筛就打字，不想筛直接点也行。
+  void nextTick(() => pickSearchEl.value?.focus())
 }
 
 function closePick() {
   pickOpen.value = false
   pickForRow.value = null
+  // 收起时清掉搜索词，下次打开又是完整清单。
+  pickQuery.value = ''
 }
 
 /** 卡片滚动时收起候选弹层,避免锚点错位。 */
@@ -422,9 +441,33 @@ async function onTest() {
       :style="pickStyle"
     >
       <div class="plugin-pform__pick-title">候选模型 · 点击填入本行</div>
+      <!-- 上游 /models 常常一次回几十上百个，没有搜索只能一路翻 -->
+      <div class="plugin-pform__pick-search">
+        <svg class="plugin-pform__pick-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="11" cy="11" r="7" />
+          <path d="m20 20-3.5-3.5" />
+        </svg>
+        <input
+          ref="pickSearchEl"
+          v-model="pickQuery"
+          class="plugin-pform__pick-search-input"
+          type="text"
+          autocomplete="off"
+          spellcheck="false"
+          placeholder="搜索模型…"
+          aria-label="搜索模型"
+          @keydown.escape.stop="closePick"
+        />
+        <button v-if="pickQuery" type="button" class="plugin-pform__pick-search-clear" title="清空" @click.stop="pickQuery = ''">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M18 6 6 18" />
+            <path d="m6 6 12 12" />
+          </svg>
+        </button>
+      </div>
       <div class="plugin-pform__pick-list plugin-scroll">
         <button
-          v-for="c in candidateModels"
+          v-for="c in pickCandidates"
           :key="c.id"
           type="button"
           class="plugin-pform__pick-item"
@@ -433,6 +476,7 @@ async function onTest() {
           <span class="plugin-pform__pick-label">{{ c.label || c.id }}</span>
           <span class="plugin-pform__pick-id">{{ c.id }}</span>
         </button>
+        <p v-if="!pickCandidates.length" class="plugin-pform__pick-empty">没有匹配「{{ pickQuery.trim() }}」的模型</p>
       </div>
     </div>
   </div>
@@ -592,6 +636,58 @@ async function onTest() {
   border-bottom: 1px solid var(--tz-border);
   background: var(--tz-panel-3);
   flex: none;
+}
+/* 搜索框固定在滚动区之外，列表翻到底也还看得见 */
+.plugin-pform__pick-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--tz-border);
+  color: var(--tz-text-3);
+}
+.plugin-pform__pick-search-icon {
+  flex: none;
+  width: 13px;
+  height: 13px;
+}
+.plugin-pform__pick-search-input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: none;
+  color: var(--tz-text);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.plugin-pform__pick-search-input::placeholder {
+  color: var(--tz-text-3);
+}
+.plugin-pform__pick-search-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  color: var(--tz-text-3);
+}
+.plugin-pform__pick-search-clear:hover {
+  background: var(--tz-panel-2);
+  color: var(--tz-text);
+}
+.plugin-pform__pick-search-clear svg {
+  width: 11px;
+  height: 11px;
+}
+.plugin-pform__pick-empty {
+  margin: 0;
+  padding: 14px 10px;
+  color: var(--tz-text-3);
+  font-size: 12px;
+  text-align: center;
 }
 .plugin-pform__pick-list {
   flex: 1 1 auto;
