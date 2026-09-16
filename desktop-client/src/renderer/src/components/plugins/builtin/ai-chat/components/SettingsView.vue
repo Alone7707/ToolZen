@@ -146,7 +146,7 @@ async function runTest(provider) {
         <div class="plugin-sec__meta">
           <p class="plugin-sec__kicker">01 · 会话偏好</p>
           <h2 class="plugin-sec__title">默认参数</h2>
-          <p class="plugin-sec__desc">这些配置只用于新建会话,已有会话仍可在聊天页单独调整。</p>
+          <p class="plugin-sec__desc">这些配置只用于新建会话,改动不会回头改已有会话。</p>
         </div>
         <div class="plugin-sec__panel">
           <div class="plugin-fields">
