@@ -673,6 +673,10 @@ type ToolZenApi = {
   hashText: (payload: { algorithm: string; text: string }) => Promise<string>
   /** 为已安装且启用的插件打开受控独立窗口。 */
   openPluginWindow: (payload: PluginWindowOpenPayload) => Promise<boolean>
+  /** 把插件已开着的独立窗口调到前面；返回是否命中（没命中就该在主窗体里打开）。 */
+  enterPluginWindow: (payload: { pluginCode: string; initialText?: string }) => Promise<boolean>
+  /** 监听主窗体推给本窗口的进入文本（插件已开着时再点「进入」）。 */
+  onPluginWindowEnterText: (callback: (text: string) => void) => () => void
   /** 获取主进程绑定到当前独立窗口的插件上下文。 */
   getPluginWindowContext: () => Promise<PluginWindowContext | null>
   /** 获取当前独立插件窗口的最大化状态。 */

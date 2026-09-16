@@ -29,6 +29,9 @@ onMounted(() => {
   // 内置插件直接用 window.toolzen：与远程插件拿到的是同一套能力，只是不必再经 props 转发一层。
   const host = typeof window !== 'undefined' ? window.toolzen : null
   init(host)
+  // 每次进来都回到对话页。上次离开时可能停在设置或生图上，重新进来还停在那儿，
+  // 看起来就像「没退出去」——插件本身没有「上次看到哪」这回事。
+  state.view = 'chat'
   // 插件里的短提示走宿主的状态条：BuiltinPluginHost 把 status 事件接到了主窗体的 setStatus 上。
   // 换掉 init 里注入的宿主对象，是为了让 toast 落到这条通道而不是插件自己的页内浮层。
   setToastApi({ toast: (message) => emit('status', String(message)) })

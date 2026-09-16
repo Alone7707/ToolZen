@@ -5264,6 +5264,8 @@ function resolveIndependentWindowInitialBounds(senderId: number | null, width: n
 async function openPluginWindow(senderId: number, payload: PluginWindowOpenPayload | null | undefined): Promise<boolean> {
   const request = resolvePluginWindowRequest(senderId, payload)
   // 校验并规范化后的独立窗口请求。
+  // 这个插件已经开着独立窗口了就把它调到前面，不再叠一个：同一插件只该有一个窗口。
+  if (focusPluginWindow(request.context.pluginCode, request.context.initialText)) return true
   const initialBounds = resolveIndependentWindowInitialBounds(senderId, request.width, request.height)
   // 跟随发起窗口所在显示器的独立窗口初始位置与尺寸。
   const pluginWindow = new BrowserWindow({
@@ -5330,6 +5332,40 @@ function findPluginWindow(senderId: number): BrowserWindow | null {
   const pluginWindow = BrowserWindow.getAllWindows().find((candidate) => candidate.webContents.id === senderId)
   // 与 IPC 发送者及可信插件上下文同时匹配的独立窗口。
   return pluginWindow && !pluginWindow.isDestroyed() ? pluginWindow : null
+}
+
+/**
+ * 按插件编码找出它当前开着的独立窗口。
+ *
+ * 一个插件同时只留一个独立窗口：重复点「进入」不该叠出第二个，两边各改各的反而乱。
+ * 同 code 可能命中多个（比如调试插件重载后留下的旧窗），取第一个活着的。
+ */
+function findPluginWindowByCode(pluginCode: string): BrowserWindow | null {
+  const code = String(pluginCode || '')
+  if (!code) return null
+  for (const [contentsId, context] of pluginWindowContexts) {
+    if (context.pluginCode !== code) continue
+    const pluginWindow = BrowserWindow.getAllWindows().find((candidate) => candidate.webContents.id === contentsId)
+    if (pluginWindow && !pluginWindow.isDestroyed()) return pluginWindow
+  }
+  return null
+}
+
+/**
+ * 把某个插件已开着的独立窗口调到前面，并把这次要带的文本推给它。
+ *
+ * 返回是否命中。没命中说明这个插件眼下没有独立窗口，调用方该走「在主窗体里打开」那条路。
+ * 文本为空就不推：免得把窗口里正在写的内容无谓地覆盖掉。
+ */
+function focusPluginWindow(pluginCode: string, initialText = ''): boolean {
+  const pluginWindow = findPluginWindowByCode(pluginCode)
+  if (!pluginWindow) return false
+  if (pluginWindow.isMinimized()) pluginWindow.restore()
+  pluginWindow.show()
+  pluginWindow.focus()
+  const text = String(initialText || '')
+  if (text) pluginWindow.webContents.send('plugin-window:enter-text', text)
+  return true
 }
 
 /**
@@ -8659,6 +8695,10 @@ function registerIpc(): void {
     return createHash(algorithm).update(payload.text, 'utf8').digest('hex')
   })
   ipcMain.handle('plugin-window:open', (event, payload: PluginWindowOpenPayload) => openPluginWindow(event.sender.id, payload))
+  ipcMain.handle('plugin-window:enter', (_event, payload: { pluginCode?: unknown; initialText?: unknown } | null | undefined) =>
+    focusPluginWindow(String(payload?.pluginCode || ''), String(payload?.initialText || ''))
+  )
+  // 已在独立窗口里开着的插件，主窗体这边点「进入」时改走这条：把它调到前面，不在主窗体里再开一份。
   ipcMain.handle('plugin-window:context', (event) => pluginWindowContexts.get(event.sender.id) || null)
   ipcMain.handle('plugin-window:state', (event) => getPluginWindowState(event.sender.id))
   ipcMain.handle('plugin-window:minimize', (event) => minimizePluginWindow(event.sender.id))

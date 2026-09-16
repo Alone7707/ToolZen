@@ -707,6 +707,9 @@ function createBrowserApi(): ToolZenApi {
       return Array.from(new Uint8Array(digest)).map((byte) => byte.toString(16).padStart(2, '0')).join('')
     },
     openPluginWindow: async () => false,
+    // 浏览器预览没有独立窗口，永远「没命中」，主窗体照常在页内打开插件。
+    enterPluginWindow: async () => false,
+    onPluginWindowEnterText: (_callback) => () => undefined,
     getPluginWindowContext: async () => null,
     getPluginWindowState: async () => ({ maximized: false }),
     minimizePluginWindow: async () => false,

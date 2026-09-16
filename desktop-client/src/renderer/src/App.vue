@@ -3058,6 +3058,10 @@ function getPluginIconUrl(plugin: PluginRecord): string | undefined {
  * enterAction 为 feature cmds 命中信息（省略时按纯打开/文本进入构造）。
  */
 async function openPlugin(code: string, seedText = '', enterAction?: PluginEnterAction): Promise<void> {
+  // 这个插件要是已经开成独立窗口了，就把它调到前面，主窗体这边什么都不做：
+  // 再开一份的话两边各改各的（会话、草稿都不互通），用户会以为哪边坏了。
+  // 放在 encoding_assistant 那个分支之前——它也是能分离的。
+  if (await window.toolzen.enterPluginWindow({ pluginCode: code, initialText: seedText.trim() })) return
   if (code === 'encoding_assistant') {
     await openEncodingAssistant(encodingOperation.value, seedText)
     return

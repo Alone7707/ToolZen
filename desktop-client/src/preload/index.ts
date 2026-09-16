@@ -186,6 +186,15 @@ const api = {
   hashText: (payload: { algorithm: string; text: string }) => invoke('encoding:hash', payload),
   /** 为已安装且启用的插件打开受控独立窗口。 */
   openPluginWindow: (payload: unknown) => invoke('plugin-window:open', payload),
+  /** 把插件已开着的独立窗口调到前面；返回是否命中（没命中就该在主窗体里打开）。 */
+  enterPluginWindow: (payload: { pluginCode: string; initialText?: string }) => invoke('plugin-window:enter', payload),
+  /** 监听主窗体推给本窗口的进入文本（插件已开着时再点「进入」）。 */
+  onPluginWindowEnterText: (callback: (text: string) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, text: string) => callback(String(text || ''))
+    // 进入文本监听器。
+    ipcRenderer.on('plugin-window:enter-text', listener)
+    return () => ipcRenderer.removeListener('plugin-window:enter-text', listener)
+  },
   /** 获取当前独立插件窗口的可信上下文。 */
   getPluginWindowContext: () => invoke('plugin-window:context'),
   /** 获取当前独立插件窗口的原生状态。 */

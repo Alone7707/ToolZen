@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import StatusToast from './components/common/StatusToast.vue'
 import BuiltinPluginHost from './components/plugins/BuiltinPluginHost.vue'
 import RemotePluginHost from './components/plugins/RemotePluginHost.vue'
@@ -30,6 +30,8 @@ let removeThemeSettingChangedListener: (() => void) | null = null
 // 应用主题设置监听器清理方法。
 let removePluginWindowMaximizedListener: (() => void) | null = null
 // 独立插件窗口最大化状态监听器清理方法。
+let removeEnterTextListener: (() => void) | null = null
+// 进入文本监听器清理方法。
 const themeClass = computed(() => context.value?.theme === 'system' ? systemTheme.value : context.value?.theme || systemTheme.value)
 // 独立窗口最终使用的主题。
 const encodingOperation = computed<EncodingOperation>(() => {
@@ -42,9 +44,13 @@ const encodingInput = ref('')
 // 独立编码助手输入。
 const encodingOutput = ref('')
 // 独立编码助手输出。
+const enterText = ref('')
+// 当前要带给插件的进入文本：先取打开窗口时那份，之后主窗体再推来一段就换成新的。
+// 插件那边监听的是 initialText 这个 prop，值一变它自己会把文本追加进输入框。
+watch(context, (value) => { enterText.value = String(value?.initialText || '') }, { immediate: true })
 const enterAction = computed<PluginEnterAction>(() => {
-  const payload = context.value?.initialText || ''
-  // 独立插件进入时携带的内容。
+  const payload = enterText.value
+  // 独立插件进入时携带的内容（主窗体后来又推来一段时，这里也跟着变）。
   return { code: context.value?.featureCode || 'main', type: payload ? 'text' : 'open', payload }
 })
 // 第三方插件进入动作。
@@ -105,6 +111,9 @@ onMounted(() => {
   removePluginWindowMaximizedListener = window.toolzen.onPluginWindowMaximizedChanged((maximized) => {
     isMaximized.value = maximized
   })
+  removeEnterTextListener = window.toolzen.onPluginWindowEnterText((text) => {
+    enterText.value = text
+  })
   void initializePluginWindow()
 })
 
@@ -115,6 +124,8 @@ onUnmounted(() => {
   removeSystemThemeChangedListener = null
   removePluginWindowMaximizedListener?.()
   removePluginWindowMaximizedListener = null
+  removeEnterTextListener?.()
+  removeEnterTextListener = null
 })
 </script>
 
@@ -150,7 +161,7 @@ onUnmounted(() => {
         v-model:input="encodingInput"
         v-model:output="encodingOutput"
         :operation="encodingOperation"
-        :initial-text="context.initialText"
+        :initial-text="enterText"
         detached
         @status="setStatus"
       />
@@ -158,7 +169,7 @@ onUnmounted(() => {
         v-else-if="context.pluginType === 'builtin'"
         class="builtin-plugin-page-host"
         :plugin-code="context.pluginCode"
-        :initial-text="context.initialText"
+        :initial-text="enterText"
         detached
         @status="setStatus"
       />
@@ -172,7 +183,7 @@ onUnmounted(() => {
         :plugin-type="context.pluginType"
         :config="context.config"
         :permissions="context.permissions"
-        :initial-text="context.initialText"
+        :initial-text="enterText"
         :enter-action="enterAction"
         :dark="themeClass === 'dark'"
         detached
