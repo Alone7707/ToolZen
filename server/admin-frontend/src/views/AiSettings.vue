@@ -168,7 +168,7 @@ onMounted(async () => {
 
           <div v-if="usage" class="usage-summary">
             <span>{{ usage.userCount }} 个账号 · 合计 {{ usage.totalUsed }} 次</span>
-            <span class="muted">额度 {{ usage.dailyFreeLimit }} 次/人/天</span>
+            <span class="muted">每个模型 {{ usage.dailyFreeLimit }} 次/天（未单独设定时）</span>
           </div>
 
           <a-table
@@ -180,7 +180,20 @@ onMounted(async () => {
             :scroll="{ x: 'max-content' }"
           >
             <a-table-column key="username" title="账号" data-index="username" />
-            <a-table-column key="count" title="次数" data-index="count" :width="90" />
+            <a-table-column key="count" title="次数" :width="110">
+              <template #default="{ record }">
+                <!-- 用量是按模型存的，服务端已按账号合并；逐模型的明细挂在悬停里 -->
+                <a-tooltip v-if="record.models && record.models.length" placement="right">
+                  <template #title>
+                    <div v-for="m in record.models" :key="`${m.providerId}:${m.modelId}`" class="usage-model-line">
+                      {{ m.providerName ? `${m.providerName} · ` : '' }}{{ m.label }}：{{ m.count }} 次
+                    </div>
+                  </template>
+                  <span class="usage-count">{{ record.count }}</span>
+                </a-tooltip>
+                <span v-else>{{ record.count }}</span>
+              </template>
+            </a-table-column>
             <a-table-column key="updatedAt" title="最后使用" :width="200">
               <template #default="{ record }">{{ formatTime(record.updatedAt) }}</template>
             </a-table-column>
@@ -222,6 +235,17 @@ onMounted(async () => {
 
 .usage-summary .muted {
   color: var(--text-dim);
+}
+
+/* 次数那格：有明细可看时给个可悬停的暗示 */
+.usage-count {
+  cursor: help;
+  border-bottom: 1px dashed var(--border);
+}
+
+/* 悬停明细：一行一个模型 */
+.usage-model-line {
+  white-space: nowrap;
 }
 
 .placeholder {

@@ -654,12 +654,23 @@ export async function saveSystemSettings(patch: Record<string, string | null>): 
 }
 
 /** 平台 AI 服务某一天的一条用户用量。 */
+/** 后台用量表里某个账号在某个模型上的明细。 */
+export type AiChatUsageModelItem = {
+  providerId: number
+  providerName: string
+  modelId: string
+  label: string
+  count: number
+}
+
 export type AiChatUsageItem = {
   userId: number
   username: string
   count: number
   lastIp: string
   updatedAt: string
+  /** 逐模型的明细，按次数倒序；悬停「次数」时展开。 */
+  models: AiChatUsageModelItem[]
 }
 
 /** 平台 AI 服务某一天的用量快照。 */

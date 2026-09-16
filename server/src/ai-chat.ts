@@ -85,12 +85,23 @@ export type AiChatConfigPayload = {
 }
 
 /** 后台用量表的一行。 */
+/** 某个账号今天在某个模型上的用量，后台悬停看明细用。 */
+export type AiChatUsageModelRow = {
+  providerId: number
+  providerName: string
+  modelId: string
+  label: string
+  count: number
+}
+
 export type AiChatUsageRow = {
   userId: number
   username: string
   count: number
   lastIp: string
   updatedAt: string
+  /** 逐模型的明细，按次数倒序。 */
+  models: AiChatUsageModelRow[]
 }
 
 /** 当前用量日期，按服务器本地时区取自然日。 */
@@ -1315,29 +1326,66 @@ export function registerAiChatRoutes(app: Express, dependencies: AiChatRouteDepe
       // 要查询的日期，缺省是今天。
       const db = getDb()
       // 当前数据库客户端。
-      const rows = await db.query<{ user_id: number; count: number; last_ip: string | null; updated_at: string; username: string | null }>(
-        `SELECT u.user_id, u.count, u.last_ip, u.updated_at, s.username
+      // 用量表是按 (账号, 日期, 服务商, 模型) 存的，同一账号用了几个模型就有几行。
+      // 这里连同服务商与模型一起取出来，按账号合并成一条，逐模型明细挂到 models 上给悬停看。
+      const rows = await db.query<{ user_id: number; provider_id: number; model_id: string; count: number; last_ip: string | null; updated_at: string; username: string | null }>(
+        `SELECT u.user_id, u.provider_id, u.model_id, u.count, u.last_ip, u.updated_at, s.username
            FROM ai_chat_usage u
            LEFT JOIN users s ON s.id = u.user_id
-          WHERE u.usage_date = ?
-          ORDER BY u.count DESC
-          LIMIT 100`,
+          WHERE u.usage_date = ?`,
         [date]
       )
-      const items: AiChatUsageRow[] = rows.map((row) => ({
-        userId: Number(row.user_id),
-        username: row.username || `#${row.user_id}`,
-        count: Number(row.count || 0),
-        lastIp: row.last_ip || '',
-        updatedAt: String(row.updated_at || '')
-      }))
-      const totalUsed = items.reduce((sum, item) => sum + item.count, 0)
-      // 当天总调用次数。
+      // 用量表只存模型 ID，显示名得回服务商配置里取。停用的服务商也一起取：
+      // 它名下的调用确实发生过，不该在明细里变成一个光秃秃的 ID。
+      const providers = await readProviders(db)
+      const names = new Map<string, { providerName: string; label: string }>()
+      for (const provider of providers) {
+        for (const model of provider.models) {
+          names.set(`${provider.id}:${model.id}`, { providerName: provider.name, label: model.label || model.id })
+        }
+      }
+
+      const merged = new Map<number, AiChatUsageRow>()
+      // 按账号合并后的用量。
+      for (const row of rows) {
+        const userId = Number(row.user_id)
+        // 这一行的账号。
+        const current = merged.get(userId) || { userId, username: row.username || `#${userId}`, count: 0, lastIp: '', updatedAt: '', models: [] }
+        // 该账号已累计的用量。
+        const count = Number(row.count || 0)
+        current.count += count
+        // 「最后使用」取这个账号名下最晚的那一次，IP 跟着那一次走。
+        const updatedAt = String(row.updated_at || '')
+        if (updatedAt > current.updatedAt) {
+          current.updatedAt = updatedAt
+          current.lastIp = row.last_ip || ''
+        }
+        const key = `${Number(row.provider_id)}:${String(row.model_id || '')}`
+        // 服务商与模型名；配置里已经删掉的那个会取不到，退回原始 ID。
+        const named = names.get(key)
+        current.models.push({
+          providerId: Number(row.provider_id),
+          providerName: named ? named.providerName : '',
+          modelId: String(row.model_id || ''),
+          label: named ? named.label : String(row.model_id || ''),
+          count
+        })
+        merged.set(userId, current)
+      }
+
+      const all = [...merged.values()]
+      // 合并后的全部账号。
+      const items = all
+        .map((item) => ({ ...item, models: [...item.models].sort((a, b) => b.count - a.count) }))
+        .sort((a, b) => b.count - a.count)
+        .slice(0, 100)
+      const totalUsed = all.reduce((sum, item) => sum + item.count, 0)
+      // 当天总调用次数（按全部账号算，不受上面那 100 条展示上限影响）。
       response.json(ok({
         date,
         items,
         totalUsed,
-        userCount: items.length,
+        userCount: all.length,
         dailyFreeLimit: getSettingNumber('AI_CHAT_DAILY_FREE_LIMIT')
       }))
     } catch (error) {
