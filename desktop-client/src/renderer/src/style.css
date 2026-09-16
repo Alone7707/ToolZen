@@ -125,10 +125,50 @@ button {
 .app-shell {
   display: grid;
   grid-template-columns: 184px 1fr;
-  width: 100vw;
-  height: 100vh;
+  /*
+   * 外壳比窗口小 2px（每条边 2px）。
+   *
+   * 无边框透明窗口在 Windows 上，右/下最外那约 2 个设备像素不会被合成出来（实测：窗口
+   * getBounds 报 860 DIP，内容却按 861 DIP 渲染）。外壳若正好等于 100vw/100vh，贴边画的那条
+   * 1px 描边就落在这一圈里，屏幕上看不见——只有上、左两条能看见。
+   *
+   * 缩 2px 之后，外壳可见面（背景与子元素，靠下面的 overflow:hidden 一起裁到外壳的盒子）
+   * 正好停在能被合成到的那一圈之内，描边于是贴着可见的窗口边缘，外面露出的就是桌面——
+   * 这才是「窗口的边」，而不是浮在底色上的一圈内阴影。
+   */
+  width: calc(100vw - 2px);
+  height: calc(100vh - 2px);
   overflow: hidden;
   background: #0d1114;
+  /*
+   * 无边框窗口的 1px 描边色。
+   *
+   * 窗口是 frame:false + transparent 的，系统不会给它画任何边缘，贴到同色桌面上会糊成一片、
+   * 看不出窗口从哪儿开始。描边本身画在下面那条 ::after 上，深色主题换成一层白。
+   */
+  --window-edge: rgba(16, 44, 68, 0.1);
+  /* 描边环要相对外壳定位。外壳本来就铺满窗口，绝对定位子元素相对谁解都一样，不会挪动东西。 */
+  position: relative;
+}
+
+/*
+ * 窗口描边环。
+ *
+ * 画在外壳可见面的边缘上（inset: 0 落在内边距盒，也就是外壳那块面本身）——外面是透明的，
+ * 露出的是桌面，所以它读起来是「窗口的边」。做成浮在最上层的伪元素而不是外壳自己的 border：
+ * 外壳的子元素画在父元素边框之上，虽然 overflow:hidden 多半能挡住，但伪元素谁也盖不住，
+ * 而且不占布局空间。
+ */
+.app-shell::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  /* 压过外壳内部的一切：插件标题栏是 20，模态框也在下面。它只是一条 1px 的线且不吃事件。 */
+  z-index: 2147483647;
+  border: 1px solid var(--window-edge);
+  /* 跟着外壳的圆角走；最大化时外壳把 --app-window-radius 置零，这里自动跟着变方。 */
+  border-radius: inherit;
+  pointer-events: none;
 }
 
 .app-shell.light {
@@ -143,6 +183,7 @@ button {
 
 .app-shell.dark {
   color-scheme: dark;
+  --window-edge: rgba(255, 255, 255, 0.12);
 }
 
 .sidebar {
@@ -4598,8 +4639,9 @@ button.search-profile-button {
   --plugin-window-title: rgba(37, 41, 46, 0.82);
   display: grid;
   grid-template-rows: var(--plugin-window-titlebar-height) minmax(0, 1fr);
-  width: 100vw;
-  height: 100vh;
+  /* 与 .app-shell 同一套：缩 2px 让描边落在能被合成的可见边缘内，理由见那里。 */
+  width: calc(100vw - 2px);
+  height: calc(100vh - 2px);
   min-width: 0;
   min-height: 0;
   overflow: hidden;
