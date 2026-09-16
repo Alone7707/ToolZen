@@ -406,9 +406,12 @@ const applicationIconPath = join(__dirname, '../../build', process.platform === 
 const applicationUserModelId = 'com.alone.toolzen'
 // Windows 任务栏分组身份，必须与 package.json 里 build.appId 一字不差。
 // NSIS 安装器把 appId 当作 AppUserModelID 写进开始菜单/桌面快捷方式，任务栏按钮的图标、
-// 固定（pin）、跳转列表都按这个 ID 找那份快捷方式。这里报另一个 ID（原来写的是 'ToolZen'），
-// shell 找不到对应快捷方式，就把这个进程单独归一组、图标退回宿主 exe——
-// 开发态下宿主是 electron.exe，任务栏上于是冒出一个 Electron 原子标。
+// 固定（pin）、跳转列表都按这个 ID 找那份快捷方式。
+//
+// 只有安装版才认领它（见 whenReady 里的判断）：这个 ID 的意义是「绑定到安装器建的那份快捷方式」，
+// 而开发态根本没有那份。开发态也报同一个 ID 的话，shell 会拿着它去开始菜单里找，找到谁算谁——
+// 实测踩过一次：开发态运行让 Windows 留下一个指向 electron.exe 的同 ID 快捷方式，此后安装版启动，
+// 任务栏图标被那份快捷方式抢走，显示成 Electron 原子标（窗口自己的 icon 其实一直是对的）。
 const mainWindowWidth = 860
 // 主窗口宽度（固定，窗口不可缩放）。
 const mainWindowInitialHeight = 580
@@ -9279,8 +9282,9 @@ function runQuitRaceSmoke(): void {
 }
 
 app.whenReady().then(async () => {
-  if (process.platform === 'win32') app.setAppUserModelId(applicationUserModelId)
-  // 任务栏分组身份。必须与安装器写进快捷方式的 AppUserModelID 一致，见 applicationUserModelId。
+  // 任务栏分组身份只在安装版认领：开发态报同一个 ID 会被开始菜单里指向 electron.exe 的
+  // 同 ID 快捷方式抢走图标，理由见 applicationUserModelId 的注释。
+  if (process.platform === 'win32' && app.isPackaged) app.setAppUserModelId(applicationUserModelId)
   // 图标缓存要在任何一次应用扫描之前就位，否则首屏会白白错过所有已落盘的图标。
   initializeApplicationIconCache(app.getPath('userData'))
   // 冒烟的 userData 是隔离的空目录，先热一小批图标再建窗（为什么必须在建窗之前，见函数注释）。
