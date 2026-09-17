@@ -356,6 +356,18 @@ const api = {
     ipcRenderer.on('shortcut:clipboard-image-candidate', listener)
     return () => ipcRenderer.removeListener('shortcut:clipboard-image-candidate', listener)
   },
+  /**
+   * 快捷键唤出时剪贴板图片的读取状态。
+   *
+   * 读图与 PNG 编码要等窗口稳定之后才做，这中间有一两秒空档，渲染层靠这条事件先把
+   * 「正在读取」亮起来；真没有图可读时主进程也会补一条 empty，不留一个转不完的圈。
+   */
+  onShortcutClipboardImageState: (callback: (phase: 'pending' | 'empty') => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, phase: 'pending' | 'empty') => callback(phase)
+    // 快捷键唤出时剪贴板图片读取状态监听器。
+    ipcRenderer.on('shortcut:clipboard-image-state', listener)
+    return () => ipcRenderer.removeListener('shortcut:clipboard-image-state', listener)
+  },
   saveSettings: (settings: unknown) => invoke('settings:save', settings),
   /** 仅预览窗口透明度，不落盘。 */
   previewWindowOpacity: (opacity: number) => invoke('window:set-opacity', opacity),

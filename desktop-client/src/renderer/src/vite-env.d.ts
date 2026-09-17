@@ -789,6 +789,8 @@ type ToolZenApi = {
   onFloatBallUpdateState: (callback: (available: boolean) => void) => () => void
   /** 快捷键唤出时剪贴板图片候选。 */
   onShortcutClipboardImageCandidate: (callback: (dataUrl: string) => void) => () => void
+  /** 快捷键唤出时剪贴板图片的读取状态：pending 已经开始读，empty 这轮没有图可读。 */
+  onShortcutClipboardImageState: (callback: (phase: 'pending' | 'empty') => void) => () => void
   saveSettings: (settings: Settings) => Promise<Settings>
   /** 仅预览窗口透明度（不写入设置）。 */
   previewWindowOpacity: (opacity: number) => Promise<boolean>

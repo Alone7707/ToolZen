@@ -248,6 +248,7 @@ async function run() {
           assert(status.configuredShortcut === 'CommandOrControl+Space' || status.configuredShortcut === 'Control+Space', 'default shortcut is not Ctrl+Space: ' + JSON.stringify(status.configuredShortcut))
           assert(status.windowToggleSmoke === true, 'shortcut action did not toggle the window visibility')
           assert(status.shortcutClipboardSearchSmoke === true, 'shortcut recall did not auto-search only recognized clipboard content')
+          assert(status.shortcutClipboardImageHintSmoke?.passed === true, 'shortcut recall with a clipboard image did not show the loading hint before the image landed: ' + JSON.stringify(status.shortcutClipboardImageHintSmoke))
           assert(status.pluginFixedHeightSmoke?.passed === true, 'plugin workspace did not keep its fixed window height: ' + JSON.stringify(status.pluginFixedHeightSmoke))
           assert(status.applicationLaunchHideSmoke === true, 'desktop window did not hide after an application launch')
           assert(status.windowRecallAfterBlurSmoke === true, 'window required more than one shortcut press after blur hiding')

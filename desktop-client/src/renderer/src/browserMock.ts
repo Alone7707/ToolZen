@@ -789,6 +789,8 @@ function createBrowserApi(): ToolZenApi {
     showFloatBallMenu: () => undefined,
     onFloatBallUpdateState: () => () => undefined,
     onShortcutClipboardImageCandidate: () => () => undefined,
+    /** Browser preview never summons the window through the global shortcut. */
+    onShortcutClipboardImageState: () => () => undefined,
     saveSettings: async (settings) => {
       const data = readBrowserData()
       // Current preview data.

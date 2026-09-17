@@ -28,6 +28,7 @@
     "smoke:profile-refresh": "pnpm --filter desktop-client build && electron scripts/smoke-profile-refresh.mjs",
     "smoke:pinned-reorder": "pnpm --filter desktop-client build && electron scripts/smoke-pinned-reorder.mjs",
     "smoke:ai-draft": "pnpm --filter desktop-client build && electron scripts/smoke-ai-chat-send-draft.mjs",
+    "smoke:clipboard-hint": "pnpm --filter desktop-client build && electron scripts/smoke-clipboard-image-hint.mjs",
     "shot:developer": "pnpm --filter desktop-client build && electron scripts/shot-developer-panel.mjs",
     "shot:feedback": "pnpm --filter desktop-client build && electron scripts/shot-feedback-panel.mjs",
     "shot:donation": "pnpm --filter desktop-client build && electron scripts/shot-donation-panel.mjs",

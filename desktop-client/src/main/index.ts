@@ -4959,6 +4959,27 @@ function clearShortcutClipboardImageInspection(): void {
 }
 
 /**
+ * 将快捷键唤出时的剪贴板图片读取状态推给渲染层。
+ *
+ * 图片要等窗口稳定后才读（读图加 PNG 编码会占住主线程），这段空档里界面什么都没发生，
+ * 用户只能干等，所以先推 pending 把加载态亮起来，再用 empty 收尾。
+ */
+function emitShortcutClipboardImageState(phase: 'pending' | 'empty'): void {
+  mainWindow?.webContents.send('shortcut:clipboard-image-state', phase)
+}
+
+/**
+ * 剪贴板里是否像是图片。只看格式名，不解码像素——这一步要快，它唯一的用途是决定要不要
+ * 先把「正在读取」亮起来。
+ *
+ * 它偏乐观：探针实测 clipboard.clear() 之后 availableFormats() 仍报 image/png。所以这里
+ * 只负责「先说在读了」，到底读没读到由候选与 empty 两条事件收尾。
+ */
+function clipboardHasImageFormat(): boolean {
+  return clipboard.availableFormats().some((format) => format.toLowerCase().startsWith('image/'))
+}
+
+/**
  * 文本候选立即读取，图片候选等待窗口稳定后再处理。
  */
 function scheduleShortcutClipboardInspection(): void {
@@ -4967,33 +4988,44 @@ function scheduleShortcutClipboardInspection(): void {
   if (!mainWindowClipboardInspectEnabled) return
   emitShortcutClipboardCandidate()
   clearShortcutClipboardImageInspection()
+  // 有图就先亮加载态：从唤出到真正把图填进搜索框之间还有读图、编码与传输，全程没有提示
+  // 会让人以为快捷键没生效。
+  if (clipboardHasImageFormat()) emitShortcutClipboardImageState('pending')
   shortcutClipboardImageTimer = setTimeout(() => {
     shortcutClipboardImageTimer = null
-    if (!isMainWindowPresented()) return
-    emitShortcutClipboardImageCandidate()
+    if (!isMainWindowPresented()) {
+      emitShortcutClipboardImageState('empty')
+      return
+    }
+    // 没送出候选（剪贴板里没图、图太大、或与上一张是同一张）也要把加载态收掉，
+    // 否则搜索框里会一直转圈。
+    if (!emitShortcutClipboardImageCandidate()) emitShortcutClipboardImageState('empty')
   }, shortcutClipboardImageDelayMs)
 }
 
 /**
  * 将快捷键唤出时的剪贴板图片发送给渲染层识别（悬浮图片等插件）。
  * 相同图片先通过低分辨率指纹拦截，避免重复编码整张 PNG。
+ *
+ * 返回是否真的送出了候选：调用方据此决定要不要补一条 empty 把加载态收掉。
  */
-function emitShortcutClipboardImageCandidate(): void {
+function emitShortcutClipboardImageCandidate(): boolean {
   const image = clipboard.readImage()
   // 快捷键唤出时读取的剪贴板图片。
-  if (image.isEmpty()) return
+  if (image.isEmpty()) return false
   const imageSize = image.getSize()
   // 原始图片尺寸，参与指纹以区分相同缩略图的不同比例图片。
   const fingerprintBuffer = image.resize({ width: 16, height: 16, quality: 'good' }).toBitmap()
   // 用于快速比对的低分辨率像素数据。
   const imageHash = createHash('sha1').update(`${imageSize.width}x${imageSize.height}:`).update(fingerprintBuffer).digest('hex')
   // 图片内容指纹。
-  if (imageHash === lastShortcutClipboardImageHash) return
+  if (imageHash === lastShortcutClipboardImageHash) return false
   lastShortcutClipboardImageHash = imageHash
   const pngBuffer = image.toPNG()
   // 首次出现的新图片才执行完整 PNG 编码。
-  if (!pngBuffer.length || pngBuffer.length > 16 * 1024 * 1024) return
+  if (!pngBuffer.length || pngBuffer.length > 16 * 1024 * 1024) return false
   mainWindow?.webContents.send('shortcut:clipboard-image-candidate', 'data:image/png;base64,' + pngBuffer.toString('base64'))
+  return true
 }
 
 /**
@@ -6029,6 +6061,71 @@ async function runShortcutClipboardSearchSmoke(): Promise<boolean> {
   await mainWindow.webContents.executeJavaScript(`(() => { const input = document.querySelector('.search-box input'); if (!input) return; const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set; setter.call(input, ''); input.dispatchEvent(new Event('input', { bubbles: true })); })()`)
   return unmatchedValue === '' && matchedState.value === 'aGVsbG8=' && matchedState.hasResult
 }
+/**
+ * 验证快捷键唤出时的「先亮加载态、图到了再换缩略图」这条链。
+ *
+ * 没有这条提示时，从唤出到图片真正填进搜索框之间有一两秒什么都没发生（读图、PNG 编码、
+ * 传输加渲染层解码），用户会以为快捷键没生效。
+ */
+async function runShortcutClipboardImageHintSmoke(): Promise<Record<string, unknown>> {
+  if (!mainWindow) return { passed: false, reason: 'no-window' }
+  // 上一段烟测可能已经推过同一张图，指纹去重会让候选发不出来，先把指纹清掉。
+  lastShortcutClipboardImageHash = ''
+  // 这段烟测要往剪贴板里塞自己的图，跑完得还原用户原来的内容：这个应用的用户平时就靠
+  // 剪贴板吃饭，烟测把人家的剪贴板清掉是不能接受的。
+  const previousClipboardText = clipboard.readText()
+  // 写入前剪贴板里的文本。
+  const previousClipboardImage = clipboard.readImage()
+  // 写入前剪贴板里的图片。
+  const restoreClipboard = (): void => {
+    if (!previousClipboardImage.isEmpty()) clipboard.writeImage(previousClipboardImage)
+    else if (previousClipboardText) clipboard.writeText(previousClipboardText)
+    else clipboard.clear()
+  }
+  // 2×2 纯色图：尺寸小到 PNG 编码可以忽略，但走的是完整的读图与编码路径。
+  clipboard.writeImage(nativeImage.createFromBitmap(Buffer.alloc(2 * 2 * 4, 0xff), { width: 2, height: 2 }))
+  if (!clipboardHasImageFormat()) {
+    restoreClipboard()
+    return { passed: false, reason: 'clipboard-format-miss' }
+  }
+  scheduleShortcutClipboardInspection()
+  // pending 是同步推出去的，等一帧渲染即可。
+  await mainWindow.webContents.executeJavaScript('new Promise((resolve) => setTimeout(resolve, 120))')
+  const loading = await mainWindow.webContents.executeJavaScript(`({
+    loading: Boolean(document.querySelector('.search-image-chip.is-loading')),
+    spinner: Boolean(document.querySelector('.search-image-loading-indicator')),
+    busy: (document.querySelector('.search-field') || {}).getAttribute ? document.querySelector('.search-field').getAttribute('aria-busy') : null,
+    placeholder: (document.querySelector('.search-box input') || {}).placeholder || ''
+  })`) as { loading: boolean; spinner: boolean; busy: string | null; placeholder: string }
+  // 候选要等窗口稳定延时加编码，轮询到它落地为止。
+  const deadline = Date.now() + 3000
+  // 本次等待候选的截止时间。
+  let ready = { thumb: false, loading: true }
+  while (Date.now() < deadline) {
+    ready = await mainWindow.webContents.executeJavaScript(`({
+      thumb: Boolean(document.querySelector('.search-image-chip-thumb')),
+      loading: Boolean(document.querySelector('.search-image-chip.is-loading'))
+    })`) as { thumb: boolean; loading: boolean }
+    if (ready.thumb && !ready.loading) break
+    await mainWindow.webContents.executeJavaScript('new Promise((resolve) => setTimeout(resolve, 100))')
+  }
+  // 收尾：Esc 关掉候选，并把剪贴板还原成烟测之前的样子。
+  await mainWindow.webContents.executeJavaScript(`(() => {
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    return true
+  })()`)
+  restoreClipboard()
+
+  return {
+    passed: loading.loading && loading.spinner && loading.busy === 'true' && loading.placeholder === '正在读取图片...' && ready.thumb && !ready.loading,
+    sawLoading: loading.loading,
+    sawSpinner: loading.spinner,
+    ariaBusy: loading.busy,
+    placeholder: loading.placeholder,
+    sawThumb: ready.thumb,
+    loadingCleared: !ready.loading
+  }
+}
 
 /**
  * 验证插件工作区在内容变化前后保持固定窗口高度。
@@ -6593,6 +6690,7 @@ async function emitSmokeStatus(): Promise<void> {
   // 本地数据烟测结果。
   if (localDataSmoke) await reloadRendererAfterLocalDataSmoke()
   const shortcutClipboardSearchSmoke = await runShortcutClipboardSearchSmoke()
+  const shortcutClipboardImageHintSmoke = await runShortcutClipboardImageHintSmoke()
   // 快捷键唤出剪贴板自动搜索烟测结果。
   const pluginFixedHeightSmoke = await runPluginFixedHeightSmoke()
   // 插件固定窗口高度烟测结果。
@@ -6652,7 +6750,7 @@ async function emitSmokeStatus(): Promise<void> {
   const applicationIconSize = nativeImage.createFromPath(applicationIconPath).getSize()
   // 打包运行时实际解出的应用图标尺寸。图标资源没进 files 白名单、或者导出成了 Electron 解不了的
   // 格式时，这里会是 0×0——那时任务栏和托盘都会退回宿主 exe 的图标，界面上看不出报错。
-  const status = { appUserModelId: process.platform === 'win32' ? applicationUserModelId : '', applicationIconSize, windowVisible: isMainWindowPresented(), windowBounds, windowVerticalCenterOffset, windowTopOffset, expectedWindowTopOffset, taskbarHidden: mainWindowSkipsTaskbar, configuredShortcut, windowToggleSmoke, shortcutClipboardSearchSmoke, pluginFixedHeightSmoke, applicationLaunchHideSmoke, windowRecallAfterBlurSmoke, trayClickToggleSmoke, floatBallSmoke, nativeDialogVisibilitySmoke, restoreVisibilitySmoke, updateDialogVisibilitySmoke, updateVisibilityHandoffSmoke, trayReady: Boolean(tray), trayMenuLabels, shortcutRegistered, applicationCount: applications.length, applicationIconCount, qqApplicationCount, qqApplicationIconCount, qqApplicationPngIconCount, uninstallApplicationCount, rendererSmoke, localDataSmoke }
+  const status = { appUserModelId: process.platform === 'win32' ? applicationUserModelId : '', applicationIconSize, windowVisible: isMainWindowPresented(), windowBounds, windowVerticalCenterOffset, windowTopOffset, expectedWindowTopOffset, taskbarHidden: mainWindowSkipsTaskbar, configuredShortcut, windowToggleSmoke, shortcutClipboardSearchSmoke, shortcutClipboardImageHintSmoke, pluginFixedHeightSmoke, applicationLaunchHideSmoke, windowRecallAfterBlurSmoke, trayClickToggleSmoke, floatBallSmoke, nativeDialogVisibilitySmoke, restoreVisibilitySmoke, updateDialogVisibilitySmoke, updateVisibilityHandoffSmoke, trayReady: Boolean(tray), trayMenuLabels, shortcutRegistered, applicationCount: applications.length, applicationIconCount, qqApplicationCount, qqApplicationIconCount, qqApplicationPngIconCount, uninstallApplicationCount, rendererSmoke, localDataSmoke }
   // 桌面烟测状态。
   const serializedStatus = JSON.stringify(status)
   // 序列化后的烟测状态。

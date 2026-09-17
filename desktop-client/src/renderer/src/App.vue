@@ -119,6 +119,10 @@ let imageCandidateReader: FileReader | null = null
 // 当前图片读取器，用于重复粘贴或取消时中断上一轮读取。
 let imageCandidateReadVersion = 0
 // 图片读取版本号，防止旧读取结果覆盖最新一次粘贴。
+let imageCandidateLoadingTimer = 0
+// 剪贴板图片加载态的兜底定时器句柄。
+const clipboardImageLoadingTimeoutMs = 8000
+// 加载态兜底时长：主进程正常都会补一条状态事件，这里只是防止意外时一直转圈。
 const currentUser = ref<UserProfile | null>(null)
 // 当前登录用户。
 const activeView = ref<ViewKey>('search')
@@ -259,9 +263,11 @@ let themeMediaQuery: MediaQueryList | null = null
 let removeShortcutRecordingCapturedListener: (() => void) | null = null
 // 快捷键录制捕获事件清理方法。
 let removeShortcutClipboardCandidateListener: (() => void) | null = null
+// 快捷键唤出剪贴板候选事件清理方法。
 let removeShortcutClipboardImageCandidateListener: (() => void) | null = null
 // 快捷键唤出剪贴板图片候选监听器清理函数。
-// 快捷键唤出剪贴板候选事件清理方法。
+let removeShortcutClipboardImageStateListener: (() => void) | null = null
+// 快捷键唤出剪贴板图片读取状态监听器清理函数。
 let removeSystemThemeChangedListener: (() => void) | null = null
 // 主进程系统主题变化事件清理方法。
 let removeApplicationUpdateStateListener: (() => void) | null = null
@@ -1452,6 +1458,21 @@ function handleGlobalKeydown(event: KeyboardEvent): void {
       return
     }
   }
+  if (event.key === 'Backspace' && (imageCandidate.value || isImageCandidateLoading.value) && activeView.value === 'search') {
+    // 退格删图片：与 Esc、点 ✕ 同一件事，只是手不用离开键盘。
+    // 只在「焦点在搜索框里、且搜索框是空的」时接管——搜索框里有字时退格是删字，
+    // 用户在插件页的输入框里打字更不该被这里吃掉一个字符。
+    const activeElement = document.activeElement
+    // 当前聚焦的元素。
+    const searchInput = document.querySelector<HTMLInputElement>('.search-box input')
+    // 主搜索输入框。
+    if (searchInput && activeElement === searchInput && !keyword.value) {
+      event.preventDefault()
+      event.stopPropagation()
+      dismissImageCandidate()
+      return
+    }
+  }
   if (event.key !== 'Escape') return
   event.preventDefault()
   event.stopPropagation()
@@ -1788,9 +1809,37 @@ const hasImageCandidate = computed(() => Boolean(imageCandidate.value) && imageC
 // 图片候选是否真正可用（有图片且有可处理它的插件）。
 
 const searchPlaceholder = computed(() => isImageCandidateLoading.value
-  ? '正在读取粘贴的图片...'
+  ? '正在读取图片...'
   : hasImageCandidate.value ? '已取到剪贴板图片，选择下方插件处理' : '搜索功能 / 粘贴文件、图片')
 // 搜索框占位提示：图片候选期间说明操作，可处理图片的插件以普通结果形式排在下方网格。
+
+/**
+ * 快捷键唤出时剪贴板图片的读取状态。
+ *
+ * 主进程读出图片要等窗口稳定（读图加 PNG 编码占主线程），从唤出到图填进搜索框之间有一两秒
+ * 什么都没有，用户以为快捷键没生效。这条事件就是那段空档的交代：pending 立刻亮加载态，
+ * empty 收掉（没图可读、图太大、或与上一张相同）。
+ */
+function handleShortcutClipboardImageState(phase: 'pending' | 'empty'): void {
+  if (phase !== 'pending') {
+    window.clearTimeout(imageCandidateLoadingTimer)
+    imageCandidateLoadingTimer = 0
+    isImageCandidateLoading.value = false
+    return
+  }
+  // 没有能处理图片的插件时不必亮：亮了下面也是空的，等于骗人。
+  if (!imageCandidatePlugins.value.length) return
+  // 已经在展示一张图了就别切成加载态，免得把刚到手的缩略图闪掉。
+  if (imageCandidate.value) return
+  switchView('search')
+  isImageCandidateLoading.value = true
+  // 兜底：主进程那边万一没回音（比如窗口在这中间被收起），别让加载态一直挂着。
+  window.clearTimeout(imageCandidateLoadingTimer)
+  imageCandidateLoadingTimer = window.setTimeout(() => {
+    imageCandidateLoadingTimer = 0
+    isImageCandidateLoading.value = false
+  }, clipboardImageLoadingTimeoutMs)
+}
 
 /**
  * 快捷键唤出时：剪贴板为图片且有插件声明 image 规则，则在搜索框内挂出图片候选。
@@ -1801,6 +1850,8 @@ function handleShortcutClipboardImageCandidate(dataUrl: string): void {
   imageCandidateReadVersion += 1
   imageCandidateReader?.abort()
   imageCandidateReader = null
+  window.clearTimeout(imageCandidateLoadingTimer)
+  imageCandidateLoadingTimer = 0
   isImageCandidateLoading.value = false
   hideContextMenu()
   switchView('search')
@@ -4283,6 +4334,7 @@ onMounted(async () => {
     window.addEventListener(PLUGIN_REDIRECT_EVENT, handlePluginRedirect)
     removeShortcutClipboardCandidateListener = window.toolzen.onShortcutClipboardCandidate(handleShortcutClipboardCandidate)
     removeShortcutClipboardImageCandidateListener = window.toolzen.onShortcutClipboardImageCandidate(handleShortcutClipboardImageCandidate)
+    removeShortcutClipboardImageStateListener = window.toolzen.onShortcutClipboardImageState(handleShortcutClipboardImageState)
     removeWindowHiddenListener = window.toolzen.onWindowHidden(handleWindowHidden)
     removeWindowShownListener = window.toolzen.onWindowShown(handleWindowShown)
     removeApplicationsChangedListener = window.toolzen.onApplicationsChanged(handleApplicationsChanged)
@@ -4336,6 +4388,8 @@ onUnmounted(() => {
   removeShortcutClipboardCandidateListener = null
   removeShortcutClipboardImageCandidateListener?.()
   removeShortcutClipboardImageCandidateListener = null
+  removeShortcutClipboardImageStateListener?.()
+  removeShortcutClipboardImageStateListener = null
   removeApplicationUpdateStateListener?.()
   removeApplicationUpdateStateListener = null
   removeWindowHiddenListener?.()
@@ -4431,10 +4485,10 @@ onUnmounted(() => {
                 @load='handleImageCandidateThumbnailLoad'
                 @error='handleImageCandidateThumbnailError'
               />
-              <span v-if='isImageCandidateLoading' class='search-image-loading-indicator' role='status' aria-label='正在读取粘贴的图片'>
+              <span v-if='isImageCandidateLoading' class='search-image-loading-indicator' role='status' aria-label='正在读取图片'>
                 <LoaderCircle :size='16' :stroke-width='2.2' class='search-image-loading-spinner' aria-hidden='true' />
               </span>
-              <button v-if='hasImageCandidate && !isImageCandidateLoading' type='button' class='search-image-chip-dismiss' title='移除图片（Esc）' aria-label='移除图片' @click='dismissImageCandidate'>✕</button>
+              <button v-if='hasImageCandidate && !isImageCandidateLoading' type='button' class='search-image-chip-dismiss' title='移除图片（Esc / 退格）' aria-label='移除图片' @click='dismissImageCandidate'>✕</button>
             </span>
             <input v-model='keyword' :placeholder='searchPlaceholder' @focus='openSearchView' @paste='handleSearchPaste' />
             <!-- 清空按钮只在有文字时占位；mousedown 拦掉默认行为让输入框不失焦。
