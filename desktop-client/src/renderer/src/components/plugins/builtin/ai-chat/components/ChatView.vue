@@ -296,8 +296,13 @@ async function submit() {
     toast('当前模型可能不支持图片输入,若发送失败请切换到支持视觉的模型', 4000)
   }
   ensureSession()
-  const ok = await sendDraft()
-  if (ok) autoGrow()
+  // 发送即入列:sendDraft 在发起请求之前就把输入框与附件清掉了(消息已经进会话),
+  // 所以这里不 await 回复,等 DOM 更新后立刻把输入框高度收回去。长回复期间输入框
+  // 必须马上恢复成可输入的空框,而不是等模型回完才清空。
+  const sending = sendDraft()
+  await nextTick()
+  autoGrow()
+  await sending
 }
 
 function onComposerKeydown(event) {

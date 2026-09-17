@@ -771,8 +771,14 @@ async function generate(session) {
   }
 }
 
-/** 在指定会话发送一条用户消息(可带附件)并等待模型回复。正在生成时忽略。 */
-export async function sendIn(sessionId, rawText, attachments) {
+/**
+ * 把一条用户消息写进指定会话(同步落库,不发起请求)。
+ *
+ * 拆出这一步是为了让输入框能「发送即清空」:内容在这一刻就已经是会话的一部分了,
+ * 而请求要流式跑很久,不该拿它当清空输入框的前提。返回 false 表示这次发送无效
+ * (正在生成 / 没内容 / 会话不存在),调用方据此决定要不要清输入框。
+ */
+function appendUserMessage(sessionId, rawText, attachments) {
   if (state.generating) return false
   const text = String(rawText || '').trim()
   const files = Array.isArray(attachments) ? attachments.filter(Boolean) : []
@@ -794,8 +800,13 @@ export async function sendIn(sessionId, rawText, attachments) {
   }
   session.updatedAt = ts()
   persistNow()
+  return true
+}
 
-  await generate(session)
+/** 在指定会话发送一条用户消息(可带附件)并等待模型回复。正在生成时忽略。 */
+export async function sendIn(sessionId, rawText, attachments) {
+  if (!appendUserMessage(sessionId, rawText, attachments)) return false
+  await generate(getSession(sessionId))
   return true
 }
 
@@ -831,15 +842,21 @@ export async function regenerateFromAssistant(sessionId, assistantIndex) {
   return true
 }
 
-/** 发送当前输入框文本与待发送附件(供 ChatView 调用)。 */
+/**
+ * 发送当前输入框文本与待发送附件(供 ChatView 调用)。
+ *
+ * 清空输入框与附件必须发生在 await generate 之前:消息已经进会话了,长回复期间
+ * 输入框还留着刚发出去的内容,看着像没发出去,也会挡住接着写下一句。
+ * (旧代码写成 await sendIn 之后再清,等于等整段回复结束才清。)
+ */
 export async function sendDraft() {
   const text = state.draftText
   const files = state.pendingAttachments.slice()
   const session = ensureSession()
-  const ok = await sendIn(session.id, text, files)
-  if (ok) {
-    state.draftText = ''
-    clearPendingAttachments()
-  }
-  return ok
+  if (!appendUserMessage(session.id, text, files)) return false
+  // 入列成功:立刻收走输入框与待发附件,不等模型回完。
+  state.draftText = ''
+  clearPendingAttachments()
+  await generate(session)
+  return true
 }
