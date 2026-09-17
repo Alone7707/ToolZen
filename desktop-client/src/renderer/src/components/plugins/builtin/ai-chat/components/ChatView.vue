@@ -305,6 +305,26 @@ const canSend = computed(() => {
 const queuedCount = computed(() => state.queue.length)
 /** 队伍满了就不再收：排出一长串自己也记不住的待发内容没有意义。 */
 const queueFull = computed(() => queuedCount.value >= MAX_QUEUED_MESSAGES)
+/** 排队列表是不是被折叠起来了（折叠后整块只剩输入框上方那一条标题）。 */
+const queueCollapsed = ref(false)
+/**
+ * 排队浮层标题栏上的一句话。
+ *
+ * 排队区是浮在输入框上方的，折叠起来以后条目全都看不见，所以这一条得把「排的是什么」带出来：
+ * 否则用户会以为排队被清空了。展开时才提示拖动改顺序——折起来的时候那些条目根本碰不到。
+ */
+const queueHeadText = computed(() => {
+  const count = queuedCount.value
+  if (!count) return ''
+  if (queueCollapsed.value) return `已排队 ${count} 条 · ${queuedLabel(state.queue[0])} · 点开可改顺序`
+  return `已排队 ${count} 条 · 当前回复结束后依次发送，拖动可调顺序`
+})
+
+/** 折叠/展开排队浮层。点完把光标还给输入框：折这一下不该把正在打字的人赶出输入区。 */
+function toggleQueueFold() {
+  queueCollapsed.value = !queueCollapsed.value
+  focusComposer()
+}
 
 /** 排队条目的预览：正文首行，没正文就用第一个附件名。 */
 function queuedLabel(item) {
@@ -1011,10 +1031,33 @@ function tokenTitle(msg) {
 
         <!-- 输入区 -->
         <div class="plugin-composer">
-          <!-- 排队待发：纵排，当前回复结束后按这个次序自动发出；可上下拖动改顺序、可逐条撤掉 -->
+          <!-- 排队待发：贴着输入区上方浮一层（绝对定位，不占会话高度），默认展开、
+               可往下折成一条标题；纵排，当前回复结束后按这个次序自动发出，
+               可上下拖动改顺序、可逐条取回修改或插话 -->
           <div v-if="state.queue.length" class="plugin-composer__queue">
-            <span class="plugin-queue__head">已排队 {{ state.queue.length }} 条 · 当前回复结束后依次发送，拖动可调顺序</span>
-            <div class="plugin-queue__list" @dragover="handleQueueDragOver" @dragleave="handleQueueDragLeave" @drop="handleQueueDrop">
+            <button
+              type="button"
+              class="plugin-queue__head"
+              :aria-expanded="!queueCollapsed"
+              :title="queueCollapsed ? '展开排队列表' : '折叠到输入框上方'"
+              @click="toggleQueueFold"
+            >
+              <svg
+                class="plugin-queue__chevron"
+                :class="{ 'is-collapsed': queueCollapsed }"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2.2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M6 9l6 6 6-6" />
+              </svg>
+              <span class="plugin-queue__head-text">{{ queueHeadText }}</span>
+            </button>
+            <div v-show="!queueCollapsed" class="plugin-queue__list plugin-scroll" @dragover="handleQueueDragOver" @dragleave="handleQueueDragLeave" @drop="handleQueueDrop">
               <div
                 v-for="(item, qi) in state.queue"
                 :key="item.id"
@@ -1303,6 +1346,8 @@ function tokenTitle(msg) {
 
 /* 输入区(设计稿:白色圆角卡片,内含输入框 + 底部操作行) */
 .plugin-composer {
+  /* 排队浮层以它为参照：贴在输入区正上方，不参与会话区的排版 */
+  position: relative;
   width: calc(100% - 40px);
   max-width: 780px;
   margin: 10px auto 16px;
@@ -1438,22 +1483,62 @@ function tokenTitle(msg) {
   background: var(--tz-danger-soft);
   color: var(--tz-danger);
 }
-/* 排队待发的消息：纵排一列，逐条可撤、可上下拖动改发送顺序。用虚线边框和
-   「待发送附件」区分开——那些还只是草稿，这些已经提交出去了，只是在等当前这轮结束。 */
+/* 排队待发的消息：浮在输入区正上方的一层（脱离标准流），排多少条都不占会话区高度，
+   展开时盖住会话底部而不是把它顶上去。条目用虚线边框和「待发送附件」区分开——那些还只是
+   草稿，这些已经提交出去了，只是在等当前这轮结束。 */
 .plugin-composer__queue {
-  padding: 2px 4px 6px;
+  position: absolute;
+  left: 0;
+  right: 0;
+  /* 贴在输入区上缘：整块浮在它上方，折叠后只剩标题那条 */
+  bottom: 100%;
+  z-index: 6;
+  margin-bottom: 6px;
+  border: 1px solid var(--tz-border);
+  border-radius: 12px;
+  background: var(--tz-panel);
+  box-shadow: var(--tz-shadow);
 }
+/* 标题栏兼折叠开关：点一下整块往下缩成这一条 */
 .plugin-queue__head {
-  display: block;
-  margin-bottom: 4px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 10px;
+  border: 0;
+  background: transparent;
   color: var(--tz-text-3);
+  font-family: inherit;
   font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.plugin-queue__head:hover {
+  color: var(--tz-text-2);
+}
+.plugin-queue__chevron {
+  width: 13px;
+  height: 13px;
+  flex: none;
+  transition: transform 0.16s ease;
+}
+/* 折起来时箭头朝上（点开是往上摊开），展开时朝下（点它是往下折） */
+.plugin-queue__chevron.is-collapsed {
+  transform: rotate(180deg);
+}
+.plugin-queue__head-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .plugin-queue__list {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  /* 上限 5 条，正常都在这个高度以内；给个上限只是防止窗口特别矮时把会话区挤没 */
+  padding: 0 6px 6px;
+  /* 上限 5 条，正常都在这个高度以内；给个上限只是防止窗口特别矮时把会话区盖没 */
   max-height: 150px;
   overflow-y: auto;
 }

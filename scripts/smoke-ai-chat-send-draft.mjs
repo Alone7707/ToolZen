@@ -287,6 +287,90 @@ function buildQueueActionScript(index, kind) {
 const READ_REQUESTS_SCRIPT = `(() => (window.__aiSmoke ? window.__aiSmoke.requests.map((item) => ({ requestId: item.requestId, lastUser: item.lastUser })) : []))()`
 
 /**
+ * 点一下排队标题栏（折叠开关），并带回点之前的状态和输入区几何。
+ *
+ * 输入区的几何是这次改动最要紧的那条证据：排队浮层脱离标准流之后，不管展开还是折叠，
+ * 输入框自己都不该挪动一分。
+ */
+const QUEUE_FOLD_SCRIPT = `(() => {
+  const head = document.querySelector('.plugin-queue__head')
+  if (!head) return { ok: false, reason: '没有排队标题栏' }
+  const list = document.querySelector('.plugin-queue__list')
+  const composer = document.querySelector('.plugin-composer')
+  const rect = composer.getBoundingClientRect()
+  const state = {
+    ok: true,
+    expanded: head.getAttribute('aria-expanded'),
+    listDisplayed: Boolean(list && list.getClientRects().length),
+    composerTop: rect.top,
+    composerHeight: rect.height
+  }
+  head.click()
+  return state
+})()`
+
+/** 排队浮层这一帧的几何：标题、列表显示与否、浮层与输入区的位置、条目的位置。 */
+const MEASURE_QUEUE_FOLD_SCRIPT = `(() => {
+  const box = (node) => {
+    if (!node) return null
+    const rect = node.getBoundingClientRect()
+    return { top: Math.round(rect.top), bottom: Math.round(rect.bottom), h: Math.round(rect.height), w: Math.round(rect.width) }
+  }
+  const head = document.querySelector('.plugin-queue__head')
+  const list = document.querySelector('.plugin-queue__list')
+  return {
+    expanded: head ? head.getAttribute('aria-expanded') : null,
+    headText: head ? head.innerText.trim() : '',
+    listDisplayed: Boolean(list && list.getClientRects().length),
+    panelRect: box(document.querySelector('.plugin-composer__queue')),
+    composerRect: box(document.querySelector('.plugin-composer')),
+    // 箭头是这一块的折叠提示：折起来要朝上（点它是展开），展开时朝下（点它是往下折）。
+    // 这里量的是类挂没挂上，外加样式表里那条翻转规则在不在 —— 不去量计算后的 transform：
+    // 烟测窗口可能被系统当成被遮挡，渲染被节流，CSS 过渡根本不推进，计算值会一直停在
+    // 恒等矩阵上，那种量法只会得到一个假失败。
+    chevronCollapsed: (() => {
+      const node = document.querySelector('.plugin-queue__chevron')
+      return node ? node.classList.contains('is-collapsed') : null
+    })(),
+    chevronRotateRule: (() => {
+      const found = []
+      let scanned = 0
+      const scan = (rules) => {
+        for (const rule of Array.from(rules || [])) {
+          scanned += 1
+          const selector = rule.selectorText || ''
+          const transform = (rule.style && rule.style.transform) || ''
+          if (selector.includes('plugin-queue__chevron')) found.push(selector + ' => ' + transform)
+          // 用 includes 而不是正则：这一段是模板字符串里的脚本，正则里的反斜杠转义
+          // 会被模板字面量先吃掉一层（\s 变成 s），写出来的是另一条正则，还查不出问题。
+          if (selector.includes('.plugin-queue__chevron.is-collapsed') && transform.includes('rotate') && transform.includes('180')) return true
+          // 嵌套规则（@media 之类）要进一层。注意别用「if (rule.cssRules)」判断：
+          // 现在每条普通样式规则也带一个空的 cssRules，那样写会把所有规则都跳过。
+          const nested = rule.cssRules
+          if (nested && nested.length && scan(nested)) return true
+        }
+        return false
+      }
+      const sheets = Array.from(document.styleSheets)
+      const ok = sheets.some((sheet) => {
+        try {
+          return scan(sheet.cssRules)
+        } catch {
+          return false
+        }
+      })
+      return { ok, sheets: sheets.length, scanned, found }
+    })(),
+    // 折叠这一下不该把正在打字的人赶出输入区：点完光标要回到输入框里。
+    activeEl: (() => {
+      const node = document.activeElement
+      return node ? String(node.className || node.tagName) : null
+    })(),
+    rowRects: Array.from(document.querySelectorAll('.plugin-queue__item')).map(box)
+  }
+})()`
+
+/**
  * 量发送之后的状态。
  *
  * 气泡与回复都按页面文本判断，不去猜消息列表的类名；generating 用停止按钮的存在表示。
@@ -353,6 +437,25 @@ const MEASURE_SENT_SCRIPT = `(() => {
       if (!node) return null
       const rect = node.getBoundingClientRect()
       return { top: Math.round(rect.top), bottom: Math.round(rect.bottom) }
+    })(),
+    // 排队浮层必须真的盖在会话区上面：它是脱离标准流的绝对定位层，要是被消息区压住，
+    // 用户看得见却点不到（拖动、修改、插话全失效）。
+    queueOverlayHit: (() => {
+      const row = document.querySelector('.plugin-queue__item')
+      if (!row) return null
+      const rect = row.getBoundingClientRect()
+      const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)
+      return {
+        insideQueue: Boolean(hit && hit.closest && hit.closest('.plugin-composer__queue')),
+        hit: hit ? String(hit.className || hit.tagName) : ''
+      }
+    })(),
+    // 浮层要真的把下面的会话盖住：底色得是不透明的，否则底下的文字会透上来糊成一片。
+    queuePanelPaint: (() => {
+      const node = document.querySelector('.plugin-composer__queue')
+      if (!node) return null
+      const style = window.getComputedStyle(node)
+      return { bg: style.backgroundColor, opacity: style.opacity, borderTop: style.borderTopWidth, position: style.position }
     })(),
     conversation,
     requests: (window.__aiSmoke && window.__aiSmoke.requests.length) || 0,
@@ -472,9 +575,28 @@ async function run() {
       '排队区应当是纵排一列，实际各行位置 ' + JSON.stringify(queued.queueRows)
     )
     assert(queued.queueRect && queued.queueRect.w > 0 && queued.queueRect.h > 0, '排队区没画出来（尺寸为 0）：' + JSON.stringify(queued.queueRect))
+    // 脱离标准流以后，排队浮层贴在输入区上缘之上，而不是把输入区往下推。
     assert(
-      queued.composerRect && queued.queueRect.top >= queued.composerRect.top && queued.queueRect.bottom <= queued.composerRect.bottom,
-      '排队区跑到输入区外面去了，用户看不见也撤不掉：' + JSON.stringify({ queue: queued.queueRect, composer: queued.composerRect })
+      queued.composerRect && queued.queueRect.bottom <= queued.composerRect.top,
+      '排队浮层应当贴在输入区上缘之上，实际 ' + JSON.stringify({ queue: queued.queueRect, composer: queued.composerRect })
+    )
+    // 「不占高度」的硬证据：排上两条之后，输入区自身的位置和高度一点没变。
+    assert(
+      during.composerRect && queued.composerRect
+        && Math.abs(queued.composerRect.top - during.composerRect.top) < 1
+        && Math.abs(queued.composerRect.bottom - during.composerRect.bottom) < 1,
+      '排队列表不该把输入区顶上去：排队前后输入区位置应当一致，实际 ' + JSON.stringify({ before: during.composerRect, after: queued.composerRect })
+    )
+    assert(
+      queued.queueOverlayHit && queued.queueOverlayHit.insideQueue,
+      '排队浮层没有盖在会话区上面（被别的层挡住了就点不到）：' + JSON.stringify(queued.queueOverlayHit)
+    )
+    const paint = queued.queuePanelPaint || {}
+    // rgb(...) 不带 alpha，rgba(...,1) 是全不透明；其它情况都是「能让底下的字透上来」。
+    const opaquePanel = /^rgb\(/.test(String(paint.bg)) || /,\s*1\)$/.test(String(paint.bg))
+    assert(
+      paint.position === 'absolute' && opaquePanel && paint.opacity === '1' && parseFloat(paint.borderTop) > 0,
+      '排队浮层应当是脱离标准流的不透明层（透明底会把会话文字透上来）：' + JSON.stringify(paint)
     )
     assert(!queued.conversation.includes(QUEUE_TEXT) && !queued.conversation.includes(QUEUE_TEXT_2), '还没轮到的排队消息不该先出现在会话里')
     assert(queued.requests === 1, '排队期间不该新起请求，requests=' + queued.requests)
@@ -542,6 +664,53 @@ async function run() {
     await settle(350)
     const cancelQueued = await window.webContents.executeJavaScript(MEASURE_SENT_SCRIPT)
     assert(cancelQueued.queueCount === 1, '这一条应当先排上队，实际 ' + cancelQueued.queueCount)
+
+    // ---- 6b. 往下折叠：点标题，列表消失、只剩输入框上方那一条，输入区位置纹丝不动 ----
+    const foldBefore = await window.webContents.executeJavaScript(QUEUE_FOLD_SCRIPT)
+    assert(foldBefore.ok, '找不到排队标题栏：' + (foldBefore.reason || ''))
+    assert(foldBefore.expanded === 'true' && foldBefore.listDisplayed, '折叠前排队列表应当是展开的：' + JSON.stringify(foldBefore))
+    await settle(200)
+    const folded = await window.webContents.executeJavaScript(MEASURE_QUEUE_FOLD_SCRIPT)
+    console.log('折叠后：', JSON.stringify({ head: folded.headText, listDisplayed: folded.listDisplayed, panel: folded.panelRect, composer: folded.composerRect }))
+    assert(folded.expanded === 'false', '点标题之后 aria-expanded 应当是 false，实际 ' + folded.expanded)
+    assert(!folded.listDisplayed, '折叠之后列表不该再占位置（display:none）')
+    assert(folded.panelRect && folded.panelRect.h > 0 && folded.panelRect.h < 40, '折叠之后应当只剩细杆一条，实际高 ' + (folded.panelRect && folded.panelRect.h))
+    assert(
+      folded.panelRect && folded.composerRect && folded.panelRect.bottom <= folded.composerRect.top,
+      '折叠之后那条也该停在输入框上方，实际 ' + JSON.stringify({ panel: folded.panelRect, composer: folded.composerRect })
+    )
+    assert(
+      folded.headText.includes('已排队 1 条') && folded.headText.includes(CANCELLED_TEXT.slice(0, 6)),
+      '折叠之后标题要把排的是什么带出来（否则像被清空了），实际 ' + JSON.stringify(folded.headText)
+    )
+    assert(
+      Math.abs(folded.composerRect.top - foldBefore.composerTop) < 1 && Math.abs(folded.composerRect.h - foldBefore.composerHeight) < 1,
+      '折叠全程输入区不该动：实际 ' + JSON.stringify({ before: { top: foldBefore.composerTop, h: foldBefore.composerHeight }, after: folded.composerRect })
+    )
+    assert(
+      folded.chevronCollapsed === true && folded.chevronRotateRule && folded.chevronRotateRule.ok === true,
+      '折叠之后箭头要翻转朝上（点它是展开）：类与翻转规则都得在，实际 ' + JSON.stringify({ collapsed: folded.chevronCollapsed, rule: folded.chevronRotateRule })
+    )
+    assert(
+      String(folded.activeEl).includes('plugin-composer__input'),
+      '折叠这一下不该把光标赶出输入区，实际焦点在：' + JSON.stringify(folded.activeEl)
+    )
+    await shoot(window, 'ai-chat-queue-folded')
+
+    // ---- 6c. 再点一次展开回来：条目还在、还能撤 ----
+    await window.webContents.executeJavaScript(QUEUE_FOLD_SCRIPT)
+    await settle(200)
+    const unfolded = await window.webContents.executeJavaScript(MEASURE_QUEUE_FOLD_SCRIPT)
+    assert(unfolded.expanded === 'true' && unfolded.listDisplayed, '再点一次应当展开回来：' + JSON.stringify(unfolded))
+    assert(
+      unfolded.chevronCollapsed === false,
+      '展开之后箭头要指回下方（点它是往下折），实际还挂着折叠类：' + JSON.stringify(unfolded.chevronCollapsed)
+    )
+    assert(
+      unfolded.rowRects.length === 1 && unfolded.rowRects[0].h > 0,
+      '展开之后排队条目要回来，实际 ' + JSON.stringify(unfolded.rowRects)
+    )
+
     const removed = await window.webContents.executeJavaScript(`(() => {
       const button = document.querySelector('.plugin-queue__remove')
       if (!button) return false
