@@ -53,7 +53,10 @@ export const state = reactive({
     loggedIn: false
   },
   // 是否已经跑在独立窗口里（由宿主传入的 props 决定）
-  detached: false
+  detached: false,
+  // 这个插件的界面此刻是不是挂在窗口上。生成跑在组件之外（store 是模块级的），
+  // 组件卸载之后这一轮还会继续跑完，所以「用户还在不在看对话」得靠它来判断。
+  mounted: false
 })
 
 /** 平台服务商在列表里的固定 id。它不是用户添加的，也不进本地存储。 */
@@ -778,8 +781,53 @@ async function generate(session) {
     // 走平台服务商的那一轮会扣掉一次额度，结束后把剩余次数拉回来；
     // 自备密钥的请求不占额度，也就不必为此多打一次接口。
     if (provider.kind === 'platform') void refreshPlatformUsage()
+    // 先看这轮要不要提醒：得赶在排队被取走之前问，否则「后面还有没有要说的」就看不出来了。
+    void notifyRoundFinished(session, assistant)
     // 本轮结束，接着发排队的下一条（没排队就什么都不做）。
     void drainQueuedMessages()
+  }
+}
+
+/**
+ * 一轮回复结束时，用户不在看这个插件的话就发一条系统通知。
+ *
+ * 「不在看」有三种情形，都会在这里被兜住：独立窗口被最小化或压在别的应用后面、主窗体
+ * 已经收起（快捷键唤出用完就隐了）、以及主窗体还在前台但用户已经点回启动器页面——
+ * 最后这种窗口本身仍是激活的，得靠插件自己的挂载状态才发现，所以两件事都要问。
+ *
+ * 用户自己按「停止」结束的那轮不发：那是他按的，他知道。正常结束与失败都报一句，报的内容
+ * 分别是回复开头与错误信息，正是「回来就知道值不值得再看一眼」的那句话。
+ * 排队里还有没发的也不发：一次排了五条，离开的人会连吃五条系统通知，等最后一条说完再提醒。
+ */
+async function notifyRoundFinished(session, assistant) {
+  const api = state.api
+  if (!api || typeof api.isWindowActive !== 'function' || typeof api.showNotification !== 'function') return
+  // 自己按停止结束的那轮不用提醒。
+  if (!assistant || assistant.stopped) return
+  // 既没内容也没错误的空轮（占位已被回收）同样没什么可说的。
+  if (!assistant.content && !assistant.error) return
+  // 后面还有排队的：这会儿提醒一次、那条说完再提醒一次，等于同一批消息弹两次。
+  if (state.queue.length) return
+  // 插件已经不在这个窗口里显示（用户回到启动器页面），窗口再激活也不是在看对话。
+  const stillLooking = state.mounted && await safeIsWindowActive(api)
+  if (stillLooking) return
+  const preview = String(assistant.content || '').replace(/\s+/g, ' ').trim()
+  const body = assistant.error
+    ? `回复失败：${String(assistant.error).slice(0, 80)}`
+    : `回复已生成：${preview.slice(0, 60) || '（无正文）'}`
+  try {
+    await api.showNotification({ title: session && session.title ? session.title : 'AI 对话', body })
+  } catch {
+    // 通知发不出去不影响对话本身。
+  }
+}
+
+/** 问宿主窗口是不是激活的；问不到就当作「在看着」，宁可少打扰一次。 */
+async function safeIsWindowActive(api) {
+  try {
+    return Boolean(await api.isWindowActive())
+  } catch {
+    return true
   }
 }
 

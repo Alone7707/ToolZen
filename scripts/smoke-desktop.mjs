@@ -249,6 +249,7 @@ async function run() {
           assert(status.windowToggleSmoke === true, 'shortcut action did not toggle the window visibility')
           assert(status.shortcutClipboardSearchSmoke === true, 'shortcut recall did not auto-search only recognized clipboard content')
           assert(status.shortcutClipboardImageHintSmoke?.passed === true, 'shortcut recall with a clipboard image did not show the loading hint before the image landed: ' + JSON.stringify(status.shortcutClipboardImageHintSmoke))
+          assert(status.pluginActiveWindowSmoke?.passed === true, 'plugin api isWindowActive did not report the calling window state: ' + JSON.stringify(status.pluginActiveWindowSmoke))
           assert(status.pluginFixedHeightSmoke?.passed === true, 'plugin workspace did not keep its fixed window height: ' + JSON.stringify(status.pluginFixedHeightSmoke))
           assert(status.applicationLaunchHideSmoke === true, 'desktop window did not hide after an application launch')
           assert(status.windowRecallAfterBlurSmoke === true, 'window required more than one shortcut press after blur hiding')

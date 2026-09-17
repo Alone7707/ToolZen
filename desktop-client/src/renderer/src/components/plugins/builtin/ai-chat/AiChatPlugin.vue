@@ -36,6 +36,8 @@ onMounted(() => {
   // 换掉 init 里注入的宿主对象，是为了让 toast 落到这条通道而不是插件自己的页内浮层。
   setToastApi({ toast: (message) => emit('status', String(message)) })
   state.detached = Boolean(props.detached)
+  // 回复结束时靠这个判断用户还在不在看对话（生成跑在组件之外，卸载后这一轮还会跑完）。
+  state.mounted = true
   pushDraftText(props.initialText || '')
   // 每次进入都重新拉一次平台配置：后台改了模型清单、默认模型或额度，或者起了停某家服务商，
   // 用户退出再进来就能看到，不必重启整个应用。init 只做一次性初始化，不负责这件事。
@@ -71,6 +73,8 @@ function requestDetach() {
 defineExpose({ requestDetach })
 
 onBeforeUnmount(() => {
+  // 先落这一笔：卸载之后这一轮的收尾还要问「用户还在不在看」，答案必须已经是「不在」。
+  state.mounted = false
   removeAppDataListener?.()
   removeAppDataListener = null
   flush()

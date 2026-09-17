@@ -42,6 +42,18 @@ const INTERJECT_ROUND_TEXT = '插话用例正文：这一轮会被插话打断'
 const INTERJECT_FIRST_TEXT = '插话甲：原本排在前面，插话后仍要轮到它'
 /** 插话用例里被点了插话的那条：要越过甲先发出去。 */
 const INTERJECT_SECOND_TEXT = '插话乙：点了插话就要立刻发'
+/** 通知用例：用户正看着对话时的那一轮正文。 */
+const NOTIFY_WATCHING_TEXT = '通知用例：看着的时候不该弹'
+/** 通知用例：用户已经切走（窗口不激活）时的那一轮正文。 */
+const NOTIFY_AWAY_TEXT = '通知用例：切走之后要弹系统通知'
+/** 通知用例：主窗口还在前台、但用户已经回到启动器页面的那一轮正文。 */
+const NOTIFY_BACK_TEXT = '通知用例：回到启动器之后也要弹'
+/** 通知用例：人不在时排了两条，只该提醒最后那一次。 */
+const NOTIFY_QUEUE_FIRST_TEXT = '通知用例：排队第一条（不该单独提醒）'
+/** 通知用例：排队的第二条，它结束后才提醒。 */
+const NOTIFY_QUEUE_SECOND_TEXT = '通知用例：排队第二条（它的结束才提醒）'
+/** 读系统通知记录。 */
+const READ_NOTIFICATIONS_SCRIPT = '(() => window.__notifications || [])()'
 /** 1×1 透明 PNG，用来走一遍图片附件的真实读取路径。 */
 const PNG_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII='
 
@@ -146,6 +158,15 @@ function buildAiBridgeScript() {
       return requestId
     }
     api.abortAiChat = async () => true
+    // 回复结束时本插件会问「用户还在不在看」：宿主窗口激活状态由冒烟控制，
+    // 系统通知记在 __notifications 里，好断言到底发没发、发的是什么。
+    window.__notifications = []
+    window.__aiSmokeWindowActive = true
+    api.isWindowActive = async () => window.__aiSmokeWindowActive !== false
+    api.showNotification = async (payload) => {
+      window.__notifications.push(payload)
+      return true
+    }
     return { ok: true }
   })()`
 }
@@ -709,6 +730,88 @@ async function run() {
     // 队列操作钮曾经弹过的那几句提示。
     const bannedHit = toastLog.find((item) => bannedToasts.some((word) => item.includes(word)))
     assert(!bannedHit, '排队行的操作钮点下去不该弹提示，却出现了：' + JSON.stringify(bannedHit))
+
+    // ---- 14. 回复结束时用户正看着对话：不发系统通知 ----
+    await window.webContents.executeJavaScript('window.__notifications = []; window.__aiSmokeWindowActive = true; true')
+    await window.webContents.executeJavaScript(buildTypeScript(NOTIFY_WATCHING_TEXT))
+    await settle(250)
+    const watchingSent = await window.webContents.executeJavaScript(SEND_SCRIPT)
+    assert(watchingSent.ok, '通知用例（看着）没发出去：' + (watchingSent.reason || ''))
+    await waitFor(window, `(() => {
+      const state = (${MEASURE_SENT_SCRIPT})
+      return !state.generating ? state : null
+    })()`, 30000, '通知用例（看着）这一轮结束')
+    const watchingNotifications = await window.webContents.executeJavaScript(READ_NOTIFICATIONS_SCRIPT)
+    console.log('看着时收到的通知：', JSON.stringify(watchingNotifications))
+    assert(watchingNotifications.length === 0, '用户正看着对话，回复结束不该弹系统通知，实际 ' + JSON.stringify(watchingNotifications))
+
+    // ---- 15. 用户切走了（宿主窗口不激活）：回复结束要弹系统通知 ----
+    await window.webContents.executeJavaScript('window.__notifications = []; window.__aiSmokeWindowActive = false; true')
+    await window.webContents.executeJavaScript(buildTypeScript(NOTIFY_AWAY_TEXT))
+    await settle(250)
+    const awaySent = await window.webContents.executeJavaScript(SEND_SCRIPT)
+    assert(awaySent.ok, '通知用例（切走）没发出去：' + (awaySent.reason || ''))
+    await waitFor(window, `(() => {
+      const state = (${MEASURE_SENT_SCRIPT})
+      return !state.generating ? state : null
+    })()`, 30000, '通知用例（切走）这一轮结束')
+    const awayNotifications = await window.webContents.executeJavaScript(READ_NOTIFICATIONS_SCRIPT)
+    console.log('切走后收到的通知：', JSON.stringify(awayNotifications))
+    assert(awayNotifications.length === 1, '切走之后回复结束应当恰好弹一条系统通知，实际 ' + JSON.stringify(awayNotifications))
+    assert(String(awayNotifications[0].body || '').includes('回复已生成'), '通知正文应当说明回复已生成，实际 ' + JSON.stringify(awayNotifications[0]))
+    assert(String(awayNotifications[0].body || '').includes(REPLY_TEXT.slice(0, 6)), '通知正文应当带上回复开头，让人一眼知道值不值得回去看，实际 ' + JSON.stringify(awayNotifications[0]))
+    assert(String(awayNotifications[0].title || '').length > 0, '系统通知要有标题，实际 ' + JSON.stringify(awayNotifications[0]))
+    await shoot(window, 'ai-chat-notify-away')
+
+    // ---- 16. 主窗口仍在前台，但用户已经回到启动器页面：同样要弹 ----
+    // 窗口是激活的，只有「插件页面已经被卸载」这一条能发现用户没在看对话。
+    await window.webContents.executeJavaScript('window.__notifications = []; window.__aiSmokeWindowActive = true; true')
+    await window.webContents.executeJavaScript(buildTypeScript(NOTIFY_BACK_TEXT))
+    await settle(250)
+    const backSent = await window.webContents.executeJavaScript(SEND_SCRIPT)
+    assert(backSent.ok, '通知用例（回启动器）没发出去：' + (backSent.reason || ''))
+    await settle(400)
+    // 回到启动器：Esc 会被宿主接住并切回搜索视图，插件页随之卸载（生成仍在 store 里跑完）。
+    await window.webContents.executeJavaScript(`(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+      return true
+    })()`)
+    await waitFor(window, `!document.querySelector('textarea.plugin-composer__input')`, 8000, '插件页被卸载（回到启动器）')
+    const backNotifications = await waitFor(window, `(() => {
+      const list = ${READ_NOTIFICATIONS_SCRIPT}
+      return list.length ? list : null
+    })()`, 30000, '回到启动器后那轮结束时的系统通知')
+    console.log('回到启动器后收到的通知：', JSON.stringify(backNotifications))
+    assert(backNotifications.length === 1, '窗口还激活但插件页已经卸载时，回复结束同样要弹通知，实际 ' + JSON.stringify(backNotifications))
+    assert(String(backNotifications[0].body || '').includes('回复已生成'), '通知正文应当说明回复已生成，实际 ' + JSON.stringify(backNotifications[0]))
+
+    // ---- 17. 人不在、而且排了队：整批只提醒最后那一次 ----
+    // 一次排五条就弹五条系统通知，对离开的人就是骚扰；提醒应当落在这批的最后一条上。
+    await window.webContents.executeJavaScript('window.__notifications = []; window.__aiSmokeWindowActive = false; true')
+    await window.webContents.executeJavaScript(`(() => {
+      const tile = Array.from(document.querySelectorAll('.pinned-grid .launcher-tile')).find((node) => (((node.querySelector('strong') || {}).textContent) || '').trim() === 'AI 对话')
+      if (tile) tile.click()
+      return true
+    })()`)
+    await waitFor(window, `Boolean(document.querySelector('textarea.plugin-composer__input'))`, 8000, '重新进入 AI 对话')
+    await window.webContents.executeJavaScript(buildTypeScript(NOTIFY_QUEUE_FIRST_TEXT))
+    await settle(250)
+    const queueNotifySent = await window.webContents.executeJavaScript(SEND_SCRIPT)
+    assert(queueNotifySent.ok, '通知用例（排队）第一条没发出去：' + (queueNotifySent.reason || ''))
+    await settle(400)
+    await window.webContents.executeJavaScript(buildTypeScript(NOTIFY_QUEUE_SECOND_TEXT))
+    await settle(250)
+    const queueNotifyQueued = await window.webContents.executeJavaScript(SEND_SCRIPT)
+    assert(queueNotifyQueued.ok, '通知用例（排队）第二条没排上：' + (queueNotifyQueued.reason || ''))
+    const queueNotifyState = await window.webContents.executeJavaScript(MEASURE_SENT_SCRIPT)
+    assert(queueNotifyState.queueCount === 1, '通知用例（排队）应当有 1 条在队里，实际 ' + queueNotifyState.queueCount)
+    const queueNotifications = await waitFor(window, `(() => {
+      const state = (${MEASURE_SENT_SCRIPT})
+      const list = ${READ_NOTIFICATIONS_SCRIPT}
+      return !state.generating && state.queueCount === 0 && list.length ? list : null
+    })()`, 40000, '排队两条都发完')
+    console.log('排队两条都发完后的通知：', JSON.stringify(queueNotifications))
+    assert(queueNotifications.length === 1, '一批排队消息只该提醒一次（最后那条结束时），实际 ' + queueNotifications.length + ' 次：' + JSON.stringify(queueNotifications))
 
     console.log('\nsmoke-ai-draft: ok')
   } finally {

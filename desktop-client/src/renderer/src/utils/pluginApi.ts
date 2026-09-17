@@ -81,6 +81,14 @@ export type ToolZenPluginApi = {
   copyClipboardImage: (dataUrl: string) => Promise<boolean>
   /** 系统通知。 */
   showNotification: (body: string, title?: string) => Promise<boolean>
+  /**
+   * 本插件的宿主窗口此刻是否处于激活状态（已聚焦、可见、未最小化）。
+   *
+   * 插件页被宿主卸载之后（用户回到启动器、或独立插件窗口关掉）就不再有插件代码在跑了，
+   * 所以拿它判断「用户还在不在看这个插件」通常就够了。需要区分「主窗口仍是前台、但用户已经
+   * 切回启动器页面」这类情况时，再结合自己的挂载状态。
+   */
+  isWindowActive: () => Promise<boolean>
   /** 在 ToolZen 宿主窗口显示短暂的全局提示。 */
   toast: (message: string, durationMs?: number) => void
   /** 显示文件选择对话框；需要 file:dialog。 */
@@ -315,6 +323,10 @@ export function createPluginApiContext(options: {
       // 过滤空提示，避免宿主创建无内容的 Toast。
       if (!text) return
       options.onToast?.(text, durationMs)
+    },
+    isWindowActive: async () => {
+      if (!window.toolzen?.isWindowActive) return false
+      return Boolean(await window.toolzen.isWindowActive())
     },
     showOpenDialog: async (dialogOptions = {}) => {
       if (!hasPermission('file:dialog') || !window.toolzen?.showOpenDialog) return []

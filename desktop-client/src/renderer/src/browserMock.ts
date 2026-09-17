@@ -772,9 +772,13 @@ function createBrowserApi(): ToolZenApi {
       new Notification(payload.title, { body: payload.body })
       return true
     },
+    /**
+     * Browser preview has no OS window of its own, so the page focus state is the closest
+     * honest answer to "is this window in front of the user".
+     */
+    isWindowActive: async () => (typeof document === 'undefined' ? true : document.hasFocus()),
     /** Float image windows require the desktop shell. */
-    showFloatImage: async () => false,
-    getFloatImageData: async () => '',
+    showFloatImage: async () => false,    getFloatImageData: async () => '',
     resizeFloatImage: () => undefined,
     beginFloatImageDrag: () => undefined,
     updateFloatImageDrag: () => undefined,

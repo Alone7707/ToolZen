@@ -3780,6 +3780,20 @@ function showSystemNotification(title: string, body: string): boolean {
   new Notification({ title: title.slice(0, 60), body: body.slice(0, 200), silent: true }).show()
   return true
 }
+/**
+ * 某个窗口此刻是不是「正对着用户」。
+ *
+ * 只看窗口自己的三件事:已聚焦、可见、未最小化。主窗体额外要求「正在呈现」——收起动画期间
+ * isVisible 还是真,但用户已经看不到它了,这时候不该算激活。
+ *
+ * 插件的 isWindowActive 问的就是这件事,答什么完全由窗口状态决定,与插件内部状态无关;
+ * 至于「主窗体里用户是不是已经切回启动器页面了」,那是插件自己的挂载状态,窗口这边看不出来。
+ */
+function isWindowActive(window: BrowserWindow | null): boolean {
+  if (!window || window.isDestroyed()) return false
+  if (window === mainWindow) return isMainWindowPresented() && window.isFocused() && !window.isMinimized()
+  return window.isVisible() && window.isFocused() && !window.isMinimized()
+}
 
 const floatImageWindows = new Set<BrowserWindow>()
 // 悬浮图片置顶窗口集合（可同时悬浮多张）。
@@ -6126,6 +6140,51 @@ async function runShortcutClipboardImageHintSmoke(): Promise<Record<string, unkn
     loadingCleared: !ready.loading
   }
 }
+/**
+ * 验证插件 API 的 isWindowActive：它必须如实反映「调用方那个窗口」的激活状态。
+ *
+ * 主窗体这条写不成固定期望值——烟测跑起来时它到底有没有焦点，取决于跑的人此刻手上在干什么。
+ * 所以两边各算一次（渲染层问宿主、主进程当场算），跨在往返前后的任一结果上就算一致；
+ * 另外再造一个隐藏窗口，它的答案必须是 false——这一条不依赖任何外部状态，是硬证据。
+ */
+async function runPluginActiveWindowSmoke(): Promise<Record<string, unknown>> {
+  if (!mainWindow) return { passed: false, reason: 'no-window' }
+  mainWindow.focus()
+  // 往返之前主进程算出来的窗口激活状态。
+  const expectedBefore = isMainWindowPresented() && mainWindow.isFocused() && !mainWindow.isMinimized()
+  // 渲染层问宿主拿到的答案。
+  const mainReported = await mainWindow.webContents.executeJavaScript('window.toolzen.isWindowActive()')
+  // 往返之后主进程算出来的（焦点可能正好在这中间变了）。
+  const expectedAfter = isMainWindowPresented() && mainWindow.isFocused() && !mainWindow.isMinimized()
+
+  const hiddenWindow = new BrowserWindow({
+    show: false,
+    width: 360,
+    height: 240,
+    webPreferences: {
+      preload: join(__dirname, '../preload/index.js'),
+      contextIsolation: true,
+      nodeIntegration: false
+    }
+  })
+  // 取证用的隐藏窗口：用户看不见它，isWindowActive 必须是 false。
+  let hiddenReported: unknown = null
+  try {
+    await hiddenWindow.loadURL('data:text/html,<html><body>window-active-smoke</body></html>')
+    hiddenReported = await hiddenWindow.webContents.executeJavaScript('window.toolzen.isWindowActive()')
+  } finally {
+    if (!hiddenWindow.isDestroyed()) hiddenWindow.destroy()
+  }
+  return {
+    passed: typeof mainReported === 'boolean'
+      && (mainReported === expectedBefore || mainReported === expectedAfter)
+      && hiddenReported === false,
+    mainReported,
+    expectedBefore,
+    expectedAfter,
+    hiddenReported
+  }
+}
 
 /**
  * 验证插件工作区在内容变化前后保持固定窗口高度。
@@ -6691,6 +6750,7 @@ async function emitSmokeStatus(): Promise<void> {
   if (localDataSmoke) await reloadRendererAfterLocalDataSmoke()
   const shortcutClipboardSearchSmoke = await runShortcutClipboardSearchSmoke()
   const shortcutClipboardImageHintSmoke = await runShortcutClipboardImageHintSmoke()
+  const pluginActiveWindowSmoke = await runPluginActiveWindowSmoke()
   // 快捷键唤出剪贴板自动搜索烟测结果。
   const pluginFixedHeightSmoke = await runPluginFixedHeightSmoke()
   // 插件固定窗口高度烟测结果。
@@ -6750,7 +6810,7 @@ async function emitSmokeStatus(): Promise<void> {
   const applicationIconSize = nativeImage.createFromPath(applicationIconPath).getSize()
   // 打包运行时实际解出的应用图标尺寸。图标资源没进 files 白名单、或者导出成了 Electron 解不了的
   // 格式时，这里会是 0×0——那时任务栏和托盘都会退回宿主 exe 的图标，界面上看不出报错。
-  const status = { appUserModelId: process.platform === 'win32' ? applicationUserModelId : '', applicationIconSize, windowVisible: isMainWindowPresented(), windowBounds, windowVerticalCenterOffset, windowTopOffset, expectedWindowTopOffset, taskbarHidden: mainWindowSkipsTaskbar, configuredShortcut, windowToggleSmoke, shortcutClipboardSearchSmoke, shortcutClipboardImageHintSmoke, pluginFixedHeightSmoke, applicationLaunchHideSmoke, windowRecallAfterBlurSmoke, trayClickToggleSmoke, floatBallSmoke, nativeDialogVisibilitySmoke, restoreVisibilitySmoke, updateDialogVisibilitySmoke, updateVisibilityHandoffSmoke, trayReady: Boolean(tray), trayMenuLabels, shortcutRegistered, applicationCount: applications.length, applicationIconCount, qqApplicationCount, qqApplicationIconCount, qqApplicationPngIconCount, uninstallApplicationCount, rendererSmoke, localDataSmoke }
+  const status = { appUserModelId: process.platform === 'win32' ? applicationUserModelId : '', applicationIconSize, windowVisible: isMainWindowPresented(), windowBounds, windowVerticalCenterOffset, windowTopOffset, expectedWindowTopOffset, taskbarHidden: mainWindowSkipsTaskbar, configuredShortcut, windowToggleSmoke, shortcutClipboardSearchSmoke, shortcutClipboardImageHintSmoke, pluginActiveWindowSmoke, pluginFixedHeightSmoke, applicationLaunchHideSmoke, windowRecallAfterBlurSmoke, trayClickToggleSmoke, floatBallSmoke, nativeDialogVisibilitySmoke, restoreVisibilitySmoke, updateDialogVisibilitySmoke, updateVisibilityHandoffSmoke, trayReady: Boolean(tray), trayMenuLabels, shortcutRegistered, applicationCount: applications.length, applicationIconCount, qqApplicationCount, qqApplicationIconCount, qqApplicationPngIconCount, uninstallApplicationCount, rendererSmoke, localDataSmoke }
   // 桌面烟测状态。
   const serializedStatus = JSON.stringify(status)
   // 序列化后的烟测状态。
@@ -9363,6 +9423,7 @@ function registerIpc(): void {
   ipcMain.on('float-ball:menu', (event) => {
     showFloatBallMenu(event.sender.id)
   })
+  ipcMain.handle('window:is-active', (event) => isWindowActive(BrowserWindow.fromWebContents(event.sender)))
   ipcMain.handle('notification:show', (_event, payload: { title?: unknown; body?: unknown }) => {
     return showSystemNotification(String(payload?.title || 'ToolZen'), String(payload?.body || ''))
   })

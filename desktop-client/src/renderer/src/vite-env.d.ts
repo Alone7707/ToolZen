@@ -751,6 +751,8 @@ type ToolZenApi = {
   completeScreenPick: (hex: string | null) => void
   /** 发送系统通知。 */
   showNotification: (payload: { title: string; body?: string }) => Promise<boolean>
+  /** 当前调用方所在窗口此刻是否处于激活状态（已聚焦、可见、未最小化）。 */
+  isWindowActive: () => Promise<boolean>
   /** 显示文件选择对话框。 */
   showOpenDialog: (options?: PluginOpenDialogOptions) => Promise<string[]>
   /** 显示文件保存对话框。 */

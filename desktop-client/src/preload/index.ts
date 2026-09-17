@@ -309,6 +309,8 @@ const api = {
   completeScreenPick: (hex: string | null) => { ipcRenderer.send('screen-pick:complete', hex) },
   /** 发送系统通知。 */
   showNotification: (payload: { title: string; body?: string }) => invoke('notification:show', payload),
+  /** 当前调用方所在窗口此刻是否处于激活状态（已聚焦、可见、未最小化）。 */
+  isWindowActive: () => invoke('window:is-active') as Promise<boolean>,
   /** 显示插件文件选择对话框。 */
   showOpenDialog: (options?: unknown) => invoke('plugin:show-open-dialog', options || {}),
   /** 显示插件文件保存对话框。 */
