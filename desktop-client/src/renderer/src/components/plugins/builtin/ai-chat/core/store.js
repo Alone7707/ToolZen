@@ -32,6 +32,10 @@ export const state = reactive({
   draftTick: 0,
   // 待发送的附件(图片 / 文本文件),发送成功后清空
   pendingAttachments: [],
+  // 排队待发的消息:生成期间又提交的内容按序排在这里,当前这轮结束后依次发出。
+  // 每条形如 { id, sessionId, text, attachments }——附件在入队时就复制一份快照,
+  // 之后改输入框或删待发附件都不影响已经排进去的那一条。
+  queue: [],
   generating: false,
   generatingSessionId: null,
   abortController: null,
@@ -404,6 +408,10 @@ export function removeSession(id) {
   if (index === -1) return false
   if (state.generating && state.generatingSessionId === id) return false
   state.sessions.splice(index, 1)
+  // 会话都没了，排在它名下的消息一并撤掉，免得轮到时才发现发不出去。
+  for (let i = state.queue.length - 1; i >= 0; i -= 1) {
+    if (state.queue[i].sessionId === id) state.queue.splice(i, 1)
+  }
   if (state.activeId === id) {
     state.activeId = state.sessions.length ? state.sessions[0].id : null
   }
@@ -476,6 +484,8 @@ export function pushDraftText(text) {
 //   文本:{ kind:'text',  name, mime, size, text }
 
 export const MAX_ATTACHMENTS = 4
+/** 排队待发的消息条数上限:再多就不像「接着说的话」,而像在灌任务。 */
+export const MAX_QUEUED_MESSAGES = 5
 export const MAX_IMAGE_BYTES = 2 * 1024 * 1024
 export const MAX_TEXT_BYTES = 200 * 1024
 
@@ -768,6 +778,8 @@ async function generate(session) {
     // 走平台服务商的那一轮会扣掉一次额度，结束后把剩余次数拉回来；
     // 自备密钥的请求不占额度，也就不必为此多打一次接口。
     if (provider.kind === 'platform') void refreshPlatformUsage()
+    // 本轮结束，接着发排队的下一条（没排队就什么都不做）。
+    void drainQueuedMessages()
   }
 }
 
@@ -848,15 +860,62 @@ export async function regenerateFromAssistant(sessionId, assistantIndex) {
  * 清空输入框与附件必须发生在 await generate 之前:消息已经进会话了,长回复期间
  * 输入框还留着刚发出去的内容,看着像没发出去,也会挡住接着写下一句。
  * (旧代码写成 await sendIn 之后再清,等于等整段回复结束才清。)
+ *
+ * 正在生成时这一条改为「入队」:输入框照样立刻清空,内容等当前这轮结束后自动发出,
+ * 排队顺序就是提交顺序。返回 { ok, queued } 让界面知道是直接发出还是排上了队。
  */
 export async function sendDraft() {
   const text = state.draftText
   const files = state.pendingAttachments.slice()
   const session = ensureSession()
-  if (!appendUserMessage(session.id, text, files)) return false
+  if (!String(text || '').trim() && !files.length) return { ok: false, queued: false }
+  if (state.generating) {
+    if (state.queue.length >= MAX_QUEUED_MESSAGES) return { ok: false, queued: false, full: true }
+    state.queue.push({
+      id: genId('q'),
+      sessionId: session.id,
+      text,
+      // 附件快照:入队之后再改输入区,排队的这条不受影响。
+      attachments: files.map((item) => ({ ...item }))
+    })
+    // 与直接发送一致:提交那一刻就把输入框与附件收走。
+    state.draftText = ''
+    clearPendingAttachments()
+    return { ok: true, queued: true }
+  }
+  if (!appendUserMessage(session.id, text, files)) return { ok: false, queued: false }
   // 入列成功:立刻收走输入框与待发附件,不等模型回完。
   state.draftText = ''
   clearPendingAttachments()
   await generate(session)
-  return true
+  return { ok: true, queued: false }
+}
+
+/** 撤掉一条还没发出的排队消息。 */
+export function removeQueuedDraft(index) {
+  if (index >= 0 && index < state.queue.length) state.queue.splice(index, 1)
+}
+
+/**
+ * 把排队里的下一条发出去(仅供一轮生成结束后调用)。
+ *
+ * 按入队顺序先进先出,每条发回它当初入队的那个会话——入队之后用户可能已经切到别的会话
+ * 去了。会话已经不存在就跳过它接着看下一条,免得一条废记录把整条队伍堵死。
+ */
+async function drainQueuedMessages() {
+  if (state.generating) return
+  const next = state.queue.shift()
+  if (!next) return
+  const session = getSession(next.sessionId)
+  if (!session) {
+    void drainQueuedMessages()
+    return
+  }
+  if (!appendUserMessage(session.id, next.text, next.attachments)) {
+    // 理论上到不了这里（上面刚确认过没在生成、会话也还在）；真到了就把它放回队首，
+    // 别让用户已经提交的消息凭空消失。
+    state.queue.unshift(next)
+    return
+  }
+  await generate(session)
 }

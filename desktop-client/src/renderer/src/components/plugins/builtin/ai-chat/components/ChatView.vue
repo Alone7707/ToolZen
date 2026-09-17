@@ -20,7 +20,9 @@ import {
   removePendingAttachment,
   platformModelStat,
   syncPlatform,
-  MAX_ATTACHMENTS
+  MAX_ATTACHMENTS,
+  MAX_QUEUED_MESSAGES,
+  removeQueuedDraft
 } from '../core/store'
 import { renderMarkdown } from '../core/markdown'
 import { formatClock, estimateTokens } from '../core/util'
@@ -282,27 +284,57 @@ watch(
 )
 
 // ---------- 发送 ----------
+/**
+ * 能不能提交:有内容、额度没耗尽即可。
+ *
+ * 生成中也允许提交——这时提交的是「排队」:内容照样立刻从输入框收走,等当前这轮
+ * 结束后自动发出,顺序就是提交顺序。
+ */
 const canSend = computed(() => {
-  if (state.generating) return false
   if (!state.draftText.trim() && !state.pendingAttachments.length) return false
   // 平台服务商额度用尽时直接拦住：放行只会换来一个 429，不如在按钮上就说清楚。
   if (platformExhausted.value) return false
   return true
 })
 
+/** 排队待发的条数。 */
+const queuedCount = computed(() => state.queue.length)
+/** 队伍满了就不再收：排出一长串自己也记不住的待发内容没有意义。 */
+const queueFull = computed(() => queuedCount.value >= MAX_QUEUED_MESSAGES)
+
+/** 排队条目的预览：正文首行，没正文就用第一个附件名。 */
+function queuedLabel(item) {
+  const text = String(item.text || '').trim().split('\n')[0]
+  // 排队消息的正文首行。
+  if (text) return text
+  const first = (item.attachments || [])[0]
+  // 排队消息的第一个附件。
+  return first ? first.name : '空消息'
+}
+
 async function submit() {
   if (!canSend.value) return
+  if (queueFull.value) {
+    toast(`最多只能排队 ${MAX_QUEUED_MESSAGES} 条,等当前回复结束再发`, 3000)
+    return
+  }
   if (visionWarning.value) {
     toast('当前模型可能不支持图片输入,若发送失败请切换到支持视觉的模型', 4000)
   }
   ensureSession()
-  // 发送即入列:sendDraft 在发起请求之前就把输入框与附件清掉了(消息已经进会话),
+  // 发送即入列:sendDraft 在发起请求之前就把输入框与附件清掉了(消息已经进会话或已排队),
   // 所以这里不 await 回复,等 DOM 更新后立刻把输入框高度收回去。长回复期间输入框
   // 必须马上恢复成可输入的空框,而不是等模型回完才清空。
   const sending = sendDraft()
   await nextTick()
   autoGrow()
-  await sending
+  const result = await sending
+  // 排队时气泡还不会出现,得有一句明确的交代,否则看着像消息丢了。
+  if (result && result.queued) {
+    toast(`已排队,当前回复结束后发送(${queuedCount.value}/${MAX_QUEUED_MESSAGES})`, 2500)
+  } else if (result && result.full) {
+    toast(`最多只能排队 ${MAX_QUEUED_MESSAGES} 条`, 2500)
+  }
 }
 
 function onComposerKeydown(event) {
@@ -326,7 +358,7 @@ const fileInputEl = ref(null)
 let pastedCount = 0
 
 function pickFiles() {
-  if (state.generating) return
+  // 生成中也能加附件：它跟上排队的那条消息一起发,不必等这一轮结束。
   if (fileInputEl.value) fileInputEl.value.click()
 }
 
@@ -813,6 +845,15 @@ function tokenTitle(msg) {
 
         <!-- 输入区 -->
         <div class="plugin-composer">
+          <!-- 排队待发：当前回复结束后按序自动发出，可逐条撤掉 -->
+          <div v-if="state.queue.length" class="plugin-composer__queue">
+            <span class="plugin-queue__head">已排队 {{ state.queue.length }} 条 · 当前回复结束后依次发送</span>
+            <div v-for="(item, qi) in state.queue" :key="item.id" class="plugin-queue__item">
+              <span class="plugin-queue__text">{{ queuedLabel(item) }}</span>
+              <button class="plugin-queue__remove" title="取消排队" @click="removeQueuedDraft(qi)">✕</button>
+            </div>
+          </div>
+
           <!-- 待发送附件 -->
           <div v-if="state.pendingAttachments.length" class="plugin-composer__files">
             <div
@@ -847,7 +888,7 @@ function tokenTitle(msg) {
               <!-- 添加附件 -->
               <button
                 class="plugin-composer__attach"
-                :disabled="state.generating || state.pendingAttachments.length >= MAX_ATTACHMENTS"
+                :disabled="state.pendingAttachments.length >= MAX_ATTACHMENTS"
                 title="添加图片或文本文件(也可直接粘贴图片)"
                 @click="pickFiles"
               >
@@ -899,11 +940,12 @@ function tokenTitle(msg) {
                   <rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor" />
                 </svg>
               </button>
+              <!-- 生成中这个键是「排队」：内容照样立刻收走,等当前这轮结束后自动发出 -->
               <button
-                v-else
                 class="plugin-send"
+                :class="{ 'plugin-send--queue': state.generating }"
                 :disabled="!canSend"
-                title="发送"
+                :title="state.generating ? `排队发送(当前回复结束后发出,最多 ${MAX_QUEUED_MESSAGES} 条)` : '发送'"
                 @click="submit"
               >
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -1191,6 +1233,50 @@ function tokenTitle(msg) {
   background: var(--tz-danger-soft);
   color: var(--tz-danger);
 }
+/* 排队待发的消息：一排小条，逐条可撤。用虚线边框和「待发送附件」区分开——
+   那些还只是草稿，这些已经提交出去了，只是在等当前这轮结束。 */
+.plugin-composer__queue {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px 6px;
+}
+.plugin-queue__head {
+  color: var(--tz-text-3);
+  font-size: 12px;
+}
+.plugin-queue__item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 190px;
+  padding: 3px 6px 3px 8px;
+  border: 1px dashed var(--tz-border);
+  border-radius: 9px;
+  background: var(--tz-panel-3);
+}
+.plugin-queue__text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--tz-text-2);
+  font-size: 12px;
+}
+.plugin-queue__remove {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  color: var(--tz-text-3);
+  font-size: 10px;
+  line-height: 1;
+  flex: none;
+}
+.plugin-queue__remove:hover {
+  background: var(--tz-danger-soft);
+  color: var(--tz-danger);
+}
 .plugin-composer__foot {
   display: flex;
   align-items: center;
@@ -1242,6 +1328,12 @@ function tokenTitle(msg) {
 }
 .plugin-send--stop {
   background: var(--tz-danger);
+}
+/* 生成中的发送键表示「排队」：描边款,与左边实心的停止键一眼分得开 */
+.plugin-send--queue {
+  background: var(--tz-panel-3);
+  color: var(--tz-accent);
+  border: 1px solid var(--tz-accent);
 }
 .plugin-send svg {
   width: 17px;

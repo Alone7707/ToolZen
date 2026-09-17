@@ -32,6 +32,7 @@ export const setSessionParams: any
 export const setSessionReasoning: any
 export const pushDraftText: any
 export const MAX_ATTACHMENTS: any
+export const MAX_QUEUED_MESSAGES: any
 export const MAX_IMAGE_BYTES: any
 export const MAX_TEXT_BYTES: any
 export const attachmentError: any
@@ -48,6 +49,7 @@ export const sendIn: any
 export const stopGenerating: any
 export const regenerateFromAssistant: any
 export const sendDraft: any
+export const removeQueuedDraft: any
 export const goImage: any
 export const imageModels: any
 export const platformModelStat: any
