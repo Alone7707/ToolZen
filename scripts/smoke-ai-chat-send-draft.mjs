@@ -340,6 +340,27 @@ const MEASURE_SENT_SCRIPT = `(() => {
   }
 })()`
 
+/**
+ * 记录整轮里出现过的所有状态提示。
+ *
+ * 插件的 toast 走 `emit('status')` → 宿主 App.vue 的 setStatus → 页面上那个
+ * `.global-status-toast`。它可能只亮两三秒，所以用 MutationObserver 全程记账，
+ * 而不是在某一帧去数——「点了不该弹提示」这种断言必须做到一条都不漏。
+ * 用 textContent 而不是 innerText：插件视图盖在上面时 innerText 会按可见性返回空。
+ */
+const TOAST_WATCH_SCRIPT = `(() => {
+  window.__toastLog = []
+  const record = () => {
+    const node = document.querySelector('[data-testid="global-status-toast"]')
+    const text = node ? String(node.textContent || '').trim() : ''
+    if (text && window.__toastLog[window.__toastLog.length - 1] !== text) window.__toastLog.push(text)
+  }
+  record()
+  window.__toastObserver = new MutationObserver(record)
+  window.__toastObserver.observe(document.body, { childList: true, subtree: true, characterData: true })
+  return true
+})()`
+
 async function run() {
   mkdirSync(shotDir, { recursive: true })
   const window = new BrowserWindow({
@@ -370,6 +391,8 @@ async function run() {
     console.log('打开插件：', JSON.stringify(opened))
     assert(opened.ok, '进不了 AI 对话：' + (opened.reason || ''))
     await waitFor(window, `Boolean(document.querySelector('textarea.plugin-composer__input'))`, 8000, 'AI 对话输入框')
+    // 从这一刻起记录所有状态提示（插件操作钮点下去不该弹提示，要一条都不漏地验）。
+    await window.webContents.executeJavaScript(TOAST_WATCH_SCRIPT)
 
     // ---- 2. 写一行正文 + 两个附件 ----
     const composed = await window.webContents.executeJavaScript(COMPOSE_SCRIPT)
@@ -675,6 +698,17 @@ async function run() {
     console.log('插话用例请求次序：', JSON.stringify(interjectLog.map((item) => item.lastUser)))
     assert(interjectLog[baseRequests].lastUser.includes(INTERJECT_SECOND_TEXT), '紧跟着插话发出去的应当是插话那条，实际 ' + JSON.stringify(interjectLog[baseRequests].lastUser))
     assert(interjectLog[baseRequests + 1].lastUser.includes(INTERJECT_FIRST_TEXT), '插话之后应当接着发原来排在前面那条，实际 ' + JSON.stringify(interjectLog[baseRequests + 1].lastUser))
+
+    // ---- 13. 排队行的操作钮点下去不弹提示 ----
+    const toastLog = await window.webContents.executeJavaScript('window.__toastLog || []')
+    console.log('整轮出现过的提示：', JSON.stringify(toastLog))
+    // 先证明这套观测是活的：排队提交本身就会弹一条「已排队…」，认不出它就说明后面
+    // 「这些文案从不出现」是永远成立的空断言。
+    assert(toastLog.some((item) => item.includes('已排队')), '整轮没记录到「已排队」提示，提示观测失效，后面的断言不可信：' + JSON.stringify(toastLog))
+    const bannedToasts = ['已取回输入框', '已插话', '已发送']
+    // 队列操作钮曾经弹过的那几句提示。
+    const bannedHit = toastLog.find((item) => bannedToasts.some((word) => item.includes(word)))
+    assert(!bannedHit, '排队行的操作钮点下去不该弹提示，却出现了：' + JSON.stringify(bannedHit))
 
     console.log('\nsmoke-ai-draft: ok')
   } finally {

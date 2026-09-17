@@ -435,22 +435,22 @@ function handleEditQueued(index) {
     }
     return
   }
-  // 重新聚焦、重算高度与光标位置交给 draftTick 的 watcher,这里只管提示。
-  toast('已取回输入框,改完可直接发送', 2500)
+  // 成功不弹提示:排队的增删改都直接看得见(这条从队伍里消失、输入区里出现),再弹一句
+  // 只是重复信息。失败仍要说清原因——那种时候界面不会有任何变化,不说明就等于点了没反应。
+  // 重新聚焦、重算高度与光标位置交给 draftTick 的 watcher。
 }
 
 /**
  * 插话:把这条提到队首并打断当前回答,让它立刻发出去(「插话」按钮)。
  *
- * 这一步会掐掉正在生成的那一轮,所以提示里要把「打断」说出来,不能让用户以为只是换了个顺序。
+ * 这一步会掐掉正在生成的那一轮:按钮的 title 已经写明「打断当前回答」,被打断的那轮也会标出
+ * 「已停止」,所以不再额外弹提示。
  */
 function handleInterjectQueued(index) {
   const result = interjectQueuedDraft(index)
   if (!result || !result.ok) {
     toast('这条已经不在排队里了', 2500)
-    return
   }
-  toast(result.interrupted ? '已插话:打断当前回答,这条立刻发送' : '已发送', result.interrupted ? 3200 : 2000)
 }
 
 /**
