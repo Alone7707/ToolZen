@@ -180,6 +180,31 @@ function buildTypeScript(text) {
   })()`
 }
 
+/** 挂一张图片附件（走真实附件输入框）。 */
+function buildAttachImageScript(name) {
+  return `(() => {
+    const fileInput = document.querySelector('.plugin-composer__file-input')
+    if (!fileInput) return { ok: false, reason: '找不到附件输入框' }
+    const bytes = Uint8Array.from(atob(${JSON.stringify(PNG_BASE64)}), (char) => char.charCodeAt(0))
+    const dataTransfer = new DataTransfer()
+    dataTransfer.items.add(new File([bytes], ${JSON.stringify(name)}, { type: 'image/png' }))
+    fileInput.files = dataTransfer.files
+    fileInput.dispatchEvent(new Event('change', { bubbles: true }))
+    return { ok: true }
+  })()`
+}
+
+/** 在输入框上派发一次按键。 */
+function buildKeyScript(key) {
+  return `(() => {
+    const input = document.querySelector('textarea.plugin-composer__input')
+    if (!input) return { ok: false, reason: '找不到输入框' }
+    input.focus()
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify(key)}, bubbles: true, cancelable: true }))
+    return { ok: true }
+  })()`
+}
+
 /** 点发送（生成中点的是那个「排队」键，要排掉左边同名的停止键）。 */
 const SEND_SCRIPT = `(() => {
   const button = document.querySelector('.plugin-send:not(.plugin-send--stop)')
@@ -226,6 +251,8 @@ const MEASURE_SENT_SCRIPT = `(() => {
   const queueItems = Array.from(document.querySelectorAll('.plugin-queue__item'))
   return {
     draft: (document.querySelector('textarea.plugin-composer__input') || {}).value,
+    // 输入区还在不在：用来识破「插件被宿主关掉、量到的都是空」这类假通过。
+    composerAlive: Boolean(document.querySelector('textarea.plugin-composer__input')),
     chips: document.querySelectorAll('.plugin-file').length,
     attachmentsVisible: Boolean(document.querySelector('.plugin-composer__files')),
     generating: Boolean(document.querySelector('.plugin-send--stop')),
@@ -450,6 +477,49 @@ async function run() {
     console.log('第三轮输入：', JSON.stringify({ draft: again.draft, sendDisabled: again.sendDisabled }))
     assert(again.draft === '第三轮正文', '第三轮正文没进输入框，实际 ' + JSON.stringify(again.draft))
     assert(!again.sendDisabled, '第三轮输入后发送键应当可用，输入框被上一轮卡住了')
+
+    // ---- 8. 退格删附件：正文空着时退格撤掉最后一个待发附件 ----
+    await window.webContents.executeJavaScript(buildTypeScript(''))
+    await settle(200)
+    const attachOne = await window.webContents.executeJavaScript(buildAttachImageScript('退格图一.png'))
+    assert(attachOne.ok, '挂附件失败：' + (attachOne.reason || ''))
+    await settle(400)
+    const beforeBackspace = await window.webContents.executeJavaScript(MEASURE_SENT_SCRIPT)
+    assert(beforeBackspace.chips === 1, '应当挂上 1 个附件，实际 ' + beforeBackspace.chips)
+    const backspaced = await window.webContents.executeJavaScript(buildKeyScript('Backspace'))
+    assert(backspaced.ok, '退格派发失败：' + (backspaced.reason || ''))
+    await settle(300)
+    const afterBackspace = await window.webContents.executeJavaScript(MEASURE_SENT_SCRIPT)
+    console.log('空框退格后：', JSON.stringify({ draft: afterBackspace.draft, chips: afterBackspace.chips }))
+    assert(afterBackspace.chips === 0, '正文空着时按退格应当撤掉附件，实际还剩 ' + afterBackspace.chips + ' 个')
+    assert(afterBackspace.draft === '', '退格撤附件不该改动正文')
+
+    // ---- 9. 有正文时退格是删字，不能顺手把图片也吃掉 ----
+    await window.webContents.executeJavaScript(buildAttachImageScript('退格图二.png'))
+    await settle(300)
+    await window.webContents.executeJavaScript(buildTypeScript('正文占位'))
+    await settle(250)
+    await window.webContents.executeJavaScript(buildKeyScript('Backspace'))
+    await settle(300)
+    const withDraft = await window.webContents.executeJavaScript(MEASURE_SENT_SCRIPT)
+    console.log('有正文退格后：', JSON.stringify({ draft: withDraft.draft, chips: withDraft.chips }))
+    assert(withDraft.chips === 1, '有正文时按退格不该撤附件')
+    assert(withDraft.draft === '正文占位', '有正文时退格应当留给输入框自己处理，实际 ' + JSON.stringify(withDraft.draft))
+
+    // ---- 10. Esc 收起全部待发附件 ----
+    await window.webContents.executeJavaScript(buildAttachImageScript('退格图三.png'))
+    await settle(400)
+    const twoChips = await window.webContents.executeJavaScript(MEASURE_SENT_SCRIPT)
+    assert(twoChips.chips === 2, '应当有 2 个附件，实际 ' + twoChips.chips)
+    const escaped = await window.webContents.executeJavaScript(buildKeyScript('Escape'))
+    assert(escaped.ok, 'Esc 派发失败：' + (escaped.reason || ''))
+    await settle(300)
+    const afterEscape = await window.webContents.executeJavaScript(MEASURE_SENT_SCRIPT)
+    console.log('Esc 后：', JSON.stringify({ chips: afterEscape.chips, composerAlive: afterEscape.composerAlive }))
+    assert(afterEscape.chips === 0, 'Esc 应当收起全部待发附件，实际还剩 ' + afterEscape.chips + ' 个')
+    // 这条不能少：宿主 App.vue 的全局 Esc 是「回到启动器」，插件一旦被它关掉，
+    // 上面的「附件数为 0」就是空跑出来的假通过。
+    assert(afterEscape.composerAlive, 'Esc 之后插件被整个关掉了（说明按键冒泡到了宿主），附件为 0 只是假象')
 
     console.log('\nsmoke-ai-draft: ok')
   } finally {

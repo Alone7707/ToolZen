@@ -18,6 +18,7 @@ import {
   contextStats,
   addPendingAttachment,
   removePendingAttachment,
+  clearPendingAttachments,
   platformModelStat,
   syncPlatform,
   MAX_ATTACHMENTS,
@@ -453,6 +454,22 @@ function onComposerKeydown(event) {
   if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
     event.preventDefault()
     submit()
+    return
+  }
+  if (!state.pendingAttachments.length) return
+  // 退格删附件:输入框空着时退格撤掉最后一个待发附件。只在正文为空时生效——
+  // 有正文时退格是删字,不能顺手把图片也吃掉(与主流聊天框同一套手感)。
+  if (event.key === 'Backspace' && !state.draftText) {
+    event.preventDefault()
+    removePendingAttachment(state.pendingAttachments.length - 1)
+    return
+  }
+  // Esc 收起全部待发附件,与主窗体搜索框里 Esc 移除图片候选一致。
+  // 必须停掉冒泡:宿主 App.vue 的全局 Esc 是「回到启动器」,不停的话插件会被整个关掉。
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    event.stopPropagation()
+    clearPendingAttachments()
   }
 }
 
