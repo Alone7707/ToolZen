@@ -912,6 +912,58 @@ export function moveQueuedDraft(fromIndex, toIndex) {
 }
 
 /**
+ * 把排队里的一条取回输入框继续改(界面上的「修改」)。
+ *
+ * 取回是原子的:附件放不下、与输入区已有附件重名这类情况一律原样不动队伍——用户点了「修改」
+ * 反而把排队的这条弄丢是最糟的结果,宁可不改并说明原因。输入区已有正文时接在后面另起一行,
+ * 不覆盖用户正在写的东西(与 pushDraftText 同一套做法)。
+ */
+export function editQueuedDraft(index) {
+  const item = state.queue[index]
+  if (!item) return { ok: false, reason: 'missing' }
+  const files = Array.isArray(item.attachments) ? item.attachments : []
+  if (state.pendingAttachments.length + files.length > MAX_ATTACHMENTS) {
+    return { ok: false, reason: 'attachments-full' }
+  }
+  const duplicated = files.find((file) => state.pendingAttachments.some(
+    (pending) => pending.name === file.name && pending.size === file.size
+  ))
+  // 输入区里已经有了的附件:再放一份进去就成了重复附件。
+  if (duplicated) return { ok: false, reason: 'attachment-duplicated', name: duplicated.name }
+  state.queue.splice(index, 1)
+  files.forEach((file) => state.pendingAttachments.push({ ...file }))
+  const text = String(item.text || '')
+  if (text) {
+    state.draftText = state.draftText ? `${state.draftText.replace(/\s+$/, '')}\n${text}` : text
+  }
+  // 界面靠 draftTick 重新聚焦输入框并重算高度。
+  state.draftTick += 1
+  state.view = 'chat'
+  return { ok: true }
+}
+
+/**
+ * 插话:把排队里的这一条提到最前,并打断当前这轮回答,让它立刻发出去。
+ *
+ * 实现上就是「挪到队首 + abort 当前生成」:生成收尾时本来就会把队首发出去,所以不必另建一条
+ * 发送路径,次序也天然正确——原本排在它前面/后面的条目依然按各自的位置等在它后面。
+ */
+export function interjectQueuedDraft(index) {
+  const item = state.queue[index]
+  if (!item) return { ok: false, reason: 'missing' }
+  const [moved] = state.queue.splice(index, 1)
+  state.queue.unshift(moved)
+  if (state.generating) {
+    // 打断当前回答;abort 之后收尾里会自动把队首(刚提到最前的这条)发出去。
+    stopGenerating()
+    return { ok: true, interrupted: true }
+  }
+  // 没在生成(队伍里理论上不该有东西):按普通发送走,把它发出去。
+  void drainQueuedMessages()
+  return { ok: true, interrupted: false }
+}
+
+/**
  * 把排队里的下一条发出去(仅供一轮生成结束后调用)。
  *
  * 按入队顺序先进先出,每条发回它当初入队的那个会话——入队之后用户可能已经切到别的会话

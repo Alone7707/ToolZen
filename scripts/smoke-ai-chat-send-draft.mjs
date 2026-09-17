@@ -30,8 +30,18 @@ const REPLY_TEXT = '冒烟回复内容'
 const QUEUE_TEXT = '排队正文：先提交的一条'
 /** 后提交的一条：拖动之后它要排到最前面，因此要先发出去。 */
 const QUEUE_TEXT_2 = '排队二号：拖到最前之后应当先发'
-/** 排队之后又撤掉的那条：不该出现在会话里。 */
+/** 撤排队正文：这条排上之后要撤掉。 */
 const CANCELLED_TEXT = '撤排队正文：这条排上之后要撤掉'
+/** 「修改」用例：正在生成的那一轮正文。 */
+const EDIT_ROUND_TEXT = '修改用例正文：这一轮生成期间排一条再取回'
+/** 被取回输入框修改的那条排队消息。 */
+const EDIT_QUEUE_TEXT = '待取回修改的排队正文'
+/** 「插话」用例：正在生成的那一轮正文。 */
+const INTERJECT_ROUND_TEXT = '插话用例正文：这一轮会被插话打断'
+/** 插话用例里原本排在前面的一条。 */
+const INTERJECT_FIRST_TEXT = '插话甲：原本排在前面，插话后仍要轮到它'
+/** 插话用例里被点了插话的那条：要越过甲先发出去。 */
+const INTERJECT_SECOND_TEXT = '插话乙：点了插话就要立刻发'
 /** 1×1 透明 PNG，用来走一遍图片附件的真实读取路径。 */
 const PNG_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII='
 
@@ -237,6 +247,21 @@ const QUEUE_CARET_SCRIPT = `(() => {
   }))
 })()`
 
+/** 点某条排队行上的某个操作钮（edit / interject / remove）。 */
+function buildQueueActionScript(index, kind) {
+  return `(() => {
+    const rows = Array.from(document.querySelectorAll('.plugin-queue__item'))
+    const row = rows[${index}]
+    if (!row) return { ok: false, reason: '找不到第 ${index} 条排队条目，实际 ' + rows.length + ' 条' }
+    const button = row.querySelector('.plugin-queue__${kind}')
+    if (!button) return { ok: false, reason: '这一条上没有 ${kind} 钮' }
+    const rect = button.getBoundingClientRect()
+    if (rect.width <= 0 || rect.height <= 0) return { ok: false, reason: '${kind} 钮没有面积：' + Math.round(rect.width) + 'x' + Math.round(rect.height) }
+    button.click()
+    return { ok: true }
+  })()`
+}
+
 /** 读每次请求带上去的最后一条用户消息，用来核对排队按什么次序发出。 */
 const READ_REQUESTS_SCRIPT = `(() => (window.__aiSmoke ? window.__aiSmoke.requests.map((item) => ({ requestId: item.requestId, lastUser: item.lastUser })) : []))()`
 
@@ -269,6 +294,32 @@ const MEASURE_SENT_SCRIPT = `(() => {
       return { left: Math.round(rect.left), top: Math.round(rect.top), width: Math.round(rect.width) }
     }),
     queueHead: (document.querySelector('.plugin-queue__head') || {}).innerText || '',
+    // 每条排队的三个操作钮必须真的有面积、且落在这一行里：往窄行里再塞两个钮，
+    // 很容易把它们挤出去或压成 0 宽——那时用户看不见也就点不到。
+    queueActions: Array.from(document.querySelectorAll('.plugin-queue__item')).map((row) => {
+      const rowRect = row.getBoundingClientRect()
+      return ['edit', 'interject', 'remove'].map((kind) => {
+        const node = row.querySelector('.plugin-queue__' + kind)
+        if (!node) return { kind, missing: true }
+        const rect = node.getBoundingClientRect()
+        // 图标本身也要有形状与颜色：按钮有面积但里面的图形画不出来（空 path 之类），
+        // 用户看到的就是一个空圈，这种事只有量图形包围盒才能发现。
+        // 量整块 svg 而不是第一条 path：铅笔那类图标第一条 path 可能只是一段横线（量出来高 0），
+        // 取消钮更是文字字形没有 svg，所以两者分开记。
+        const svg = node.querySelector('svg')
+        const box = svg ? svg.getBBox() : null
+        return {
+          kind,
+          w: Math.round(rect.width),
+          h: Math.round(rect.height),
+          inside: rect.left >= rowRect.left - 1 && rect.right <= rowRect.right + 1 && rect.top >= rowRect.top - 1 && rect.bottom <= rowRect.bottom + 1,
+          iconW: box ? Math.round(box.width * 10) / 10 : 0,
+          iconH: box ? Math.round(box.height * 10) / 10 : 0,
+          glyph: svg ? '' : (node.textContent || '').trim(),
+          color: window.getComputedStyle(node).color
+        }
+      })
+    }),
     // 排队区必须真的画在输入区里：光有节点不算数，被挤到可视区外就等于用户看不见、也撤不掉。
     queueRect: (() => {
       const node = document.querySelector('.plugin-composer__queue')
@@ -520,6 +571,110 @@ async function run() {
     // 这条不能少：宿主 App.vue 的全局 Esc 是「回到启动器」，插件一旦被它关掉，
     // 上面的「附件数为 0」就是空跑出来的假通过。
     assert(afterEscape.composerAlive, 'Esc 之后插件被整个关掉了（说明按键冒泡到了宿主），附件为 0 只是假象')
+
+    // ---- 11. 排队行的「修改」：把这条连同附件取回输入框，并且真的不再发出去 ----
+    await window.webContents.executeJavaScript(buildTypeScript(EDIT_ROUND_TEXT))
+    await settle(250)
+    const editRoundSent = await window.webContents.executeJavaScript(SEND_SCRIPT)
+    assert(editRoundSent.ok, '修改用例的第一轮没发出去：' + (editRoundSent.reason || ''))
+    await settle(400)
+    // 排队的那条带一个附件：验证附件也跟着回到输入区。
+    const editTyped = await window.webContents.executeJavaScript(buildTypeScript(EDIT_QUEUE_TEXT))
+    assert(editTyped.ok, '修改用例正文输入失败：' + (editTyped.reason || ''))
+    const editAttached = await window.webContents.executeJavaScript(buildAttachImageScript('取回图.png'))
+    assert(editAttached.ok, '修改用例挂附件失败：' + (editAttached.reason || ''))
+    await settle(300)
+    const editSent = await window.webContents.executeJavaScript(SEND_SCRIPT)
+    assert(editSent.ok, '修改用例的排队没点上：' + (editSent.reason || ''))
+    await settle(400)
+    const editQueued = await window.webContents.executeJavaScript(MEASURE_SENT_SCRIPT)
+    console.log('修改前排队：', JSON.stringify({ queueCount: editQueued.queueCount, queueTexts: editQueued.queueTexts, actions: editQueued.queueActions }))
+    assert(editQueued.queueCount === 1, '修改用例应当先排上 1 条，实际 ' + editQueued.queueCount)
+    const actions = (editQueued.queueActions[0] || [])
+    assert(actions.length === 3 && actions.every((item) => !item.missing), '排队行上应当有修改/插话/取消三个钮，实际 ' + JSON.stringify(actions))
+    assert(actions.every((item) => item.w > 0 && item.h > 0 && item.inside), '三个操作钮必须都画在这一行里且有面积，实际 ' + JSON.stringify(actions))
+    const svgActions = actions.filter((item) => !item.glyph)
+    // 绘图图标（修改 / 插话）。
+    const glyphActions = actions.filter((item) => item.glyph)
+    // 文字字形图标（取消的 ✕），没有 svg，只能看字形文本在不在。
+    assert(svgActions.length === 2 && glyphActions.length === 1, '三个钮应当是「两个绘图图标 + 一个 ✕ 字形」，实际 ' + JSON.stringify(actions.map((item) => ({ kind: item.kind, glyph: item.glyph }))))
+    assert(svgActions.every((item) => item.iconW >= 9 && item.iconH >= 9), '绘图图标的图形必须真的画出形状（空 path 会量出 0），实际 ' + JSON.stringify(svgActions.map((item) => ({ kind: item.kind, iconW: item.iconW, iconH: item.iconH }))))
+    assert(actions.every((item) => !/rgba\(0, 0, 0, 0\)|transparent/.test(item.color)), '三个操作钮的图标必须有可见颜色，实际 ' + JSON.stringify(actions.map((item) => item.color)))
+    const editClicked = await window.webContents.executeJavaScript(buildQueueActionScript(0, 'edit'))
+    console.log('点修改：', JSON.stringify(editClicked))
+    assert(editClicked.ok, '修改钮点不动：' + (editClicked.reason || ''))
+    await settle(400)
+    const afterEdit = await window.webContents.executeJavaScript(MEASURE_SENT_SCRIPT)
+    console.log('取回输入框后：', JSON.stringify({ draft: afterEdit.draft, chips: afterEdit.chips, queueCount: afterEdit.queueCount, requests: afterEdit.requests }))
+    assert(afterEdit.queueCount === 0, '取回输入框之后这条应当已从排队里移出，实际还剩 ' + afterEdit.queueCount + ' 条')
+    assert(afterEdit.draft.includes(EDIT_QUEUE_TEXT), '取回的正文没进输入框，实际 ' + JSON.stringify(afterEdit.draft))
+    assert(afterEdit.chips === 1, '取回时附件应当一起回到输入区，实际 ' + afterEdit.chips + ' 个')
+    assert(afterEdit.requests === settled.requests + 1, '取回本身不该新起请求，requests=' + afterEdit.requests)
+    await shoot(window, 'ai-chat-queue-edit')
+    // 收走输入区（用已验过的退格手势撤附件），免得影响后面两条腿。
+    await window.webContents.executeJavaScript(buildTypeScript(''))
+    await settle(200)
+    await window.webContents.executeJavaScript(buildKeyScript('Backspace'))
+    await settle(250)
+    const clearedForInterject = await window.webContents.executeJavaScript(MEASURE_SENT_SCRIPT)
+    assert(clearedForInterject.chips === 0 && clearedForInterject.draft === '', '取回用例收尾没清干净：' + JSON.stringify({ chips: clearedForInterject.chips, draft: clearedForInterject.draft }))
+
+    // 这一轮结束后被取回的那条绝不能自己发出去。
+    const editSettled = await waitFor(window, `(() => {
+      const state = (${MEASURE_SENT_SCRIPT})
+      return !state.generating ? state : null
+    })()`, 30000, '修改用例这一轮结束')
+    const editRequests = await window.webContents.executeJavaScript(READ_REQUESTS_SCRIPT)
+    console.log('修改用例收尾：', JSON.stringify({ requests: editRequests.map((item) => item.lastUser), queueCount: editSettled.queueCount }))
+    assert(editRequests.length === afterEdit.requests, '被取回的那条不该再发出去，请求数从 ' + afterEdit.requests + ' 变成了 ' + editRequests.length)
+    assert(!editSettled.conversation.includes(EDIT_QUEUE_TEXT), '被取回修改的消息不该出现在会话里')
+
+    // ---- 12. 排队行的「插话」：打断当前回答，这条立刻发出去，其余排队次序不乱 ----
+    await window.webContents.executeJavaScript(buildTypeScript(INTERJECT_ROUND_TEXT))
+    await settle(250)
+    const interjectRoundSent = await window.webContents.executeJavaScript(SEND_SCRIPT)
+    assert(interjectRoundSent.ok, '插话用例的第一轮没发出去：' + (interjectRoundSent.reason || ''))
+    await settle(400)
+    const baseRequests = (await window.webContents.executeJavaScript(MEASURE_SENT_SCRIPT)).requests
+    // 先排两条，再对第二条插话：它要越过第一条先发，第一条仍留在队里等。
+    for (const text of [INTERJECT_FIRST_TEXT, INTERJECT_SECOND_TEXT]) {
+      await window.webContents.executeJavaScript(buildTypeScript(text))
+      await settle(250)
+      const queuedOne = await window.webContents.executeJavaScript(SEND_SCRIPT)
+      assert(queuedOne.ok, '插话用例排队失败：' + (queuedOne.reason || ''))
+      await settle(350)
+    }
+    const interjectQueued = await window.webContents.executeJavaScript(MEASURE_SENT_SCRIPT)
+    console.log('插话前排队：', JSON.stringify({ queueTexts: interjectQueued.queueTexts, generating: interjectQueued.generating }))
+    assert(interjectQueued.queueCount === 2, '插话用例应当先排上 2 条，实际 ' + interjectQueued.queueCount)
+    assert(interjectQueued.generating, '插话这一帧应当仍在生成中，否则无话可插')
+    const interjectClicked = await window.webContents.executeJavaScript(buildQueueActionScript(1, 'interject'))
+    console.log('点插话：', JSON.stringify(interjectClicked))
+    assert(interjectClicked.ok, '插话钮点不动：' + (interjectClicked.reason || ''))
+    // 打断 + 接力发送，给足两个微任务与一次渲染的时间。
+    await settle(600)
+    const afterInterject = await window.webContents.executeJavaScript(MEASURE_SENT_SCRIPT)
+    console.log('插话后：', JSON.stringify({
+      queueCount: afterInterject.queueCount,
+      queueTexts: afterInterject.queueTexts,
+      requests: afterInterject.requests,
+      stopped: afterInterject.conversation.includes('已停止')
+    }))
+    assert(afterInterject.queueCount === 1 && afterInterject.queueTexts[0] === INTERJECT_FIRST_TEXT, '插话的那条应当已经离开队伍、另一条仍在队里，实际 ' + JSON.stringify(afterInterject.queueTexts))
+    assert(afterInterject.conversation.includes(INTERJECT_SECOND_TEXT), '插话的消息应当立刻进了会话')
+    assert(afterInterject.requests === baseRequests + 1, '插话应当立刻起一个新请求，requests=' + afterInterject.requests)
+    assert(afterInterject.conversation.includes('已停止'), '插话要打断当前回答，被掐掉的那轮应当标出「已停止」')
+    await shoot(window, 'ai-chat-queue-interject')
+
+    // 插话那条发完之后，原本排在它前面的那条要接着正常发出——插话不能把队伍弄丢。
+    await waitFor(window, `(() => {
+      const state = (${MEASURE_SENT_SCRIPT})
+      return state.queueCount === 0 && state.requests >= ${baseRequests + 2} ? state : null
+    })()`, 40000, '插话之后剩下的排队也被发出')
+    const interjectLog = await window.webContents.executeJavaScript(READ_REQUESTS_SCRIPT)
+    console.log('插话用例请求次序：', JSON.stringify(interjectLog.map((item) => item.lastUser)))
+    assert(interjectLog[baseRequests].lastUser.includes(INTERJECT_SECOND_TEXT), '紧跟着插话发出去的应当是插话那条，实际 ' + JSON.stringify(interjectLog[baseRequests].lastUser))
+    assert(interjectLog[baseRequests + 1].lastUser.includes(INTERJECT_FIRST_TEXT), '插话之后应当接着发原来排在前面那条，实际 ' + JSON.stringify(interjectLog[baseRequests + 1].lastUser))
 
     console.log('\nsmoke-ai-draft: ok')
   } finally {

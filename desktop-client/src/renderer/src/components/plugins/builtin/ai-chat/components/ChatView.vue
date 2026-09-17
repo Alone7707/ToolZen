@@ -24,7 +24,9 @@ import {
   MAX_ATTACHMENTS,
   MAX_QUEUED_MESSAGES,
   removeQueuedDraft,
-  moveQueuedDraft
+  moveQueuedDraft,
+  editQueuedDraft,
+  interjectQueuedDraft
 } from '../core/store'
 import { renderMarkdown } from '../core/markdown'
 import { formatClock, estimateTokens } from '../core/util'
@@ -414,6 +416,41 @@ function handleQueueDrop(event) {
 function clearQueueDragState() {
   draggingQueueIndex.value = -1
   queueDropTarget.value = null
+}
+
+/**
+ * 把排队的某条取回输入框改(「修改」按钮)。
+ *
+ * 取不回时要说清为什么:否则用户点了按钮却什么都没发生,只会以为界面坏了。
+ */
+function handleEditQueued(index) {
+  const result = editQueuedDraft(index)
+  if (!result || !result.ok) {
+    if (result && result.reason === 'attachments-full') {
+      toast(`输入区最多放 ${MAX_ATTACHMENTS} 个附件,先清掉几个再取回这条`, 3200)
+    } else if (result && result.reason === 'attachment-duplicated') {
+      toast(`输入区已有「${result.name}」,先移除再取回这条`, 3200)
+    } else {
+      toast('这条已经不在排队里了', 2500)
+    }
+    return
+  }
+  // 重新聚焦、重算高度与光标位置交给 draftTick 的 watcher,这里只管提示。
+  toast('已取回输入框,改完可直接发送', 2500)
+}
+
+/**
+ * 插话:把这条提到队首并打断当前回答,让它立刻发出去(「插话」按钮)。
+ *
+ * 这一步会掐掉正在生成的那一轮,所以提示里要把「打断」说出来,不能让用户以为只是换了个顺序。
+ */
+function handleInterjectQueued(index) {
+  const result = interjectQueuedDraft(index)
+  if (!result || !result.ok) {
+    toast('这条已经不在排队里了', 2500)
+    return
+  }
+  toast(result.interrupted ? '已插话:打断当前回答,这条立刻发送' : '已发送', result.interrupted ? 3200 : 2000)
 }
 
 /**
@@ -994,6 +1031,29 @@ function tokenTitle(msg) {
               >
                 <span class="plugin-queue__handle" aria-hidden="true">⠿</span>
                 <span class="plugin-queue__text">{{ queuedLabel(item) }}</span>
+                <!-- 取回输入框接着改；这条会从排队里移出 -->
+                <button
+                  class="plugin-queue__action plugin-queue__edit"
+                  title="取回输入框修改（会从排队里移出）"
+                  aria-label="修改这条排队消息"
+                  @click="handleEditQueued(qi)"
+                >
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M12 20h9" />
+                    <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
+                  </svg>
+                </button>
+                <!-- 插话：打断当前回答，这条立刻发出去 -->
+                <button
+                  class="plugin-queue__action plugin-queue__interject"
+                  title="插话：打断当前回答，这条立刻发送"
+                  aria-label="插话，立刻发送这条排队消息"
+                  @click="handleInterjectQueued(qi)"
+                >
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M13 2 4.5 13.2H11l-1 8.8 8.5-11.2H12l1-8.8Z" />
+                  </svg>
+                </button>
                 <button class="plugin-queue__remove" title="取消排队" @click="removeQueuedDraft(qi)">✕</button>
               </div>
             </div>
@@ -1445,6 +1505,29 @@ function tokenTitle(msg) {
   white-space: nowrap;
   color: var(--tz-text-2);
   font-size: 12px;
+}
+/* 排队条目的三个操作钮:修改(中性) / 插话(品牌色,它会打断当前回答) / 取消(红)。 */
+.plugin-queue__action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  color: var(--tz-text-3);
+  flex: none;
+}
+.plugin-queue__action svg {
+  width: 12px;
+  height: 12px;
+}
+.plugin-queue__action:hover {
+  background: var(--tz-panel-2);
+  color: var(--tz-text);
+}
+.plugin-queue__interject:hover {
+  background: var(--tz-accent-soft);
+  color: var(--tz-accent);
 }
 .plugin-queue__remove {
   width: 18px;
