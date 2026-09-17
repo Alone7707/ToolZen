@@ -12098,3 +12098,68 @@ body,
 .pinned-grid.tile-grid-list {
   max-height: 251px;
 }
+
+/* ==========================================================================
+   已固定网格的拖拽排序（LauncherHomeBoard）。
+   三件事：抓手光标提示可拖、拖动中的本体虚化、落点用卡片边缘的一道色条标出。
+   色条走伪元素而不是 box-shadow：这批卡片上 hover/focus/selected 各有各的
+   box-shadow（8530-8830 一带），往 box-shadow 上叠，哪天调整那组状态就会把
+   落点条一起冲掉；伪元素占自己的绘制层，跟那组状态互不相干。
+   卡片是 display: grid，伪元素必须配 position: absolute，否则会被当成
+   格子里多出来的一格，把整排卡片顶歪。整块放文件末尾，与本表其余
+   「靠位置取胜」的分层同一路数。
+   ========================================================================== */
+
+/* 只有参与排序的卡片给抓手光标；最近使用与搜索结果维持原本的 pointer。 */
+.pinned-grid .launcher-tile.tile-sortable {
+  position: relative;
+  cursor: grab;
+}
+
+/* 拖动中的本体半透明留在原位，落点交给色条标。 */
+.pinned-grid .launcher-tile.tile-dragging {
+  opacity: 0.4;
+}
+
+/* 网格排布：色条立在卡片左/右缘。上下各收 10px 成短条，与标签的视觉重心对齐，
+   也免得跟卡片圆角顶在一起。 */
+.pinned-grid .launcher-tile.tile-drop-before::before,
+.pinned-grid .launcher-tile.tile-drop-after::after {
+  content: '';
+  position: absolute;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--launcher-primary);
+  pointer-events: none;
+}
+
+.pinned-grid .launcher-tile.tile-drop-before::before {
+  top: 10px;
+  bottom: 10px;
+  left: 3px;
+}
+
+.pinned-grid .launcher-tile.tile-drop-after::after {
+  top: 10px;
+  bottom: 10px;
+  right: 3px;
+}
+
+/* 列表排布是一竖列，色条横过来放在行的上/下缘才读得懂。 */
+.pinned-grid.tile-grid-list .launcher-tile.tile-drop-before::before,
+.pinned-grid.tile-grid-list .launcher-tile.tile-drop-after::after {
+  width: auto;
+  height: 3px;
+  left: 12px;
+  right: 12px;
+}
+
+.pinned-grid.tile-grid-list .launcher-tile.tile-drop-before::before {
+  top: 0;
+  bottom: auto;
+}
+
+.pinned-grid.tile-grid-list .launcher-tile.tile-drop-after::after {
+  top: auto;
+  bottom: 0;
+}

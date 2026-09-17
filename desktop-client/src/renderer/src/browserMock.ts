@@ -934,6 +934,22 @@ function createBrowserApi(): ToolZenApi {
       writeBrowserData(data)
       return data.pinnedLaunchers.filter((item) => item.userId === data.currentUser?.id)
     },
+    reorderPinnedLaunchers: async (itemKeys) => {
+      const data = readBrowserData()
+      // Current preview data.
+      if (!data.currentUser) throw new Error('Please login first')
+      const order = new Map<string, number>()
+      // Target order: itemKey → position.
+      for (const itemKey of itemKeys) if (itemKey && !order.has(itemKey)) order.set(itemKey, order.size)
+      const slots: number[] = []
+      // Slots the current user's records occupy in the shared array.
+      data.pinnedLaunchers.forEach((item, index) => { if (item.userId === data.currentUser?.id) slots.push(index) })
+      const sorted = slots.map((index) => data.pinnedLaunchers[index]).sort((left, right) => (order.get(left.itemKey) ?? Number.MAX_SAFE_INTEGER) - (order.get(right.itemKey) ?? Number.MAX_SAFE_INTEGER))
+      // Records missing from the list keep their previous relative order at the end.
+      slots.forEach((index, position) => { data.pinnedLaunchers[index] = sorted[position] })
+      writeBrowserData(data)
+      return data.pinnedLaunchers.filter((item) => item.userId === data.currentUser?.id)
+    },
     listLogs: async () => readBrowserData().logs,
     /** Browser preview simulates a successful client-log upload locally. */
     uploadClientLogs: async () => {

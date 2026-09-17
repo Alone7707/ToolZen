@@ -418,6 +418,7 @@ const api = {
   listPinnedLaunchers: () => invoke('launcher-pin:list'),
   togglePinnedLauncher: (payload: unknown) => invoke('launcher-pin:toggle', payload),
   deletePinnedLauncher: (itemKey: string) => invoke('launcher-pin:delete', itemKey),
+  reorderPinnedLaunchers: (itemKeys: string[]) => invoke('launcher-pin:reorder', itemKeys),
   listLogs: () => invoke('log:list'),
   clearLogs: () => invoke('log:clear'),
   listSearchHistory: () => invoke('search-history:list'),

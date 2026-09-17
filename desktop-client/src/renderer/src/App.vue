@@ -598,6 +598,42 @@ function buildPinnedLauncherTiles(): LauncherTile[] {
 }
 
 /**
+ * 拖拽重排已固定启动项。
+ *
+ * 先改本地数组，松手那一帧就到位，持久化放后面慢慢走——主进程往返要是失败，
+ * 再按原顺序复位。顺序写不进去总比界面先卡半拍强。
+ */
+function reorderPinnedLaunchers(payload: { fromIndex: number; toIndex: number }): void {
+  const previous = pinnedLaunchers.value
+  // 重排前的记录，写库失败时拿回这套顺序。
+  const fromIndex = payload.fromIndex
+  // 拖拽卡片的原下标。
+  const toIndex = payload.toIndex
+  // 目标下标（按卡片离场后的位置算）。
+  if (fromIndex === toIndex || fromIndex < 0 || toIndex < 0 || fromIndex >= previous.length || toIndex >= previous.length) return
+  const next = [...previous]
+  // 重排后的记录。
+  next.splice(toIndex, 0, next.splice(fromIndex, 1)[0])
+  pinnedLaunchers.value = next
+  void persistPinnedLauncherOrder(previous, next)
+}
+
+/**
+ * 把固定项的新顺序写进主进程。
+ *
+ * 传整份清单而不是一次位移：主进程照这份清单重排当前用户的记录，没点名的（理论上没有）
+ * 排最后，其他账号的记录一个不动。回来的是什么就用什么，免得两端顺序各说各话。
+ */
+async function persistPinnedLauncherOrder(previous: PinnedLauncher[], next: PinnedLauncher[]): Promise<void> {
+  try {
+    pinnedLaunchers.value = await window.toolzen.reorderPinnedLaunchers(next.map((item) => item.itemKey))
+  } catch (error) {
+    pinnedLaunchers.value = previous
+    setStatus(error instanceof Error ? error.message : '固定项顺序保存失败')
+  }
+}
+
+/**
  * 运行启动器图标动作。
  */
 async function runLauncherTile(tile: LauncherTile): Promise<void> {
@@ -4484,6 +4520,7 @@ onUnmounted(() => {
           @context-menu='(event, tile) => showLauncherContextMenu(event, tile)'
           @set-recent-grid='handleRecentGridElement'
           @set-pinned-grid='handlePinnedGridElement'
+          @reorder-pinned='reorderPinnedLaunchers'
         />
         <SearchResultsGrid
           v-else

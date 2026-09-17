@@ -1,4 +1,4 @@
-﻿<script setup lang="ts">
+<script setup lang="ts">
 import { computed } from 'vue'
 import type { LauncherLayout, LauncherTile, SearchResult } from '../../types/ui'
 import { getLauncherIcon, getLauncherTone } from '../../utils/launcher'
@@ -10,11 +10,19 @@ const props = defineProps<{
   selected?: boolean
   variant?: 'launcher' | 'result'
   layout?: LauncherLayout
+  /** 是否参与拖拽排序；只有已固定网格会传，最近使用与搜索结果不传。 */
+  sortable?: boolean
+  /** 这张卡片正在被拖拽：本体留在原地并虚化，落点由插入条标出。 */
+  dragging?: boolean
+  /** 落点在这张卡片的哪一侧；null 表示当前没有落点。 */
+  dropEdge?: 'before' | 'after' | null
 }>()
 
 const emit = defineEmits<{
   click: []
   contextmenu: [event: MouseEvent]
+  'drag-start': [event: DragEvent]
+  'drag-end': []
 }>()
 
 const title = computed(() => props.tile?.title || props.result?.title || '')
@@ -36,8 +44,12 @@ const listDetail = computed(() => {
 // 免得右半边整片空着（列表排布下一行只有左侧一个标题，右边空得最扎眼）。
 // 与标题一模一样时干脆不显示：插件的 description 偶尔就是它自己的名字（这类记录
 // 一行里会出现两个「编码助手」），左右各写一遍比空着更难看。
-const tooltip = computed(() => (listDetail.value ? title.value + '\n' + listDetail.value : title.value))
-// 原生 tooltip：右侧那行被容器宽度裁掉时，完整路径还能靠悬停看到。
+const tooltip = computed(() => {
+  const base = listDetail.value ? title.value + '\n' + listDetail.value : title.value
+  // 原生 tooltip：右侧那行被容器宽度裁掉时，完整路径还能靠悬停看到。
+  // 可拖拽的卡片补一句提示——排序这条能力没有任何别的入口，不写就没人知道。
+  return props.sortable ? base + '\n拖动可调整顺序' : base
+})
 </script>
 
 <template>
@@ -45,11 +57,20 @@ const tooltip = computed(() => (listDetail.value ? title.value + '\n' + listDeta
     :class="[
       variant === 'result' ? 'icon-result-tile' : 'launcher-tile',
       layout === 'list' ? 'tile-list-item' : null,
-      { selected }
+      {
+        selected,
+        'tile-sortable': sortable,
+        'tile-dragging': dragging,
+        'tile-drop-before': dropEdge === 'before',
+        'tile-drop-after': dropEdge === 'after'
+      }
     ]"
+    :draggable="sortable ? 'true' : undefined"
     :title="tooltip"
     @click="emit('click')"
     @contextmenu.prevent.stop="emit('contextmenu', $event)"
+    @dragstart="emit('drag-start', $event)"
+    @dragend="emit('drag-end')"
   >
     <img v-if="iconUrl" class="tile-image" :src="iconUrl" alt="" draggable="false" decoding="async" />
     <span v-else class="tile-icon" :class="tone">{{ letterIcon }}</span>

@@ -841,6 +841,7 @@ type ToolZenApi = {
   listPinnedLaunchers: () => Promise<PinnedLauncher[]>
   togglePinnedLauncher: (payload: PinnedLauncherPayload) => Promise<PinnedLauncher[]>
   deletePinnedLauncher: (itemKey: string) => Promise<PinnedLauncher[]>
+  reorderPinnedLaunchers: (itemKeys: string[]) => Promise<PinnedLauncher[]>
   listLogs: () => Promise<OperationLog[]>
   clearLogs: () => Promise<OperationLog[]>
   listSearchHistory: () => Promise<SearchHistoryRecord[]>

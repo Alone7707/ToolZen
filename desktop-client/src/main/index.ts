@@ -1566,6 +1566,41 @@ function deletePinnedLauncherRecord(data: AppData, itemKey: string): PinnedLaunc
 }
 
 /**
+ * 按渲染层给的顺序重排当前登录用户的固定启动项。
+ *
+ * 固定项的顺序就是 data.pinnedLaunchers 的数组次序（新固定项 unshift 到最前），所以重排
+ * 只需要换这几条记录的位置。别的账号的记录必须留在原下标上——整体重写数组的话，换账号
+ * 登录时另一边的顺序会被顺手洗掉。清单里没点名的记录（理论上不该有）保持原有先后排最后。
+ */
+function reorderPinnedLauncherRecords(data: AppData, itemKeys: unknown): PinnedLauncherRecord[] {
+  const user = getCurrentUser(data)
+  // 当前登录用户。
+  const order = new Map<string, number>()
+  // 目标顺序：itemKey → 目标位置。
+  for (const key of Array.isArray(itemKeys) ? itemKeys : []) {
+    const itemKey = String(key || '').trim()
+    // 本次请求里的固定项键。
+    if (itemKey && !order.has(itemKey)) order.set(itemKey, order.size)
+  }
+  const slots: number[] = []
+  // 当前用户的记录在总数组里占用的下标，升序。
+  data.pinnedLaunchers.forEach((item, index) => { if (item.userId === user.id) slots.push(index) })
+  const sorted = slots.map((index) => data.pinnedLaunchers[index]).sort((left, right) => {
+    const leftRank = order.get(left.itemKey)
+    // 左边记录的目标位置。
+    const rightRank = order.get(right.itemKey)
+    // 右边记录的目标位置。
+    if (leftRank === undefined && rightRank === undefined) return 0
+    if (leftRank === undefined) return 1
+    if (rightRank === undefined) return -1
+    return leftRank - rightRank
+  })
+  // 放回原来那批下标上，其他账号的记录一个不动。
+  slots.forEach((index, position) => { data.pinnedLaunchers[index] = sorted[position] })
+  return getCurrentUserPinnedLaunchers(data)
+}
+
+/**
  * 记录应用或插件的最近启动信息。
  */
 function addRecentLauncherRecord(data: AppData, payload: RecentLauncherPayload): RecentLauncherRecord[] {
@@ -9176,6 +9211,7 @@ function registerIpc(): void {
   ipcMain.handle('launcher-pin:list', () => getCurrentUserPinnedLaunchers(readData()))
   ipcMain.handle('launcher-pin:toggle', (_event, payload: PinnedLauncherPayload) => { const data = readData(); const pinnedLaunchers = togglePinnedLauncherRecord(data, payload); appendLog(data, 'launcher_pin', payload.title, pinnedLaunchers.some((item) => item.itemKey === payload.itemKey) ? 'Pin launcher' : 'Unpin launcher'); writeData(data); return pinnedLaunchers })
   ipcMain.handle('launcher-pin:delete', (_event, itemKey: string) => { const data = readData(); const pinnedLaunchers = deletePinnedLauncherRecord(data, itemKey); appendLog(data, 'launcher_pin', itemKey, 'Delete pinned launcher'); writeData(data); return pinnedLaunchers })
+  ipcMain.handle('launcher-pin:reorder', (_event, itemKeys: unknown) => { const data = readData(); const pinnedLaunchers = reorderPinnedLauncherRecords(data, itemKeys); appendLog(data, 'launcher_pin', `${pinnedLaunchers.length}`, 'Reorder pinned launchers'); writeData(data); return pinnedLaunchers })
   ipcMain.handle('log:list', () => readData().logs)
   ipcMain.handle('log:clear', () => { const data = readData(); data.logs = []; writeData(data); return data.logs })
   ipcMain.handle('search-history:list', () => readData().searchHistory)
