@@ -22,7 +22,8 @@ import {
   syncPlatform,
   MAX_ATTACHMENTS,
   MAX_QUEUED_MESSAGES,
-  removeQueuedDraft
+  removeQueuedDraft,
+  moveQueuedDraft
 } from '../core/store'
 import { renderMarkdown } from '../core/markdown'
 import { formatClock, estimateTokens } from '../core/util'
@@ -335,6 +336,117 @@ async function submit() {
   } else if (result && result.full) {
     toast(`最多只能排队 ${MAX_QUEUED_MESSAGES} 条`, 2500)
   }
+}
+
+// ---------- 排队列表的拖动排序 ----------
+/** 正在被拖动的排队条目下标；-1 表示没在拖。 */
+const draggingQueueIndex = ref(-1)
+/** 当前落点：插到哪一条的上方还是下方；null 表示这一刻没有落点。 */
+const queueDropTarget = ref(null)
+
+/** 某条排队条目该不该亮落点提示条、亮在它上缘还是下缘。 */
+function getQueueDropEdge(index) {
+  const target = queueDropTarget.value
+  // 当前落点。
+  if (!target || target.index !== index) return null
+  return target.after ? 'after' : 'before'
+}
+
+/** 拖起一条排队消息。 */
+function handleQueueDragStart(event, index) {
+  draggingQueueIndex.value = index
+  queueDropTarget.value = null
+  const dataTransfer = event.dataTransfer
+  // 本次拖动的数据载荷。
+  // 载荷不能为空：Chromium 里没有它，松手会被当成「拖了一段选中文本」走默认行为。
+  if (dataTransfer) {
+    dataTransfer.setData('text/plain', String(index))
+    dataTransfer.effectAllowed = 'move'
+  }
+}
+
+/** 拖拽经过排队列表：算出落点并亮出提示条。 */
+function handleQueueDragOver(event) {
+  if (draggingQueueIndex.value < 0) return
+  // 不 preventDefault 浏览器就不认这里是可放置区，drop 根本不会来。
+  event.preventDefault()
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+  const target = resolveQueueDropTarget(event)
+  // 本帧算出的落点。
+  if (!target) return
+  queueDropTarget.value = resolveQueueMove(target, draggingQueueIndex.value) === draggingQueueIndex.value ? null : target
+}
+
+/**
+ * 拖拽离开排队列表：收起提示条。
+ *
+ * 条目之间挪动时每离开一条都会冒一次 dragleave，只有指针真的出了整个列表才收提示条。
+ */
+function handleQueueDragLeave(event) {
+  if (draggingQueueIndex.value < 0) return
+  const list = event.currentTarget instanceof HTMLElement ? event.currentTarget : null
+  // 拖拽离开的列表元素。
+  const entering = event.relatedTarget instanceof Node ? event.relatedTarget : null
+  // 指针即将进入的节点。
+  if (list && entering && list.contains(entering)) return
+  queueDropTarget.value = null
+}
+
+/** 在排队列表里松手：把这条挪到落点。 */
+function handleQueueDrop(event) {
+  if (draggingQueueIndex.value < 0) return
+  // 没有 dragover 的 preventDefault 就没有 drop，这里照样关掉默认行为兜底。
+  event.preventDefault()
+  const fromIndex = draggingQueueIndex.value
+  // 拖拽中条目的下标。
+  const target = queueDropTarget.value
+  // 松手时的落点。
+  clearQueueDragState()
+  if (!target) return
+  const toIndex = resolveQueueMove(target, fromIndex)
+  // 拖拽条目离场后的真实落点。
+  if (toIndex === fromIndex) return
+  moveQueuedDraft(fromIndex, toIndex)
+}
+
+/** 清空排队拖拽状态。 */
+function clearQueueDragState() {
+  draggingQueueIndex.value = -1
+  queueDropTarget.value = null
+}
+
+/**
+ * 按指针纵坐标算排队列表里的落点。
+ *
+ * 一列竖排，只比纵向：指针在某条上缘之上就插到它前面，落在某条的上半/下半决定插到它
+ * 之前还是之后。落点用条目下标表示，界面据此亮上缘或下缘的提示条。
+ */
+function resolveQueueDropTarget(event) {
+  const list = event.currentTarget instanceof HTMLElement ? event.currentTarget : null
+  // 拖拽经过的列表元素。
+  if (!list) return null
+  const rects = Array.from(list.querySelectorAll('.plugin-queue__item')).map((element) => element.getBoundingClientRect())
+  // 各条排队条目的摆放。
+  for (let index = 0; index < rects.length; index += 1) {
+    const rect = rects[index]
+    // 这一条排队条目的摆放。
+    if (event.clientY < rect.top) return { index, after: false }
+    if (event.clientY > rect.bottom) continue
+    return { index, after: event.clientY >= rect.top + rect.height / 2 }
+  }
+  return rects.length ? { index: rects.length - 1, after: true } : null
+}
+
+/**
+ * 把落点换算成拖拽条目离场后的下标。
+ *
+ * 落点按「还含着拖拽条目」的旧顺序算：往下挪时插到第 n 条之前等于离场后的第 n-1 条。
+ * fromIndex 由调用方显式传入，与固定项网格那边同一套换算。
+ */
+function resolveQueueMove(target, fromIndex) {
+  const insertionIndex = target.index + (target.after ? 1 : 0)
+  // 插入位置。
+  return insertionIndex > fromIndex ? insertionIndex - 1 : insertionIndex
 }
 
 function onComposerKeydown(event) {
@@ -845,12 +957,28 @@ function tokenTitle(msg) {
 
         <!-- 输入区 -->
         <div class="plugin-composer">
-          <!-- 排队待发：当前回复结束后按序自动发出，可逐条撤掉 -->
+          <!-- 排队待发：纵排，当前回复结束后按这个次序自动发出；可上下拖动改顺序、可逐条撤掉 -->
           <div v-if="state.queue.length" class="plugin-composer__queue">
-            <span class="plugin-queue__head">已排队 {{ state.queue.length }} 条 · 当前回复结束后依次发送</span>
-            <div v-for="(item, qi) in state.queue" :key="item.id" class="plugin-queue__item">
-              <span class="plugin-queue__text">{{ queuedLabel(item) }}</span>
-              <button class="plugin-queue__remove" title="取消排队" @click="removeQueuedDraft(qi)">✕</button>
+            <span class="plugin-queue__head">已排队 {{ state.queue.length }} 条 · 当前回复结束后依次发送，拖动可调顺序</span>
+            <div class="plugin-queue__list" @dragover="handleQueueDragOver" @dragleave="handleQueueDragLeave" @drop="handleQueueDrop">
+              <div
+                v-for="(item, qi) in state.queue"
+                :key="item.id"
+                class="plugin-queue__item"
+                :class="{
+                  'is-dragging': qi === draggingQueueIndex,
+                  'is-drop-before': getQueueDropEdge(qi) === 'before',
+                  'is-drop-after': getQueueDropEdge(qi) === 'after'
+                }"
+                draggable="true"
+                :title="`${queuedLabel(item)}\n拖动可调整发送顺序`"
+                @dragstart="handleQueueDragStart($event, qi)"
+                @dragend="clearQueueDragState"
+              >
+                <span class="plugin-queue__handle" aria-hidden="true">⠿</span>
+                <span class="plugin-queue__text">{{ queuedLabel(item) }}</span>
+                <button class="plugin-queue__remove" title="取消排队" @click="removeQueuedDraft(qi)">✕</button>
+              </div>
             </div>
           </div>
 
@@ -1233,30 +1361,67 @@ function tokenTitle(msg) {
   background: var(--tz-danger-soft);
   color: var(--tz-danger);
 }
-/* 排队待发的消息：一排小条，逐条可撤。用虚线边框和「待发送附件」区分开——
-   那些还只是草稿，这些已经提交出去了，只是在等当前这轮结束。 */
+/* 排队待发的消息：纵排一列，逐条可撤、可上下拖动改发送顺序。用虚线边框和
+   「待发送附件」区分开——那些还只是草稿，这些已经提交出去了，只是在等当前这轮结束。 */
 .plugin-composer__queue {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
   padding: 2px 4px 6px;
 }
 .plugin-queue__head {
+  display: block;
+  margin-bottom: 4px;
   color: var(--tz-text-3);
   font-size: 12px;
 }
+.plugin-queue__list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  /* 上限 5 条，正常都在这个高度以内；给个上限只是防止窗口特别矮时把会话区挤没 */
+  max-height: 150px;
+  overflow-y: auto;
+}
 .plugin-queue__item {
-  display: inline-flex;
+  /* 提示条走绝对定位伪元素；条目是 flex，静态伪元素会被当成多出来的一项顶开布局 */
+  position: relative;
+  display: flex;
   align-items: center;
   gap: 6px;
-  max-width: 190px;
-  padding: 3px 6px 3px 8px;
+  padding: 4px 6px;
   border: 1px dashed var(--tz-border);
   border-radius: 9px;
   background: var(--tz-panel-3);
+  cursor: grab;
+}
+.plugin-queue__item.is-dragging {
+  opacity: 0.45;
+}
+/* 上下缘各一条提示条：插到这一条之前还是之后 */
+.plugin-queue__item.is-drop-before::before,
+.plugin-queue__item.is-drop-after::after {
+  content: '';
+  position: absolute;
+  left: 2px;
+  right: 2px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--tz-accent);
+  pointer-events: none;
+}
+.plugin-queue__item.is-drop-before::before {
+  top: -3px;
+}
+.plugin-queue__item.is-drop-after::after {
+  bottom: -3px;
+}
+.plugin-queue__handle {
+  color: var(--tz-text-3);
+  font-size: 11px;
+  line-height: 1;
+  letter-spacing: -2px;
+  flex: none;
 }
 .plugin-queue__text {
+  flex: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;

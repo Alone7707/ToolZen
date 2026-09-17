@@ -897,6 +897,21 @@ export function removeQueuedDraft(index) {
 }
 
 /**
+ * 调整排队里的先后(界面上下拖动排序用)。
+ *
+ * 队伍次序就是发送次序,所以这里换位置等于改发送顺序;越界与原地不动都直接忽略。
+ */
+export function moveQueuedDraft(fromIndex, toIndex) {
+  if (fromIndex === toIndex) return false
+  if (fromIndex < 0 || fromIndex >= state.queue.length) return false
+  if (toIndex < 0 || toIndex >= state.queue.length) return false
+  const [moved] = state.queue.splice(fromIndex, 1)
+  // 被挪动的那条。
+  state.queue.splice(toIndex, 0, moved)
+  return true
+}
+
+/**
  * 把排队里的下一条发出去(仅供一轮生成结束后调用)。
  *
  * 按入队顺序先进先出,每条发回它当初入队的那个会话——入队之后用户可能已经切到别的会话

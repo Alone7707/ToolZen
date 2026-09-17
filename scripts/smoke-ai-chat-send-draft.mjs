@@ -27,15 +27,19 @@ const ATTACH_IMAGE_NAME = '冒烟图片.png'
 const ATTACH_TEXT_BODY = '冒烟附件正文'
 const REPLY_TEXT = '冒烟回复内容'
 /** 生成期间提交的那条：应当进排队，等当前这轮结束再自动发出。 */
-const QUEUE_TEXT = '排队正文：当前回复结束后自动发出'
+const QUEUE_TEXT = '排队正文：先提交的一条'
+/** 后提交的一条：拖动之后它要排到最前面，因此要先发出去。 */
+const QUEUE_TEXT_2 = '排队二号：拖到最前之后应当先发'
 /** 排队之后又撤掉的那条：不该出现在会话里。 */
 const CANCELLED_TEXT = '撤排队正文：这条排上之后要撤掉'
 /** 1×1 透明 PNG，用来走一遍图片附件的真实读取路径。 */
 const PNG_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII='
 
-/** 回复「进行中」的窗口：第一个增量 1.2s、结束 3s，中间那一帧足够量一次。 */
+/** 回复「进行中」的窗口：第一个增量 1.2s、结束 3.6s。
+ *  拖动排队那一步必须在当前这轮结束之前做完，窗口留得比它宽裕一些。 */
 const FIRST_CHUNK_MS = 1200
-const DONE_MS = 3000
+/** 排队的每一轮也按这个时长走。 */
+const DONE_MS = 3600
 
 function assert(condition, message) {
   if (!condition) throw new Error(message)
@@ -115,8 +119,12 @@ function buildAiBridgeScript() {
     api.onAiChatDone = (callback) => { listeners.done.push(callback); return () => {} }
     api.onAiChatError = (callback) => { listeners.error.push(callback); return () => {} }
     api.startAiChat = async (payload) => {
+      const messages = (payload && payload.messages) || []
+      // 这一次请求带上去的最后一条用户消息：用来核对排队按什么次序发出。
+      const lastUser = [...messages].reverse().find((item) => item && item.role === 'user')
+      const content = lastUser ? lastUser.content : ''
       const requestId = 'smoke-' + (window.__aiSmoke.requests.length + 1)
-      window.__aiSmoke.requests.push({ requestId, model: payload && payload.model })
+      window.__aiSmoke.requests.push({ requestId, model: payload && payload.model, lastUser: typeof content === 'string' ? content : JSON.stringify(content) })
       setTimeout(() => {
         window.__aiSmoke.chunks.push(requestId)
         listeners.chunk.forEach((callback) => callback({ requestId, chunk: ${JSON.stringify(replyFrame)} }))
@@ -181,6 +189,32 @@ const SEND_SCRIPT = `(() => {
   return { ok: true }
 })()`
 
+/** 拖起一条排队条目，返回落点坐标（由 pointFn 用当时的行矩形算）。 */
+function buildQueueDragScript(fromIndex, pointFn) {
+  return `(() => {
+    const rows = Array.from(document.querySelectorAll('.plugin-queue__item'))
+    const source = rows[${fromIndex}]
+    if (!source) return { ok: false, reason: '找不到第 ${fromIndex} 条排队条目，实际 ' + rows.length + ' 条' }
+    const rect = source.getBoundingClientRect()
+    const dataTransfer = new DataTransfer()
+    source.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer, clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2 }))
+    return { ok: true, dataTypes: Array.from(dataTransfer.types), point: ${pointFn} }
+  })()`
+}
+
+/** 悬停那一帧的量测：拖动态与落点提示条各在哪一条上。 */
+const QUEUE_CARET_SCRIPT = `(() => {
+  return Array.from(document.querySelectorAll('.plugin-queue__item')).map((node, index) => ({
+    index,
+    dragging: node.classList.contains('is-dragging'),
+    before: node.classList.contains('is-drop-before'),
+    after: node.classList.contains('is-drop-after')
+  }))
+})()`
+
+/** 读每次请求带上去的最后一条用户消息，用来核对排队按什么次序发出。 */
+const READ_REQUESTS_SCRIPT = `(() => (window.__aiSmoke ? window.__aiSmoke.requests.map((item) => ({ requestId: item.requestId, lastUser: item.lastUser })) : []))()`
+
 /**
  * 量发送之后的状态。
  *
@@ -201,7 +235,12 @@ const MEASURE_SENT_SCRIPT = `(() => {
     hasAttachmentName: text.includes(${JSON.stringify(ATTACH_TEXT_NAME)}),
     replyShown: text.includes(${JSON.stringify(REPLY_TEXT)}),
     queueCount: queueItems.length,
-    queueTexts: queueItems.map((node) => node.innerText.replace('✕', '').trim()),
+    queueTexts: Array.from(document.querySelectorAll('.plugin-queue__item .plugin-queue__text')).map((node) => node.innerText.trim()),
+    // 纵排的硬证据：各行左边界一致、上边界递增。横排回归的话这两条立刻不成立。
+    queueRows: Array.from(document.querySelectorAll('.plugin-queue__item')).map((node) => {
+      const rect = node.getBoundingClientRect()
+      return { left: Math.round(rect.left), top: Math.round(rect.top), width: Math.round(rect.width) }
+    }),
     queueHead: (document.querySelector('.plugin-queue__head') || {}).innerText || '',
     // 排队区必须真的画在输入区里：光有节点不算数，被挤到可视区外就等于用户看不见、也撤不掉。
     queueRect: (() => {
@@ -286,47 +325,93 @@ async function run() {
     assert(!during.replyShown, '回复已经出来了，这一帧不再是「进行中」')
     await shoot(window, 'ai-chat-sent-cleared')
 
-    // ---- 4. 回复进行中再提交一条：进排队，输入框照样立刻清空，气泡先不出现 ----
-    const queueTyped = await window.webContents.executeJavaScript(buildTypeScript(QUEUE_TEXT))
-    assert(queueTyped.ok, '排队输入失败：' + (queueTyped.reason || ''))
-    // 按钮的禁用态是 canSend 算出来的，要等 Vue 重渲染之后再读。
-    await settle(250)
-    const queueReady = await window.webContents.executeJavaScript(MEASURE_SENT_SCRIPT)
-    console.log('排队前：', JSON.stringify({ draft: queueReady.draft, generating: queueReady.generating, sendDisabled: queueReady.sendDisabled }))
-    assert(queueReady.generating, '这一帧应当仍在生成中，才谈得上排队')
-    assert(!queueReady.sendDisabled, '生成中仍然要能提交（排队），发送键不该被禁用')
-
-    const queueSent = await window.webContents.executeJavaScript(SEND_SCRIPT)
-    assert(queueSent.ok, '排队没点上：' + (queueSent.reason || ''))
-    await settle(400)
+    // ---- 4. 回复进行中再提交两条：进排队，输入框照样立刻清空，气泡先不出现 ----
+    for (const text of [QUEUE_TEXT, QUEUE_TEXT_2]) {
+      const typed = await window.webContents.executeJavaScript(buildTypeScript(text))
+      assert(typed.ok, '排队输入失败：' + (typed.reason || ''))
+      // 按钮的禁用态是 canSend 算出来的，要等 Vue 重渲染之后再读。
+      await settle(250)
+      const ready = await window.webContents.executeJavaScript(MEASURE_SENT_SCRIPT)
+      assert(ready.generating, '这一帧应当仍在生成中，才谈得上排队')
+      assert(!ready.sendDisabled, '生成中仍然要能提交（排队），发送键不该被禁用')
+      const clicked = await window.webContents.executeJavaScript(SEND_SCRIPT)
+      assert(clicked.ok, '排队没点上：' + (clicked.reason || ''))
+      await settle(350)
+    }
     const queued = await window.webContents.executeJavaScript(MEASURE_SENT_SCRIPT)
     console.log('排队后：', JSON.stringify({ draft: queued.draft, generating: queued.generating, queueCount: queued.queueCount, queueTexts: queued.queueTexts, queueHead: queued.queueHead, requests: queued.requests }))
     assert(queued.generating, '排队这一帧应当仍在生成中')
     assert(queued.draft === '', '排队之后输入框也应当立刻清空，实际还是 ' + JSON.stringify(queued.draft))
-    assert(queued.queueCount === 1, '排队条数应当是 1，实际 ' + queued.queueCount)
-    assert(queued.queueTexts[0] && queued.queueTexts[0].includes(QUEUE_TEXT), '排队条里应当能看到刚提交的内容，实际 ' + JSON.stringify(queued.queueTexts))
-    assert(queued.queueHead.includes('已排队 1 条'), '排队区缺少条数提示，实际 ' + JSON.stringify(queued.queueHead))
+    assert(queued.queueCount === 2, '排队条数应当是 2，实际 ' + queued.queueCount)
+    assert(queued.queueTexts[0] === QUEUE_TEXT && queued.queueTexts[1] === QUEUE_TEXT_2, '排队区应当按提交顺序纵排，实际 ' + JSON.stringify(queued.queueTexts))
+    assert(queued.queueHead.includes('已排队 2 条'), '排队区缺少条数提示，实际 ' + JSON.stringify(queued.queueHead))
+    assert(
+      queued.queueRows.length === 2 && queued.queueRows[0].top < queued.queueRows[1].top && queued.queueRows[0].left === queued.queueRows[1].left,
+      '排队区应当是纵排一列，实际各行位置 ' + JSON.stringify(queued.queueRows)
+    )
     assert(queued.queueRect && queued.queueRect.w > 0 && queued.queueRect.h > 0, '排队区没画出来（尺寸为 0）：' + JSON.stringify(queued.queueRect))
     assert(
       queued.composerRect && queued.queueRect.top >= queued.composerRect.top && queued.queueRect.bottom <= queued.composerRect.bottom,
       '排队区跑到输入区外面去了，用户看不见也撤不掉：' + JSON.stringify({ queue: queued.queueRect, composer: queued.composerRect })
     )
-    assert(!queued.conversation.includes(QUEUE_TEXT), '还没轮到的排队消息不该先出现在会话里')
+    assert(!queued.conversation.includes(QUEUE_TEXT) && !queued.conversation.includes(QUEUE_TEXT_2), '还没轮到的排队消息不该先出现在会话里')
     assert(queued.requests === 1, '排队期间不该新起请求，requests=' + queued.requests)
     await shoot(window, 'ai-chat-queued')
 
-    // ---- 5. 当前这轮结束后，排队的下一条自动发出 ----
+    // ---- 4b. 拖动排队列表：把第二条拖到最前面 ----
+    const queueDrag = await window.webContents.executeJavaScript(buildQueueDragScript(1, `(() => {
+      const first = document.querySelectorAll('.plugin-queue__item')[0]
+      const rect = first.getBoundingClientRect()
+      // 第一条的上四分之一：落点应当插到它之前。
+      return { x: rect.left + rect.width / 2, y: rect.top + rect.height * 0.25 }
+    })()`))
+    console.log('排队拖动 dragstart：', JSON.stringify(queueDrag))
+    assert(queueDrag.ok, '拖不起排队条目：' + (queueDrag.reason || ''))
+    assert(queueDrag.dataTypes.includes('text/plain'), 'dragstart 没写 dataTransfer：Chromium 下松手会走默认行为')
+    await settle(120)
+    await window.webContents.executeJavaScript(`(() => {
+      const list = document.querySelector('.plugin-queue__list')
+      list.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: new DataTransfer(), clientX: ${queueDrag.point.x}, clientY: ${queueDrag.point.y} }))
+      return true
+    })()`)
+    await settle(120)
+    const queueCaret = await window.webContents.executeJavaScript(QUEUE_CARET_SCRIPT)
+    console.log('排队拖动提示条：', JSON.stringify(queueCaret))
+    assert(queueCaret.length === 2, '拖动途中排队条数变了（当前这轮已经结束把第一条发走了），实际 ' + queueCaret.length + ' 条')
+    assert(queueCaret[1].dragging, '被拖的第二条应当进入拖动态')
+    assert(queueCaret[0] && queueCaret[0].before, '落点在最前面时，提示条应当亮在第一条上缘')
+    assert(queueCaret.filter((row) => row.before || row.after).length === 1, '提示条只该亮一处：' + JSON.stringify(queueCaret))
+    await shoot(window, 'ai-chat-queue-drag')
+    await window.webContents.executeJavaScript(`(() => {
+      const list = document.querySelector('.plugin-queue__list')
+      list.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: new DataTransfer() }))
+      return true
+    })()`)
+    await settle(300)
+    const reordered = await window.webContents.executeJavaScript(MEASURE_SENT_SCRIPT)
+    console.log('排队拖动后：', JSON.stringify(reordered.queueTexts))
+    assert(
+      reordered.queueTexts[0] === QUEUE_TEXT_2 && reordered.queueTexts[1] === QUEUE_TEXT,
+      '拖动之后次序应当是「二号、正文」，实际 ' + JSON.stringify(reordered.queueTexts)
+    )
+    assert(reordered.queueCount === 2, '拖动不该改变条数，实际 ' + reordered.queueCount)
+    assert(reordered.requests === 1, '拖动排序不该新起请求，requests=' + reordered.requests)
+
+    // ---- 5. 当前这轮结束后，排队的两条按拖动后的次序依次自动发出 ----
     const drained = await waitFor(window, `(() => {
       const state = (${MEASURE_SENT_SCRIPT})
-      return state.requests >= 2 && state.queueCount === 0 ? state : null
-    })()`, 20000, '排队消息被自动发出')
-    console.log('排队消息已发出：', JSON.stringify({ requests: drained.requests, queueCount: drained.queueCount, generating: drained.generating }))
-    assert(drained.conversation.includes(QUEUE_TEXT), '排队的内容没有进会话')
-    assert(drained.requests === 2, '排队消息应当只新起一个请求，requests=' + drained.requests)
+      return state.requests >= 3 && state.queueCount === 0 ? state : null
+    })()`, 30000, '排队的两条都被自动发出')
+    const requestLog = await window.webContents.executeJavaScript(READ_REQUESTS_SCRIPT)
+    console.log('请求次序：', JSON.stringify(requestLog.map((item) => item.lastUser)))
     assert(drained.queueCount === 0, '发出之后排队区应当空了')
+    assert(requestLog.length === 3, '应当一共三个请求（首发 + 排队两条），实际 ' + requestLog.length)
+    assert(requestLog[1].lastUser.includes(QUEUE_TEXT_2), '先发的应当是拖动后排到最前的那条，实际 ' + JSON.stringify(requestLog[1].lastUser))
+    assert(requestLog[2].lastUser.includes(QUEUE_TEXT), '后发的应当是原来排第一的那条，实际 ' + JSON.stringify(requestLog[2].lastUser))
+    assert(drained.conversation.includes(QUEUE_TEXT) && drained.conversation.includes(QUEUE_TEXT_2), '两条排队消息都应当进了会话')
 
     // ---- 6. 排队之后能撤掉：撤掉的那条不会发出去 ----
-    assert(drained.generating, '这一帧应当是排队那条正在生成，才谈得上撤下一条')
+    assert(drained.generating, '这一帧应当是排队最后一条正在生成，才谈得上撤下一条')
     const cancelTyped = await window.webContents.executeJavaScript(buildTypeScript(CANCELLED_TEXT))
     assert(cancelTyped.ok, '撤销用例输入失败：' + (cancelTyped.reason || ''))
     await settle(250)
@@ -349,10 +434,10 @@ async function run() {
 
     const settled = await waitFor(window, `(() => {
       const state = (${MEASURE_SENT_SCRIPT})
-      return !state.generating && state.doneCount >= 2 ? state : null
-    })()`, 20000, '撤销用例这一轮结束')
+      return !state.generating && state.doneCount >= 3 ? state : null
+    })()`, 30000, '撤销用例这一轮结束')
     console.log('撤销用例收尾：', JSON.stringify({ requests: settled.requests, doneCount: settled.doneCount, generating: settled.generating }))
-    assert(settled.requests === 2, '撤掉的排队消息不该产生新请求，requests=' + settled.requests)
+    assert(settled.requests === 3, '撤掉的排队消息不该产生新请求，requests=' + settled.requests)
     assert(!settled.conversation.includes(CANCELLED_TEXT), '撤掉的排队消息不该出现在会话里')
     assert(settled.conversation.includes(QUEUE_TEXT), '先前那条排队消息与它的回复应当还在会话里')
     await shoot(window, 'ai-chat-queue-removed')

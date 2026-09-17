@@ -50,6 +50,7 @@ export const stopGenerating: any
 export const regenerateFromAssistant: any
 export const sendDraft: any
 export const removeQueuedDraft: any
+export const moveQueuedDraft: any
 export const goImage: any
 export const imageModels: any
 export const platformModelStat: any
