@@ -210,11 +210,11 @@ const text = ref(props.initialText)
 | `setExpendHeight` | `(height, options?) => Promise<number>` | `utools.setExpendHeight` | 调整主窗口内容高度；`options.minimumHeight` 同时抬升窗口最小高度（整屏类工具用），`animate`/`durationMs` 控制过渡，返回最终落地高度。独立窗口内返回 0 |
 | `readClipboardFiles` | `() => Promise<string[]>` | `utools.getCopyedFiles` | 剪贴板里的文件绝对路径；需声明 `clipboard:read`。Windows 上要读一次系统文件列表（约 0.5s，宿主内部有 1 秒缓存），别放进循环 |
 | `getPathForFile` | `(file) => string` | `utools.getPathForFile` | 把拖拽进来的 `File` 反查成本地路径；拿不到时返回 `''`。不需要权限 |
-| `file.scan` | `(paths, options?) => Promise<PluginFileEntry[]>` | — | 读文件元数据（名称 / 大小 / 修改时间 / 是否目录）；需声明 `file:read`。`options.recursive` 递归展开目录（目录自身不再单独出现）、`options.match` 简易 glob、`options.limit` 默认 2000 上限 10000 |
-| `file.exists` | `(paths) => Promise<boolean[]>` | — | 批量判断路径是否存在，结果与入参一一对应；需声明 `file:read` |
+| `file.scan` | `(paths, options?) => Promise<PluginFileScanResult>` | — | 读文件元数据（名称 / 主名 / 扩展名 / 大小 / 时间 / 是否目录）；需声明 `file:read`。传目录会展开它的下一级子项（`options.recursive` 再继续往下钻），缺失路径进 `errors` 而不是抛错，个别路径读不动不影响其余条目；`options` 还有 `includeDirectories` / `includeHidden` / `match` / `limit`，详见下方「文件能力」 |
+| `file.exists` | `(paths) => Promise<{ ok: boolean, exists: boolean[], code?: string }>` | — | 批量判断路径是否存在，`exists` 与入参按下标一一对应；需声明 `file:read`。没声明权限时返回 `{ ok: false, code: 'NOT_SUPPORTED', exists: [...等长 false] }`，仍然等长 |
 | `file.reveal` | `(path) => Promise<boolean>` | `utools.shellShowItemInFolder` | 在系统文件管理器里定位路径；路径已被删掉时退回打开它所在目录。需声明 `file:read` |
-| `file.grant` | `(paths) => Promise<{ granted, rejected }>` | — | 把绝对路径登记进本次会话的授权范围；需声明 `file:write`。宿主已自动登记剪贴板文件、对话框选中项与拖放/粘贴的路径 |
-| `file.rename` | `(request) => Promise<PluginFileRenameResult>` | — | 批量重命名；需声明 `file:write`。支持 `dryRun` 预检、`onConflict`/`allowOverwrite` 冲突策略，逐项返回结果，`applied` 可用于撤销；详见下方「文件能力」 |
+| `file.grant` | `(paths) => Promise<{ ok: boolean, granted: string[], rejected: { path, reason }[] }>` | — | 把绝对路径登记进本次会话的授权范围；需声明 `file:write`。宿主已自动登记剪贴板文件、对话框选中项与拖放/粘贴的路径 |
+| `file.rename` | `(request) => Promise<PluginFileRenameResult>` | — | 批量重命名；需声明 `file:write`。支持 `dryRun` 预检、`onConflict`/`allowOverwrite` 冲突策略与 `continueOnError`，逐项返回契约口径的 `results` 和宿主诊断口径的 `items`，`applied` 可用于撤销；详见下方「文件能力」 |
 
 `api` 由 `RemotePluginHost` 创建（实现见 `desktop-client/src/renderer/src/utils/pluginApi.ts`），存储命名空间为 `toolzen-plugin-db:<code>:`。
 
@@ -236,34 +236,83 @@ const text = ref(props.initialText)
 
 权限分工：`clipboard:read` 管 `readClipboardFiles`，`file:read` 管 `scan` / `exists` / `reveal`，`file:write` 管 `grant` / `rename`。写入另有一层运行期护栏——见下。
 
-`api.file.scan` 的一项：
+`api.file.scan` 的参数与结果：
 
 ```ts
-type PluginFileEntry = { path: string; name: string; isDirectory: boolean; sizeBytes: number; modifiedAt: number; exists: boolean }
+type PluginFileScanOptions = {
+  recursive?: boolean          // 是否继续往下钻子目录；默认 false（但目录本身一律展开一层）
+  includeDirectories?: boolean // 把展开出来的子目录也作为条目返回；默认 false，只回文件
+  includeHidden?: boolean      // 是否包含以点开头的隐藏项；默认 true
+  match?: string               // 宿主扩展：简易 glob（* 不跨目录、** 跨目录、? 单字符）
+  limit?: number               // 默认 20000，最大 50000；撞上限时 truncated 为 true
+}
+
+type PluginFileEntry = {
+  path: string        // 绝对路径
+  directory: string   // 父目录绝对路径
+  name: string        // 含扩展名的文件名
+  stem: string        // 不带扩展名的主名；无扩展名时等于 name
+  extension: string   // 扩展名含点；目录与无扩展名文件为空串
+  isDirectory: boolean
+  size: number        // 字节；目录为 0
+  modifiedAt: number  // 毫秒时间戳
+  createdAt: number   // 毫秒时间戳；取不到时与 modifiedAt 相同
+  hidden: boolean
+  exists: boolean     // 这条路径当时是否存在（缺失的路径不会进 entries）
+}
+
+type PluginFileScanResult = {
+  ok: boolean
+  entries: PluginFileEntry[]
+  errors: { path: string, code: string, message?: string }[]  // 读不动的路径：EACCES / ENOENT 等
+  truncated: boolean
+  code?: string
+}
 ```
 
-- 不存在的路径也会回一项，`exists: false`，其余字段为零值，不抛错。
-- `options.recursive` 为 true 时目录被展开成它下面的条目（目录自身不再单独出现），深度最多 8 层。
-- `options.match` 是简易 glob，按条目名匹配：`*` 不跨目录分隔符、`**` 跨、`?` 单字符。
-- `options.limit` 默认 2000、上限 10000。
+- `scan` 返回的是信封而不是条目数组：条目在 `entries`，读不动的路径在 `errors`。传目录会展开它的**下一级子项**（跟 `recursive` 无关），`recursive: true` 才继续往下钻，深度上限 8 层；被扫描的**根目录自己不会作为条目出现**，`includeDirectories` 只影响展开出来的子目录。
+- 缺失的路径不抛错，而是以 `ENOENT` 进 `errors`；个别路径读不动（`EACCES` 等）也不影响其他条目，所以一次扫一批是安全的。
+- `includeHidden` 默认 `true`；`match` 是宿主扩展的简易 glob，按条目名匹配：`*` 不跨目录分隔符、`**` 跨、`?` 单字符。
+- `limit` 默认 20000、上限 50000，撞上限时 `truncated` 为 `true`（此时 `entries` 是被截断的前一段，不是完整结果）。
 
 `api.file.rename` 的请求与结果：
 
 ```ts
 type PluginFileRenameRequest = {
-  items: Array<{ from: string; to: string }>
+  items: Array<{ from: string, to: string }>
   dryRun?: boolean
-  allowOverwrite?: boolean                 // onConflict: 'overwrite' 的别名
-  onConflict?: 'error' | 'skip' | 'overwrite'  // 默认 error
+  allowOverwrite?: boolean                     // onConflict: 'overwrite' 的别名
+  onConflict?: 'error' | 'skip' | 'overwrite'  // 默认 error：目标存在判该项失败
+  continueOnError?: boolean                    // 单项失败是否继续，默认 true
 }
-type PluginFileRenameItem = { from: string; to: string; status: 'planned' | 'applied' | 'skipped' | 'failed'; reason?: string; error?: string }
-type PluginFileRenameResult = { dryRun: boolean; items: PluginFileRenameItem[]; applied: Array<{ from: string; to: string }> }
+
+type PluginFileRenameResultItem = { from: string, to: string, ok: boolean, code?: string, message?: string }
+
+type PluginFileRenameResult = {
+  ok: boolean                             // 全部成功才 true
+  dryRun: boolean
+  results: PluginFileRenameResultItem[]   // 与请求顺序一一对应
+  succeeded: number
+  failed: number
+  items: PluginFileRenameItem[]           // 宿主更细的诊断口径，见下
+  applied: Array<{ from: string, to: string }>  // 真正落地的映射，反着再调一次就是撤销
+  code?: string                           // 第一条失败项的错误码
+}
+
+type PluginFileRenameItem = {
+  from: string
+  to: string
+  status: 'planned' | 'applied' | 'skipped' | 'failed'   // planned = dryRun 预检通过
+  reason?: string   // permission-denied | invalid | missing | not-granted | cross-directory | same-path | target-exists | target-directory | failed
+  error?: string    // 系统调用报错的原文
+}
 ```
 
-- 推荐两步：先 `dryRun: true` 看一眼哪些是 `planned`、哪些被 `skipped`/`failed`，用户确认后再真跑一遍。
-- 单项失败不影响同批其它项，每一项都有自己的结果。
-- `reason` 取值：`permission-denied`（没声明 `file:write`）、`invalid`（空/相对路径，或把目录移进它自己里面）、`missing`（源不存在）、`not-granted`（源不在本次会话的授权范围内）、`cross-directory`（目标目录既不是源所在目录，也没被授权）、`same-path`、`target-exists`、`target-directory`（拒绝覆盖目录）、`failed`（系统拒绝，原文在 `error`）。
-- `applied` 是真正落地的映射，把 `from`/`to` 对调再调一次就是撤销。
+- 推荐两步：先 `dryRun: true` 看一眼哪些是 `planned`、哪些被 `skipped`/`failed`，用户确认后再真跑一遍。预检通过与真落地都算 `ok`，所以 `results` / 顶层 `ok` 在两种模式下口径一致。
+- 单项失败不影响同批其它项，每一项都有自己的结果（`continueOnError` 默认 `true`，契约留了开关但当前宿主一律继续）。
+- 两套口径都在：契约口径看 `results[].ok` / `results[].code` / `succeeded` / `failed`，宿主诊断口径看 `items[].status` 与 `items[].reason`。`reason` 取值：`permission-denied`（没声明 `file:write`）、`invalid`（空/相对路径，或把目录移进它自己里面）、`missing`（源不存在）、`not-granted`（源不在本次会话的授权范围内）、`cross-directory`（目标目录既不是源所在目录，也没被授权）、`same-path`、`target-exists`、`target-directory`（拒绝覆盖目录）、`failed`（系统拒绝，原文在 `error`）。
+- 错误码（`results[].code` 与顶层 `code` 取第一条失败项）：`ENOT_ALLOWED`（未授权 / 跨目录）、`ENOENT`、`EEXIST`、`EACCES` / `EPERM`、`EBUSY`、`EINVAL`、`ENAMETOOLONG`、`EROFS`、`ENOSPC`、`NOT_SUPPORTED`（宿主没实现或插件没声明权限）、`INTERNAL`。
+- `applied` 是真正落地的映射，把 `from`/`to` 对调再调一次就是撤销。循环改名时它的顺序可能与请求不同，撤销要按落地顺序来。
 - 单次最多 5000 项，超出直接报错。
 
 **写入门槛**：`rename` 只肯动「本次会话里用户确实交出来过的路径」。宿主自动登记的有：剪贴板里的文件（`readClipboardFiles` 与 `type: 'file'` 进入动作读取时顺手登记）、`showOpenDialog` / `showSaveDialog` 选中的路径，以及用户粘贴到启动器搜索框的文件。用户**拖放**进插件自身的文件不会被自动登记，插件要自己 `api.getPathForFile(file)` 反查路径并 `api.file.grant([path])`。授权集合只活在本次运行期，不落盘、不跨会话。这条护栏防的是误操作（路径拼错、过期、跨目录），不是防恶意插件——有 `file:write` 的插件本来就能自己 `grant`。

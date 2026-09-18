@@ -89,10 +89,10 @@ async function run(): Promise<void> {
     readClipboardFiles: async () => [],
     getPathForFile: () => '',
     file: {
-      scan: async () => [],
-      exists: async () => [],
-      rename: async (request: { dryRun?: boolean }) => ({ dryRun: request?.dryRun === true, items: [], applied: [] }),
-      grant: async () => ({ granted: [], rejected: [] }),
+      scan: async () => ({ ok: true, entries: [], errors: [], truncated: false }),
+      exists: async () => ({ ok: true, exists: [] }),
+      rename: async (request: { dryRun?: boolean }) => ({ ok: true, dryRun: request?.dryRun === true, results: [], succeeded: 0, failed: 0, items: [], applied: [] }),
+      grant: async () => ({ ok: true, granted: [], rejected: [] }),
       reveal: async () => false
     }
   }

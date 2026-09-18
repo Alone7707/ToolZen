@@ -246,28 +246,67 @@ type PluginOpenDialogOptions = {
 /** 插件文件保存对话框参数。 */
 type PluginSaveDialogOptions = { title?: string; defaultPath?: string; buttonLabel?: string; filters?: PluginDialogFilter[] }
 
+/**
+ * 文件能力的错误码。
+ *
+ * ENOT_ALLOWED 未授权 / 跨目录，ENOENT 源不存在，EEXIST 目标已存在，EACCES 与 EPERM 权限不足，
+ * EBUSY 被占用，EINVAL 名称非法，ENAMETOOLONG 名称过长，EROFS 只读，ENOSPC 空间不足，
+ * NOT_SUPPORTED 宿主没实现（或插件没声明权限），INTERNAL 其它。
+ */
+type PluginFileErrorCode = 'ENOT_ALLOWED' | 'ENOENT' | 'EEXIST' | 'EACCES' | 'EPERM' | 'EBUSY' | 'EINVAL' | 'ENAMETOOLONG' | 'EROFS' | 'ENOSPC' | 'NOT_SUPPORTED' | 'INTERNAL'
+
 /** 插件扫描文件时的参数。 */
 type PluginFileScanOptions = {
-  /** 目录是否递归展开（目录自身不再单独出现）；默认 false。 */
+  /** 是否继续往下钻子目录；默认 false（目录本身仍会展开一层）。 */
   recursive?: boolean
-  /** 简易 glob：* 不跨目录、** 跨目录、? 单字符；不填即全部。 */
+  /** 把目录自身也作为条目返回；默认 false，只回文件。 */
+  includeDirectories?: boolean
+  /** 是否包含以点开头的隐藏项；默认 true。 */
+  includeHidden?: boolean
+  /** 简易 glob：* 不跨目录、** 跨目录、? 单字符；不填即全部（宿主扩展，契约里没有）。 */
   match?: string
-  /** 返回条数上限：默认 2000，最大 10000。 */
+  /** 返回条数上限：默认 20000，最大 50000；撞上限时 truncated 为 true。 */
   limit?: number
 }
 
-/** 插件读到的一条文件元数据。 */
+/** 插件读到的一条文件元数据；字段名与宿主契约逐一对齐。 */
 type PluginFileEntry = {
   /** 绝对路径。 */
   path: string
+  /** 父目录绝对路径。 */
+  directory: string
   /** 文件名（含扩展名）。 */
   name: string
+  /** 不带扩展名的主名；无扩展名时等于 name。 */
+  stem: string
+  /** 扩展名（含点）；目录与无扩展名文件为空串。 */
+  extension: string
   isDirectory: boolean
-  /** 目录固定为 0。 */
-  sizeBytes: number
-  /** 修改时间毫秒戳；不存在时为 0。 */
+  /** 字节；目录固定为 0。 */
+  size: number
+  /** 修改时间毫秒戳。 */
   modifiedAt: number
+  /** 创建时间毫秒戳；取不到时与 modifiedAt 相同。 */
+  createdAt: number
+  /** 以点开头的隐藏项。 */
+  hidden: boolean
+  /** 这条路径当时是否存在（缺失的路径不会进 entries）。 */
   exists: boolean
+}
+
+/** scan 里没读动的路径。 */
+type PluginFileScanError = { path: string; code: string; message?: string }
+
+/** 扫描结果。 */
+type PluginFileScanResult = {
+  ok: boolean
+  entries: PluginFileEntry[]
+  /** 读不动的路径（EACCES / ENOENT 等）；个别路径失败不影响其余条目。 */
+  errors: PluginFileScanError[]
+  /** 撞到条数上限时为 true。 */
+  truncated: boolean
+  /** ok 为 false 时的错误码。 */
+  code?: string
 }
 
 /** 批量重命名请求。 */
@@ -279,9 +318,11 @@ type PluginFileRenameRequest = {
   allowOverwrite?: boolean
   /** 目标已存在时怎么办：error（默认）判失败、skip 跳过、overwrite 覆盖。 */
   onConflict?: 'error' | 'skip' | 'overwrite'
+  /** 单项失败是否继续后面的项；默认 true。 */
+  continueOnError?: boolean
 }
 
-/** 批量重命名的单项结果。 */
+/** 批量重命名的单项结果（宿主自己的诊断口径）。 */
 type PluginFileRenameItem = {
   from: string
   to: string
@@ -293,11 +334,33 @@ type PluginFileRenameItem = {
   error?: string
 }
 
-/** 批量重命名结果；applied 是真正落地的映射，反着再调一次就是回滚。 */
-type PluginFileRenameResult = { dryRun: boolean; items: PluginFileRenameItem[]; applied: Array<{ from: string; to: string }> }
+/** 批量重命名的逐项结果（契约口径：ok + 错误码），按请求顺序一一对应。 */
+type PluginFileRenameResultItem = { from: string; to: string; ok: boolean; code?: PluginFileErrorCode; message?: string }
+
+/**
+ * 批量重命名结果。
+ *
+ * results / ok / succeeded / failed 是契约口径；items / reason 是宿主更细的诊断口径，两个都在。
+ * applied 是真正落地的映射，反着再调一次就是回滚（循环改名时顺序可能与请求不同）。
+ */
+type PluginFileRenameResult = {
+  /** 全部成功才为 true。 */
+  ok: boolean
+  dryRun: boolean
+  results: PluginFileRenameResultItem[]
+  succeeded: number
+  failed: number
+  items: PluginFileRenameItem[]
+  applied: Array<{ from: string; to: string }>
+  /** 第一条失败项的错误码。 */
+  code?: PluginFileErrorCode
+}
+
+/** 批量存在性判断的结果；exists 与入参一一对应。 */
+type PluginFileExistsResult = { ok: boolean; exists: boolean[]; code?: PluginFileErrorCode }
 
 /** 登记授权路径的结果。 */
-type PluginFileGrantResult = { granted: string[]; rejected: Array<{ path: string; reason: string }> }
+type PluginFileGrantResult = { ok: boolean; granted: string[]; rejected: Array<{ path: string; reason: string }> }
 
 /** 插件屏幕坐标点。 */
 type PluginScreenPoint = { x: number; y: number }
@@ -823,9 +886,9 @@ type ToolZenApi = {
   /** 读取系统剪贴板里的文件绝对路径；没有文件时返回空数组。 */
   readClipboardFiles: () => Promise<string[]>
   /** 读取一批路径的元数据（名称 / 大小 / 修改时间 / 是否目录）。 */
-  fileScan: (payload: { paths: string[]; options?: PluginFileScanOptions }) => Promise<PluginFileEntry[]>
-  /** 批量判断路径是否存在，返回与入参一一对应的布尔数组。 */
-  fileExists: (paths: string[]) => Promise<boolean[]>
+  fileScan: (payload: { paths: string[]; options?: PluginFileScanOptions }) => Promise<PluginFileScanResult>
+  /** 批量判断路径是否存在，exists 与入参一一对应。 */
+  fileExists: (paths: string[]) => Promise<PluginFileExistsResult>
   /** 批量重命名；dryRun 只预检，applied 是真正落地的映射。 */
   fileRename: (payload: PluginFileRenameRequest) => Promise<PluginFileRenameResult>
   /** 在系统文件管理器里定位一个路径。 */

@@ -69,7 +69,7 @@ type AppData = { users: UserRecord[]; currentUserId: number | null; plugins: Plu
  * 只记「插件目录在哪」，不记入口 URL：托管端口每次启动都不同（listen(0)），
  * 存下来的 URL 重启后必然失效。运行时的 entry 由 applyDevPlugins 按当前端口现拼。
  */
-type DevPluginRecord = { code: string; name: string; directory: string; /** 包内入口相对路径，如 index.js。 */ entryFile: string; version: string; description: string; icon?: string; keywords: string[]; permissions: string[]; config: Record<string, string | number | boolean>; /** 重载序号，每次重新登记递增；拼进入口 URL 用来击穿浏览器的模块缓存。 */ revision: number; addedAt: string }
+type DevPluginRecord = { code: string; name: string; directory: string; /** 包内入口相对路径，如 index.js。 */ entryFile: string; version: string; description: string; icon?: string; keywords: string[]; permissions: string[]; config: Record<string, string | number | boolean>; /** 剪贴板自动识别规则；与商店插件同一份清单字段，别再让本地调试这条路漏掉。 */ clipboardRules: PluginClipboardRule[]; /** 功能点与触发指令（features[].cmds）。 */ features: PluginFeatureItem[]; /** 重载序号，每次重新登记递增；拼进入口 URL 用来击穿浏览器的模块缓存。 */ revision: number; addedAt: string }
 /** 开发者专区展示的调试插件状态。 */
 type DevPluginStatus = DevPluginRecord & { /** 目录是否还在；被移走或删掉时为 false。 */ available: boolean; entryUrl: string }
 /** 服务端返回的插件开发者申请记录。 */
@@ -83,7 +83,7 @@ type FeedbackTicketDetail = FeedbackTicketRecord & { replies: FeedbackReplyRecor
 /** 反馈接口统一返回「这一条 / 这一批」加上当前账号的未读总数。 */
 type FeedbackDetailPayload = { item: FeedbackTicketDetail; unread: number }
 type ServerResponse<T> = { code: number; message: string; data: T }
-type PluginManifest = { name: string; code: string; description?: string; keywords?: string[]; entry?: string; icon?: string; version?: string; author?: string; permissions?: string[]; config?: Record<string, string | number | boolean> }
+type PluginManifest = { name: string; code: string; description?: string; keywords?: string[]; entry?: string; icon?: string; version?: string; author?: string; permissions?: string[]; config?: Record<string, string | number | boolean>; clipboardRules?: unknown[]; features?: unknown[] }
 type RendererSmokeStatus = { prefersReducedMotion: boolean; applicationImageCount: number; applicationLetterIconCount: number; qqImageCount: number; qqLetterIconCount: number; iconTitleWhiteSpace: string; launcherTitleWhiteSpace: string; navigationControlCount: number; profileButtonCount: number; profileButtonIsCircular: boolean; profileOpensSettings: boolean; shortcutRerecordCtrlSpace: boolean; shortcutRecordingResetAfterViewChange: boolean; webDavUrlInputPresent: boolean; webDavRemotePathDefault: boolean; webDavTestButtonPresent: boolean; webDavBackupButtonPresent: boolean; webDavBackupSelectPresent: boolean; webDavRefreshButtonPresent: boolean; webDavRestoreButtonPresent: boolean; legacySyncButtonsAbsent: boolean; bodyFontSize: number; searchInputFontSize: number; searchBoxHeight: number; recentTileCount: number; recentTitles: string[]; recentToggleVisible: boolean; recentToggleText: string; recentInitiallyExpanded: boolean; recentCollapsedHeight: number; recentScrollHeight: number; recentFirstRowHeight: number; recentTileWidth: number; recentIconWidth: number; recentColumnGap: number; recentHeightTransitionSmooth: boolean; recentExpanded: boolean; recentExpandedHeight: number; recentExpandedScrollHeight: number; recentCollapseText: string; recentCollapsedAfterToggle: boolean; launcherLayoutSelectPresent: boolean; launcherLayoutDefaultsToGrid: boolean; listLayoutApplied: boolean; listLayoutColumnCount: number; listLayoutRowHeight: number; listLayoutRowWidth: number; listLayoutGridWidth: number; listLayoutIconLeftOfLabel: boolean; listLayoutDetailText: string; listLayoutDetailRightOfLabel: boolean; listLayoutDetailRightInset: number; gridLayoutDetailAbsent: boolean; listLayoutCollapsedHeight: number; listLayoutRowGap: number; listLayoutCollapsedRows: number; listLayoutToggleVisible: boolean; listLayoutExpandedHeight: number; listLayoutExpandedRows: number; listLayoutExpandedScrollHeight: number; listLayoutScrollableWhenExpanded: boolean; listLayoutScrollbarGutter: number; layoutRestoredToGrid: boolean; gridLayoutRowHeight: number; gridLayoutColumnCount: number } & PersonalCenterSmokeStatus
 
 type PersonalCenterSmokeStatus = { personalCenterFillsWorkspace: boolean; personalCenterHasNoModalOverlay: boolean; personalCenterScrollable: boolean; personalCenterHeightTransitionSmooth: boolean; personalCenterOffsetLeft: number; personalCenterOffsetTop: number; personalCenterWidthDelta: number; personalCenterHeightDelta: number; settingsAccountDefaultVisible: boolean; accountPanelSingleColumn: boolean; accountSectionCount: number; accountSectionsDoNotOverlap: boolean; settingsSidebarNavigationWorks: boolean; settingsControlTypesGrouped: boolean; settingsToggleHeightsUniform: boolean; settingsSystemThemeFollowsOs: boolean; settingsUpdateEntryDotVisible: boolean; settingsUpdateCheckDotVisible: boolean; manualUpdateConfirmVisible: boolean; manualUpdateConfirmHasDetails: boolean; updateConfirmOpenBeforeLeaving: boolean; updateConfirmClosedAfterLeaving: boolean; updateConfirmAbsentOnReopen: boolean; availableWindowHeight: number; settingsWindowHeight: number; adaptiveWindowHeight: number }
@@ -1706,6 +1706,71 @@ function addSearchHistoryRecord(data: AppData, payload: Omit<SearchHistoryRecord
  */
 function readPluginManifest(filePath: string): PluginManifest { const manifest = JSON.parse(readFileSync(filePath, 'utf-8')) as PluginManifest; if (!manifest.name || !manifest.code) throw new Error('Plugin manifest requires name and code'); return manifest }
 
+/**
+ * 清单里允许出现的剪贴板识别类型；与 server/src/store.ts 的 CLIPBOARD_MATCH_TYPES 对齐。
+ */
+const pluginClipboardMatchTypes = ['json', 'regex', 'url', 'timestamp', 'color', 'image', 'file'] as const
+/**
+ * 清单里允许出现的功能点指令类型；与 PluginFeatureCmd 的联合类型对齐。
+ */
+const pluginFeatureCmdTypes = ['regex', 'over', 'img', 'file'] as const
+
+/**
+ * 归一化清单里的剪贴板识别规则。
+ *
+ * 商店安装（plugin:install-remote）与开发者专区的本地调试插件共用这一份：两条路径以前各写各的，
+ * 本地调试那条干脆没接，插件在开发者专区里声明的识别规则与功能点指令一律失效。认不出来的规则丢掉
+ * 而不是抛错——调试期清单写错一个字段不该让整个插件登记不上，但也不能悄悄留一条永远不匹配的死规则。
+ */
+function normalizePluginClipboardRules(value: unknown): PluginClipboardRule[] {
+  if (!Array.isArray(value)) return []
+  // 收下来的规则。
+  const rules: PluginClipboardRule[] = []
+  for (const raw of value) {
+    if (!raw || typeof raw !== 'object') continue
+    // 原始规则对象。
+    const rule = raw as Record<string, unknown>
+    // 声明的匹配类型。
+    const matchType = rule.matchType == null ? undefined : String(rule.matchType)
+    if (matchType && !(pluginClipboardMatchTypes as readonly string[]).includes(matchType)) continue
+    // matchType=regex 用的正则。
+    const regex = rule.regex != null ? String(rule.regex) : undefined
+    // 声明了 regex 却没有正则：这条永远匹配不上，直接丢。
+    if (matchType === 'regex' && !regex) continue
+    rules.push({
+      name: String(rule.name || '规则'),
+      pattern: String(rule.pattern || ''),
+      example: String(rule.example || ''),
+      action: String(rule.action || ''),
+      matchType: matchType as PluginClipboardRule['matchType'],
+      regex,
+      regexFlags: rule.regexFlags != null ? String(rule.regexFlags) : undefined
+    })
+  }
+  return rules
+}
+
+/**
+ * 归一化清单里的功能点与触发指令，口径同上。
+ */
+function normalizePluginFeatures(value: unknown): PluginFeatureItem[] {
+  if (!Array.isArray(value)) return []
+  // 收下来的功能点。
+  const features: PluginFeatureItem[] = []
+  for (const raw of value) {
+    if (!raw || typeof raw !== 'object') continue
+    // 原始功能点对象。
+    const feature = raw as Record<string, unknown>
+    if (!feature.name) continue
+    // 字符串指令原样保留，对象指令只认白名单里的 type。
+    const cmds = Array.isArray(feature.cmds)
+      ? feature.cmds.filter((cmd) => typeof cmd === 'string' || (Boolean(cmd) && typeof cmd === 'object' && (pluginFeatureCmdTypes as readonly string[]).includes(String((cmd as Record<string, unknown>).type)))) as PluginFeatureCmd[]
+      : undefined
+    features.push({ name: String(feature.name), description: String(feature.description || ''), code: feature.code != null ? String(feature.code) : undefined, cmds })
+  }
+  return features
+}
+
 // 调试插件的静态托管服务见 ./devPluginServer：那里没有一行依赖 Electron，才能被冒烟脚本直接验证路径穿越。
 
 
@@ -1751,6 +1816,9 @@ function applyDevPlugins(data: AppData): void {
       version: record.version,
       author: existing?.author || 'Local Debug',
       permissions: record.permissions,
+      // 清单是调试插件的唯一事实来源：声明了什么就挂什么，别去继承旧记录的残留。
+      clipboardRules: record.clipboardRules || [],
+      features: record.features || [],
       config: existing?.config || record.config
     })
   }
@@ -1802,6 +1870,8 @@ function buildDevPluginRecord(directory: string): DevPluginRecord {
     keywords: Array.isArray(manifest.keywords) ? manifest.keywords.map(String) : [code],
     permissions: Array.isArray(manifest.permissions) ? manifest.permissions.map(String) : [],
     config: manifest.config || {},
+    clipboardRules: normalizePluginClipboardRules(manifest.clipboardRules),
+    features: normalizePluginFeatures(manifest.features),
     revision: 1,
     addedAt: new Date().toISOString()
   }
@@ -5327,24 +5397,78 @@ async function inspectShortcutClipboardFiles(): Promise<void> {
   mainWindow?.webContents.send('shortcut:clipboard-file-candidate', paths)
 }
 
-/** 插件 scan 返回的一条元数据。 */
-type PluginFileEntry = { path: string; name: string; isDirectory: boolean; sizeBytes: number; /** 修改时间毫秒戳。 */ modifiedAt: number; exists: boolean }
+/**
+ * 插件 scan 返回的一条元数据。
+ *
+ * 字段名与插件侧契约（批量重命名插件 HOST-FILE-API.md §5.1）逐一对齐：插件拿到的列表直接读
+ * stem / extension / size / modifiedAt / createdAt，名字对不上它只会显示一排空列，而不会报错——
+ * 这正是「宿主明明返回了文件，插件却当没有」的那类静默失败。
+ */
+type PluginFileEntry = {
+  path: string
+  /** 父目录绝对路径。 */
+  directory: string
+  /** 含扩展名的文件名。 */
+  name: string
+  /** 不带扩展名的主名；无扩展名时等于 name。 */
+  stem: string
+  /** 扩展名（含点）；目录与无扩展名文件为空串。 */
+  extension: string
+  isDirectory: boolean
+  /** 字节；目录为 0。 */
+  size: number
+  /** 修改时间毫秒戳。 */
+  modifiedAt: number
+  /** 创建时间毫秒戳；取不到时退回 modifiedAt。 */
+  createdAt: number
+  /** 以点开头的隐藏项。 */
+  hidden: boolean
+  /** 这条路径当时是否真的存在（缺失的路径不会进 entries，这里保留给单条读取用）。 */
+  exists: boolean
+}
+
+/** 拆出主名与扩展名；目录回空扩展名，`.gitignore` 这类只有开头一个点的算无扩展名。 */
+function splitPluginFileName(name: string, isDirectory: boolean): { stem: string; extension: string } {
+  if (isDirectory) return { stem: name, extension: '' }
+  const dot = name.lastIndexOf('.')
+  if (dot <= 0) return { stem: name, extension: '' }
+  return { stem: name.slice(0, dot), extension: name.slice(dot) }
+}
 
 /** 读一条文件元数据；不存在时 exists 为 false，其余字段给零值而不是抛错。 */
 function readPluginFileEntry(target: string): PluginFileEntry {
   const name = basename(target)
+  const directory = dirname(target)
+  // 缺失路径也要有能拆出主名与扩展名的形状。
+  const missingParts = splitPluginFileName(name, false)
   try {
     const stats = statSync(target)
-    return { path: target, name, isDirectory: stats.isDirectory(), sizeBytes: stats.isDirectory() ? 0 : stats.size, modifiedAt: Math.round(stats.mtimeMs), exists: true }
+    const isDirectory = stats.isDirectory()
+    // 主名与扩展名。
+    const parts = splitPluginFileName(name, isDirectory)
+    return {
+      path: target,
+      directory,
+      name,
+      stem: parts.stem,
+      extension: parts.extension,
+      isDirectory,
+      size: isDirectory ? 0 : stats.size,
+      modifiedAt: Math.round(stats.mtimeMs),
+      // birthtimeMs 在部分文件系统上是 0，那就退回修改时间。
+      createdAt: Math.round(stats.birthtimeMs) || Math.round(stats.mtimeMs),
+      hidden: name.startsWith('.'),
+      exists: true
+    }
   } catch {
-    return { path: target, name, isDirectory: false, sizeBytes: 0, modifiedAt: 0, exists: false }
+    return { path: target, directory, name, stem: missingParts.stem, extension: missingParts.extension, isDirectory: false, size: 0, modifiedAt: 0, createdAt: 0, hidden: name.startsWith('.'), exists: false }
   }
 }
 
 // 递归展开的上限：深度、默认条数、绝对上限。防止一次 scan 把整个盘符拉进内存。
 const pluginFileScanMaxDepth = 8
-const pluginFileScanDefaultLimit = 2000
-const pluginFileScanMaxLimit = 10000
+const pluginFileScanDefaultLimit = 20000
+const pluginFileScanMaxLimit = 50000
 // glob 里的正则元字符：转成正则前要逐个转义。
 const pluginGlobRegexMeta = '.*+?^\u0024{}()|[]\\'
 
@@ -5372,56 +5496,108 @@ function globToRegExp(pattern: string): RegExp {
   return new RegExp('^' + source + '$', process.platform === 'win32' ? 'i' : '')
 }
 
-/** 扫描一批路径；recursive 时把目录展开成它下面的条目（目录自身不再单独出现）。 */
-function scanPluginFiles(payload: unknown): PluginFileEntry[] {
+/** scan 里读不动的路径：进 errors 而不是把整批调用抛掉。 */
+type PluginFileScanError = { path: string; code: string; message?: string }
+/** scan 的结果信封，与插件侧契约一致。 */
+type PluginFileScanResult = { ok: boolean; entries: PluginFileEntry[]; errors: PluginFileScanError[]; truncated: boolean; code?: string }
+
+/**
+ * 扫描一批路径。
+ *
+ * 语义按契约：目录展开成它的下一级子项（不管有没有 recursive），recursive 再往下钻；
+ * includeDirectories 决定目录要不要作为条目出现（默认 false，只回文件）；includeHidden 默认 true；
+ * 读不动的路径与缺失的路径都进 errors（EACCES / ENOENT），一次扫一批不会因为个别路径没了就整批失败。
+ */
+function scanPluginFiles(payload: unknown): PluginFileScanResult {
   const request = (payload && typeof payload === 'object' ? payload : {}) as { paths?: unknown; options?: unknown }
   const paths = Array.isArray(request.paths) ? request.paths.map((item) => String(item || '').trim()).filter(Boolean) : []
-  const rawOptions = (request.options && typeof request.options === 'object' ? request.options : {}) as { recursive?: unknown; match?: unknown; limit?: unknown }
-  // 是否递归展开目录。
+  const rawOptions = (request.options && typeof request.options === 'object' ? request.options : {}) as { recursive?: unknown; includeDirectories?: unknown; includeHidden?: unknown; match?: unknown; limit?: unknown }
+  // 是否继续往下钻子目录。
   const recursive = rawOptions.recursive === true
-  // 可选的简易 glob。
+  // 目录自身要不要作为条目返回。
+  const includeDirectories = rawOptions.includeDirectories === true
+  // 隐藏项默认包含（契约默认 true）。
+  const includeHidden = rawOptions.includeHidden !== false
+  // 可选的简易 glob；这是宿主自己的扩展，插件契约里没有。
   const match = typeof rawOptions.match === 'string' ? rawOptions.match.trim() : ''
   const matcher = match ? globToRegExp(match) : null
   const requestedLimit = Number(rawOptions.limit)
   const limit = Math.min(pluginFileScanMaxLimit, Math.max(1, Number.isFinite(requestedLimit) && requestedLimit > 0 ? Math.floor(requestedLimit) : pluginFileScanDefaultLimit))
+  // 收下来的条目。
   const entries: PluginFileEntry[] = []
+  // 读不动的路径。
+  const errors: PluginFileScanError[] = []
+  // 是否撞到条数上限。
+  let truncated = false
+  /** 按隐藏项与 match 过滤后收一条；满了就只标 truncated。 */
+  const push = (entry: PluginFileEntry): void => {
+    if (entries.length >= limit) {
+      truncated = true
+      return
+    }
+    if (!includeHidden && entry.hidden) return
+    if (matcher && !matcher.test(entry.name)) return
+    entries.push(entry)
+  }
   /** 递归展开一个目录；深度与条数都设了上限。 */
   const walk = (directory: string, depth: number): void => {
-    if (entries.length >= limit || depth > pluginFileScanMaxDepth) return
+    if (entries.length >= limit) {
+      truncated = true
+      return
+    }
+    if (depth > pluginFileScanMaxDepth) return
     // 当前目录下的子项名。
     let children: string[] = []
     try {
       children = readdirSync(directory)
-    } catch {
-      // 没权限或中途被删掉：这一支到此为止，不影响其它路径。
+    } catch (error) {
+      // 没权限或中途被删掉：这一支到此为止，记一条错误，不影响其它路径。
+      errors.push({ path: directory, code: 'EACCES', message: error instanceof Error ? error.message : String(error) })
       return
     }
     for (const child of children) {
-      if (entries.length >= limit) return
+      if (entries.length >= limit) {
+        truncated = true
+        return
+      }
       const entry = readPluginFileEntry(join(directory, child))
       if (!entry.exists) continue
-      if (!matcher || matcher.test(entry.name)) entries.push(entry)
-      if (entry.isDirectory) walk(entry.path, depth + 1)
+      if (includeDirectories || !entry.isDirectory) push(entry)
+      // 只在这里决定要不要往下钻：扫一层目录也要列出它的子项，recursive 才继续深入。
+      if (entry.isDirectory && recursive) walk(entry.path, depth + 1)
     }
   }
   for (const target of paths) {
-    if (entries.length >= limit) break
     const entry = readPluginFileEntry(target)
-    if (!recursive || !entry.isDirectory) {
-      if (!matcher || matcher.test(entry.name)) entries.push(entry)
+    if (!entry.exists) {
+      // 缺失路径进 errors：一批里少了一个不该让整批扫不出来。
+      errors.push({ path: target, code: 'ENOENT' })
       continue
     }
+    if (!entry.isDirectory) {
+      push(entry)
+      continue
+    }
+    // 根目录自己不算结果（它是这次请求），includeDirectories 只影响展开出来的子目录。
+    // 目录一律展开一层，recursive 时 walk 自己继续往下。
     walk(entry.path, 1)
   }
-  return entries.slice(0, limit)
+  return { ok: true, entries, errors, truncated }
 }
 
 /** 重命名单项的结果状态。 */
 type PluginFileRenameStatus = 'planned' | 'applied' | 'skipped' | 'failed'
 /** 重命名单项结果；reason 说明为什么没落地，error 是系统给出的原文。 */
 type PluginFileRenameItem = { from: string; to: string; status: PluginFileRenameStatus; reason?: string; error?: string }
-/** 批量重命名结果；applied 是真正落地的映射，插件把它反过来再调一次就是回滚。 */
-type PluginFileRenameResult = { dryRun: boolean; items: PluginFileRenameItem[]; applied: { from: string; to: string }[] }
+/** 契约定义的逐项结果。 */
+type PluginFileRenameResultItem = { from: string; to: string; ok: boolean; code?: string; message?: string }
+/**
+ * 批量重命名结果。
+ *
+ * items / reason 是宿主自己的诊断口径（status + reason），契约里的 results / ok / code 由它派生；
+ * applied 是真正落地的映射，插件把它反过来再调一次就是回滚。
+ */
+type PluginFileRenameResult = { ok: boolean; dryRun: boolean; results: PluginFileRenameResultItem[]; succeeded: number; failed: number; items: PluginFileRenameItem[]; applied: { from: string; to: string }[]; code?: string }
 
 // 一次 rename 允许的最大条目数。
 const pluginFileRenameMaxItems = 5000
@@ -5433,22 +5609,29 @@ const pluginFileRenameMaxItems = 5000
  * allowOverwrite 是 'overwrite' 的别名，保留给更直白的写法。单项失败不影响其它项，结果里逐条说明。
  */
 function renamePluginFiles(payload: unknown): PluginFileRenameResult {
-  const request = (payload && typeof payload === 'object' ? payload : {}) as { items?: unknown; dryRun?: unknown; allowOverwrite?: unknown; onConflict?: unknown }
+  const request = (payload && typeof payload === 'object' ? payload : {}) as { items?: unknown; dryRun?: unknown; allowOverwrite?: unknown; onConflict?: unknown; continueOnError?: unknown }
   const rawItems = Array.isArray(request.items) ? request.items : []
   if (rawItems.length > pluginFileRenameMaxItems) throw new Error('一次最多重命名 ' + pluginFileRenameMaxItems + ' 项')
   // 只预检不落地。
   const dryRun = request.dryRun === true
   // 目标已存在时的处理策略。
   const onConflict = request.allowOverwrite === true ? 'overwrite' : (request.onConflict === 'skip' || request.onConflict === 'overwrite' ? request.onConflict : 'error')
+  // 单项失败后是否继续后面的项（契约默认 true）。
+  const continueOnError = request.continueOnError !== false
+  // continueOnError: false 且已经出过错时置位，后面的项直接不再处理。
+  let stopped = false
   const items: PluginFileRenameItem[] = []
   const applied: { from: string; to: string }[] = []
   for (const raw of rawItems) {
+    // 上一项失败且不允许继续：剩下的项连结果都不再产生。
+    if (stopped) break
     const item = (raw && typeof raw === 'object' ? raw : {}) as { from?: unknown; to?: unknown }
     const from = String(item.from || '').trim()
     const to = String(item.to || '').trim()
-    /** 记一条失败：任何一条不合格只影响它自己，剩下的照做。 */
+    /** 记一条失败：默认只影响它自己；请求里 continueOnError: false 时后面的项不再处理。 */
     const fail = (reason: string, error?: string): void => {
       items.push(error ? { from, to, status: 'failed', reason, error } : { from, to, status: 'failed', reason })
+      if (!continueOnError) stopped = true
     }
     if (!from || !to || !isAbsolute(from) || !isAbsolute(to) || from.includes('\u0000') || to.includes('\u0000')) {
       fail('invalid')
@@ -5511,7 +5694,37 @@ function renamePluginFiles(payload: unknown): PluginFileRenameResult {
       fail('failed', error instanceof Error ? error.message : String(error))
     }
   }
-  return { dryRun, items, applied }
+  // 逐项结果：把内部 reason 翻成契约里的错误码。
+  const results: PluginFileRenameResultItem[] = items.map((item) => {
+    // 真落盘与预检通过都算 ok；same-path 是个无害的空操作，也算 ok。
+    if (item.status === 'applied' || item.status === 'planned' || item.reason === 'same-path') return { from: item.from, to: item.to, ok: true }
+    return { from: item.from, to: item.to, ok: false, code: pluginFileRenameErrorCode(item.reason), message: item.error }
+  })
+  // 成功项数。
+  const succeeded = results.filter((item) => item.ok).length
+  // 第一条失败项：它的错误码就是整批的 code。
+  const firstFailure = results.find((item) => !item.ok)
+  return { ok: !firstFailure, dryRun, results, succeeded, failed: results.length - succeeded, items, applied, code: firstFailure?.code }
+}
+
+/** 内部 reason → 插件契约里的错误码（HOST-FILE-API.md §6）。 */
+function pluginFileRenameErrorCode(reason?: string): string {
+  switch (reason) {
+    case 'not-granted':
+    case 'permission-denied':
+    case 'cross-directory':
+      return 'ENOT_ALLOWED'
+    case 'missing':
+      return 'ENOENT'
+    case 'target-exists':
+    case 'target-directory':
+      return 'EEXIST'
+    case 'invalid':
+    case 'same-path':
+      return 'EINVAL'
+    default:
+      return 'INTERNAL'
+  }
 }
 
 /**
@@ -7890,40 +8103,50 @@ async function runPluginFileApiSmoke(): Promise<Record<string, unknown>> {
       meta: globToRegExp('a+b.txt').test('a+b.txt') && !globToRegExp('a+b.txt').test('aab.txt')
     }
 
-    // ---- 3. scan：非递归只回自身、递归展开、match 过滤、元数据、limit、缺失不抛错 ----
-    // 非递归扫描目录。
+    // ---- 3. scan：目录展开、includeDirectories、递归、match、元数据、limit、缺失进 errors ----
+    // 扫一层目录：只回文件。
     const scanDir = scanPluginFiles({ paths: [docsDir] })
     // 递归扫描目录。
     const scanRecursive = scanPluginFiles({ paths: [docsDir], options: { recursive: true } })
     // 递归扫描出来的条目名（排序后比较）。
-    const scanNames = scanRecursive.map((entry) => entry.name).sort()
+    const scanNames = scanRecursive.entries.map((entry) => entry.name).sort()
+    // 显式要目录时的扫描结果。
+    const scanWithDirs = scanPluginFiles({ paths: [docsDir], options: { includeDirectories: true } })
+    // 带目录的条目名（排序后比较）。
+    const scanWithDirNames = scanWithDirs.entries.map((entry) => entry.name).sort()
     // 只留 .txt 的递归扫描结果。
-    const scanMatched = scanPluginFiles({ paths: [docsDir], options: { recursive: true, match: '*.txt' } }).map((entry) => entry.name).sort()
+    const scanMatched = scanPluginFiles({ paths: [docsDir], options: { recursive: true, match: '*.txt' } }).entries.map((entry) => entry.name).sort()
     // 不存在路径的扫描结果。
     const scanMissing = scanPluginFiles({ paths: [missing] })
     // limit=1 的扫描结果。
     const scanLimited = scanPluginFiles({ paths: [docsDir], options: { recursive: true, limit: 1 } })
+    // 一个存在的加一个不存在的：验证逐条独立。
+    const scanPartial = scanPluginFiles({ paths: [aTxt, missing] })
     // a.txt 那一条元数据。
-    const scanSize = scanRecursive.find((entry) => entry.name === 'a.txt')
-    // 子目录那一条元数据。
-    const scanNestedDir = scanRecursive.find((entry) => entry.name === '子目录')
+    const scanSize = scanRecursive.entries.find((entry) => entry.name === 'a.txt')
+    // 子目录那一条元数据（要显式带上目录）。
+    const scanNestedDir = scanWithDirs.entries.find((entry) => entry.name === '子目录')
     const scanChecks = {
-      // 非递归扫描目录只有目录自身，目录不给大小。
-      dirSelf: scanDir.length === 1 && scanDir[0].isDirectory === true && scanDir[0].sizeBytes === 0,
-      // 递归展开成四项（目录自身不再单独出现）。
-      recursiveNames: scanNames.join(',') === 'a.txt,b.jpg,c.txt,子目录',
+      // 扫一个目录默认只回它的下一级文件，目录自身与子目录都不进来。
+      dirSelf: scanDir.ok === true && scanDir.entries.length === 2 && scanDir.entries.every((entry) => entry.isDirectory === false),
+      // 递归展开成三项（子目录里的 c.txt 也进来，目录自身仍不单列）。
+      recursiveNames: scanNames.join(',') === 'a.txt,b.jpg,c.txt',
+      // includeDirectories 时才出现目录条目。
+      includeDirectories: scanWithDirNames.join(',') === 'a.txt,b.jpg,子目录',
       // match 只留 .txt。
       matched: scanMatched.join(',') === 'a.txt,c.txt',
-      // 文件给真实大小与修改时间。
-      size: scanSize?.exists === true && scanSize.sizeBytes === 5 && scanSize.isDirectory === false && scanSize.modifiedAt > 0,
-      // 目录条目给零大小。
-      dirZero: scanNestedDir?.isDirectory === true && scanNestedDir.sizeBytes === 0,
-      // 缺失路径回 exists=false，不抛错。
-      missing: scanMissing.length === 1 && scanMissing[0].exists === false && scanMissing[0].sizeBytes === 0,
-      // limit 生效。
-      limit: scanLimited.length === 1,
-      // exists 与入参一一对应（file:exists 走的就是同一套存在性判断）。
-      parallel: scanPluginFiles({ paths: [aTxt, missing] }).map((entry) => entry.exists).join(',') === 'true,false'
+      // 文件给真实大小、修改时间与创建时间，并带上父目录。
+      size: scanSize?.exists === true && scanSize.size === 5 && scanSize.isDirectory === false && scanSize.modifiedAt > 0 && scanSize.createdAt > 0 && scanSize.directory === docsDir,
+      // 主名与扩展名拆开。
+      parts: scanSize?.stem === 'a' && scanSize.extension === '.txt' && scanSize.hidden === false,
+      // 目录条目给零大小与空扩展名。
+      dirZero: scanNestedDir?.isDirectory === true && scanNestedDir.size === 0 && scanNestedDir.extension === '',
+      // 缺失路径进 errors（ENOENT），不抛错、也不产生条目。
+      missing: scanMissing.ok === true && scanMissing.entries.length === 0 && scanMissing.errors.some((item) => item.code === 'ENOENT'),
+      // limit 生效并标 truncated。
+      limit: scanLimited.entries.length === 1 && scanLimited.truncated === true,
+      // 一批里一好一坏：好的照常进条目，坏的进 errors（file:exists 用的是同一套存在性判断）。
+      parallel: scanPartial.entries.length === 1 && scanPartial.entries[0].name === 'a.txt' && scanPartial.errors.length === 1 && scanPartial.errors[0].code === 'ENOENT'
     }
 
     // ---- 4. 授权集合：只收绝对路径、重复不收、目录覆盖其下的文件与子目录 ----
@@ -8000,6 +8223,8 @@ async function runPluginFileApiSmoke(): Promise<Record<string, unknown>> {
     } catch {
       overLimitThrew = true
     }
+    // continueOnError: false：第一项就失败时，后面的项连结果都不再产生。
+    const stopResult = renamePluginFiles({ items: [{ from: missing, to: join(docsDir, 'never.txt') }, { from: cTxt, to: join(nestedDir, 'never.txt') }], continueOnError: false })
     const renameChecks = {
       dryRun: dryRunResult.dryRun === true && dryRunResult.items[0]?.status === 'planned' && dryRunResult.applied.length === 0 && dryRunKeptSource,
       notGranted: notGrantedResult.items[0]?.status === 'failed' && notGrantedResult.items[0]?.reason === 'not-granted',
@@ -8017,10 +8242,62 @@ async function runPluginFileApiSmoke(): Promise<Record<string, unknown>> {
       applied: appliedResult.items[0]?.status === 'applied' && appliedResult.applied.length === 1 && appliedState.target && !appliedState.source,
       undo: undoResult.items[0]?.status === 'applied' && undoState.source && !undoState.target,
       batch: batchResult.items[0]?.status === 'failed' && batchResult.items[1]?.status === 'applied' && existsSync(join(nestedDir, 'c2.txt')),
-      overLimit: overLimitThrew
+      overLimit: overLimitThrew,
+      // 契约字段：预检与落盘都逐项 ok，撤销用的 applied 与成功数一致。
+      contractShape: dryRunResult.ok === true && dryRunResult.results.length === 1 && dryRunResult.results[0].ok === true && dryRunResult.succeeded === 1 && dryRunResult.failed === 0,
+      // 被拒的重命名要给出契约错误码（未授权 → ENOT_ALLOWED）。
+      contractCode: notGrantedResult.results[0]?.ok === false && notGrantedResult.results[0]?.code === 'ENOT_ALLOWED',
+      // 目标已存在 → EEXIST；同目录同名 → 直接算 ok（空操作）。
+      contractConflict: conflictError.results[0]?.code === 'EEXIST',
+      appliedMatches: appliedResult.ok === true && appliedResult.succeeded === 1 && appliedResult.applied.length === 1,
+      // continueOnError: false 时第二项不再处理（只回一条失败结果）。
+      stopOnError: stopResult.ok === false && stopResult.failed === 1 && stopResult.items.length === 1 && stopResult.results.length === 1
     }
 
-    // ---- 6. 剪贴板真读（默认跳过，见函数注释）----
+    // ---- 6. 调试插件的清单声明：识别规则与功能点指令必须挂进插件记录 ----
+    // 一个假的插件目录，只为一轮登记用。
+    const devDir = join(root, '调试插件')
+    mkdirSync(devDir, { recursive: true })
+    // 能过入口校验的假入口。
+    writeFileSync(join(devDir, 'index.js'), 'export default {}\n')
+    writeFileSync(join(devDir, 'manifest.json'), JSON.stringify({
+      code: 'smoke_file_plugin',
+      name: '烟测文件插件',
+      version: '1.0.0',
+      entry: 'index.js',
+      permissions: ['clipboard:read', 'file:read', 'file:write'],
+      clipboardRules: [
+        { name: '剪贴板文件', pattern: '剪贴板里复制的文件', example: '复制几个文件后唤出', action: '批量重命名', matchType: 'file' },
+        { name: '类型写错', pattern: 'p', example: 'e', action: 'a', matchType: 'folder' },
+        { name: '少正则', pattern: 'p', example: 'e', action: 'a', matchType: 'regex' }
+      ],
+      features: [{ name: '批量重命名', description: '演示', code: 'main', cmds: ['重命名', { type: 'file' }, { type: 'nope' }] }]
+    }, null, 2))
+    // 跑之前真实的调试插件根目录；跑完还回去，别把运行期那套映射留在临时目录上。
+    let realDevRoots: [string, string][] | null = null
+    try {
+      realDevRoots = (readData().devPlugins || []).map((record) => [record.code, record.directory] as [string, string])
+    } catch {
+      realDevRoots = null
+    }
+    // 这条登记的解析结果。
+    const devRecord = buildDevPluginRecord(devDir)
+    // 只喂给 applyDevPlugins 需要的那两个字段。
+    const devData = { plugins: [], devPlugins: [devRecord] } as unknown as AppData
+    applyDevPlugins(devData)
+    if (realDevRoots) setDevPluginRoots(realDevRoots)
+    // 同步进插件列表之后的记录。
+    const devPlugin = devData.plugins.find((plugin) => plugin.code === 'smoke_file_plugin')
+    const devChecks = {
+      ruleKept: (devPlugin?.clipboardRules || []).some((rule) => rule.matchType === 'file'),
+      badMatchTypeDropped: (devPlugin?.clipboardRules || []).every((rule) => String(rule.matchType) !== 'folder'),
+      regexWithoutPatternDropped: (devPlugin?.clipboardRules || []).every((rule) => !(rule.matchType === 'regex' && !rule.regex)),
+      featureKept: (devPlugin?.features || []).some((feature) => (feature.cmds || []).some((cmd) => typeof cmd === 'object' && cmd !== null && cmd.type === 'file')),
+      unknownCmdDropped: (devPlugin?.features || []).every((feature) => (feature.cmds || []).every((cmd) => typeof cmd === 'string' || String((cmd as { type?: unknown }).type) !== 'nope')),
+      permissionsKept: (devPlugin?.permissions || []).includes('file:write')
+    }
+
+    // ---- 7. 剪贴板真读（默认跳过，见函数注释）----
     // 'skipped' / true / 失败原因。
     let clipboardRead: unknown = 'skipped'
     // 自己写的 holder 有没有报错（环境碰不到剪贴板时它会报「剪贴板文件操作失败」）。
@@ -8075,7 +8352,7 @@ async function runPluginFileApiSmoke(): Promise<Record<string, unknown>> {
     }
 
     // 所有布尔断言分组：哪一条挂了直接看名字。
-    const groups: Record<string, Record<string, boolean>> = { url: urlChecks, glob: globChecks, scan: scanChecks, grant: grantChecks, rename: renameChecks }
+    const groups: Record<string, Record<string, boolean>> = { url: urlChecks, glob: globChecks, scan: scanChecks, grant: grantChecks, rename: renameChecks, dev: devChecks }
     // 挂掉的断言名。
     const failed: string[] = []
     for (const [groupName, group] of Object.entries(groups)) {
@@ -8085,7 +8362,7 @@ async function runPluginFileApiSmoke(): Promise<Record<string, unknown>> {
     }
     // 环境碰不到剪贴板（无窗口站）时只记证据；真读错才算失败。
     if (clipboardRead !== 'skipped' && clipboardRead !== true && String(clipboardRead).indexOf('unavailable') !== 0) failed.push('clipboard.read')
-    return { passed: failed.length === 0, failed, clipboardRead: clipboardRead === true ? 'passed' : clipboardRead, clipboardHolderFailed, scanned: scanRecursive.length }
+    return { passed: failed.length === 0, failed, clipboardRead: clipboardRead === true ? 'passed' : clipboardRead, clipboardHolderFailed, scanned: scanRecursive.entries.length, devPluginDeclarations: devChecks }
   } catch (error) {
     return { passed: false, error: error instanceof Error ? error.message : String(error) }
   } finally {
@@ -10194,14 +10471,19 @@ function registerIpc(): void {
   ipcMain.handle('clipboard:read-files', () => readClipboardFilePaths())
   /** 读取一批路径的元数据（插件侧由 file:read 权限拦截）。 */
   ipcMain.handle('file:scan', (_event, payload: unknown) => scanPluginFiles(payload))
-  /** 批量判断路径是否存在，返回与入参一一对应的布尔数组。 */
-  ipcMain.handle('file:exists', (_event, payload: unknown) => (Array.isArray(payload) ? payload : []).map((item) => {
-    try {
-      return existsSync(String(item || ''))
-    } catch {
-      return false
-    }
-  }))
+  /** 批量判断路径是否存在；返回 { ok, exists }，exists 与入参一一对应。 */
+  ipcMain.handle('file:exists', (_event, payload: unknown) => {
+    const requested = Array.isArray(payload) ? payload : []
+    // 与入参等长的存在性数组。
+    const exists = requested.map((item) => {
+      try {
+        return existsSync(String(item || ''))
+      } catch {
+        return false
+      }
+    })
+    return { ok: true, exists }
+  })
   /** 批量重命名（插件侧由 file:write 权限拦截，宿主这层还要求路径在会话授权范围内）。 */
   ipcMain.handle('file:rename', (_event, payload: unknown) => renamePluginFiles(payload))
   /** 在资源管理器 / 访达里定位一个路径；路径已被删掉时退回打开它所在的目录。 */
@@ -10232,7 +10514,7 @@ function registerIpc(): void {
       const target = String(item || '').trim()
       if (!target || !isAbsolute(target)) rejected.push({ path: target, reason: 'invalid' })
     }
-    return { granted, rejected }
+    return { ok: true, granted, rejected }
   })
   /** 打开受控文件选择对话框；插件侧由 file:dialog 权限拦截。 */
   ipcMain.handle('plugin:show-open-dialog', async (event, payload: unknown) => runWithNativeDialogOwner(event.sender.id, async (ownerWindow) => {
@@ -10474,27 +10756,10 @@ function registerIpc(): void {
       if (isOfficialPluginCode(code)) throw new Error('官方插件已默认安装，无需安装')
       const existing = data.plugins.find((item) => item.code === code)
       // 已存在的同编码插件。
-      const clipboardRules = Array.isArray(plain.clipboardRules)
-        ? plain.clipboardRules.map((rule) => ({
-            name: String(rule.name || '规则'),
-            pattern: String(rule.pattern || ''),
-            example: String(rule.example || ''),
-            action: String(rule.action || ''),
-            matchType: rule.matchType,
-            regex: rule.regex != null ? String(rule.regex) : undefined,
-            regexFlags: rule.regexFlags != null ? String(rule.regexFlags) : undefined
-          }))
-        : (existing?.clipboardRules || [])
-      // 剪贴板自动识别规则。
-      const features = Array.isArray(plain.features)
-        ? plain.features.map((feature) => ({
-            name: String(feature.name || '功能'),
-            description: String(feature.description || ''),
-            code: feature.code != null ? String(feature.code) : undefined,
-            cmds: Array.isArray(feature.cmds) ? feature.cmds : undefined
-          }))
-        : (existing?.features || [])
+      // 剪贴板自动识别规则；归一化口径与开发者专区那条路径共用（normalizePluginClipboardRules）。
+      const clipboardRules = Array.isArray(plain.clipboardRules) ? normalizePluginClipboardRules(plain.clipboardRules) : (existing?.clipboardRules || [])
       // 功能点与触发指令（features[].cmds）。
+      const features = Array.isArray(plain.features) ? normalizePluginFeatures(plain.features) : (existing?.features || [])
       const nextPlugin: PluginRecord = {
         id: existing?.id || nextId(data.plugins),
         name: String(plain.name || existing?.name || code).trim() || code,

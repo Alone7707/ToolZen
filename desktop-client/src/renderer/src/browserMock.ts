@@ -395,11 +395,11 @@ function createBrowserApi(): ToolZenApi {
     // 浏览器预览拿不到「剪贴板里的文件」也动不了本地文件：这几个能力一律回空态，
     // 界面能照常打开，但不会假装真的读到了文件列表。
     readClipboardFiles: async () => [],
-    fileScan: async () => [],
-    fileExists: async () => [],
-    fileRename: async (payload) => ({ dryRun: payload?.dryRun === true, items: [], applied: [] }),
+    fileScan: async () => ({ ok: true, entries: [], errors: [], truncated: false }),
+    fileExists: async () => ({ ok: true, exists: [] }),
+    fileRename: async (payload) => ({ ok: true, dryRun: payload?.dryRun === true, results: [], succeeded: 0, failed: 0, items: [], applied: [] }),
     fileReveal: async () => false,
-    fileGrant: async () => ({ granted: [], rejected: [] }),
+    fileGrant: async () => ({ ok: true, granted: [], rejected: [] }),
     // 预览模式没有服务端也没有主进程：开发者相关能力一律返回空态，
     // 让个人中心那一栏可以走通，但不假装申请真的提交出去了。
     getDeveloperApplication: async () => {

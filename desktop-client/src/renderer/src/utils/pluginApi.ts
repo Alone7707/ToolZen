@@ -134,14 +134,15 @@ export type ToolZenPluginApi = {
    */
   file: {
     /**
-     * 读取一批路径的元数据（名称 / 大小 / 修改时间 / 是否目录）。
+     * 读取一批路径的元数据（名称 / 大小 / 修改时间 / 是否目录 / 主名与扩展名）。
      *
-     * options.recursive 为 true 时目录会被展开成它下面的条目（目录自身不再单独出现），
-     * options.match 是简易 glob（* 不跨目录、** 跨目录、? 单字符），条数默认上限 2000、最大 10000。
+     * 目录一律展开成它的下一级子项，options.recursive 为 true 时继续往下钻；
+     * options.includeDirectories 决定目录要不要作为条目出现（默认 false，只回文件）；
+     * 读不动或已缺失的路径进 errors（EACCES / ENOENT），不会让整批扫不出来。
      */
-    scan: (paths: string[], options?: PluginFileScanOptions) => Promise<PluginFileEntry[]>
-    /** 批量判断路径是否存在，返回与入参一一对应的布尔数组（用于标出「同名文件已存在」）。 */
-    exists: (paths: string[]) => Promise<boolean[]>
+    scan: (paths: string[], options?: PluginFileScanOptions) => Promise<PluginFileScanResult>
+    /** 批量判断路径是否存在；exists 与入参一一对应，用于标出「同名文件已存在」。 */
+    exists: (paths: string[]) => Promise<PluginFileExistsResult>
     /**
      * 批量重命名。
      *
@@ -445,21 +446,23 @@ export function createPluginApiContext(options: {
     },
     file: {
       scan: async (paths, scanOptions = {}) => {
-        if (!hasPermission('file:read') || !window.toolzen?.fileScan) return []
         // 收窄后的待扫描路径。
         const targets = (Array.isArray(paths) ? paths : []).map((item) => String(item || '').trim()).filter(Boolean)
-        if (!targets.length) return []
+        // 没权限时给契约里的空信封 + NOT_SUPPORTED，插件据此显示「当前宿主版本不支持」。
+        if (!hasPermission('file:read') || !window.toolzen?.fileScan) return { ok: false, code: 'NOT_SUPPORTED' as const, entries: [], errors: [{ path: '', code: 'NOT_SUPPORTED' }], truncated: false }
+        if (!targets.length) return { ok: true, entries: [], errors: [], truncated: false }
         const result = await window.toolzen.fileScan({ paths: targets, options: scanOptions })
-        return Array.isArray(result) ? result : []
+        return result && typeof result === 'object' ? result : { ok: false, code: 'INTERNAL' as const, entries: [], errors: [], truncated: false }
       },
       exists: async (paths) => {
         // 收窄后的待判断路径。
         const targets = (Array.isArray(paths) ? paths : []).map((item) => String(item || ''))
-        if (!targets.length) return []
-        if (!hasPermission('file:read') || !window.toolzen?.fileExists) return targets.map(() => false)
+        if (!targets.length) return { ok: true, exists: [] }
+        if (!hasPermission('file:read') || !window.toolzen?.fileExists) return { ok: false, code: 'NOT_SUPPORTED' as const, exists: targets.map(() => false) }
         const result = await window.toolzen.fileExists(targets)
         // 长度对不上时按「都不存在」处理，避免插件拿到错位的下标。
-        return Array.isArray(result) && result.length === targets.length ? result.map(Boolean) : targets.map(() => false)
+        const exists = Array.isArray(result?.exists) && result.exists.length === targets.length ? result.exists.map(Boolean) : targets.map(() => false)
+        return { ok: result?.ok !== false, exists }
       },
       rename: async (request) => {
         const dryRun = request?.dryRun === true
@@ -467,22 +470,32 @@ export function createPluginApiContext(options: {
         const items = (Array.isArray(request?.items) ? request.items : [])
           .map((item) => ({ from: String(item?.from || '').trim(), to: String(item?.to || '').trim() }))
           .filter((item) => item.from && item.to)
-        // 没权限或没条目时返回同样的形状：插件解构 applied / items 不会炸。
-        if (!hasPermission('file:write') || !window.toolzen?.fileRename || !items.length) {
-          return { dryRun, items: items.map((item) => ({ ...item, status: 'failed' as const, reason: 'permission-denied' })), applied: [] }
+        // 没权限时返回同样的形状：results / items / applied 都有，插件怎么解构都不会炸。
+        if (!hasPermission('file:write') || !window.toolzen?.fileRename) {
+          return {
+            ok: false,
+            code: 'NOT_SUPPORTED' as const,
+            dryRun,
+            results: items.map((item) => ({ ...item, ok: false, code: 'NOT_SUPPORTED' as const })),
+            succeeded: 0,
+            failed: items.length,
+            items: items.map((item) => ({ ...item, status: 'failed' as const, reason: 'permission-denied' })),
+            applied: []
+          }
         }
+        if (!items.length) return { ok: true, dryRun, results: [], succeeded: 0, failed: 0, items: [], applied: [] }
         const result = await window.toolzen.fileRename({ ...request, items })
-        return result && typeof result === 'object' ? result : { dryRun, items: [], applied: [] }
+        return result && typeof result === 'object' ? result : { ok: false, code: 'INTERNAL' as const, dryRun, results: [], succeeded: 0, failed: items.length, items: [], applied: [] }
       },
       grant: async (paths) => {
         // 收窄后的待授权路径。
         const targets = (Array.isArray(paths) ? paths : []).map((item) => String(item || '').trim()).filter(Boolean)
-        if (!targets.length) return { granted: [], rejected: [] }
+        if (!targets.length) return { ok: true, granted: [], rejected: [] }
         if (!hasPermission('file:write') || !window.toolzen?.fileGrant) {
-          return { granted: [], rejected: targets.map((path) => ({ path, reason: 'permission-denied' })) }
+          return { ok: false, granted: [], rejected: targets.map((path) => ({ path, reason: 'permission-denied' })) }
         }
         const result = await window.toolzen.fileGrant(targets)
-        return result && typeof result === 'object' ? result : { granted: [], rejected: [] }
+        return result && typeof result === 'object' ? result : { ok: false, granted: [], rejected: [] }
       },
       reveal: async (path) => {
         const target = String(path || '').trim()

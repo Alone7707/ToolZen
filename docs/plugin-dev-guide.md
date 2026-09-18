@@ -272,11 +272,11 @@ setup(props) {
 | `api.setExpendHeight(height, options?)` | `utools.setExpendHeight` | 调整主窗口内容高度；`options.minimumHeight` 抬升窗口最小高度，`animate`/`durationMs` 控制过渡 |
 | `api.readClipboardFiles()` | `utools.getCopyedFiles` | 剪贴板里的文件绝对路径；需 `clipboard:read` |
 | `api.getPathForFile(file)` | `utools.getPathForFile` | 把拖进来的 `File` 反查成本地路径（拿不到返回 `''`） |
-| `api.file.scan(paths, options?)` | — | 文件元数据（名称/大小/修改时间/是否目录）；需 `file:read` |
-| `api.file.exists(paths)` | — | 批量判断路径是否存在，结果与入参一一对应；需 `file:read` |
+| `api.file.scan(paths, options?)` | — | 读文件元数据（名称/主名/扩展名/大小/时间/是否目录），结果是 `{ ok, entries, errors, truncated }`；传目录会展开一级子项，`recursive` 再往下钻；需 `file:read` |
+| `api.file.exists(paths)` | — | 批量判断路径是否存在，`exists` 与入参按下标一一对应；需 `file:read` |
 | `api.file.reveal(path)` | `utools.shellShowItemInFolder` | 在文件管理器里定位路径；需 `file:read` |
-| `api.file.grant(paths)` | — | 把路径登记进本次会话的授权范围；需 `file:write` |
-| `api.file.rename({ items, dryRun?, onConflict? })` | — | 批量重命名，逐项返回结果；需 `file:write` |
+| `api.file.grant(paths)` | — | 把路径登记进本次会话的授权范围，返回 `{ ok, granted, rejected }`；需 `file:write` |
+| `api.file.rename({ items, dryRun?, onConflict?, continueOnError? })` | — | 批量重命名，逐项返回 `results`（`ok`/`code`）与 `items`（`status`/`reason`）；需 `file:write` |
 
 ### 7.2 浏览器标准能力
 
@@ -384,7 +384,8 @@ const files = ref([])
 async function renameWithPrefix(prefix) {
   const items = files.value.map((path) => ({ from: path, to: path.replace(/[^\\/]+$/, prefix + path.split(/[\\/]/).pop()) }))
   const preview = await props.api.file.rename({ items, dryRun: true })
-  if (preview.items.some((item) => item.status !== 'planned')) return preview
+  // ok 为 false 时：results 里逐项带 ok / code，items 里的 reason 说明为什么没改。
+  if (!preview.ok) return preview
   return props.api.file.rename({ items })
 }
 </script>
@@ -395,8 +396,9 @@ async function renameWithPrefix(prefix) {
 - 声明了 `matchType: "file"` 或 `cmds: [{ type: 'file' }]` 的插件，才会在剪贴板里有文件时出现在快捷识别卡片里；两者选一个就行，同时声明只是多一种触发方式；
 - 进入插件时 `enterAction` 是 `{ code, type: 'file', payload, files }`，`files` 是文件绝对路径数组，`payload` 是同样内容按 `\n` 拼接的兼容写法；
 - 独立窗口的进入动作会被标准化，跨窗口拿文件列表请直接调 `api.readClipboardFiles()`（Windows 上它有约 0.5s 的系统读取成本，别放进循环或定时器）；
-- `api.file.scan(paths, { recursive: true, match: '*.jpg' })` 用来读元数据、展开目录；`api.file.exists(paths)` 用来标出「同名文件已存在」；
-- `api.file.rename` 一定要先 `dryRun` 再落地：逐项结果里的 `reason` 会说明为什么没改（`target-exists`、`not-granted`、`missing`…），`applied` 数组把 `from`/`to` 对调再调一次就是撤销；
+- `api.file.scan(paths, { recursive: true, match: '*.jpg' })` 读到的是一封信封，不是条目数组：条目在 `entries` 里（`path` / `name` / `stem` / `extension` / `size` / `modifiedAt` / `isDirectory` / `hidden`…），读不动的路径在 `errors` 里以 `ENOENT` / `EACCES` 出现，一批里少一个不会让整批失败。传目录一定展开它的下一级子项（`includeDirectories` 决定这些子目录要不要也进 `entries`），`recursive: true` 才继续往下钻；`limit` 撞上限时 `truncated` 为 true，别把它当成完整结果；
+- `api.file.exists(paths)` 用来标出「同名文件已存在」：`exists` 与入参按下标一一对应，没声明 `file:read` 时拿到的是等长的 `false` 而不是空数组，按位置读才不会错位；
+- `api.file.rename` 一定要先 `dryRun` 再落地：`results` 逐项给 `ok` 与失败 `code`，`items[].reason` 会说明为什么没改（`target-exists`、`not-granted`、`missing`…），`applied` 数组把 `from`/`to` 对调再调一次就是撤销（循环改名时按落地顺序倒着来）；单次最多 5000 项；
 - 用户**拖放**进插件的文件不会被宿主自动授权，必须自己反查路径再登记：`const path = api.getPathForFile(file)` → `await api.file.grant([path])`；粘贴到启动器搜索框的文件、剪贴板文件、文件对话框选中的路径由宿主自动登记；
 - 授权只活在本次运行期，不落盘也不跨会话；它挡的是误操作（路径过期、拼错、跨目录），不是恶意插件。
 

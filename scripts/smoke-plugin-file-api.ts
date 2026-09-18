@@ -102,11 +102,11 @@ async function run(): Promise<void> {
   const bareGrant = await bare.api.file.grant(['C:\\tmp\\a.txt'])
   const bareRename = await bare.api.file.rename({ items: [{ from: 'C:\\tmp\\a.txt', to: 'C:\\tmp\\a2.txt' }] })
   assert(Array.isArray(bareFiles) && bareFiles.length === 0, `没声明 clipboard:read 时应当返回空数组：${JSON.stringify(bareFiles)}`)
-  assert(Array.isArray(bareScan) && bareScan.length === 0, `没声明 file:read 时应当返回空数组：${JSON.stringify(bareScan)}`)
-  assert(JSON.stringify(bareExists) === '[false,false]', `没声明 file:read 时应当回等长的 false 数组：${JSON.stringify(bareExists)}`)
+  assert(bareScan.ok === false && bareScan.code === 'NOT_SUPPORTED' && bareScan.entries.length === 0 && bareScan.truncated === false, `没声明 file:read 时应当回 NOT_SUPPORTED 空信封：${JSON.stringify(bareScan)}`)
+  assert(bareExists.ok === false && bareExists.code === 'NOT_SUPPORTED' && JSON.stringify(bareExists.exists) === '[false,false]', `没声明 file:read 时应当回等长的 false 数组 + NOT_SUPPORTED：${JSON.stringify(bareExists)}`)
   assert(bareReveal === false, `没声明 file:read 时 reveal 应当返回 false：${JSON.stringify(bareReveal)}`)
-  assert(bareGrant.granted.length === 0 && bareGrant.rejected.length === 1 && bareGrant.rejected[0].reason === 'permission-denied', `没声明 file:write 时 grant 应当逐项拒绝：${JSON.stringify(bareGrant)}`)
-  assert(bareRename.applied.length === 0 && bareRename.items.length === 1 && bareRename.items[0].status === 'failed' && bareRename.items[0].reason === 'permission-denied', `没声明 file:write 时 rename 应当给逐项 permission-denied：${JSON.stringify(bareRename)}`)
+  assert(bareGrant.ok === false && bareGrant.granted.length === 0 && bareGrant.rejected.length === 1 && bareGrant.rejected[0].reason === 'permission-denied', `没声明 file:write 时 grant 应当逐项拒绝：${JSON.stringify(bareGrant)}`)
+  assert(bareRename.ok === false && bareRename.code === 'NOT_SUPPORTED' && bareRename.results.length === 1 && bareRename.results[0].ok === false && bareRename.applied.length === 0 && bareRename.items.length === 1 && bareRename.items[0].status === 'failed' && bareRename.items[0].reason === 'permission-denied', `没声明 file:write 时 rename 应当给逐项 permission-denied 与 NOT_SUPPORTED 信封：${JSON.stringify(bareRename)}`)
   assert(calls.length === 0, `没有权限时不该有任何一次宿主调用：${JSON.stringify(calls)}`)
   checks.push('未声明的权限全部拦在 api 层，读接口给空结果、写接口给逐项 permission-denied，宿主一次都没被打扰')
 
@@ -127,11 +127,11 @@ async function run(): Promise<void> {
   })
   calls.length = 0
   clipboardFileResult = ['C:\\tmp\\a.txt', 'C:\\tmp\\b.txt']
-  scanResult = [{ path: 'C:\\tmp\\a.txt', name: 'a.txt', isDirectory: false, sizeBytes: 1, modifiedAt: 1, exists: true }]
+  scanResult = { ok: true, entries: [{ path: 'C:\\tmp\\a.txt', directory: 'C:\\tmp', name: 'a.txt', stem: 'a', extension: '.txt', isDirectory: false, size: 1, modifiedAt: 1, createdAt: 1, hidden: false, exists: true }], errors: [], truncated: false }
   const clipboardFiles = await clipboardOnly.api.readClipboardFiles()
   const clipboardScan = await clipboardOnly.api.file.scan(['C:\\tmp\\a.txt'])
   assert(JSON.stringify(clipboardFiles) === '["C:\\\\tmp\\\\a.txt","C:\\\\tmp\\\\b.txt"]', `声明 clipboard:read 后应当转发宿主的路径：${JSON.stringify(clipboardFiles)}`)
-  assert(clipboardScan.length === 0, `只声明 clipboard:read 时 scan 仍应被拦住：${JSON.stringify(clipboardScan)}`)
+  assert(clipboardScan.ok === false && clipboardScan.code === 'NOT_SUPPORTED' && clipboardScan.entries.length === 0, `只声明 clipboard:read 时 scan 仍应被拦住：${JSON.stringify(clipboardScan)}`)
   assert(calls.length === 1 && lastCall() === 'readClipboardFiles', `只该有一次 readClipboardFiles 调用：${JSON.stringify(calls)}`)
   checks.push('clipboard:read 单独放开 readClipboardFiles，file:read 不会被它顺带放开')
 
@@ -143,15 +143,15 @@ async function run(): Promise<void> {
     getEnterAction: () => ({ code: 'main', type: 'open', payload: '' })
   })
   calls.length = 0
-  scanResult = [{ path: 'C:\\tmp\\a.txt', name: 'a.txt', isDirectory: false, sizeBytes: 5, modifiedAt: 1, exists: true }]
-  existsResult = [true, false]
+  scanResult = { ok: true, entries: [{ path: 'C:\\tmp\\a.txt', directory: 'C:\\tmp', name: 'a.txt', stem: 'a', extension: '.txt', isDirectory: false, size: 5, modifiedAt: 1, createdAt: 1, hidden: false, exists: true }], errors: [], truncated: false }
+  existsResult = { ok: true, exists: [true, false] }
   const scanOptions = { recursive: true, match: '*.txt', limit: 10 }
   const scanned = await reader.api.file.scan(['C:\\tmp\\a.txt'], scanOptions)
   const exists = await reader.api.file.exists(['C:\\tmp\\a.txt', 'C:\\tmp\\b.txt'])
   const revealed = await reader.api.file.reveal('C:\\tmp\\a.txt')
-  assert(scanned.length === 1 && scanned[0].name === 'a.txt', `有 file:read 时应当回元数据：${JSON.stringify(scanned)}`)
+  assert(scanned.ok === true && scanned.entries.length === 1 && scanned.entries[0].name === 'a.txt' && scanned.entries[0].size === 5, `有 file:read 时应当回元数据信封：${JSON.stringify(scanned)}`)
   assert(calls[0] === `fileScan:${JSON.stringify({ paths: ['C:\\tmp\\a.txt'], options: scanOptions })}`, `scan 应当把 options 原样转发：${calls[0]}`)
-  assert(JSON.stringify(exists) === '[true,false]', `exists 应当与入参一一对应：${JSON.stringify(exists)}`)
+  assert(exists.ok === true && JSON.stringify(exists.exists) === '[true,false]', `exists 应当带信封并与入参一一对应：${JSON.stringify(exists)}`)
   assert(revealed === true, `reveal 应当转发给宿主：${JSON.stringify(revealed)}`)
   assert(lastCall() === 'fileReveal', `reveal 应当走 fileReveal：${JSON.stringify(calls[calls.length - 1])}`)
   const stillDenied = await reader.api.file.rename({ items: [{ from: 'C:\\tmp\\a.txt', to: 'C:\\tmp\\a2.txt' }] })
@@ -162,13 +162,13 @@ async function run(): Promise<void> {
 
   // ---- 5. 宿主回的数组长度对不上时按下标安全处理，不让插件拿到错位结果 ----
   calls.length = 0
-  existsResult = [true]
+  existsResult = { ok: true, exists: [true] }
   const misaligned = await reader.api.file.exists(['C:\\tmp\\a.txt', 'C:\\tmp\\b.txt'])
-  assert(JSON.stringify(misaligned) === '[false,false]', `宿主回的数组长度对不上时应当退化成都不存在：${JSON.stringify(misaligned)}`)
+  assert(JSON.stringify(misaligned.exists) === '[false,false]', `宿主回的数组长度对不上时应当退化成都不存在：${JSON.stringify(misaligned)}`)
   assert(lastCall() === 'fileExists', `这条仍然应当问过宿主：${JSON.stringify(calls[calls.length - 1])}`)
   calls.length = 0
   const emptyScan = await reader.api.file.scan([])
-  assert(emptyScan.length === 0 && calls.length === 0, `空路径列表不该打扰宿主：${JSON.stringify({ emptyScan, calls })}`)
+  assert(emptyScan.ok === true && emptyScan.entries.length === 0 && calls.length === 0, `空路径列表不该打扰宿主：${JSON.stringify({ emptyScan, calls })}`)
   checks.push('宿主回错长度时退化成「都不存在」，空入参直接短路不问宿主')
 
   // ---- 6. 声明 file:write：rename / grant 转发，条目按 from/to 收窄且保留 dryRun ----
@@ -179,8 +179,8 @@ async function run(): Promise<void> {
     getEnterAction: () => ({ code: 'main', type: 'open', payload: '' })
   })
   calls.length = 0
-  renameResult = { dryRun: true, items: [{ from: 'C:\\tmp\\a.txt', to: 'C:\\tmp\\a2.txt', status: 'planned' }], applied: [] }
-  grantResult = { granted: ['C:\\tmp\\a.txt'], rejected: [{ path: 'relative.txt', reason: 'invalid' }] }
+  renameResult = { ok: true, dryRun: true, results: [{ from: 'C:\\tmp\\a.txt', to: 'C:\\tmp\\a2.txt', ok: true }], succeeded: 1, failed: 0, items: [{ from: 'C:\\tmp\\a.txt', to: 'C:\\tmp\\a2.txt', status: 'planned' }], applied: [] }
+  grantResult = { ok: true, granted: ['C:\\tmp\\a.txt'], rejected: [{ path: 'relative.txt', reason: 'invalid' }] }
   const renamed = await writer.api.file.rename({
     items: [
       { from: 'C:\\tmp\\a.txt', to: 'C:\\tmp\\a2.txt' },
@@ -195,7 +195,7 @@ async function run(): Promise<void> {
   assert(granted.granted.length === 1 && granted.rejected[0]?.reason === 'invalid', `grant 应当把宿主结果原样交回插件：${JSON.stringify(granted)}`)
   assert(calls[1] === `fileGrant:${JSON.stringify(['C:\\tmp\\a.txt'])}`, `grant 应当去空白并丢掉空项：${calls[1]}`)
   const writerScan = await writer.api.file.scan(['C:\\tmp\\a.txt'])
-  assert(writerScan.length === 0, `file:write 不该放开 scan：${JSON.stringify(writerScan)}`)
+  assert(writerScan.ok === false && writerScan.entries.length === 0, `file:write 不该放开 scan：${JSON.stringify(writerScan)}`)
   checks.push('file:write 放开 rename / grant（条目收窄、dryRun 与冲突策略原样转发），不放开读接口')
 
   // ---- 7. 进入动作带着文件列表时原样交到插件手上 ----
