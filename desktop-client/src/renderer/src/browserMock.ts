@@ -795,6 +795,11 @@ function createBrowserApi(): ToolZenApi {
     onShortcutClipboardImageCandidate: () => () => undefined,
     /** Browser preview never summons the window through the global shortcut. */
     onShortcutClipboardImageState: () => () => undefined,
+    /** 浏览器预览没有系统级全局快捷键，注册一律拒绝（插件得能优雅降级）。 */
+    registerPluginShortcut: async () => ({ ok: false, reason: 'unavailable' }),
+    unregisterPluginShortcut: async () => false,
+    onPluginShortcutTriggered: () => () => undefined,
+    onPluginShortcutReleased: () => () => undefined,
     saveSettings: async (settings) => {
       const data = readBrowserData()
       // Current preview data.

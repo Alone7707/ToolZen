@@ -165,6 +165,13 @@ const groups = computed(() => [
     ]
   },
   {
+    title: '快捷键',
+    actions: [
+      createAction('registerShortcut', '注册全局快捷键 Ctrl/Cmd+Shift+F8', () => props.api.registerShortcut('CommandOrControl+Shift+F8', () => showResult('registerShortcut', '全局快捷键被按下'))),
+      createAction('unregisterShortcut', '注销全局快捷键', () => props.api.unregisterShortcut('CommandOrControl+Shift+F8'))
+    ]
+  },
+  {
     title: '复制',
     actions: [
       createAction('copyText', '复制示例文本', () => props.api.copyText(sampleText.value)),

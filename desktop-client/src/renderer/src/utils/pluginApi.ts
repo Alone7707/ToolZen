@@ -11,6 +11,7 @@
  *   detachWindow        ← ToolZen 独立插件窗口
  *   redirect            ← utools.redirect
  *   showNotification    ← utools.showNotification
+ *   registerShortcut    ← ToolZen 全局快捷键（插件实例活着期间生效）
  *   toast               ← ToolZen 主应用全局状态提示
  *   onPluginEnter/Out   ← utools.onPluginEnter / onPluginOut
  *   db / dbStorage      ← utools.db / utools.dbStorage（localStorage 按插件隔离）
@@ -89,6 +90,20 @@ export type ToolZenPluginApi = {
    * 切回启动器页面」这类情况时，再结合自己的挂载状态。
    */
   isWindowActive: () => Promise<boolean>
+  /**
+   * 注册一个系统级全局快捷键，写法见 Electron Accelerator，例如 `'CommandOrControl+Shift+K'`。
+   *
+   * 成功返回 `true`。写法不合法、组合键已经归宿主自己的呼出快捷键或别的插件窗口所有、
+   * 或者系统里被别的应用占着时返回 `false`。至少要带一个修饰键：单键注册会把整个系统的那个键
+   * 抢走，宿主不受理。
+   *
+   * 这条快捷键跟着插件实例走：插件退出（组件卸载、返回启动器、独立窗口关闭）时宿主自动注销，
+   * 插件不用在 `onPluginOut` 里额外收尾。回调在插件所在窗口的渲染层执行，主窗口收起后只要插件
+   * 页还没被会话重置卸载就照样会触发——插件可以借此调用 `api.showMainWindow()` 把自己唤回来。
+   */
+  registerShortcut: (accelerator: string, callback: () => void) => Promise<boolean>
+  /** 注销全局快捷键；不传参数时注销本插件在这个窗口注册的全部快捷键。 */
+  unregisterShortcut: (accelerator?: string) => Promise<boolean>
   /** 在 ToolZen 宿主窗口显示短暂的全局提示。 */
   toast: (message: string, durationMs?: number) => void
   /** 显示文件选择对话框；需要 file:dialog。 */
@@ -275,6 +290,12 @@ export function createPluginApiContext(options: {
   // 主窗口隐藏回调集合。
   const bridgeCleanupCallbacks = new Set<() => void>()
   // 底层 bridge 事件清理函数集合。
+  const shortcutHandlers = new Map<string, () => void>()
+  // 插件注册的全局快捷键回调：组合键 → 回调。
+  let removeShortcutTriggerListener: (() => void) | null = null
+  // 宿主触发全局快捷键的事件清理函数。
+  let removeShortcutReleasedListener: (() => void) | null = null
+  // 宿主收回全局快捷键的事件清理函数。
   let currentTheme: 'light' | 'dark' = window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
   // 插件当前主题。
   let detachPayloadProvider: PluginDetachPayloadProvider | null = null
@@ -327,6 +348,32 @@ export function createPluginApiContext(options: {
     isWindowActive: async () => {
       if (!window.toolzen?.isWindowActive) return false
       return Boolean(await window.toolzen.isWindowActive())
+    },
+    registerShortcut: async (accelerator, callback) => {
+      const value = String(accelerator ?? '').trim()
+      // 插件交来的组合键。
+      if (!value || typeof callback !== 'function' || !window.toolzen?.registerPluginShortcut) return false
+      bindShortcutEvents()
+      const previousHandler = shortcutHandlers.get(value)
+      // 同一个组合键上一次注册的回调，注册失败时要还回去。
+      shortcutHandlers.set(value, callback)
+      const result = await window.toolzen.registerPluginShortcut(value)
+      // 主进程给出的注册结果。
+      if (!result?.ok) {
+        if (previousHandler) shortcutHandlers.set(value, previousHandler)
+        else shortcutHandlers.delete(value)
+        console.warn('[plugin:' + pluginCode + '] 全局快捷键注册失败：' + value + '（' + String(result?.reason || 'unknown') + '）')
+        return false
+      }
+      return true
+    },
+    unregisterShortcut: async (accelerator) => {
+      if (!window.toolzen?.unregisterPluginShortcut) return false
+      const value = String(accelerator ?? '').trim()
+      // 插件交来的组合键；空串就是注销全部。
+      if (value) shortcutHandlers.delete(value)
+      else shortcutHandlers.clear()
+      return Boolean(await window.toolzen.unregisterPluginShortcut(value))
     },
     showOpenDialog: async (dialogOptions = {}) => {
       if (!hasPermission('file:dialog') || !window.toolzen?.showOpenDialog) return []
@@ -522,6 +569,31 @@ export function createPluginApiContext(options: {
     if (removeHidden) bridgeCleanupCallbacks.add(removeHidden)
   }
 
+  /**
+   * 订阅宿主的全局快捷键事件。
+   *
+   * 挂在第一次注册成功之后：没注册过快捷键的插件页不该为了这条订阅多付一份监听。
+   */
+  function bindShortcutEvents(): void {
+    if (removeShortcutTriggerListener || removeShortcutReleasedListener) return
+    removeShortcutTriggerListener = window.toolzen?.onPluginShortcutTriggered?.((payload) => {
+      const handler = shortcutHandlers.get(String(payload?.accelerator || ''))
+      // 这条组合键对应的插件回调。
+      if (!handler) return
+      try {
+        handler()
+      } catch (error) {
+        console.error('[plugin:' + pluginCode + '] 全局快捷键回调异常', error)
+      }
+    }) || null
+    removeShortcutReleasedListener = window.toolzen?.onPluginShortcutReleased?.((payload) => {
+      const accelerator = String(payload?.accelerator || '')
+      // 宿主收回的那条组合键。
+      if (!shortcutHandlers.delete(accelerator)) return
+      console.warn('[plugin:' + pluginCode + '] 全局快捷键已失效：' + accelerator + '（' + String(payload?.reason || '') + '）')
+    }) || null
+  }
+
   bindBridgeEvents()
 
   return {
@@ -563,6 +635,15 @@ export function createPluginApiContext(options: {
       themeCallbacks.clear()
       showCallbacks.clear()
       hideCallbacks.clear()
+      // 插件退出了，它占着的系统快捷键要还回去，别留一条按下去没人接的热键。
+      if (shortcutHandlers.size) {
+        shortcutHandlers.clear()
+        void window.toolzen?.unregisterPluginShortcut?.('')
+      }
+      removeShortcutTriggerListener?.()
+      removeShortcutTriggerListener = null
+      removeShortcutReleasedListener?.()
+      removeShortcutReleasedListener = null
       for (const cleanup of bridgeCleanupCallbacks) cleanup()
       bridgeCleanupCallbacks.clear()
       detachPayloadProvider = null

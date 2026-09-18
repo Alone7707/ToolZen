@@ -44,6 +44,7 @@
     "smoke:session-expired": "pnpm --filter desktop-client build && node scripts/smoke-session-expired.mjs",
     "smoke:app-rescan": "node scripts/smoke-app-rescan.mjs",
     "smoke:app-icons": "tsx scripts/smoke-app-icons.ts",
+    "smoke:plugin-shortcut": "tsx scripts/smoke-plugin-shortcut-api.ts",
     "smoke:app-live-watch": "pnpm --filter desktop-client build && electron scripts/smoke-app-live-watch.mjs",
     "smoke:search-history": "node scripts/smoke-search-history.mjs",
     "smoke:url-params": "node scripts/smoke-url-params.mjs",

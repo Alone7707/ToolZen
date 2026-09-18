@@ -50,7 +50,9 @@ async function run(): Promise<void> {
   assert(response.status === 200, `入口取回失败：HTTP ${response.status}`)
   assert((response.headers.get('content-type') || '').startsWith('text/javascript'), '入口 MIME 必须是 text/javascript')
   const source = await response.text()
-  assert(source.includes('export default'), '入口必须有 default 导出')
+  // 打包器把唯一一个 default 导出写成 `export default X` 还是 `export { X as default }` 都有可能，
+  // 这里只要求「有 default 导出」；真正的判定在下一步按宿主的方式 import 一次。
+  assert(source.includes('export default') || /export\s*\{[^}]*\bas\s+default\b/.test(source), `入口必须有 default 导出：${source.slice(-200)}`)
   checks.push(`入口经 127.0.0.1:${port} 取回，MIME 与内容正确`)
 
   // ---- 3. 模块层：按宿主的方式加载（window.Vue + import） ----
@@ -95,6 +97,7 @@ async function run(): Promise<void> {
   assert(withApi.includes('is-dark'), 'isDarkColors() 为 true 时应挂上深色 class')
   assert(withApi.includes('copyText'), '应展示剪贴板 API 示例')
   assert(withApi.includes('getAllDisplays'), '应展示屏幕 API 示例')
+  assert(withApi.includes('registerShortcut'), '应展示全局快捷键 API 示例')
   checks.push('api 齐全时渲染正常，公开 API 分组已输出')
 
   // ---- 5. 顶栏契约：标题栏归宿主，插件不许自绘 ----

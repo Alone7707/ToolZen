@@ -793,6 +793,14 @@ type ToolZenApi = {
   onShortcutClipboardImageCandidate: (callback: (dataUrl: string) => void) => () => void
   /** 快捷键唤出时剪贴板图片的读取状态：pending 已经开始读，empty 这轮没有图可读。 */
   onShortcutClipboardImageState: (callback: (phase: 'pending' | 'empty') => void) => () => void
+  /** 注册插件全局快捷键（系统级）；返回值里的 reason 说明没注册上的原因。 */
+  registerPluginShortcut: (accelerator: string) => Promise<{ ok: boolean; reason?: string; accelerator?: string }>
+  /** 注销插件全局快捷键；不传组合键时注销当前窗口注册的全部。 */
+  unregisterPluginShortcut: (accelerator?: string) => Promise<boolean>
+  /** 宿主触发了插件注册的全局快捷键。 */
+  onPluginShortcutTriggered: (callback: (payload: { accelerator: string }) => void) => () => void
+  /** 宿主收回了插件注册的全局快捷键（被应用呼出键、或别的应用占用）。 */
+  onPluginShortcutReleased: (callback: (payload: { accelerator: string; reason: string }) => void) => () => void
   saveSettings: (settings: Settings) => Promise<Settings>
   /** 仅预览窗口透明度（不写入设置）。 */
   previewWindowOpacity: (opacity: number) => Promise<boolean>

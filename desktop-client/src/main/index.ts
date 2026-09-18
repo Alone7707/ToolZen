@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Menu, Notification, Tray, clipboard, desktopCapturer, dialog, globalShortcut, ipcMain, nativeImage, shell, type DesktopCapturerSource, type Display, type Rectangle, type WebContents } from 'electron'
+import { app, BrowserWindow, Menu, Notification, Tray, clipboard, desktopCapturer, dialog, globalShortcut, ipcMain, nativeImage, shell, webContents, type DesktopCapturerSource, type Display, type Rectangle, type WebContents } from 'electron'
 import { createHash, createHmac, randomUUID } from 'node:crypto'
 import { screen } from 'electron'
 import { nativeTheme } from 'electron'
@@ -318,6 +318,25 @@ const windowSystemMenuShortcut = 'Alt+Space'
 // Windows 原生窗口系统菜单快捷键。
 let windowSystemMenuShortcutRegistered = false
 // 是否由窗口菜单拦截逻辑临时注册了 Alt+Space。
+
+
+/** 一条插件全局快捷键登记项。 */
+type PluginShortcutRegistration = {
+  /** 插件给出的原始组合键：系统按它注册，热键触发时也按它原样回传给插件。 */
+  accelerator: string
+  /** 归一化组合键（修饰键排序、主键统一大小写），只用于判重。 */
+  key: string
+  /** 注册方 webContents id；窗口没了这条登记也就没了。 */
+  ownerId: number
+  /** 注册方插件编码，仅用于诊断。 */
+  pluginCode: string
+  /** 是否已经真的登记进系统；录制应用快捷键期间会被临时摘掉。 */
+  claimed: boolean
+}
+const pluginShortcuts = new Map<string, PluginShortcutRegistration>()
+// 插件注册的全局快捷键：归一化组合键 → 登记项。
+const pluginShortcutOwnerIds = new Set<number>()
+// 已经挂过「窗口销毁就回收」监听的注册方 webContents id。
 let trayMenuLabels: string[] = []
 // 系统托盘菜单标签。
 let applicationUpdateTimer: NodeJS.Timeout | null = null
@@ -5994,6 +6013,8 @@ function registerShortcut(): void {
     activeRegisteredShortcut = ''
   }
   syncWindowSystemMenuShortcut()
+  // 上面那次 unregisterAll 把插件快捷键一起抹掉了，这里补回来。
+  reclaimPluginShortcuts()
 }
 
 /**
@@ -6019,6 +6040,8 @@ function emitCapturedDefaultShortcut(): void {
  */
 function suspendShortcutForRecording(): boolean {
   shortcutSuspendedForRecording = true
+  // 录制时用户要按的组合键可能正好是某个插件占着的，先摘掉它们。
+  suspendPluginShortcuts()
   const captureShortcut = getPlatformDefaultShortcut()
   // 录制期间额外兜底捕获的平台默认快捷键。
   if (activeRegisteredShortcut === captureShortcut && shortcutRegistered) {
@@ -6041,6 +6064,209 @@ function resumeShortcutAfterRecording(): boolean {
   shortcutRecordingCaptureRegistered = false
   registerShortcut()
   return shortcutRegistered
+}
+
+
+/** 修饰键的等价写法 → 归一化名字。 */
+const pluginShortcutModifierNames: Record<string, string> = {
+  commandorcontrol: 'CommandOrControl',
+  cmdorctrl: 'CommandOrControl',
+  command: 'Command',
+  cmd: 'Command',
+  control: 'Control',
+  ctrl: 'Control',
+  alt: 'Alt',
+  option: 'Alt',
+  shift: 'Shift',
+  super: 'Super',
+  meta: 'Super'
+}
+/** 除单个字母数字与 F1–F24 之外，还认这几个命名主键。 */
+const pluginShortcutNamedKeys = new Set(['space', 'tab', 'enter', 'return', 'escape', 'esc', 'backspace', 'delete', 'del', 'insert', 'home', 'end', 'pageup', 'pagedown', 'up', 'down', 'left', 'right', 'plus', 'minus', 'printscreen'])
+
+/**
+ * 归一化插件交来的组合键，顺手挡掉写不成 Accelerator 的写法。
+ *
+ * 只收「至少一个修饰键 + 一个主键」：全局快捷键是全系统生效的，单键注册会把那个键从所有应用
+ * 手里抢走，插件里不给这个口子。返回的 key 用来判重（修饰键顺序、大小写都不影响它），
+ * accelerator 保留插件原本的写法交给 Electron。
+ */
+function normalizePluginShortcut(accelerator: unknown): { accelerator: string; key: string } | null {
+  const value = String(accelerator ?? '').trim()
+  // 插件交来的组合键原文。
+  if (!value || value.length > 60) return null
+  const parts = value.split('+').map((part) => part.trim()).filter(Boolean)
+  // 拆出来的每一段：前面是修饰键，最后一段是主键。
+  if (parts.length < 2 || parts.length > 5) return null
+  const keyName = parts[parts.length - 1]
+  // 组合键里的主键。
+  if (pluginShortcutModifierNames[keyName.toLowerCase()]) return null
+  const modifiers: string[] = []
+  // 归一化之后的修饰键。
+  for (const part of parts.slice(0, -1)) {
+    const modifier = pluginShortcutModifierNames[part.toLowerCase()]
+    // 当前这一段对应的修饰键。
+    if (!modifier || modifiers.includes(modifier)) return null
+    modifiers.push(modifier)
+  }
+  const isSingleCharacter = /^[a-z0-9]$/i.test(keyName)
+  // 主键是单个字母或数字。
+  const isFunctionKey = /^f([1-9]|1\d|2[0-4])$/i.test(keyName)
+  // 主键是 F1–F24。
+  const isNamedKey = pluginShortcutNamedKeys.has(keyName.toLowerCase())
+  // 主键是允许的命名键。
+  if (!isSingleCharacter && !isFunctionKey && !isNamedKey) return null
+  const canonicalKeyName = isSingleCharacter || isFunctionKey ? keyName.toUpperCase() : keyName.toLowerCase()
+  // 判重用的主键写法。
+  return { accelerator: parts.join('+'), key: modifiers.slice().sort().join('+') + '+' + canonicalKeyName }
+}
+
+/** 这个组合键是不是宿主自己占着（应用呼出键 / 窗口系统菜单）。 */
+function isReservedPluginShortcut(key: string): boolean {
+  const reservedShortcuts = [activeRegisteredShortcut, windowSystemMenuShortcut, readData().settings.shortcut]
+  // 宿主自己会去抢的组合键。
+  return reservedShortcuts.some((shortcut) => Boolean(shortcut) && normalizePluginShortcut(shortcut)?.key === key)
+}
+
+/** 把一条插件快捷键登记进系统；拿不到（别的应用占着）时返回 false。 */
+function claimPluginShortcut(registration: PluginShortcutRegistration): boolean {
+  try {
+    registration.claimed = globalShortcut.register(registration.accelerator, () => dispatchPluginShortcut(registration.key))
+  } catch {
+    registration.claimed = false
+  }
+  return registration.claimed
+}
+
+/**
+ * 把活着的插件快捷键重新登记回系统。
+ *
+ * registerShortcut 重注册应用自己的快捷键时走的是 globalShortcut.unregisterAll()，那一下会把
+ * 插件快捷键一起抹掉，所以那边每收一次尾都要在这里补回来。补不回来的（组合键被应用新录的
+ * 呼出键、或者别的应用抢走了）就撤掉登记并通知注册方，别留一条永远不响的登记。
+ */
+function reclaimPluginShortcuts(): void {
+  if (shortcutSuspendedForRecording) return
+  for (const registration of [...pluginShortcuts.values()]) {
+    if (registration.claimed) continue
+    if (claimPluginShortcut(registration)) continue
+    pluginShortcuts.delete(registration.key)
+    notifyPluginShortcutReleased(registration, 'unavailable')
+  }
+}
+
+/** 录制应用快捷键期间摘掉全部插件快捷键，把组合键让给渲染层去录。 */
+function suspendPluginShortcuts(): void {
+  for (const registration of pluginShortcuts.values()) {
+    if (!registration.claimed) continue
+    try {
+      globalShortcut.unregister(registration.accelerator)
+    } catch {
+      // 系统侧已经不认这条了，接着摘下一条。
+    }
+    registration.claimed = false
+  }
+}
+
+/** 告诉注册方某条快捷键已经不再生效。 */
+function notifyPluginShortcutReleased(registration: PluginShortcutRegistration, reason: string): void {
+  const owner = webContents.fromId(registration.ownerId)
+  // 注册方窗口；窗口已经关掉就没人可通知。
+  if (!owner || owner.isDestroyed()) return
+  owner.send('plugin-shortcut:released', { accelerator: registration.accelerator, reason })
+}
+
+/** 热键真的被按下之后走这里：把这一次触发转给注册它的那个窗口。 */
+function dispatchPluginShortcut(key: string): void {
+  if (shortcutSuspendedForRecording) return
+  const registration = pluginShortcuts.get(key)
+  // 命中的那条登记。
+  if (!registration) return
+  const owner = webContents.fromId(registration.ownerId)
+  // 注册方窗口。
+  if (!owner || owner.isDestroyed()) {
+    releasePluginShortcut(key, registration.ownerId)
+    return
+  }
+  owner.send('plugin-shortcut:triggered', { accelerator: registration.accelerator })
+}
+
+/** 注销一条插件快捷键；调用方必须是当初登记它的那个窗口。 */
+function releasePluginShortcut(key: string, ownerId: number): boolean {
+  const registration = pluginShortcuts.get(key)
+  // 准备注销的那条登记。
+  if (!registration || registration.ownerId !== ownerId) return false
+  if (registration.claimed) {
+    try {
+      globalShortcut.unregister(registration.accelerator)
+    } catch {
+      // 系统侧已经掉了，登记表照样要清。
+    }
+  }
+  pluginShortcuts.delete(key)
+  return true
+}
+
+/** 注销某个窗口名下的全部插件快捷键。 */
+function releasePluginShortcutsForOwner(ownerId: number): boolean {
+  let released = false
+  // 这个窗口名下有没有真的注销掉东西。
+  for (const registration of [...pluginShortcuts.values()]) {
+    if (registration.ownerId !== ownerId) continue
+    released = releasePluginShortcut(registration.key, ownerId) || released
+  }
+  return released
+}
+
+/** 处理插件注册全局快捷键的请求；reason 说明没注册上的原因。 */
+function registerPluginShortcutForSender(sender: WebContents, payload: unknown): { ok: boolean; reason?: string; accelerator?: string } {
+  const request = (payload || {}) as { accelerator?: unknown; pluginCode?: unknown }
+  // 插件交来的注册参数。
+  const normalized = normalizePluginShortcut(request.accelerator)
+  if (!normalized) return { ok: false, reason: 'invalid' }
+  const existing = pluginShortcuts.get(normalized.key)
+  // 已经占着这个组合键的登记。
+  if (existing) {
+    if (existing.ownerId !== sender.id) return { ok: false, reason: 'taken' }
+    // 同一个窗口换一种等价写法注册同一个组合键：这里不替它改口径，直接告诉它已经有这条了。
+    if (existing.accelerator !== normalized.accelerator) return { ok: false, reason: 'duplicate' }
+    return { ok: true, accelerator: existing.accelerator }
+  }
+  if (isReservedPluginShortcut(normalized.key)) return { ok: false, reason: 'reserved' }
+  const registration: PluginShortcutRegistration = {
+    accelerator: normalized.accelerator,
+    key: normalized.key,
+    ownerId: sender.id,
+    pluginCode: String(request.pluginCode || ''),
+    claimed: false
+  }
+  // 新登记的那一条。
+  pluginShortcuts.set(normalized.key, registration)
+  if (!pluginShortcutOwnerIds.has(sender.id)) {
+    pluginShortcutOwnerIds.add(sender.id)
+    sender.once('destroyed', () => {
+      pluginShortcutOwnerIds.delete(sender.id)
+      releasePluginShortcutsForOwner(sender.id)
+    })
+  }
+  // 录制期间先记下来，等录制结束由 reclaimPluginShortcuts 统一补注册。
+  if (shortcutSuspendedForRecording) return { ok: true, accelerator: registration.accelerator }
+  if (!claimPluginShortcut(registration)) {
+    pluginShortcuts.delete(normalized.key)
+    return { ok: false, reason: 'unavailable' }
+  }
+  return { ok: true, accelerator: registration.accelerator }
+}
+
+/** 处理插件注销全局快捷键的请求；不带组合键就是注销该窗口的全部。 */
+function unregisterPluginShortcutForSender(ownerId: number, payload: unknown): boolean {
+  const request = (payload || {}) as { accelerator?: unknown }
+  // 插件交来的注销参数。
+  const value = String(request.accelerator ?? '').trim()
+  if (!value) return releasePluginShortcutsForOwner(ownerId)
+  const normalized = normalizePluginShortcut(value)
+  if (!normalized) return false
+  return releasePluginShortcut(normalized.key, ownerId)
 }
 
 /**
@@ -6183,6 +6409,171 @@ async function runPluginActiveWindowSmoke(): Promise<Record<string, unknown>> {
     expectedBefore,
     expectedAfter,
     hiddenReported
+  }
+}
+
+/**
+ * 验证插件全局快捷键这条链：注册、触发、非法与冲突写法的拒绝、窗口销毁回收，
+ * 以及与应用快捷键录制流程的联动。
+ *
+ * 系统级热键没法在烟测里真按一下（按下去的是人），所以这里不惊动 Electron 的按键回调，
+ * 直接调主进程的分发函数 dispatchPluginShortcut——热键真被按下之后要走的就是它。
+ */
+async function runPluginShortcutSmoke(): Promise<Record<string, unknown>> {
+  if (!mainWindow) return { passed: false, reason: 'no-window' }
+  const rendererWindow = mainWindow.webContents
+  // 主窗体渲染层。
+  const accelerator = 'CommandOrControl+Alt+Shift+F12'
+  // 烟测用的组合键：三修饰键加 F12，跟应用自己的呼出键撞不上。
+  const acceleratorKey = normalizePluginShortcut(accelerator)?.key || ''
+  // 烟测组合键的归一化形式，用来在主进程侧直接定位登记项。
+  const secondAccelerator = 'CommandOrControl+Alt+Shift+F11'
+  // 第二个窗口自己那条组合键。
+  const secondKey = normalizePluginShortcut(secondAccelerator)?.key || ''
+  const contestedAccelerator = 'CommandOrControl+Alt+Shift+F10'
+  // 用来验「被别的东西抢走」那条路径的组合键。
+  const contestedKey = normalizePluginShortcut(contestedAccelerator)?.key || ''
+  if (!acceleratorKey || !secondKey || !contestedKey) return { passed: false, reason: 'normalize-failed' }
+  const settle = (ms = 60): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
+  // 让渲染层把这一轮 IPC 收完。
+  const readHits = (): Promise<string[]> => rendererWindow.executeJavaScript('window.__pluginShortcutHits.slice()') as Promise<string[]>
+  // 渲染层收到过的触发记录。
+  const reported = await rendererWindow.executeJavaScript(`
+    (async () => {
+      window.__pluginShortcutHits = [];
+      window.__pluginShortcutReleased = [];
+      window.toolzen.onPluginShortcutTriggered((payload) => window.__pluginShortcutHits.push(payload.accelerator));
+      window.toolzen.onPluginShortcutReleased((payload) => window.__pluginShortcutReleased.push(payload.accelerator));
+      const first = await window.toolzen.registerPluginShortcut('${accelerator}');
+      const again = await window.toolzen.registerPluginShortcut('${accelerator}');
+      const alias = await window.toolzen.registerPluginShortcut('CmdOrCtrl+Alt+Shift+F12');
+      const singleKey = await window.toolzen.registerPluginShortcut('F9');
+      const malformed = await window.toolzen.registerPluginShortcut('Control+');
+      const reserved = await window.toolzen.registerPluginShortcut('Alt+Space');
+      return { first, again, alias, singleKey, malformed, reserved };
+    })()
+  `) as Record<string, { ok?: boolean; reason?: string } | undefined>
+  const claimedOnSystem = globalShortcut.isRegistered(accelerator)
+  // 组合键是不是真的进了系统。
+  dispatchPluginShortcut(acceleratorKey)
+  await settle()
+  const hitsAfterTrigger = await readHits()
+  // 触发一次之后渲染层收到的记录。
+  suspendShortcutForRecording()
+  const releasedToRecorder = !globalShortcut.isRegistered(accelerator)
+  // 录制期间系统里还有没有这条组合键。
+  dispatchPluginShortcut(acceleratorKey)
+  await settle()
+  const hitsWhileRecording = (await readHits()).length
+  // 录制期间的分发不该再送到插件手里。
+  resumeShortcutAfterRecording()
+  const reclaimedAfterRecording = globalShortcut.isRegistered(accelerator)
+  // 录制结束之后有没有补注册回来。
+  const unregisteredFromApi = await rendererWindow.executeJavaScript(`window.toolzen.unregisterPluginShortcut('${accelerator}')`)
+  // 插件自己注销这一条。
+  dispatchPluginShortcut(acceleratorKey)
+  await settle()
+  const hitsAfterUnregister = (await readHits()).length
+  const releasedFromSystem = !globalShortcut.isRegistered(accelerator)
+  // 注销之后系统里是不是也没了。
+  await rendererWindow.executeJavaScript(`window.toolzen.registerPluginShortcut('${accelerator}')`)
+  const hiddenWindow = new BrowserWindow({
+    show: false,
+    width: 360,
+    height: 240,
+    webPreferences: {
+      preload: join(__dirname, '../preload/index.js'),
+      contextIsolation: true,
+      nodeIntegration: false
+    }
+  })
+  // 第二个注册方：用来验「同一组合键只有一个窗口占得住」和「窗口销毁即回收」。
+  let secondWindow: Record<string, { ok?: boolean; reason?: string } | undefined> = {}
+  // 第二个窗口两次注册的结果。
+  try {
+    await hiddenWindow.loadURL('data:text/html,<html><body>plugin-shortcut-smoke</body></html>')
+    secondWindow = await hiddenWindow.webContents.executeJavaScript(`
+      (async () => {
+        const taken = await window.toolzen.registerPluginShortcut('${accelerator}');
+        const own = await window.toolzen.registerPluginShortcut('${secondAccelerator}');
+        return { taken, own };
+      })()
+    `) as typeof secondWindow
+  } finally {
+    if (!hiddenWindow.isDestroyed()) hiddenWindow.destroy()
+  }
+  const secondWindowClaimed = secondWindow.own?.ok === true
+  // 第二个窗口自己那条有没有登记上。
+  let ownerReleased = false
+  // 窗口销毁之后它名下那条登记有没有跟着回收。
+  for (let attempt = 0; attempt < 20 && !ownerReleased; attempt += 1) {
+    ownerReleased = !pluginShortcuts.has(secondKey)
+    if (!ownerReleased) await settle(50)
+  }
+  const siblingKept = pluginShortcuts.has(acceleratorKey)
+  // 先注册的主窗体那条不该被第二个窗口的销毁波及。
+  await rendererWindow.executeJavaScript(`window.toolzen.unregisterPluginShortcut('${accelerator}')`)
+
+  // 组合键被别的东西抢走：重注册必然失败，宿主该撤掉登记并通知注册方。
+  await rendererWindow.executeJavaScript(`window.toolzen.registerPluginShortcut('${contestedAccelerator}')`)
+  const contested = pluginShortcuts.get(contestedKey)
+  // 准备被抢走的那条登记。
+  globalShortcut.unregister(contestedAccelerator)
+  if (contested) contested.claimed = false
+  const foreignClaim = globalShortcut.register(contestedAccelerator, () => undefined)
+  // 外部回调有没有抢住这个组合键。
+  reclaimPluginShortcuts()
+  await settle()
+  const releasedNotices = await rendererWindow.executeJavaScript('window.__pluginShortcutReleased.slice()') as string[]
+  // 注册方收到的「快捷键已失效」通知。
+  const contestedReleased = !pluginShortcuts.has(contestedKey)
+  if (foreignClaim) globalShortcut.unregister(contestedAccelerator)
+
+  const problems: string[] = []
+  // 没通过的那几条。
+  if (reported.first?.ok !== true) problems.push('first-register')
+  if (reported.again?.ok !== true) problems.push('repeat-register')
+  if (reported.alias?.reason !== 'duplicate') problems.push('alias-duplicate')
+  if (reported.singleKey?.reason !== 'invalid') problems.push('single-key-invalid')
+  if (reported.malformed?.reason !== 'invalid') problems.push('malformed-invalid')
+  if (reported.reserved?.reason !== 'reserved') problems.push('reserved-accelerator')
+  if (claimedOnSystem !== true) problems.push('system-claim')
+  if (hitsAfterTrigger.length !== 1 || hitsAfterTrigger[0] !== accelerator) problems.push('dispatch-to-owner')
+  if (releasedToRecorder !== true) problems.push('suspend-for-recording')
+  if (hitsWhileRecording !== 1) problems.push('dispatch-while-recording')
+  if (reclaimedAfterRecording !== true) problems.push('reclaim-after-recording')
+  if (unregisteredFromApi !== true) problems.push('unregister-from-api')
+  if (hitsAfterUnregister !== 1) problems.push('dispatch-after-unregister')
+  if (releasedFromSystem !== true) problems.push('system-release')
+  if (secondWindow.taken?.reason !== 'taken') problems.push('cross-window-taken')
+  if (!secondWindowClaimed) problems.push('second-window-own')
+  if (!ownerReleased) problems.push('owner-destroy-release')
+  if (!siblingKept) problems.push('sibling-registration-lost')
+  if (foreignClaim !== true) problems.push('contest-not-claimed')
+  if (!contestedReleased) problems.push('contest-not-released')
+  if (!releasedNotices.includes(contestedAccelerator)) problems.push('release-notice')
+  return {
+    passed: problems.length === 0,
+    problems,
+    accelerator,
+    registered: reported.first,
+    alias: reported.alias,
+    singleKey: reported.singleKey,
+    malformed: reported.malformed,
+    reserved: reported.reserved,
+    claimedOnSystem,
+    hitsAfterTrigger,
+    releasedToRecorder,
+    hitsWhileRecording,
+    reclaimedAfterRecording,
+    unregisteredFromApi,
+    hitsAfterUnregister,
+    releasedFromSystem,
+    secondWindow,
+    ownerReleased,
+    siblingKept,
+    contestedReleased,
+    releasedNotices
   }
 }
 
@@ -6751,6 +7142,8 @@ async function emitSmokeStatus(): Promise<void> {
   const shortcutClipboardSearchSmoke = await runShortcutClipboardSearchSmoke()
   const shortcutClipboardImageHintSmoke = await runShortcutClipboardImageHintSmoke()
   const pluginActiveWindowSmoke = await runPluginActiveWindowSmoke()
+  const pluginShortcutSmoke = await runPluginShortcutSmoke()
+  // 插件全局快捷键烟测结果。
   // 快捷键唤出剪贴板自动搜索烟测结果。
   const pluginFixedHeightSmoke = await runPluginFixedHeightSmoke()
   // 插件固定窗口高度烟测结果。
@@ -6810,7 +7203,7 @@ async function emitSmokeStatus(): Promise<void> {
   const applicationIconSize = nativeImage.createFromPath(applicationIconPath).getSize()
   // 打包运行时实际解出的应用图标尺寸。图标资源没进 files 白名单、或者导出成了 Electron 解不了的
   // 格式时，这里会是 0×0——那时任务栏和托盘都会退回宿主 exe 的图标，界面上看不出报错。
-  const status = { appUserModelId: process.platform === 'win32' ? applicationUserModelId : '', applicationIconSize, windowVisible: isMainWindowPresented(), windowBounds, windowVerticalCenterOffset, windowTopOffset, expectedWindowTopOffset, taskbarHidden: mainWindowSkipsTaskbar, configuredShortcut, windowToggleSmoke, shortcutClipboardSearchSmoke, shortcutClipboardImageHintSmoke, pluginActiveWindowSmoke, pluginFixedHeightSmoke, applicationLaunchHideSmoke, windowRecallAfterBlurSmoke, trayClickToggleSmoke, floatBallSmoke, nativeDialogVisibilitySmoke, restoreVisibilitySmoke, updateDialogVisibilitySmoke, updateVisibilityHandoffSmoke, trayReady: Boolean(tray), trayMenuLabels, shortcutRegistered, applicationCount: applications.length, applicationIconCount, qqApplicationCount, qqApplicationIconCount, qqApplicationPngIconCount, uninstallApplicationCount, rendererSmoke, localDataSmoke }
+  const status = { appUserModelId: process.platform === 'win32' ? applicationUserModelId : '', applicationIconSize, windowVisible: isMainWindowPresented(), windowBounds, windowVerticalCenterOffset, windowTopOffset, expectedWindowTopOffset, taskbarHidden: mainWindowSkipsTaskbar, configuredShortcut, windowToggleSmoke, shortcutClipboardSearchSmoke, shortcutClipboardImageHintSmoke, pluginActiveWindowSmoke, pluginShortcutSmoke, pluginFixedHeightSmoke, applicationLaunchHideSmoke, windowRecallAfterBlurSmoke, trayClickToggleSmoke, floatBallSmoke, nativeDialogVisibilitySmoke, restoreVisibilitySmoke, updateDialogVisibilitySmoke, updateVisibilityHandoffSmoke, trayReady: Boolean(tray), trayMenuLabels, shortcutRegistered, applicationCount: applications.length, applicationIconCount, qqApplicationCount, qqApplicationIconCount, qqApplicationPngIconCount, uninstallApplicationCount, rendererSmoke, localDataSmoke }
   // 桌面烟测状态。
   const serializedStatus = JSON.stringify(status)
   // 序列化后的烟测状态。
@@ -9424,6 +9817,8 @@ function registerIpc(): void {
     showFloatBallMenu(event.sender.id)
   })
   ipcMain.handle('window:is-active', (event) => isWindowActive(BrowserWindow.fromWebContents(event.sender)))
+  ipcMain.handle('plugin-shortcut:register', (event, payload: unknown) => registerPluginShortcutForSender(event.sender, payload))
+  ipcMain.handle('plugin-shortcut:unregister', (event, payload: unknown) => unregisterPluginShortcutForSender(event.sender.id, payload))
   ipcMain.handle('notification:show', (_event, payload: { title?: unknown; body?: unknown }) => {
     return showSystemNotification(String(payload?.title || 'ToolZen'), String(payload?.body || ''))
   })

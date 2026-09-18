@@ -311,6 +311,24 @@ const api = {
   showNotification: (payload: { title: string; body?: string }) => invoke('notification:show', payload),
   /** 当前调用方所在窗口此刻是否处于激活状态（已聚焦、可见、未最小化）。 */
   isWindowActive: () => invoke('window:is-active') as Promise<boolean>,
+  /** 注册插件全局快捷键（系统级，主窗口收起也有效）；返回值里的 reason 说明没注册上的原因。 */
+  registerPluginShortcut: (accelerator: string) => invoke('plugin-shortcut:register', { accelerator }),
+  /** 注销插件全局快捷键；不传组合键时注销当前窗口注册的全部。 */
+  unregisterPluginShortcut: (accelerator?: string) => invoke('plugin-shortcut:unregister', { accelerator: accelerator || '' }),
+  /** 宿主触发了插件注册的全局快捷键。 */
+  onPluginShortcutTriggered: (callback: (payload: { accelerator: string }) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: { accelerator: string }) => callback(payload)
+    // 插件全局快捷键触发监听器。
+    ipcRenderer.on('plugin-shortcut:triggered', listener)
+    return () => ipcRenderer.removeListener('plugin-shortcut:triggered', listener)
+  },
+  /** 宿主收回了插件注册的全局快捷键（被应用呼出键、或别的应用占用）。 */
+  onPluginShortcutReleased: (callback: (payload: { accelerator: string; reason: string }) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: { accelerator: string; reason: string }) => callback(payload)
+    // 插件全局快捷键失效监听器。
+    ipcRenderer.on('plugin-shortcut:released', listener)
+    return () => ipcRenderer.removeListener('plugin-shortcut:released', listener)
+  },
   /** 显示插件文件选择对话框。 */
   showOpenDialog: (options?: unknown) => invoke('plugin:show-open-dialog', options || {}),
   /** 显示插件文件保存对话框。 */
