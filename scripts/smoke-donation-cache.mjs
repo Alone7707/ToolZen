@@ -12,13 +12,17 @@ import { resolve } from 'node:path'
  * 实际每次启动照样拉图，从界面上是看不出来的——图照样显示，只是每台客户端每次开机
  * 都去图床要一遍。
  *
- * 四轮各自钉住一条承诺：
+ * 六轮各自钉住一条承诺：
  * - 冷启动：配置拉一次、两张收款码各拉一次，落盘的缓存里存的是 data URL（真字节，不是地址）；
  * - 再启动：配置与图床都是零请求——这就是「降低请求频率」本身；
  * - 缓存过期：配置重新拉一次，但图床仍是零请求（图按远程地址存，地址没变就不必再下）；
- * - 后台换码：地址变了必然落空，只重下变了的那一张，另一张继续吃缓存。
+ * - 后台换码：地址变了必然落空，只重下变了的那一张，另一张继续吃缓存；
+ * - 开关关掉：负结果只压 60 秒就重新确认，后台再打开时客户端能立刻拿回入口；
+ * - 换了服务端：缓存只对自己那台有效（开发态与安装版共用一份 userData，认错服务端等于把入口藏起来）。
  *
  * 第四条同时是安全线：换码就是换地址，所以「打赏打到已废弃账户」不会因为这层缓存发生。
+ * 后两条防的是另一类事故：这层缓存一旦把「没有入口」当成事实，用户就没有任何自救手段——
+ * 那个能强制刷新的按钮，恰恰在进不去的页面上。
  *
  * 没覆盖的一段：界面上那两张图到底渲染出来没有。那需要驱动渲染层，成本高得多；
  * 而头像走的是同一套 data URL 显示路径，早就在用了。
@@ -31,7 +35,9 @@ const mainBundle = resolve(desktopDir, 'out', 'main', 'index.js')
 const sandboxDir = resolve(process.cwd(), 'data', 'smoke-donation-cache')
 // 与真实环境隔离的冒烟沙盒。
 const userDataDir = resolve(sandboxDir, 'user-data')
-// 冒充 userData 的目录，通过 --user-data-dir 注入，缓存文件就落在这里面。
+// 冒充 userData 的目录，通过 TOOLZEN_USER_DATA_PATH 注入，缓存文件就落在这里面。
+// 不能用 Chromium 的 --user-data-dir：主进程会 app.setPath 把它盖掉，于是冒烟读写的是用户真实的
+// 那份目录——既读不到自己铺的样本，还会把假收款码写进真缓存里。
 const cachePath = resolve(userDataDir, 'donation-cache.json')
 // 被测的打赏缓存文件。
 const smokeDataPath = resolve(sandboxDir, 'toolzen-data.json')
@@ -98,8 +104,8 @@ function sendJson(response, status, body) {
 function startFakeServer(port) {
   const counts = { donation: 0, images: {}, other: 0 }
   // 各类请求的累计次数。
-  const state = { alipayPath: '/qr/alipay-v1.png', wechatPath: '/qr/wechat-v1.png' }
-  // 当前对外公布的收款码地址。
+  const state = { alipayPath: '/qr/alipay-v1.png', wechatPath: '/qr/wechat-v1.png', donationEnabled: true }
+  // 当前对外公布的收款码地址与打赏开关。
   const base = `http://127.0.0.1:${port}`
   // 假服务端根地址。
   const server = createServer((request, response) => {
@@ -110,7 +116,10 @@ function startFakeServer(port) {
       sendJson(response, 200, {
         code: 0,
         message: 'ok',
-        data: { enabled: true, alipayQr: base + state.alipayPath, wechatQr: base + state.wechatPath }
+        // 关掉时连地址一起清空，与真服务端一致：开关关了还把图床外链交出去，等于关不掉。
+        data: state.donationEnabled
+          ? { enabled: true, alipayQr: base + state.alipayPath, wechatQr: base + state.wechatPath }
+          : { enabled: false, alipayQr: '', wechatQr: '' }
       })
       return
     }
@@ -159,11 +168,12 @@ async function runLaunch(apiBaseUrl, counts, expectDonationRequest, label) {
   seedData(apiBaseUrl)
   const before = { donation: counts.donation, other: counts.other }
   // 本轮开始前的计数基线。
-  const child = spawn(process.execPath, [resolve(process.cwd(), 'node_modules', 'electron', 'cli.js'), desktopDir, `--user-data-dir=${userDataDir}`], {
+  const child = spawn(process.execPath, [resolve(process.cwd(), 'node_modules', 'electron', 'cli.js'), desktopDir], {
     cwd: process.cwd(),
     env: {
       ...process.env,
       TOOLZEN_DATA_PATH: smokeDataPath,
+      TOOLZEN_USER_DATA_PATH: userDataDir,
       TOOLZEN_API_BASE_URL: apiBaseUrl,
       // 别抢用户真实的全局快捷键。
       TOOLZEN_SMOKE_SHORTCUT: process.env.SMOKE_DONATION_CACHE_SHORTCUT || 'CommandOrControl+Alt+Shift+F8'
@@ -270,6 +280,45 @@ async function run() {
     assert(swapped.alipayQr === base + '/qr/alipay-v2.png', `换码后缓存里的支付宝地址没跟着变：${swapped.alipayQr}`)
     assert(String(swapped.images?.[swapped.alipayQr] || '').startsWith('data:image/png;base64,'), '换码后的新收款码没被缓存下来')
     log('后台换码后启动：只重下了换掉的那一张，另一张继续吃缓存')
+
+    // 第五轮：后台把开关关掉。负结果只压 60 秒——关着的时候侧栏没有入口，能强制刷新的按钮
+    // 就在那个进不去的页面里，压满 6 小时等于用户只能干等，重开软件读的还是这份缓存。
+    state.donationEnabled = false
+    writeFileSync(cachePath, JSON.stringify({ ...readCache(), fetchedAt: Date.now() - 7 * 60 * 60 * 1000 }, null, 2), 'utf8')
+    await runLaunch(base, counts, true, '后台关掉打赏后启动')
+    assert(counts.donation === 4, `开关的行为变了就该重新确认，实际累计 ${counts.donation} 次`)
+    const disabled = readCache()
+    // 关掉之后的缓存。
+    assert(disabled.enabled === false, `缓存里的开关应当是关着的，实际 ${JSON.stringify(disabled.enabled)}`)
+    assert(disabled.alipayQr === '' && disabled.wechatQr === '', '开关关掉时不该把收款码地址留在缓存里')
+    assert(Object.keys(disabled.images || {}).length === 0, '开关关掉时不该继续留着收款码字节')
+
+    // 紧接着再启动一次：这条负结果压 60 秒，缓存期内不该重复问。
+    await runLaunch(base, counts, false, '关掉后缓存期内再启动')
+    assert(counts.donation === 4, `负结果的 60 秒缓存期内不该再问，实际累计 ${counts.donation} 次`)
+    log('后台关掉打赏：负结果落盘，60 秒内不重复问')
+
+    // 负结果过期 + 后台又把开关打开：必须拿到新的「开着」，而不是一直捧着那句「没开」。
+    state.donationEnabled = true
+    writeFileSync(cachePath, JSON.stringify({ ...readCache(), fetchedAt: Date.now() - 2 * 60 * 1000 }, null, 2), 'utf8')
+    await runLaunch(base, counts, true, '后台重新打开打赏后启动')
+    assert(counts.donation === 5, `负结果过期后应当重新确认，实际累计 ${counts.donation} 次`)
+    const reopened = readCache()
+    // 重新打开后的缓存。
+    assert(reopened.enabled === true, `后台已重新打开开关，缓存里还是关着的：${JSON.stringify(reopened.enabled)}`)
+    assert(counts.images['/qr/alipay-v2.png'] === 2, `重新打开后支付宝收款码要重新下，实际 ${JSON.stringify(counts.images)}`)
+    assert(counts.images['/qr/wechat-v1.png'] === 2, `重新打开后微信收款码要重新下，实际 ${JSON.stringify(counts.images)}`)
+    log('后台重新打开打赏：负结果过期即重新确认，入口与两张码一起回来')
+
+    // 第六轮：缓存只认自己那台服务端。开发态与安装版共用一份 userData，内置地址在两边解析出的默认值不同，
+    // 认错服务端的「没开」正是把线上开着的入口藏起来的那条路。
+    writeFileSync(cachePath, JSON.stringify({ ...readCache(), baseUrl: 'http://127.0.0.1:1' }, null, 2), 'utf8')
+    await runLaunch(base, counts, true, '缓存来自别的服务端时启动')
+    assert(counts.donation === 6, `缓存属于别的服务端时应当重新问一次，实际累计 ${counts.donation} 次`)
+    assert(counts.images['/qr/alipay-v2.png'] === 3, `换了服务端就该重新下那张支付宝码，实际 ${JSON.stringify(counts.images)}`)
+    assert(counts.images['/qr/wechat-v1.png'] === 3, `换了服务端就该重新下那张微信码，实际 ${JSON.stringify(counts.images)}`)
+    assert(readCache().baseUrl === base, `缓存里没记住自己是问哪台服务端要来的：${readCache().baseUrl}`)
+    log('缓存只对自己那台服务端有效：地址对不上就整份重新拉')
 
     // 缓存文件不该无限长胖：换过一次码之后，废弃地址不必留着。
     log(`缓存文件 ${statSync(cachePath).size} 字节，images 键数 ${Object.keys(swapped.images || {}).length}`)

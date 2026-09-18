@@ -206,9 +206,11 @@ async function run() {
   // 「带了令牌还被拒」的反应是 clearExpiredServerSession()——会话当场清空，登录态又没了。
   // 连不上则走另一条路径（fetch 抛错 → 「无法连接服务端」），不动会话。顺带也不再让每趟冒烟
   // 都往生产服务端发真实请求。
-  const child = spawn(exePath, ['--user-data-dir=' + smokeUserDataDir], {
+  const child = spawn(exePath, [], {
     cwd: process.cwd(),
-    env: { ...process.env, TOOLZEN_SMOKE: '1', TOOLZEN_SMOKE_LOCAL_DATA: '1', TOOLZEN_SMOKE_UPDATE_AVAILABLE: '1', TOOLZEN_SMOKE_SHORTCUT: process.env.SMOKE_DESKTOP_SHORTCUT || 'CommandOrControl+Alt+Shift+F12', TOOLZEN_DATA_PATH: smokeDataPath, TOOLZEN_API_BASE_URL: 'http://127.0.0.1:1' },
+    // 隔离目录走 TOOLZEN_USER_DATA_PATH：主进程会 app.setPath 盖掉 Chromium 的 --user-data-dir，
+    // 传那个开关等于没传，读写的是用户真实那份 userData。
+    env: { ...process.env, TOOLZEN_SMOKE: '1', TOOLZEN_SMOKE_LOCAL_DATA: '1', TOOLZEN_SMOKE_UPDATE_AVAILABLE: '1', TOOLZEN_SMOKE_SHORTCUT: process.env.SMOKE_DESKTOP_SHORTCUT || 'CommandOrControl+Alt+Shift+F12', TOOLZEN_DATA_PATH: smokeDataPath, TOOLZEN_USER_DATA_PATH: smokeUserDataDir, TOOLZEN_API_BASE_URL: 'http://127.0.0.1:1' },
     stdio: ['ignore', 'pipe', 'pipe']
   })
   // Desktop child process.

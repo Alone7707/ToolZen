@@ -3586,13 +3586,17 @@ const isDonationNavVisible = computed(() => donationConfig.value === null || don
  * 读取打赏配置。
  *
  * force 给面板上的「刷新」用：后台刚换了收款码，用户手上这份还是旧的——这一下会穿过主进程那层
- * 6 小时缓存直连服务端并重新下载收款码。平时（打开个人中心、点进这一页）不强制，读到一次就够，
- * 不必每次切侧栏都发一遍请求；主进程那边还落了盘，重开软件也不会再打扰图床。
+ * 缓存直连服务端并重新下载收款码。平时（打开个人中心、点进这一页）不强制，读到一次就够，
+ * 不必每次切侧栏都发一遍请求；主进程那边还落了盘，重开软件也不会再打扰图床（「没开」那条负结果除外，
+ * 它只压 60 秒）。
  * 失败时不清掉已经读到的配置——一次网络抖动不该让整项菜单消失。
  */
 async function loadDonationConfig(force = false): Promise<void> {
   if (isDonationLoading.value) return
-  if (donationConfig.value && !force) return
+  // 手上这份是「没开」时不算数，要重新确认：入口恰恰是关着的时候才不出现，而能强制刷新的那颗按钮
+  // 就在进不去的打赏页里——不重新问一次，用户在后台打开开关后只能重启客户端才看得见。
+  // 重新问的代价由主进程兜着：负结果的缓存只有 60 秒，短时间内反复开个人中心不会反复打服务端。
+  if (donationConfig.value && !force && donationConfig.value.enabled) return
   isDonationLoading.value = true
   donationError.value = ''
   try {

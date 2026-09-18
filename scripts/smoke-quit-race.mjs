@@ -30,7 +30,7 @@ const mainBundle = resolve(desktopDir, 'out', 'main', 'index.js')
 const sandboxDir = resolve(process.cwd(), 'data', 'smoke-quit-race')
 // 与真实环境隔离的冒烟沙盒。
 const userDataDir = resolve(sandboxDir, 'user-data')
-// 冒充 userData 的目录，通过 --user-data-dir 注入。
+// 冒充 userData 的目录，通过 TOOLZEN_USER_DATA_PATH 注入（app.setPath 会盖掉 --user-data-dir）。
 const smokeDataPath = resolve(sandboxDir, 'toolzen-data.json')
 // 隔离的应用数据文件。
 const launchTimeoutMs = Number(process.env.SMOKE_QUIT_RACE_TIMEOUT || 45000)
@@ -62,12 +62,14 @@ function stop(child) {
 
 /** 起一轮桌面端，等它自己退出，返回退出码与全部输出。 */
 async function launch() {
-  const child = spawn(process.execPath, [resolve(process.cwd(), 'node_modules', 'electron', 'cli.js'), desktopDir, `--user-data-dir=${userDataDir}`], {
+  const child = spawn(process.execPath, [resolve(process.cwd(), 'node_modules', 'electron', 'cli.js'), desktopDir], {
     cwd: process.cwd(),
     env: {
       ...process.env,
       TOOLZEN_SMOKE_QUIT_RACE: '1',
       TOOLZEN_DATA_PATH: smokeDataPath,
+      // 不能用 Chromium 的 --user-data-dir：主进程会 app.setPath 把它盖掉，读写的就是用户真实那份目录。
+      TOOLZEN_USER_DATA_PATH: userDataDir,
       TOOLZEN_API_BASE_URL: deadApiBaseUrl,
       // 别抢用户真实的全局快捷键。
       TOOLZEN_SMOKE_SHORTCUT: process.env.SMOKE_QUIT_RACE_SHORTCUT || 'CommandOrControl+Alt+Shift+F7'

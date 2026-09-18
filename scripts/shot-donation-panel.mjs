@@ -536,6 +536,47 @@ async function reportZoomState(window, theme) {
   return state
 }
 
+/**
+ * 会话中途在后台把开关打开：不该等到重启客户端才认。
+ *
+ * 这一条走的是启动器形态——侧栏那一项就是「点头像打开个人中心」那一下读出来的。手上这份是「没开」
+ * 时必须重新确认（主进程对负结果只压 60 秒），否则菜单不出现、而能强制刷新的按钮又恰恰在那个
+ * 进不去的页面里，用户唯一的出路就只剩重启。
+ */
+async function reportReenabledState(window) {
+  await window.loadFile(rendererIndex, { query: { titlebar: 'win' } })
+  await settle(1200)
+  await window.webContents.executeJavaScript(buildSetupScript('light', { enabled: false, alipayQr, wechatQr }))
+  window.reload()
+  await settle(1500)
+
+  const clickAvatar = `(() => {
+    const button = document.querySelector('.avatar-circle-button')
+    if (button) button.click()
+    return Boolean(button)
+  })()`
+  // 点头像 = 走 openPersonalCenter 那条路。
+  assert(await window.webContents.executeJavaScript(clickAvatar), '启动器上找不到头像按钮，进不去个人中心')
+  await settle(900)
+  const before = await window.webContents.executeJavaScript(measureScript())
+  assert(before.donationNavIndex === -1, '开关关着时侧栏就不该有「打赏」，这一轮的前提没成立')
+
+  // 后台打开开关：只换 localStorage 里那份样本，刻意不重载页面——要量的正是「不重启也能拿到」。
+  await window.webContents.executeJavaScript(
+    `localStorage.setItem('toolzen-browser-donation', ${JSON.stringify(JSON.stringify({ enabled: true, alipayQr, wechatQr }))})`
+  )
+  assert(await window.webContents.executeJavaScript(clickAvatar), '第二次点头像失败了')
+  await settle(900)
+  const after = await window.webContents.executeJavaScript(measureScript())
+  console.log('打赏（会话中途打开开关）：', JSON.stringify(after, null, 2))
+  assert(
+    after.donationNavIndex >= 0,
+    '后台已经把开关打开了，再开一次个人中心还是看不到「打赏」：手上那份「没开」没有被重新确认'
+  )
+  assert(after.donationNavIndex === after.navCount - 1, '重新出现的「打赏」应当仍排在最后一项，实际 ' + JSON.stringify(after.navLabels))
+  return after
+}
+
 async function shoot(window, name) {
   const image = await window.webContents.capturePage()
   // 当前窗口的截图。
@@ -586,6 +627,10 @@ async function run() {
     console.log('\n===== 开关关掉 =====')
     await reload(window, 'light', { enabled: false, alipayQr, wechatQr })
     await reportDisabledState(window)
+
+    // 会话中途在后台打开开关：不重启客户端也该把入口拿回来。
+    console.log('\n===== 会话中途打开开关 =====')
+    await reportReenabledState(window)
 
     console.log('\nshot-donation-panel: ok')
   } finally {

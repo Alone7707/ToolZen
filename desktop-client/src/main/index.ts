@@ -27,8 +27,9 @@ import {
   type ApplicationIconSource
 } from './appIcons'
 
-const toolZenUserDataPath = join(app.getPath('appData'), 'ToolZen')
-// ToolZen 当前用户数据目录。
+const toolZenUserDataPath = process.env.TOOLZEN_USER_DATA_PATH || join(app.getPath('appData'), 'ToolZen')
+// ToolZen 当前用户数据目录；冒烟用环境变量指到隔离目录——下面这句 setPath 会盖掉 Chromium 的
+// --user-data-dir，不给出口的话冒烟读写的就是用户真实那份（缓存、快捷键状态全在里面）。
 app.setName('ToolZen')
 app.setPath('userData', toolZenUserDataPath)
 mkdirSync(toolZenUserDataPath, { recursive: true })
@@ -777,6 +778,13 @@ function getDonationCachePath(): string {
 type DonationCacheFile = {
   /** 上一次真正问过服务端的时间。 */
   fetchedAt: number
+  /**
+   * 这份缓存是问哪台服务端要来的。
+   *
+   * 同一份 userData 会被开发态与安装版共用，而内置地址在两边解析出来的默认值不同（开发态连本机 4392、
+   * 安装版连线上）。开发态取回的「本机服务端没开打赏」若被安装版当成自己的答案，线上明明开着也照样没有入口。
+   */
+  baseUrl: string
   /** 服务端下发的打赏开关。 */
   enabled: boolean
   /** 服务端下发的支付宝收款码远程地址，原样存——它就是图片缓存的键。 */
@@ -789,6 +797,11 @@ type DonationCacheFile = {
 
 const donationConfigTtlMs = 6 * 60 * 60 * 1000
 // 这段时间内不再问服务端。面板上的「刷新」按钮会带 force 直连，等不及的人随时能拿到最新的。
+const donationDisabledTtlMs = 60 * 1000
+// 「后台没开打赏」这条负结果只压 60 秒就重新确认。
+// 负结果压满 6 小时的代价不是「图旧了」，而是入口整个不出现——而面板上那个能强制刷新的按钮，
+// 恰恰在进不去的那个页面里。后台刚打开开关、用户却要等 6 小时，且重开软件读的还是这份缓存。
+// 关着的时候没有任何图要下，重新确认一次的代价只是一条匿名 GET。
 const donationConfigOfflineMaxAgeMs = 7 * 24 * 60 * 60 * 1000
 // 连不上服务端时允许拿多旧的缓存顶上。收款码换过而客户端一直离线的话，旧码指向的账户可能已经废弃，
 // 钱打错地方比看不到码严重得多，所以超过这个期限就老实报错，不拿陈年缓存糊弄。
@@ -804,6 +817,7 @@ function readDonationCache(): DonationCacheFile | null {
     if (!parsed || typeof parsed.fetchedAt !== 'number') return null
     return {
       fetchedAt: parsed.fetchedAt,
+      baseUrl: String(parsed.baseUrl || ''),
       enabled: Boolean(parsed.enabled),
       alipayQr: String(parsed.alipayQr || ''),
       wechatQr: String(parsed.wechatQr || ''),
@@ -845,15 +859,25 @@ function toDisplayDonationConfig(cache: DonationCacheFile): DonationConfig {
  * 怎么保证不把钱打到废弃账户：图片按远程地址存，后台换了收款码就是换了地址（图床上传即新地址），
  * 缓存必然落空、重新下载，不存在「地址没变而图变了」的情形。开关与地址本身由 TTL 兜着，
  * 面板上的「刷新」按钮带 force 直连服务端。
+ *
+ * 两条不许省掉的判据：缓存只认自己那台服务端（baseUrl），「没开」这条负结果只压 60 秒。
+ * 两者踩中的都是同一个坑——菜单不出现时用户没有任何自救手段，只能等。
  */
 async function loadDonationConfigCached(force: boolean): Promise<DonationConfig> {
-  const cache = readDonationCache()
-  // 本地缓存。
-  const cacheAge = cache ? Date.now() - cache.fetchedAt : Number.POSITIVE_INFINITY
-  // 缓存年龄。系统时间被往前调过会得到负数，那种情况一律当作缓存不可信、重新问一次服务端。
-  if (!force && cache && cacheAge >= 0 && cacheAge < donationConfigTtlMs) return toDisplayDonationConfig(cache)
   const data = readData()
   // 当前应用数据。
+  const baseUrl = (data.settings.apiBaseUrl || defaultSettings.apiBaseUrl).replace(/\/+$/, '')
+  // 本次要问的服务端地址，与 requestServer 用的是同一套解析。
+  const readCache = readDonationCache()
+  // 落盘的缓存。
+  const cache = readCache && readCache.baseUrl === baseUrl ? readCache : null
+  // 属于当前服务端的缓存；地址对不上（开发态 ↔ 安装版、用户换了服务器）一律当作没有，
+  // 连带那些图也不复用：它们是从另一台服务端下下来的。
+  const cacheAge = cache ? Date.now() - cache.fetchedAt : Number.POSITIVE_INFINITY
+  // 缓存年龄。系统时间被往前调过会得到负数，那种情况一律当作缓存不可信、重新问一次服务端。
+  const cacheTtlMs = cache?.enabled ? donationConfigTtlMs : donationDisabledTtlMs
+  // 这份缓存能顶多久：开着时压那两张图床外链，关着时只有一句「没开」，不值得压满。
+  if (!force && cache && cacheAge >= 0 && cacheAge < cacheTtlMs) return toDisplayDonationConfig(cache)
   let remote: DonationConfig
   // 服务端下发的配置。
   try {
@@ -884,7 +908,7 @@ async function loadDonationConfigCached(force: boolean): Promise<DonationConfig>
     // 新下载的收款码。
     if (dataUrl) images[sourceUrl] = dataUrl
   }
-  const fresh: DonationCacheFile = { fetchedAt: Date.now(), enabled: Boolean(remote?.enabled), alipayQr, wechatQr, images }
+  const fresh: DonationCacheFile = { fetchedAt: Date.now(), baseUrl, enabled: Boolean(remote?.enabled), alipayQr, wechatQr, images }
   // 本轮结果。
   writeDonationCache(fresh)
   return toDisplayDonationConfig(fresh)
@@ -9411,7 +9435,8 @@ function registerIpc(): void {
    * 打赏是纯付出的动作，拦在登录后面没有道理，服务端那条 /api/app/donation 也是公开的。
    *
    * 走本地缓存：收款码地址与图片字节都落盘（见 loadDonationConfigCached），
-   * 图床只在换了新码时才被请求一次，服务端最多每 6 小时问一次。force 由面板上的「刷新」按钮传进来，
+   * 图床只在换了新码时才被请求一次，服务端在「开着」时最多每 6 小时问一次、「没开」时 60 秒后就会重新确认。
+   * force 由面板上的「刷新」按钮传进来，
    * 直连服务端并重新下载。连不上服务端时退回尚未过期的缓存，实在太旧才抛错由渲染层显示「暂不可用」。
    */
   ipcMain.handle('donation:config', async (_event, force: unknown = false) => {
