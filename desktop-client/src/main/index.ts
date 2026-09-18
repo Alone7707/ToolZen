@@ -3,9 +3,10 @@ import { createHash, createHmac, randomUUID } from 'node:crypto'
 import { screen } from 'electron'
 import { nativeTheme } from 'electron'
 import { spawn } from 'node:child_process'
-import { chmodSync, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, watch, writeFileSync, type FSWatcher, type Stats } from 'node:fs'
+import { chmodSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, watch, writeFileSync, type FSWatcher, type Stats } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { readdir } from 'node:fs/promises'
-import { basename, delimiter, dirname, extname, isAbsolute, join } from 'node:path'
+import { basename, delimiter, dirname, extname, isAbsolute, join, resolve } from 'node:path'
 import { Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import {
@@ -39,8 +40,8 @@ type UserRecord = { id: number; username: string; nickname: string; email?: stri
 type UserRole = 'user' | 'developer' | 'admin' | 'founder'
 type ServerUserProfile = { id: number; username: string; nickname: string; email?: string | null; avatar?: string | null; role?: string | null; isDeveloper?: boolean; lastLoginTime?: string | null }
 type UserProfile = { id: number; username: string; nickname: string; email?: string; avatar?: string; /** 稳定的头像来源地址；显示地址可能是本地缓存的 data URL，比对换没换头像要看这个。 */ avatarSource?: string; role: UserRole; /** 实际生效的开发者权限；管理员与创始人天然包含。 */ isDeveloper: boolean }
-type PluginClipboardRule = { name: string; pattern: string; example: string; action: string; matchType?: 'json' | 'regex' | 'url' | 'timestamp' | 'color' | 'image'; regex?: string; regexFlags?: string }
-type PluginFeatureCmd = string | { type: 'regex'; match: string; flags?: string } | { type: 'over'; minLength?: number; maxLength?: number } | { type: 'img' }
+type PluginClipboardRule = { name: string; pattern: string; example: string; action: string; matchType?: 'json' | 'regex' | 'url' | 'timestamp' | 'color' | 'image' | 'file'; regex?: string; regexFlags?: string }
+type PluginFeatureCmd = string | { type: 'regex'; match: string; flags?: string } | { type: 'over'; minLength?: number; maxLength?: number } | { type: 'img' } | { type: 'file' }
 type PluginFeatureItem = { name: string; description: string; code?: string; cmds?: PluginFeatureCmd[] }
 type PluginRecord = { id: number; name: string; code: string; description: string; keywords: string[]; enabled: boolean; pluginType?: 'builtin' | 'local' | 'remote'; entry?: string; icon?: string; version?: string; author?: string; permissions?: string[]; config?: Record<string, string | number | boolean>; tone?: string; clipboardRules?: PluginClipboardRule[]; features?: PluginFeatureItem[]; /** 官方标记；仅 builtin 插件随客户端交付且不可卸载。 */ official?: boolean }
 type LocalApplication = { id: string; name: string; path: string; keywords: string; icon?: string; targetPath?: string; iconPath?: string; /** 快捷方式登记的启动参数；同一个 exe 的不同入口（如 OneNote 与便笺）只能靠它区分。 */ shortcutArgs?: string; launchCommand?: string; launchArgs?: string[] }
@@ -5096,6 +5097,423 @@ function clipboardHasImageFormat(): boolean {
   return clipboard.availableFormats().some((format) => format.toLowerCase().startsWith('image/'))
 }
 
+/** 剪贴板文件读取的缓存：Windows 那条路要起一次 PowerShell（实测 500ms 上下），同一瞬间重复问就复用。 */
+let clipboardFilePathsCache: { paths: string[]; readAt: number } | null = null
+// 剪贴板文件读取缓存的有效期：只挡「打开插件的瞬间又问一次」，不能让旧结果活太久。
+const clipboardFilePathsCacheMs = 1000
+/** 上一次快捷键唤出时送出去的剪贴板文件指纹，避免同一批文件反复挂候选。 */
+let lastShortcutClipboardFileKey = ''
+
+/**
+ * 把剪贴板里的 file:// 地址还原成本地路径。
+ *
+ * uri-list 里的中文名是百分号编码的，Windows 的盘符还是 file:///C:/x 这种写法，不能直接切前缀。
+ */
+function clipboardFileUrlToPath(value: string): string {
+  const trimmed = String(value || '').trim().replace(/\r$/, '')
+  // 剪贴板里的原始地址；只有 file: 开头才可能指向本地文件。
+  if (!/^file:/i.test(trimmed)) return ''
+  const raw = trimmed.slice(5)
+  // file://host/share/... 是网络共享（UNC），主机名丢掉路径就废了。
+  const hostMatch = /^\/\/([^/]+)/.exec(raw)
+  const host = hostMatch && hostMatch[1] && hostMatch[1].toLowerCase() !== 'localhost' ? hostMatch[1] : ''
+  let rest = raw.replace(/^\/\//, '')
+  if (host) rest = rest.slice(host.length)
+  try {
+    rest = decodeURIComponent(rest)
+  } catch {
+    // 编码坏了就按原文用：至少路径里的普通字符还在，比整条丢掉强。
+  }
+  // 网络共享要把主机名和共享名之间的分隔符补回来：rest 的前导斜杠在这里被吃掉，
+  // 少了它 file://server/share/x.txt 会变成 \\servershare\x.txt。
+  if (process.platform === 'win32') return (host ? '\\\\' + host + '\\' : '') + rest.replace(/^\/+/, '').replace(/\//g, '\\')
+  return (host ? '//' + host : '') + '/' + rest.replace(/^\/+/, '')
+}
+
+/** 解析 text/uri-list 形状的剪贴板文本（Linux 的 uri-list 与 GNOME 的 copied-files 都是这个形状）。 */
+function parseClipboardFileUriList(value: string): string[] {
+  return String(value || '')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line && !line.startsWith('#'))
+    // GNOME 的第一行是 copy / cut 动作，不是路径。
+    .filter((line) => !/^(copy|cut)$/i.test(line))
+    .map(clipboardFileUrlToPath)
+    .filter(Boolean)
+}
+
+/** macOS：NSFilenamesPboardType 是一段 plist，路径都在 <string> 节点里；单选时只有 public.file-url。 */
+function parseMacClipboardFilePaths(): string[] {
+  const paths: string[] = []
+  const plist = String(clipboard.read('NSFilenamesPboardType') || '')
+  // plist 里的路径节点；XML 转义要还原，否则名字里的 & 会变成 &amp;。
+  for (const match of plist.matchAll(/<string>([^<]*)<\/string>/g)) {
+    paths.push(match[1].replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&'))
+  }
+  const single = clipboardFileUrlToPath(String(clipboard.read('public.file-url') || ''))
+  if (single) paths.push(single)
+  return paths
+}
+
+/**
+ * Windows：向 PowerShell 要一次 CF_HDROP 里的完整文件列表。
+ *
+ * 为什么要绕这一道：Windows 上「复制多个文件」的完整列表只存在于 CF_HDROP，而 Electron 读不到它——
+ * readBuffer('FileNameW') 只回第一个文件（实测两个文件时只有 60 字节），availableFormats() 虽然列出
+ * text/uri-list，读出来却是空串。PowerShell 的 FileDropList 走系统 DragQueryFile，能拿到全部路径
+ * （含中文名），代价是一次进程启动（实测 500ms 上下），所以外面套了缓存。
+ */
+function readWindowsClipboardFilePaths(): Promise<string[]> {
+  return new Promise((resolvePaths) => {
+    const script = [
+      '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+      'Add-Type -AssemblyName System.Windows.Forms',
+      '$list = [System.Windows.Forms.Clipboard]::GetFileDropList()',
+      // 用 NUL 连接：路径里理论上可以带换行，只有 NUL 分隔才无歧义。
+      '[Console]::Out.Write([string]::Join([char]0, [string[]]$list))'
+    ].join('; ')
+    // PowerShell 子进程；命令行是固定脚本，没有任何用户输入拼进去。
+    const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true })
+    // 本次读取的标准输出与错误输出。
+    let stdout = ''
+    let stderr = ''
+    let settled = false
+    /** 只允许出一次结果：超时、出错、正常结束都会走到这里。 */
+    const finish = (paths: string[]): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolvePaths(paths)
+    }
+    // 超时兜底：PowerShell 起不来或卡住时不能让候选永远悬着。
+    const timer = setTimeout(() => {
+      try {
+        child.kill()
+      } catch {
+        // 进程已经退出，忽略。
+      }
+      finish([])
+    }, 3000)
+    child.stdout?.on('data', (chunk) => { stdout += chunk.toString('utf8') })
+    child.stderr?.on('data', (chunk) => { stderr += chunk.toString('utf8') })
+    child.on('error', (error) => {
+      console.warn('[clipboard] 读取剪贴板文件失败：' + error.message)
+      finish([])
+    })
+    child.on('close', () => {
+      if (stderr.trim()) console.warn('[clipboard] 读取剪贴板文件的 PowerShell 输出：' + stderr.trim().slice(0, 500))
+      finish(stdout.split('\u0000').map((item) => item.trim()).filter(Boolean))
+    })
+  })
+}
+
+/** 剪贴板里是否可能放着一组文件（不启进程的粗判，用来决定值不值得走昂贵的读取）。 */
+function clipboardHasFileDrop(): boolean {
+  try {
+    const formats = clipboard.availableFormats().map((format) => format.toLowerCase())
+    if (process.platform === 'win32') {
+      // Windows 上 Electron 把 CF_HDROP 报成 text/uri-list，但内容读不出来，只能当存在性判据；
+      // 复制文本或图片时不会同时给出这个格式，所以再排掉「本来就有文本 / 图片」的情况。
+      return formats.includes('text/uri-list') && !formats.some((format) => format.startsWith('image/')) && !clipboard.readText().trim()
+    }
+    if (process.platform === 'darwin') return formats.some((format) => format === 'nsfilenamespboardtype' || format === 'public.file-url')
+    return formats.includes('text/uri-list') || formats.includes('x-special/gnome-copied-files')
+  } catch {
+    return false
+  }
+}
+
+/**
+ * 本次会话被用户交出来的路径集合（剪贴板文件、对话框选择、拖放/粘贴登记）。
+ *
+ * 这不是防恶意插件的墙——插件的权限门在渲染层，口径与 file:dialog 一致，有 file:write 的插件
+ * 本来就能自己 grant。它防的是误操作：插件手里那串路径可能是拼错、过期或跨目录的，rename 只肯
+ * 动用户确实交给它的那些文件和目录，别的一律回 not-granted。
+ */
+const pluginGrantedPaths = new Set<string>()
+
+/** 授权比较用的规范化路径：Windows 不区分大小写，末尾分隔符不算差异。 */
+function normalizePluginPath(value: string): string {
+  const resolved = resolve(String(value || '').trim())
+  // 根目录（C:\ 或 /）保留末尾分隔符，其余去掉，否则 C:\dir\ 与 C:\dir 会被当成两个授权。
+  const trimmed = resolved.length > 1 ? resolved.replace(/[\\/]+$/, '') : resolved
+  return process.platform === 'win32' ? trimmed.toLowerCase() : trimmed
+}
+
+/** 两个路径是否指向同一处。 */
+function isSamePluginPath(left: string, right: string): boolean {
+  return normalizePluginPath(left) === normalizePluginPath(right)
+}
+
+/** 登记一批授权路径，返回真正收下的那些；只收绝对路径。 */
+function grantPluginFilePaths(paths: unknown): string[] {
+  const granted: string[] = []
+  for (const item of Array.isArray(paths) ? paths : []) {
+    const target = String(item || '').trim()
+    // 相对路径的含义随进程工作目录变化，不能当作授权依据。
+    if (!target || !isAbsolute(target)) continue
+    const normalized = normalizePluginPath(target)
+    if (pluginGrantedPaths.has(normalized)) continue
+    pluginGrantedPaths.add(normalized)
+    granted.push(target)
+  }
+  return granted
+}
+
+/** 该路径是否已在本会话的授权范围内（自身被授权，或它处在某个被授权的目录下面）。 */
+function isPluginPathGranted(target: string): boolean {
+  const normalized = normalizePluginPath(target)
+  if (pluginGrantedPaths.has(normalized)) return true
+  // 往上找被授权的目录：用户把整个文件夹交给插件后，插件要能改里面的文件和子目录。
+  let current = normalized
+  while (true) {
+    const separatorIndex = Math.max(current.lastIndexOf('\\'), current.lastIndexOf('/'))
+    if (separatorIndex <= 0) return false
+    current = current.slice(0, separatorIndex)
+    if (pluginGrantedPaths.has(current)) return true
+  }
+}
+
+/**
+ * 读取剪贴板里的文件绝对路径。
+ *
+ * force 跳过缓存：快捷键唤出时必须看当前这一刻的剪贴板，不能拿上一秒的结果。
+ */
+async function readClipboardFilePaths(force = false): Promise<string[]> {
+  if (!force && clipboardFilePathsCache && Date.now() - clipboardFilePathsCache.readAt < clipboardFilePathsCacheMs) {
+    return clipboardFilePathsCache.paths
+  }
+  // 本次读到的原始路径。
+  let paths: string[] = []
+  if (process.platform === 'win32') paths = await readWindowsClipboardFilePaths()
+  else if (process.platform === 'darwin') paths = parseMacClipboardFilePaths()
+  else paths = parseClipboardFileUriList(clipboard.read('text/uri-list') || clipboard.read('x-special/gnome-copied-files'))
+  // 收窄成「存在且不重复的绝对路径」：剪贴板里可能混进网址文本，交给插件的必须是真路径。
+  const normalized: string[] = []
+  for (const item of paths) {
+    const candidate = item.trim()
+    if (!candidate || !isAbsolute(candidate) || !existsSync(candidate)) continue
+    if (normalized.some((existing) => isSamePluginPath(existing, candidate))) continue
+    normalized.push(candidate)
+  }
+  clipboardFilePathsCache = { paths: normalized, readAt: Date.now() }
+  // 剪贴板里的文件是用户主动交出去的，顺手登记进本次会话的授权范围：插件要改它们不必再问一遍。
+  grantPluginFilePaths(normalized)
+  return normalized
+}
+
+/**
+ * 快捷键唤出时的剪贴板文件候选。
+ *
+ * 与图片候选同一路数：宿主判定剪贴板里是不是文件，是就把路径推给渲染层，由渲染层列出声明了
+ * file 能力（clipboardRules.matchType=file，或 features cmds 里的 { type: 'file' }）的插件。
+ * 读文件要等 PowerShell，所以这段是异步的；读完窗口可能已经被收起，那时只发一个空候选把状态收掉。
+ */
+async function inspectShortcutClipboardFiles(): Promise<void> {
+  if (!mainWindowClipboardInspectEnabled) return
+  if (!clipboardHasFileDrop()) {
+    mainWindow?.webContents.send('shortcut:clipboard-file-candidate', [])
+    return
+  }
+  const paths = await readClipboardFilePaths(true)
+  if (!paths.length || !isMainWindowPresented()) {
+    mainWindow?.webContents.send('shortcut:clipboard-file-candidate', [])
+    return
+  }
+  const key = paths.join('\u0000')
+  // 同一批文件只送一次：反复呼出不该重复挂候选。
+  if (key === lastShortcutClipboardFileKey) return
+  lastShortcutClipboardFileKey = key
+  mainWindow?.webContents.send('shortcut:clipboard-file-candidate', paths)
+}
+
+/** 插件 scan 返回的一条元数据。 */
+type PluginFileEntry = { path: string; name: string; isDirectory: boolean; sizeBytes: number; /** 修改时间毫秒戳。 */ modifiedAt: number; exists: boolean }
+
+/** 读一条文件元数据；不存在时 exists 为 false，其余字段给零值而不是抛错。 */
+function readPluginFileEntry(target: string): PluginFileEntry {
+  const name = basename(target)
+  try {
+    const stats = statSync(target)
+    return { path: target, name, isDirectory: stats.isDirectory(), sizeBytes: stats.isDirectory() ? 0 : stats.size, modifiedAt: Math.round(stats.mtimeMs), exists: true }
+  } catch {
+    return { path: target, name, isDirectory: false, sizeBytes: 0, modifiedAt: 0, exists: false }
+  }
+}
+
+// 递归展开的上限：深度、默认条数、绝对上限。防止一次 scan 把整个盘符拉进内存。
+const pluginFileScanMaxDepth = 8
+const pluginFileScanDefaultLimit = 2000
+const pluginFileScanMaxLimit = 10000
+// glob 里的正则元字符：转成正则前要逐个转义。
+const pluginGlobRegexMeta = '.*+?^\u0024{}()|[]\\'
+
+/** 把简易 glob 转成正则：* 不跨分隔符、** 跨分隔符、? 单字符。 */
+function globToRegExp(pattern: string): RegExp {
+  let source = ''
+  for (let index = 0; index < pattern.length; index += 1) {
+    const char = pattern[index]
+    if (char === '*') {
+      if (pattern[index + 1] === '*') {
+        source += '.*'
+        index += 1
+      } else {
+        source += '[^\\\\/]*'
+      }
+      continue
+    }
+    if (char === '?') {
+      source += '[^\\\\/]'
+      continue
+    }
+    // 元字符前面补反斜杠，普通字符原样保留。
+    source += pluginGlobRegexMeta.includes(char) ? '\\' + char : char
+  }
+  return new RegExp('^' + source + '$', process.platform === 'win32' ? 'i' : '')
+}
+
+/** 扫描一批路径；recursive 时把目录展开成它下面的条目（目录自身不再单独出现）。 */
+function scanPluginFiles(payload: unknown): PluginFileEntry[] {
+  const request = (payload && typeof payload === 'object' ? payload : {}) as { paths?: unknown; options?: unknown }
+  const paths = Array.isArray(request.paths) ? request.paths.map((item) => String(item || '').trim()).filter(Boolean) : []
+  const rawOptions = (request.options && typeof request.options === 'object' ? request.options : {}) as { recursive?: unknown; match?: unknown; limit?: unknown }
+  // 是否递归展开目录。
+  const recursive = rawOptions.recursive === true
+  // 可选的简易 glob。
+  const match = typeof rawOptions.match === 'string' ? rawOptions.match.trim() : ''
+  const matcher = match ? globToRegExp(match) : null
+  const requestedLimit = Number(rawOptions.limit)
+  const limit = Math.min(pluginFileScanMaxLimit, Math.max(1, Number.isFinite(requestedLimit) && requestedLimit > 0 ? Math.floor(requestedLimit) : pluginFileScanDefaultLimit))
+  const entries: PluginFileEntry[] = []
+  /** 递归展开一个目录；深度与条数都设了上限。 */
+  const walk = (directory: string, depth: number): void => {
+    if (entries.length >= limit || depth > pluginFileScanMaxDepth) return
+    // 当前目录下的子项名。
+    let children: string[] = []
+    try {
+      children = readdirSync(directory)
+    } catch {
+      // 没权限或中途被删掉：这一支到此为止，不影响其它路径。
+      return
+    }
+    for (const child of children) {
+      if (entries.length >= limit) return
+      const entry = readPluginFileEntry(join(directory, child))
+      if (!entry.exists) continue
+      if (!matcher || matcher.test(entry.name)) entries.push(entry)
+      if (entry.isDirectory) walk(entry.path, depth + 1)
+    }
+  }
+  for (const target of paths) {
+    if (entries.length >= limit) break
+    const entry = readPluginFileEntry(target)
+    if (!recursive || !entry.isDirectory) {
+      if (!matcher || matcher.test(entry.name)) entries.push(entry)
+      continue
+    }
+    walk(entry.path, 1)
+  }
+  return entries.slice(0, limit)
+}
+
+/** 重命名单项的结果状态。 */
+type PluginFileRenameStatus = 'planned' | 'applied' | 'skipped' | 'failed'
+/** 重命名单项结果；reason 说明为什么没落地，error 是系统给出的原文。 */
+type PluginFileRenameItem = { from: string; to: string; status: PluginFileRenameStatus; reason?: string; error?: string }
+/** 批量重命名结果；applied 是真正落地的映射，插件把它反过来再调一次就是回滚。 */
+type PluginFileRenameResult = { dryRun: boolean; items: PluginFileRenameItem[]; applied: { from: string; to: string }[] }
+
+// 一次 rename 允许的最大条目数。
+const pluginFileRenameMaxItems = 5000
+
+/**
+ * 批量重命名。
+ *
+ * 冲突策略：onConflict='error'（默认）遇到已存在的目标判失败，'skip' 跳过，'overwrite' 覆盖；
+ * allowOverwrite 是 'overwrite' 的别名，保留给更直白的写法。单项失败不影响其它项，结果里逐条说明。
+ */
+function renamePluginFiles(payload: unknown): PluginFileRenameResult {
+  const request = (payload && typeof payload === 'object' ? payload : {}) as { items?: unknown; dryRun?: unknown; allowOverwrite?: unknown; onConflict?: unknown }
+  const rawItems = Array.isArray(request.items) ? request.items : []
+  if (rawItems.length > pluginFileRenameMaxItems) throw new Error('一次最多重命名 ' + pluginFileRenameMaxItems + ' 项')
+  // 只预检不落地。
+  const dryRun = request.dryRun === true
+  // 目标已存在时的处理策略。
+  const onConflict = request.allowOverwrite === true ? 'overwrite' : (request.onConflict === 'skip' || request.onConflict === 'overwrite' ? request.onConflict : 'error')
+  const items: PluginFileRenameItem[] = []
+  const applied: { from: string; to: string }[] = []
+  for (const raw of rawItems) {
+    const item = (raw && typeof raw === 'object' ? raw : {}) as { from?: unknown; to?: unknown }
+    const from = String(item.from || '').trim()
+    const to = String(item.to || '').trim()
+    /** 记一条失败：任何一条不合格只影响它自己，剩下的照做。 */
+    const fail = (reason: string, error?: string): void => {
+      items.push(error ? { from, to, status: 'failed', reason, error } : { from, to, status: 'failed', reason })
+    }
+    if (!from || !to || !isAbsolute(from) || !isAbsolute(to) || from.includes('\u0000') || to.includes('\u0000')) {
+      fail('invalid')
+      continue
+    }
+    if (isSamePluginPath(from, to)) {
+      items.push({ from, to, status: 'skipped', reason: 'same-path' })
+      continue
+    }
+    if (!existsSync(from)) {
+      fail('missing')
+      continue
+    }
+    if (!isPluginPathGranted(from)) {
+      fail('not-granted')
+      continue
+    }
+    // 目标所在目录：同目录改名只要源被授权就够，换目录则必须落在同样被授权的目录里。
+    const targetDirectory = dirname(to)
+    if (!isSamePluginPath(dirname(from), targetDirectory) && !isPluginPathGranted(targetDirectory)) {
+      fail('cross-directory')
+      continue
+    }
+    // 目录不能被搬进它自己里面。
+    const normalizedFrom = normalizePluginPath(from)
+    if (normalizePluginPath(to).startsWith(normalizedFrom + (process.platform === 'win32' ? '\\' : '/'))) {
+      fail('invalid')
+      continue
+    }
+    if (existsSync(to)) {
+      if (onConflict === 'skip') {
+        items.push({ from, to, status: 'skipped', reason: 'target-exists' })
+        continue
+      }
+      if (onConflict !== 'overwrite') {
+        fail('target-exists')
+        continue
+      }
+      // 覆盖一个目录风险太大，直接拒绝，让插件自己决定先删什么。
+      try {
+        if (statSync(to).isDirectory()) {
+          fail('target-directory')
+          continue
+        }
+      } catch {
+        // 目标在判定与统计之间消失：按不存在继续处理。
+      }
+    }
+    if (dryRun) {
+      items.push({ from, to, status: 'planned' })
+      continue
+    }
+    try {
+      // Windows 上目标已存在时 rename 直接失败，覆盖策略下先删掉目标。
+      if (existsSync(to)) rmSync(to, { force: true })
+      renameSync(from, to)
+      items.push({ from, to, status: 'applied' })
+      applied.push({ from, to })
+    } catch (error) {
+      fail('failed', error instanceof Error ? error.message : String(error))
+    }
+  }
+  return { dryRun, items, applied }
+}
+
 /**
  * 文本候选立即读取，图片候选等待窗口稳定后再处理。
  */
@@ -5105,6 +5523,8 @@ function scheduleShortcutClipboardInspection(): void {
   if (!mainWindowClipboardInspectEnabled) return
   emitShortcutClipboardCandidate()
   clearShortcutClipboardImageInspection()
+  // 文件候选要起 PowerShell，异步读，读完自己推结果。
+  void inspectShortcutClipboardFiles()
   // 有图就先亮加载态：从唤出到真正把图填进搜索框之间还有读图、编码与传输，全程没有提示
   // 会让人以为快捷键没生效。
   if (clipboardHasImageFormat()) emitShortcutClipboardImageState('pending')
@@ -7420,6 +7840,260 @@ async function runColorPickerShortcutSmoke(): Promise<Record<string, unknown>> {
 }
 
 /**
+ * 插件文件能力的主进程烟测：解析、授权集合、扫描与批量重命名的判定全部走一遍真文件系统。
+ *
+ * 剪贴板那一段会真起一次 PowerShell 并改写系统剪贴板（跑完把用户原来的内容还原），所以默认不跑；
+ * 需要时用 TOOLZEN_SMOKE_CLIPBOARD_FILES=1 打开。
+ */
+async function runPluginFileApiSmoke(): Promise<Record<string, unknown>> {
+  // 烟测自己的临时目录（下面那一层带中文，顺带验证非 ASCII 路径）。
+  const root = mkdtempSync(join(tmpdir(), 'toolzen-file-smoke-'))
+  // 主用例目录。
+  const docsDir = join(root, '报告')
+  // 主用例目录下的子目录。
+  const nestedDir = join(docsDir, '子目录')
+  // 另一个目录：用来验证跨目录与未授权。
+  const otherDir = join(root, '别处')
+  // 主用例文件。
+  const aTxt = join(docsDir, 'a.txt')
+  // 第二个用例文件。
+  const bJpg = join(docsDir, 'b.jpg')
+  // 子目录里的文件。
+  const cTxt = join(nestedDir, 'c.txt')
+  // 别处目录里的文件。
+  const dTxt = join(otherDir, 'd.txt')
+  // 不存在的路径。
+  const missing = join(root, '不存在.txt')
+  try {
+    for (const dir of [docsDir, nestedDir, otherDir]) mkdirSync(dir, { recursive: true })
+    writeFileSync(aTxt, 'alpha')
+    writeFileSync(bJpg, 'beta')
+    writeFileSync(cTxt, 'gamma')
+    writeFileSync(dTxt, 'delta')
+
+    // ---- 1. uri-list 解析：中文与空格的百分号编码、盘符、注释行、GNOME 的 copy 行 ----
+    // 剪贴板里那一段 uri-list 文本。
+    const uriList = parseClipboardFileUriList('# 注释\r\ncopy\r\nfile:///C:/%E6%8A%A5%E5%91%8A/a%20b.txt\r\nhttps://toolzen.top\r\n')
+    // 期望的本地路径：Windows 去掉前导斜杠并把 / 换成反斜杠，其它平台保留 /C:/ 前缀。
+    const expectedUriPath = process.platform === 'win32' ? 'C:\\报告\\a b.txt' : '/C:/报告/a b.txt'
+    const urlChecks = {
+      parsed: uriList.length === 1 && uriList[0] === expectedUriPath,
+      ignoresNonFile: clipboardFileUrlToPath('https://toolzen.top') === '',
+      unc: clipboardFileUrlToPath('file://server/share/x.txt') === (process.platform === 'win32' ? '\\\\server\\share\\x.txt' : '//server/share/x.txt')
+    }
+
+    // ---- 2. glob：* 不跨分隔符、? 单字符、** 跨分隔符、正则元字符要当成字面量 ----
+    const globChecks = {
+      star: globToRegExp('*.txt').test('a.txt') && !globToRegExp('*.txt').test('a.txt.bak'),
+      question: globToRegExp('a?c.txt').test('abc.txt') && !globToRegExp('a?c.txt').test('a/c.txt'),
+      doubleStar: globToRegExp('**/*.txt').test('子目录/c.txt'),
+      meta: globToRegExp('a+b.txt').test('a+b.txt') && !globToRegExp('a+b.txt').test('aab.txt')
+    }
+
+    // ---- 3. scan：非递归只回自身、递归展开、match 过滤、元数据、limit、缺失不抛错 ----
+    // 非递归扫描目录。
+    const scanDir = scanPluginFiles({ paths: [docsDir] })
+    // 递归扫描目录。
+    const scanRecursive = scanPluginFiles({ paths: [docsDir], options: { recursive: true } })
+    // 递归扫描出来的条目名（排序后比较）。
+    const scanNames = scanRecursive.map((entry) => entry.name).sort()
+    // 只留 .txt 的递归扫描结果。
+    const scanMatched = scanPluginFiles({ paths: [docsDir], options: { recursive: true, match: '*.txt' } }).map((entry) => entry.name).sort()
+    // 不存在路径的扫描结果。
+    const scanMissing = scanPluginFiles({ paths: [missing] })
+    // limit=1 的扫描结果。
+    const scanLimited = scanPluginFiles({ paths: [docsDir], options: { recursive: true, limit: 1 } })
+    // a.txt 那一条元数据。
+    const scanSize = scanRecursive.find((entry) => entry.name === 'a.txt')
+    // 子目录那一条元数据。
+    const scanNestedDir = scanRecursive.find((entry) => entry.name === '子目录')
+    const scanChecks = {
+      // 非递归扫描目录只有目录自身，目录不给大小。
+      dirSelf: scanDir.length === 1 && scanDir[0].isDirectory === true && scanDir[0].sizeBytes === 0,
+      // 递归展开成四项（目录自身不再单独出现）。
+      recursiveNames: scanNames.join(',') === 'a.txt,b.jpg,c.txt,子目录',
+      // match 只留 .txt。
+      matched: scanMatched.join(',') === 'a.txt,c.txt',
+      // 文件给真实大小与修改时间。
+      size: scanSize?.exists === true && scanSize.sizeBytes === 5 && scanSize.isDirectory === false && scanSize.modifiedAt > 0,
+      // 目录条目给零大小。
+      dirZero: scanNestedDir?.isDirectory === true && scanNestedDir.sizeBytes === 0,
+      // 缺失路径回 exists=false，不抛错。
+      missing: scanMissing.length === 1 && scanMissing[0].exists === false && scanMissing[0].sizeBytes === 0,
+      // limit 生效。
+      limit: scanLimited.length === 1,
+      // exists 与入参一一对应（file:exists 走的就是同一套存在性判断）。
+      parallel: scanPluginFiles({ paths: [aTxt, missing] }).map((entry) => entry.exists).join(',') === 'true,false'
+    }
+
+    // ---- 4. 授权集合：只收绝对路径、重复不收、目录覆盖其下的文件与子目录 ----
+    // 授权之前的状态。
+    const grantedBefore = isPluginPathGranted(aTxt)
+    // 相对路径应当被拒。
+    const grantedRelative = grantPluginFilePaths(['relative/a.txt'])
+    // 第一次授权目录。
+    const grantedFirst = grantPluginFilePaths([docsDir])
+    // 重复授权同一个目录。
+    const grantedAgain = grantPluginFilePaths([docsDir])
+    const grantChecks = {
+      initial: grantedBefore === false,
+      rejectsRelative: grantedRelative.length === 0,
+      granted: grantedFirst.length === 1,
+      // 重复登记不再收。
+      duplicate: grantedAgain.length === 0,
+      // 目录下的文件与子目录都算在授权范围内。
+      descendant: isPluginPathGranted(aTxt) && isPluginPathGranted(cTxt),
+      // 别处目录还没授权。
+      outside: isPluginPathGranted(dTxt) === false
+    }
+
+    // ---- 5. rename：dryRun、逐项原因、冲突策略、真跑与撤销、批量隔离、上限 ----
+    // 本次要改成的目标路径。
+    const dryRunTarget = join(docsDir, 'a2.txt')
+    // 只预检的结果。
+    const dryRunResult = renamePluginFiles({ items: [{ from: aTxt, to: dryRunTarget }], dryRun: true })
+    // 预检之后源文件必须还在原地（后面还会被改名，证据得这会儿取）。
+    const dryRunKeptSource = existsSync(aTxt) && !existsSync(dryRunTarget)
+    // 源未授权的结果。
+    const notGrantedResult = renamePluginFiles({ items: [{ from: dTxt, to: join(otherDir, 'd2.txt') }] })
+    // 目标跨目录且未授权的结果。
+    const crossDirResult = renamePluginFiles({ items: [{ from: aTxt, to: join(otherDir, 'a3.txt') }] })
+    // 源与目标同一个路径的结果。
+    const samePathResult = renamePluginFiles({ items: [{ from: aTxt, to: aTxt }] })
+    // 目标给相对路径的结果。
+    const invalidResult = renamePluginFiles({ items: [{ from: aTxt, to: 'relative.txt' }] })
+    // 源不存在的结果。
+    const missingResult = renamePluginFiles({ items: [{ from: missing, to: join(docsDir, 'x.txt') }] })
+    // 把目录搬进它自己里面的结果。
+    const intoSelfResult = renamePluginFiles({ items: [{ from: docsDir, to: join(nestedDir, 'x') }] })
+    writeFileSync(dryRunTarget, 'occupied')
+    // 目标已存在、默认策略的结果。
+    const conflictError = renamePluginFiles({ items: [{ from: aTxt, to: dryRunTarget }] })
+    // 判失败这一刻目标内容与源文件都不能被动过。
+    const conflictEvidence = { target: readFileSync(dryRunTarget, 'utf8'), sourceAlive: existsSync(aTxt) }
+    // 目标已存在、skip 策略的结果。
+    const conflictSkip = renamePluginFiles({ items: [{ from: aTxt, to: dryRunTarget }], onConflict: 'skip' })
+    // 目标是个目录、覆盖策略的结果。
+    const directoryTarget = renamePluginFiles({ items: [{ from: aTxt, to: nestedDir }], onConflict: 'overwrite' })
+    // 覆盖用的目标文件。
+    const overwriteTarget = join(docsDir, 'b2.jpg')
+    writeFileSync(overwriteTarget, 'occupied')
+    // 真覆盖一个已存在的文件。
+    const overwriteResult = renamePluginFiles({ items: [{ from: bJpg, to: overwriteTarget }], allowOverwrite: true })
+    // 覆盖之后目标文件里的内容。
+    const overwriteContent = readFileSync(overwriteTarget, 'utf8')
+    rmSync(dryRunTarget, { force: true })
+    // 真跑一次的改名结果。
+    const appliedResult = renamePluginFiles({ items: [{ from: aTxt, to: dryRunTarget }] })
+    // 真跑完这一刻的落地状态（撤销之后就看不到了）。
+    const appliedState = { target: existsSync(dryRunTarget), source: existsSync(aTxt) }
+    // 用 applied 反过来撤销的结果。
+    const undoResult = renamePluginFiles({ items: appliedResult.applied.map((item) => ({ from: item.to, to: item.from })) })
+    // 撤销之后的落地状态。
+    const undoState = { source: existsSync(aTxt), target: existsSync(dryRunTarget) }
+    // 一批里一项失败一项成功：失败不影响别人。
+    const batchResult = renamePluginFiles({ items: [{ from: missing, to: join(docsDir, 'nope.txt') }, { from: cTxt, to: join(nestedDir, 'c2.txt') }] })
+    // 超过 5000 项是否直接抛错。
+    let overLimitThrew = false
+    try {
+      renamePluginFiles({ items: new Array(pluginFileRenameMaxItems + 1).fill({ from: aTxt, to: aTxt }) })
+    } catch {
+      overLimitThrew = true
+    }
+    const renameChecks = {
+      dryRun: dryRunResult.dryRun === true && dryRunResult.items[0]?.status === 'planned' && dryRunResult.applied.length === 0 && dryRunKeptSource,
+      notGranted: notGrantedResult.items[0]?.status === 'failed' && notGrantedResult.items[0]?.reason === 'not-granted',
+      crossDirectory: crossDirResult.items[0]?.reason === 'cross-directory',
+      samePath: samePathResult.items[0]?.status === 'skipped' && samePathResult.items[0]?.reason === 'same-path',
+      invalid: invalidResult.items[0]?.reason === 'invalid',
+      missing: missingResult.items[0]?.reason === 'missing',
+      intoSelf: intoSelfResult.items[0]?.reason === 'invalid',
+      // 默认策略下目标已存在就判失败，而且原文件与目标都不能被动过。
+      conflictError: conflictError.items[0]?.reason === 'target-exists' && conflictEvidence.target === 'occupied' && conflictEvidence.sourceAlive,
+      conflictSkip: conflictSkip.items[0]?.status === 'skipped' && conflictSkip.items[0]?.reason === 'target-exists',
+      // 覆盖一个目录要拒绝。
+      directoryTarget: directoryTarget.items[0]?.reason === 'target-directory',
+      overwrite: overwriteResult.items[0]?.status === 'applied' && overwriteContent === 'beta',
+      applied: appliedResult.items[0]?.status === 'applied' && appliedResult.applied.length === 1 && appliedState.target && !appliedState.source,
+      undo: undoResult.items[0]?.status === 'applied' && undoState.source && !undoState.target,
+      batch: batchResult.items[0]?.status === 'failed' && batchResult.items[1]?.status === 'applied' && existsSync(join(nestedDir, 'c2.txt')),
+      overLimit: overLimitThrew
+    }
+
+    // ---- 6. 剪贴板真读（默认跳过，见函数注释）----
+    // 'skipped' / true / 失败原因。
+    let clipboardRead: unknown = 'skipped'
+    // 自己写的 holder 有没有报错（环境碰不到剪贴板时它会报「剪贴板文件操作失败」）。
+    let clipboardHolderFailed = false
+    if (process.env.TOOLZEN_SMOKE_CLIPBOARD_FILES === '1' && process.platform === 'win32') {
+      // 跑之前用户剪贴板里的内容，跑完还原。
+      const previousText = clipboard.readText()
+      // 写入前剪贴板里的图片。
+      const previousImage = clipboard.readImage()
+      // 先看剪贴板里是不是本来就有文件：有就直接用用户这一份，别去动它。
+      const existing = await readClipboardFilePaths(true)
+      if (existing.length) {
+        clipboardRead = clipboardHasFileDrop() ? true : 'hasDrop=false（剪贴板里有 ' + existing.length + ' 个文件）'
+      } else {
+        // 剪贴板测试专用的两个文件：前面的用例已经把 bJpg 改名挪走了，不能借用。
+        const clipA = join(docsDir, '剪贴板 a.txt')
+        // 剪贴板测试里的第二个文件（中文名 + 空格）。
+        const clipB = join(docsDir, '剪贴板 b.jpg')
+        writeFileSync(clipA, 'clip-a')
+        writeFileSync(clipB, 'clip-b')
+        // 占着剪贴板不放的 PowerShell：Set-Clipboard 之后继续抽消息，Windows 才答得上延迟渲染请求。
+        const holderScript = 'Add-Type -AssemblyName System.Windows.Forms; Set-Clipboard -Path @("' + clipA + '","' + clipB + '"); for ($i = 0; $i -lt 400; $i++) { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 25 }'
+        const holder = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', holderScript], { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] })
+        // holder 的报错原文：环境碰不到剪贴板时靠它区分「读不了」和「真读错了」。
+        let holderError = ''
+        holder.stderr?.on('data', (chunk) => { holderError += chunk.toString() })
+        try {
+          await new Promise((done) => setTimeout(done, 3000))
+          // 宿主这一侧读出来的剪贴板文件。
+          const readBack = await readClipboardFilePaths(true)
+          const hasDrop = clipboardHasFileDrop()
+          const matched = readBack.length === 2 && readBack.some((path) => isSamePluginPath(path, clipA)) && readBack.some((path) => isSamePluginPath(path, clipB))
+          // 两边都读不到就是这台机器/这个进程碰不到剪贴板（无交互窗口站），只记证据不算失败。
+          if (!hasDrop && !readBack.length) {
+            clipboardHolderFailed = Boolean(holderError.trim())
+            clipboardRead = clipboardHolderFailed
+              ? 'unavailable（这个进程碰不到剪贴板：holder 写入时就失败了）'
+              : 'unavailable（holder 写进去了，但读回来是空的）'
+          }
+          else clipboardRead = matched && hasDrop ? true : 'read=' + JSON.stringify(readBack) + ' hasDrop=' + hasDrop
+        } finally {
+          try {
+            holder.kill()
+          } catch {
+            // 进程已经退出，忽略。
+          }
+          if (!previousImage.isEmpty()) clipboard.writeImage(previousImage)
+          else if (previousText) clipboard.writeText(previousText)
+          else clipboard.clear()
+        }
+      }
+    }
+
+    // 所有布尔断言分组：哪一条挂了直接看名字。
+    const groups: Record<string, Record<string, boolean>> = { url: urlChecks, glob: globChecks, scan: scanChecks, grant: grantChecks, rename: renameChecks }
+    // 挂掉的断言名。
+    const failed: string[] = []
+    for (const [groupName, group] of Object.entries(groups)) {
+      for (const [name, value] of Object.entries(group)) {
+        if (value !== true) failed.push(groupName + '.' + name)
+      }
+    }
+    // 环境碰不到剪贴板（无窗口站）时只记证据；真读错才算失败。
+    if (clipboardRead !== 'skipped' && clipboardRead !== true && String(clipboardRead).indexOf('unavailable') !== 0) failed.push('clipboard.read')
+    return { passed: failed.length === 0, failed, clipboardRead: clipboardRead === true ? 'passed' : clipboardRead, clipboardHolderFailed, scanned: scanRecursive.length }
+  } catch (error) {
+    return { passed: false, error: error instanceof Error ? error.message : String(error) }
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+}
+
+/**
  * 输出桌面运行态烟测状态。
  */
 async function emitSmokeStatus(): Promise<void> {
@@ -7431,6 +8105,8 @@ async function emitSmokeStatus(): Promise<void> {
   const pluginActiveWindowSmoke = await runPluginActiveWindowSmoke()
   const pluginShortcutSmoke = await runPluginShortcutSmoke()
   // 插件全局快捷键烟测结果。
+  const pluginFileApiSmoke = await runPluginFileApiSmoke()
+  // 插件文件能力烟测结果。
   const colorPickerShortcutSmoke = await runColorPickerShortcutSmoke()
   // 取色面板全局快捷键烟测结果。
   // 快捷键唤出剪贴板自动搜索烟测结果。
@@ -7492,7 +8168,7 @@ async function emitSmokeStatus(): Promise<void> {
   const applicationIconSize = nativeImage.createFromPath(applicationIconPath).getSize()
   // 打包运行时实际解出的应用图标尺寸。图标资源没进 files 白名单、或者导出成了 Electron 解不了的
   // 格式时，这里会是 0×0——那时任务栏和托盘都会退回宿主 exe 的图标，界面上看不出报错。
-  const status = { appUserModelId: process.platform === 'win32' ? applicationUserModelId : '', applicationIconSize, windowVisible: isMainWindowPresented(), windowBounds, windowVerticalCenterOffset, windowTopOffset, expectedWindowTopOffset, taskbarHidden: mainWindowSkipsTaskbar, configuredShortcut, windowToggleSmoke, shortcutClipboardSearchSmoke, shortcutClipboardImageHintSmoke, pluginActiveWindowSmoke, pluginShortcutSmoke, colorPickerShortcutSmoke, pluginFixedHeightSmoke, applicationLaunchHideSmoke, windowRecallAfterBlurSmoke, trayClickToggleSmoke, floatBallSmoke, nativeDialogVisibilitySmoke, restoreVisibilitySmoke, updateDialogVisibilitySmoke, updateVisibilityHandoffSmoke, trayReady: Boolean(tray), trayMenuLabels, shortcutRegistered, applicationCount: applications.length, applicationIconCount, qqApplicationCount, qqApplicationIconCount, qqApplicationPngIconCount, uninstallApplicationCount, rendererSmoke, localDataSmoke }
+  const status = { appUserModelId: process.platform === 'win32' ? applicationUserModelId : '', applicationIconSize, windowVisible: isMainWindowPresented(), windowBounds, windowVerticalCenterOffset, windowTopOffset, expectedWindowTopOffset, taskbarHidden: mainWindowSkipsTaskbar, configuredShortcut, windowToggleSmoke, shortcutClipboardSearchSmoke, shortcutClipboardImageHintSmoke, pluginActiveWindowSmoke, pluginShortcutSmoke, pluginFileApiSmoke, colorPickerShortcutSmoke, pluginFixedHeightSmoke, applicationLaunchHideSmoke, windowRecallAfterBlurSmoke, trayClickToggleSmoke, floatBallSmoke, nativeDialogVisibilitySmoke, restoreVisibilitySmoke, updateDialogVisibilitySmoke, updateVisibilityHandoffSmoke, trayReady: Boolean(tray), trayMenuLabels, shortcutRegistered, applicationCount: applications.length, applicationIconCount, qqApplicationCount, qqApplicationIconCount, qqApplicationPngIconCount, uninstallApplicationCount, rendererSmoke, localDataSmoke }
   // 桌面烟测状态。
   const serializedStatus = JSON.stringify(status)
   // 序列化后的烟测状态。
@@ -9514,17 +10190,67 @@ function registerIpc(): void {
     clipboard.writeImage(image)
     return true
   })
+  /** 读取剪贴板里的文件绝对路径（插件侧由 clipboard:read 权限拦截）。 */
+  ipcMain.handle('clipboard:read-files', () => readClipboardFilePaths())
+  /** 读取一批路径的元数据（插件侧由 file:read 权限拦截）。 */
+  ipcMain.handle('file:scan', (_event, payload: unknown) => scanPluginFiles(payload))
+  /** 批量判断路径是否存在，返回与入参一一对应的布尔数组。 */
+  ipcMain.handle('file:exists', (_event, payload: unknown) => (Array.isArray(payload) ? payload : []).map((item) => {
+    try {
+      return existsSync(String(item || ''))
+    } catch {
+      return false
+    }
+  }))
+  /** 批量重命名（插件侧由 file:write 权限拦截，宿主这层还要求路径在会话授权范围内）。 */
+  ipcMain.handle('file:rename', (_event, payload: unknown) => renamePluginFiles(payload))
+  /** 在资源管理器 / 访达里定位一个路径；路径已被删掉时退回打开它所在的目录。 */
+  ipcMain.handle('file:reveal', async (_event, payload: unknown) => {
+    const target = String(payload || '').trim()
+    if (!target || !isAbsolute(target)) return false
+    try {
+      if (existsSync(target)) {
+        shell.showItemInFolder(target)
+        return true
+      }
+      const parent = dirname(target)
+      if (!existsSync(parent)) return false
+      // 目录打不开时 shell.openPath 会回一条错误描述。
+      const openError = await shell.openPath(parent)
+      return !openError
+    } catch {
+      return false
+    }
+  })
+  /** 登记会话授权路径，返回收下的与拒掉的。 */
+  ipcMain.handle('file:grant', (_event, payload: unknown) => {
+    const requested = Array.isArray(payload) ? payload : []
+    const granted = grantPluginFilePaths(requested)
+    // 被拒的路径：只有「不是绝对路径」这一种；授权本身不做存在性检查，目标文件可能还没生成。
+    const rejected: { path: string; reason: string }[] = []
+    for (const item of requested) {
+      const target = String(item || '').trim()
+      if (!target || !isAbsolute(target)) rejected.push({ path: target, reason: 'invalid' })
+    }
+    return { granted, rejected }
+  })
   /** 打开受控文件选择对话框；插件侧由 file:dialog 权限拦截。 */
   ipcMain.handle('plugin:show-open-dialog', async (event, payload: unknown) => runWithNativeDialogOwner(event.sender.id, async (ownerWindow) => {
     const options = normalizePluginOpenDialogOptions(payload)
     const result = ownerWindow ? await dialog.showOpenDialog(ownerWindow, options) : await dialog.showOpenDialog(options)
-    return result.canceled ? [] : result.filePaths
+    const selected = result.canceled ? [] : result.filePaths
+    // 用户在对话框里挑出来的路径就是交给插件的，登记进会话授权范围，省得插件再 grant 一次。
+    grantPluginFilePaths(selected)
+    return selected
   }))
   /** 打开受控文件保存对话框；插件侧由 file:dialog 权限拦截。 */
   ipcMain.handle('plugin:show-save-dialog', async (event, payload: unknown) => runWithNativeDialogOwner(event.sender.id, async (ownerWindow) => {
     const options = normalizePluginSaveDialogOptions(payload)
     const result = ownerWindow ? await dialog.showSaveDialog(ownerWindow, options) : await dialog.showSaveDialog(options)
-    return result.canceled ? '' : (result.filePath || '')
+    const selected = result.canceled ? '' : (result.filePath || '')
+    // 保存对话框选定的路径同样算用户交出来的。
+    if (selected) grantPluginFilePaths([selected])
+    return selected
   }))
   /** 播放系统提示音，不携带插件输入。 */
   ipcMain.handle('system:beep', () => { shell.beep(); return true })

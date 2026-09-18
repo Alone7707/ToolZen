@@ -188,8 +188,9 @@ type PluginClipboardRule = {
    * - timestamp：10/13 位 Unix 时间戳
    * - color：#RGB / rgb() / hsl()
    * - image：剪贴板 / 粘贴的图片内容（data:image URL）
+   * - file：剪贴板里是文件（复制文件后呼出主窗体，宿主列出本插件）
    */
-  matchType?: 'json' | 'regex' | 'url' | 'timestamp' | 'color' | 'image'
+  matchType?: 'json' | 'regex' | 'url' | 'timestamp' | 'color' | 'image' | 'file'
   /** matchType=regex 时的正则（可不含首尾 /）。 */
   regex?: string
   /** 正则标志，默认 i。 */
@@ -202,6 +203,7 @@ type PluginFeatureCmd =
   | { type: 'regex'; match: string; flags?: string }
   | { type: 'over'; minLength?: number; maxLength?: number }
   | { type: 'img' }
+  | { type: 'file' }
 
 /** 插件功能点（cmds 声明该功能如何被主搜索触发）。 */
 type PluginFeatureItem = {
@@ -218,9 +220,15 @@ type PluginEnterAction = {
   /** 命中的 feature code；主入口为 'main'，剪贴板识别为 'clipboard'。 */
   code: string
   /** 触发方式。 */
-  type: 'open' | 'text' | 'regex' | 'over' | 'img'
-  /** 携带内容：搜索词 / 命中文本 / 图片 dataUrl。 */
+  type: 'open' | 'text' | 'regex' | 'over' | 'img' | 'file'
+  /** 携带内容：搜索词 / 命中文本 / 图片 dataUrl；type=file 时是路径按换行拼接的文本。 */
   payload: string
+  /**
+   * type=file 时的文件绝对路径。
+   *
+   * payload 是给「只认字符串」的插件留的兼容写法，能取数组就优先用 files。
+   */
+  files?: string[]
 }
 
 /** 插件文件对话框过滤项。 */
@@ -237,6 +245,59 @@ type PluginOpenDialogOptions = {
 
 /** 插件文件保存对话框参数。 */
 type PluginSaveDialogOptions = { title?: string; defaultPath?: string; buttonLabel?: string; filters?: PluginDialogFilter[] }
+
+/** 插件扫描文件时的参数。 */
+type PluginFileScanOptions = {
+  /** 目录是否递归展开（目录自身不再单独出现）；默认 false。 */
+  recursive?: boolean
+  /** 简易 glob：* 不跨目录、** 跨目录、? 单字符；不填即全部。 */
+  match?: string
+  /** 返回条数上限：默认 2000，最大 10000。 */
+  limit?: number
+}
+
+/** 插件读到的一条文件元数据。 */
+type PluginFileEntry = {
+  /** 绝对路径。 */
+  path: string
+  /** 文件名（含扩展名）。 */
+  name: string
+  isDirectory: boolean
+  /** 目录固定为 0。 */
+  sizeBytes: number
+  /** 修改时间毫秒戳；不存在时为 0。 */
+  modifiedAt: number
+  exists: boolean
+}
+
+/** 批量重命名请求。 */
+type PluginFileRenameRequest = {
+  items: Array<{ from: string; to: string }>
+  /** 只预检不落地；结果里的 planned 表示「会这么改」。 */
+  dryRun?: boolean
+  /** onConflict === 'overwrite' 的别名。 */
+  allowOverwrite?: boolean
+  /** 目标已存在时怎么办：error（默认）判失败、skip 跳过、overwrite 覆盖。 */
+  onConflict?: 'error' | 'skip' | 'overwrite'
+}
+
+/** 批量重命名的单项结果。 */
+type PluginFileRenameItem = {
+  from: string
+  to: string
+  /** planned（dryRun 预检通过）/ applied / skipped / failed。 */
+  status: 'planned' | 'applied' | 'skipped' | 'failed'
+  /** 未落地时的原因：permission-denied、invalid、missing、not-granted、cross-directory、same-path、target-exists、target-directory、failed。 */
+  reason?: string
+  /** 系统调用报错的原文。 */
+  error?: string
+}
+
+/** 批量重命名结果；applied 是真正落地的映射，反着再调一次就是回滚。 */
+type PluginFileRenameResult = { dryRun: boolean; items: PluginFileRenameItem[]; applied: Array<{ from: string; to: string }> }
+
+/** 登记授权路径的结果。 */
+type PluginFileGrantResult = { granted: string[]; rejected: Array<{ path: string; reason: string }> }
 
 /** 插件屏幕坐标点。 */
 type PluginScreenPoint = { x: number; y: number }
@@ -759,6 +820,20 @@ type ToolZenApi = {
   showOpenDialog: (options?: PluginOpenDialogOptions) => Promise<string[]>
   /** 显示文件保存对话框。 */
   showSaveDialog: (options?: PluginSaveDialogOptions) => Promise<string>
+  /** 读取系统剪贴板里的文件绝对路径；没有文件时返回空数组。 */
+  readClipboardFiles: () => Promise<string[]>
+  /** 读取一批路径的元数据（名称 / 大小 / 修改时间 / 是否目录）。 */
+  fileScan: (payload: { paths: string[]; options?: PluginFileScanOptions }) => Promise<PluginFileEntry[]>
+  /** 批量判断路径是否存在，返回与入参一一对应的布尔数组。 */
+  fileExists: (paths: string[]) => Promise<boolean[]>
+  /** 批量重命名；dryRun 只预检，applied 是真正落地的映射。 */
+  fileRename: (payload: PluginFileRenameRequest) => Promise<PluginFileRenameResult>
+  /** 在系统文件管理器里定位一个路径。 */
+  fileReveal: (path: string) => Promise<boolean>
+  /** 把一批路径登记进本次会话的授权范围。 */
+  fileGrant: (paths: string[]) => Promise<PluginFileGrantResult>
+  /** 快捷键唤出时剪贴板里的文件路径；没有文件时回一个空数组，用来收掉上一次的候选。 */
+  onShortcutClipboardFileCandidate: (callback: (paths: string[]) => void) => () => void
   /** 播放系统提示音。 */
   shellBeep: () => Promise<boolean>
   /** 使用系统默认浏览器打开 HTTP(S) 链接。 */

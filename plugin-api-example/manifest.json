@@ -10,7 +10,7 @@
   "icon": "🧩",
   "keywords": ["api", "example", "示例", "插件开发"],
   "tags": ["API", "本地调试"],
-  "permissions": ["clipboard:read", "clipboard:write", "file:dialog"],
+  "permissions": ["clipboard:read", "clipboard:write", "file:dialog", "file:read", "file:write"],
   "features": [
     {
       "name": "插件 API 示例",
@@ -21,7 +21,8 @@
         "插件 API",
         { "type": "regex", "match": "^(api|插件 api|electron api)$", "flags": "i" },
         { "type": "over", "minLength": 1, "maxLength": 5000 },
-        { "type": "img" }
+        { "type": "img" },
+        { "type": "file" }
       ]
     }
   ],
@@ -31,7 +32,8 @@
     { "name": "URL", "pattern": "完整 HTTP(S) URL", "example": "https://toolzen.top", "action": "打开 API 示例", "matchType": "url" },
     { "name": "时间戳", "pattern": "10 位或 13 位数字时间戳", "example": "1710000000", "action": "打开 API 示例", "matchType": "timestamp" },
     { "name": "颜色", "pattern": "HEX / RGB 颜色值", "example": "#2f81f7", "action": "打开 API 示例", "matchType": "color" },
-    { "name": "剪贴板图片", "pattern": "剪贴板中的图片内容", "example": "截图后唤出主窗口", "action": "打开 API 示例", "matchType": "image" }
+    { "name": "剪贴板图片", "pattern": "剪贴板中的图片内容", "example": "截图后唤出主窗口", "action": "打开 API 示例", "matchType": "image" },
+    { "name": "剪贴板文件", "pattern": "剪贴板中复制的文件", "example": "复制几个文件后唤出主窗口", "action": "打开 API 示例", "matchType": "file" }
   ],
   "config": {},
   "changelog": [

@@ -105,6 +105,16 @@ plugin-api-example/
 - `getPluginInfo`
 - `getPluginConfig`
 
+### 文件
+
+- `readClipboardFiles`
+- `getPathForFile`
+- `file.scan`
+- `file.exists`
+- `file.grant`
+- `file.rename`
+- `file.reveal`
+
 第三方插件不开放用户账号、令牌或个人资料读取能力。
 
 ### 数据存储
@@ -116,6 +126,7 @@ plugin-api-example/
 - `dbStorage.setItem`
 - `dbStorage.removeItem`
 
-剪贴板读写需要 `clipboard:read` / `clipboard:write`，文件对话框需要 `file:dialog`。模板已在 Manifest 中声明这些权限。
+剪贴板读写需要 `clipboard:read` / `clipboard:write`，文件对话框需要 `file:dialog`；
+文件信息与重命名需要 `file:read` / `file:write`（重命名只肯动用户交给插件的路径）。模板已在 Manifest 中声明这些权限。
 
 完整说明：[ToolZen 插件开发文档](https://docs.toolzen.top/)

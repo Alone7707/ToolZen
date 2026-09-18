@@ -85,6 +85,80 @@ async function copyClipboardImage() {
   return props.api.copyClipboardImage(clipboardImage.value)
 }
 
+/** 最近一次拿到的一批文件绝对路径，供 scan / exists / grant / rename / reveal 示例复用。 */
+const targetFiles = ref([])
+// 示例文件路径缓存。
+const droppedFilePath = ref('')
+// 最近一次拖放文件反查到的绝对路径。
+
+/**
+ * 解析示例用的目标路径：优先本次进入动作带来的文件（宿主判定剪贴板里是文件时会带上），
+ * 其次用缓存，最后读一次剪贴板。
+ */
+async function resolveSampleFiles() {
+  if (Array.isArray(props.enterAction?.files) && props.enterAction.files.length) return props.enterAction.files
+  if (targetFiles.value.length) return targetFiles.value
+  const paths = await props.api.readClipboardFiles()
+  targetFiles.value = paths
+  return paths
+}
+
+/** 读取剪贴板里的文件路径。 */
+async function readClipboardFiles() {
+  const paths = await props.api.readClipboardFiles()
+  // 剪贴板文件路径。
+  targetFiles.value = paths
+  return paths.length ? paths : '剪贴板里没有文件：先在系统里复制几个文件再呼出插件'
+}
+
+/** 把拖进来的 File 反查成本地路径，并顺手登记授权。 */
+function handleFileDrop(event) {
+  const file = event.dataTransfer?.files?.[0]
+  // 拖进来的第一个文件。
+  const path = file && props.api ? String(props.api.getPathForFile(file) || '') : ''
+  droppedFilePath.value = path
+  if (path) void props.api.file.grant([path])
+  return path || '(拿不到本地路径：拖的可能不是磁盘上的文件)'
+}
+
+/** 读取示例文件的元数据。 */
+async function scanSampleFiles() {
+  const paths = await resolveSampleFiles()
+  if (!paths.length) return '没有可扫描的文件：先复制几个文件再呼出插件'
+  // 递归展开并只列带扩展名的条目，演示 options。
+  return props.api.file.scan(paths, { recursive: true, match: '*.*', limit: 50 })
+}
+
+/** 批量判断示例文件是否还存在。 */
+async function existsSampleFiles() {
+  const paths = await resolveSampleFiles()
+  if (!paths.length) return '没有可判断的文件'
+  return props.api.file.exists(paths)
+}
+
+/** 把示例路径登记进本次会话的授权范围。 */
+async function grantSampleFiles() {
+  const paths = await resolveSampleFiles()
+  if (!paths.length) return '没有可授权的路径'
+  return props.api.file.grant(paths)
+}
+
+/** 预检批量重命名：只 dryRun，示例不会真的动用户的文件。 */
+async function renameSampleFiles() {
+  const paths = await resolveSampleFiles()
+  if (!paths.length) return '没有可重命名的文件'
+  // 最多取三个，追加后缀作为示例目标名。
+  const items = paths.slice(0, 3).map((path) => ({ from: path, to: path.replace(/(\.[^./\\]+)?$/, '（示例改名）$1') }))
+  return props.api.file.rename({ items, dryRun: true })
+}
+
+/** 在系统文件管理器里定位第一个示例文件。 */
+async function revealSampleFile() {
+  const paths = await resolveSampleFiles()
+  if (!paths.length) return '没有可定位的文件'
+  return props.api.file.reveal(paths[0])
+}
+
 /** 写入 db 示例文档。 */
 function putDbValue() {
   return props.api.db.put('api-example', { text: sampleText.value, savedAt: Date.now() })
@@ -182,12 +256,24 @@ const groups = computed(() => [
     ]
   },
   {
+    title: '文件',
+    actions: [
+      createAction('readClipboardFiles', '读取剪贴板里的文件路径', readClipboardFiles),
+      createAction('getPathForFile', '把拖进来的文件反查成本地路径', () => droppedFilePath.value || '把文件拖到下面的拖放区，再点这个按钮'),
+      createAction('file.scan', '读取文件元数据（名称 / 大小 / 修改时间 / 是否目录）', scanSampleFiles),
+      createAction('file.exists', '批量判断路径是否还存在', existsSampleFiles),
+      createAction('file.grant', '把路径登记进本次会话的授权范围', grantSampleFiles),
+      createAction('file.rename', 'dryRun 预检批量重命名', renameSampleFiles),
+      createAction('file.reveal', '在资源管理器里定位文件', revealSampleFile)
+    ]
+  },
+  {
     title: '输入与动态指令',
     actions: [
       createAction('initialText', '读取组件 initialText prop', () => props.initialText),
-      createAction('enterAction', '读取组件 enterAction prop', () => props.enterAction),
-      createAction('features[].cmds', '查看 Manifest 指令示例', () => ['字符串', 'regex', 'over', 'img']),
-      createAction('clipboardRules', '查看 Manifest 剪贴板规则', () => ['json', 'regex', 'url', 'timestamp', 'color', 'image'])
+      createAction('enterAction', '读取组件 enterAction prop（文件进入时带 files）', () => props.enterAction),
+      createAction('features[].cmds', '查看 Manifest 指令示例', () => ['字符串', 'regex', 'over', 'img', 'file']),
+      createAction('clipboardRules', '查看 Manifest 剪贴板规则', () => ['json', 'regex', 'url', 'timestamp', 'color', 'image', 'file'])
     ]
   },
   {
@@ -275,6 +361,15 @@ onBeforeUnmount(() => {
       <pre>{{ result }}</pre>
     </section>
 
+    <div
+      class="plugin-api-example__drop"
+      @dragover.prevent
+      @drop.prevent="showResult('getPathForFile', handleFileDrop($event))"
+    >
+      把文件拖到这里 → <code>api.getPathForFile(file)</code> 反查本地路径并登记授权
+      <span v-if="droppedFilePath">{{ droppedFilePath }}</span>
+    </div>
+
     <div class="plugin-api-example__groups">
       <section v-for="group in groups" :key="group.title" class="plugin-api-example__group">
         <h2>{{ group.title }}</h2>
@@ -299,7 +394,7 @@ onBeforeUnmount(() => {
 .plugin-api-example {
   box-sizing: border-box;
   display: grid;
-  grid-template-rows: auto auto minmax(0, 1fr);
+  grid-template-rows: auto auto auto minmax(0, 1fr);
   gap: 16px;
   width: 100%;
   height: 100%;
@@ -338,13 +433,37 @@ onBeforeUnmount(() => {
 }
 
 .plugin-api-example__result,
-.plugin-api-example__group {
+.plugin-api-example__group,
+.plugin-api-example__drop {
   display: grid;
   gap: 10px;
   padding: 12px;
   background: #ffffff;
   border: 1px solid #d8dee4;
   border-radius: 8px;
+}
+
+.plugin-api-example__drop {
+  gap: 6px;
+  color: #667085;
+  border-style: dashed;
+  line-height: 1.6;
+}
+
+.plugin-api-example__drop span {
+  color: #1f2328;
+  font-family: Consolas, "Cascadia Code", monospace;
+  word-break: break-all;
+}
+
+.plugin-api-example.is-dark .plugin-api-example__drop {
+  color: #aeb4bf;
+  background: #303238;
+  border-color: #484b53;
+}
+
+.plugin-api-example.is-dark .plugin-api-example__drop span {
+  color: #f0f2f5;
 }
 
 .plugin-api-example.is-dark .plugin-api-example__result,

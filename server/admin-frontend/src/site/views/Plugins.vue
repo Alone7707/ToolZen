@@ -41,7 +41,9 @@ const PERMISSION_LABELS: Record<string, string> = {
   'clipboard:read': '读剪贴板',
   'clipboard:write': '写剪贴板',
   'network:fetch': '访问网络',
-  'file:dialog': '文件对话框'
+  'file:dialog': '文件对话框',
+  'file:read': '读文件信息',
+  'file:write': '重命名文件'
 }
 // 权限编码到中文说明的映射。
 const clipboardRules = computed(() =>

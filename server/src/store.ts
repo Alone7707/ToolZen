@@ -17,12 +17,13 @@ import { upsert } from './db/sql'
  * 规格详见 docs/plugin-spec.md（v2）。
  */
 
-/** 功能指令（对齐 uTools features[].cmds）：字符串关键字，或 regex / over / img 匹配对象。 */
+/** 功能指令（对齐 uTools features[].cmds）：字符串关键字，或 regex / over / img / file 匹配对象。 */
 export type StoreFeatureCmd =
   | string
   | { type: 'regex'; match: string; flags?: string }
   | { type: 'over'; minLength?: number; maxLength?: number }
   | { type: 'img' }
+  | { type: 'file' }
 
 /** 商店插件功能点（cmds 声明该功能如何被主搜索触发）。 */
 export type StoreFeatureItem = { name: string; description: string; code?: string; cmds?: StoreFeatureCmd[] }
@@ -36,7 +37,7 @@ export type StoreClipboardRule = {
   pattern: string
   example: string
   action: string
-  matchType?: 'json' | 'regex' | 'url' | 'timestamp' | 'color' | 'image'
+  matchType?: 'json' | 'regex' | 'url' | 'timestamp' | 'color' | 'image' | 'file'
   regex?: string
   regexFlags?: string
 }
@@ -219,7 +220,10 @@ export async function seedStoreCategories(db: DbClient): Promise<void> {
 }
 
 /** 允许声明的权限。 */
-export const STORE_PERMISSIONS = ['clipboard:read', 'clipboard:write', 'network:fetch', 'file:dialog'] as const
+export const STORE_PERMISSIONS = ['clipboard:read', 'clipboard:write', 'network:fetch', 'file:dialog', 'file:read', 'file:write'] as const
+
+/** permissions 数组的项数上限。跟权限白名单长度是两回事，别再拿 STORE_PERMISSIONS.length 当上限。 */
+const PERMISSIONS_MAX_ITEMS = 12
 
 /** 商店排序方式。 */
 export const STORE_SORTS = ['recommended', 'newest', 'hottest'] as const
@@ -230,7 +234,7 @@ const SCREENSHOT_MAX_ITEMS = 6
 const CHANGELOG_MAX_ITEMS = 30
 
 /** 剪贴板规则允许的匹配类型。 */
-const CLIPBOARD_MATCH_TYPES = ['json', 'regex', 'url', 'timestamp', 'color', 'image'] as const
+const CLIPBOARD_MATCH_TYPES = ['json', 'regex', 'url', 'timestamp', 'color', 'image', 'file'] as const
 
 /** 插件包文件扩展名白名单。 */
 const PACKAGE_FILE_EXTENSIONS = ['.js', '.mjs', '.json', '.css', '.md', '.svg', '.txt', '.png', '.jpg', '.jpeg', '.webp', '.gif', '.ico'] as const
@@ -652,7 +656,7 @@ export function validateStoreManifest(raw: unknown): {
     issues.push('icon 须为不超过 8 字符的字符图标、不超过 300 字符的 http(s) 图片地址，或包内图片的相对路径（如 icon.png）')
   }
 
-  const permissions = readStringList(manifest.permissions, 'permissions', STORE_PERMISSIONS.length, 40)
+  const permissions = readStringList(manifest.permissions, 'permissions', PERMISSIONS_MAX_ITEMS, 40)
   for (const permission of permissions) {
     if (!(STORE_PERMISSIONS as readonly string[]).includes(permission)) {
       issues.push(`未知权限 "${permission}"，可选：${STORE_PERMISSIONS.join(' / ')}`)
@@ -715,7 +719,12 @@ export function validateStoreManifest(raw: unknown): {
         cmds.push({ type: 'img' })
         continue
       }
-      issues.push(`${featureLabel}.cmds 指令 type 须为 regex / over / img，或直接使用字符串关键字`)
+      if (cmdType === 'file') {
+        // file 指令：剪贴板里是文件时把路径交给这个功能（进入动作 type 为 file）。
+        cmds.push({ type: 'file' })
+        continue
+      }
+      issues.push(`${featureLabel}.cmds 指令 type 须为 regex / over / img / file，或直接使用字符串关键字`)
     }
     return cmds.length ? cmds : undefined
   }

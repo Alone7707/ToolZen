@@ -32,7 +32,7 @@ async function run(): Promise<void> {
   assert(/^\d+\.\d+\.\d+$/.test(manifest.version), `version 必须是 semver 三段式：${manifest.version}`)
   assert(typeof manifest.category === 'string' && manifest.category.trim().length > 0, `category 不能为空：${manifest.category}`)
   assert(manifest.runtime === 'vue', 'runtime 必须是 vue')
-  const allowedPermissions = ['clipboard:read', 'clipboard:write', 'network:fetch', 'file:dialog']
+  const allowedPermissions = ['clipboard:read', 'clipboard:write', 'network:fetch', 'file:dialog', 'file:read', 'file:write']
   for (const p of manifest.permissions || []) assert(allowedPermissions.includes(p), `权限不在白名单内：${p}`)
   assert((manifest.keywords || []).length <= 10, 'keywords 最多 10 项')
   for (const [k, v] of Object.entries(manifest.config || {})) {
@@ -84,7 +84,17 @@ async function run(): Promise<void> {
     setSubtitle: () => {},
     setDetachPayload: () => {},
     outPlugin: () => {},
-    getEnterAction: () => ({ code: 'main', type: 'open', payload: '' })
+    getEnterAction: () => ({ code: 'main', type: 'open', payload: '' }),
+    // 文件能力：示例里点一下就会走到这些方法，给一份形状对得上的空实现。
+    readClipboardFiles: async () => [],
+    getPathForFile: () => '',
+    file: {
+      scan: async () => [],
+      exists: async () => [],
+      rename: async (request: { dryRun?: boolean }) => ({ dryRun: request?.dryRun === true, items: [], applied: [] }),
+      grant: async () => ({ granted: [], rejected: [] }),
+      reveal: async () => false
+    }
   }
   const hostProps = {
     config: manifest.config,
@@ -98,6 +108,8 @@ async function run(): Promise<void> {
   assert(withApi.includes('copyText'), '应展示剪贴板 API 示例')
   assert(withApi.includes('getAllDisplays'), '应展示屏幕 API 示例')
   assert(withApi.includes('registerShortcut'), '应展示全局快捷键 API 示例')
+  assert(withApi.includes('readClipboardFiles'), '应展示剪贴板文件 API 示例')
+  assert(withApi.includes('file.scan'), '应展示文件元数据 API 示例')
   checks.push('api 齐全时渲染正常，公开 API 分组已输出')
 
   // ---- 5. 顶栏契约：标题栏归宿主，插件不许自绘 ----

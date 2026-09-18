@@ -392,6 +392,14 @@ function createBrowserApi(): ToolZenApi {
     },
     /** Browser preview keeps image clipboard writes as an unsupported no-op. */
     copyClipboardImage: async (_dataUrl) => false,
+    // 浏览器预览拿不到「剪贴板里的文件」也动不了本地文件：这几个能力一律回空态，
+    // 界面能照常打开，但不会假装真的读到了文件列表。
+    readClipboardFiles: async () => [],
+    fileScan: async () => [],
+    fileExists: async () => [],
+    fileRename: async (payload) => ({ dryRun: payload?.dryRun === true, items: [], applied: [] }),
+    fileReveal: async () => false,
+    fileGrant: async () => ({ granted: [], rejected: [] }),
     // 预览模式没有服务端也没有主进程：开发者相关能力一律返回空态，
     // 让个人中心那一栏可以走通，但不假装申请真的提交出去了。
     getDeveloperApplication: async () => {
@@ -801,6 +809,8 @@ function createBrowserApi(): ToolZenApi {
     onShortcutClipboardImageCandidate: () => () => undefined,
     /** Browser preview never summons the window through the global shortcut. */
     onShortcutClipboardImageState: () => () => undefined,
+    /** 浏览器预览没有系统剪贴板文件列表，这条事件永远不会来。 */
+    onShortcutClipboardFileCandidate: () => () => undefined,
     /** 浏览器预览没有系统级全局快捷键，注册一律拒绝（插件得能优雅降级）。 */
     registerPluginShortcut: async () => ({ ok: false, reason: 'unavailable' }),
     unregisterPluginShortcut: async () => false,

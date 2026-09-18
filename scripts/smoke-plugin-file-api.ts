@@ -1,0 +1,221 @@
+/**
+ * 插件文件能力的渲染层烟测：不启动 Electron，只把 pluginApi 直接跑起来。
+ *
+ * 主进程那半边（解析、授权集合、扫描与重命名的判定）由桌面烟测的 runPluginFileApiSmoke 负责；
+ * 这一份管的是插件真正摸到的那层：权限门挡在 api 上、有权限时如实转发给宿主、以及被拒时
+ * 返回的形状能不能让插件直接解构（而不是抛一个插件接不住的错）。
+ */
+
+/** 断言失败即中断，并给出可读原因。 */
+function assert(condition: unknown, message: string): void {
+  if (!condition) throw new Error(message)
+}
+
+const checks: string[] = []
+// 已通过的检查项。
+const calls: string[] = []
+// 交给宿主的每一次调用，参数按 JSON 记下来。
+let scanResult: unknown = []
+// 宿主对下一次 fileScan 的回答。
+let existsResult: unknown = []
+// 宿主对下一次 fileExists 的回答。
+let renameResult: unknown = { dryRun: false, items: [], applied: [] }
+// 宿主对下一次 fileRename 的回答。
+let grantResult: unknown = { granted: [], rejected: [] }
+// 宿主对下一次 fileGrant 的回答。
+let clipboardFileResult: unknown = []
+// 宿主对下一次 readClipboardFiles 的回答。
+
+/** 记一次宿主调用并回一个预设结果。 */
+function record(name: string, payload?: unknown): void {
+  calls.push(payload === undefined ? name : `${name}:${JSON.stringify(payload)}`)
+}
+
+const bridge = {
+  readClipboardFiles: async () => {
+    record('readClipboardFiles')
+    return clipboardFileResult
+  },
+  getDroppedPath: (file: { path?: string; name?: string }) => {
+    record('getDroppedPath', file?.name)
+    return file?.path || ''
+  },
+  fileScan: async (payload: unknown) => {
+    record('fileScan', payload)
+    return scanResult
+  },
+  fileExists: async (payload: unknown) => {
+    record('fileExists', payload)
+    return existsResult
+  },
+  fileRename: async (payload: unknown) => {
+    record('fileRename', payload)
+    return renameResult
+  },
+  fileGrant: async (payload: unknown) => {
+    record('fileGrant', payload)
+    return grantResult
+  },
+  fileReveal: async (payload: unknown) => {
+    record('fileReveal', payload)
+    return true
+  }
+}
+// 被替换成 bridge 的那部分 window.toolzen。
+
+const windowStub = {
+  toolzen: bridge,
+  matchMedia: () => ({ matches: false }),
+  dispatchEvent: () => true
+}
+// 插件 API 在宿主里会看到的 window。
+
+const storage = new Map<string, string>()
+// localStorage 替身。
+;(globalThis as unknown as { window: unknown }).window = windowStub
+;(globalThis as unknown as { localStorage: unknown }).localStorage = {
+  getItem: (key: string) => storage.get(key) ?? null,
+  setItem: (key: string, value: string) => storage.set(key, String(value)),
+  removeItem: (key: string) => storage.delete(key)
+}
+
+/** 取最近一次宿主调用的名字（去掉参数部分）。 */
+function lastCall(): string {
+  return String(calls[calls.length - 1] || '').split(':')[0]
+}
+
+async function run(): Promise<void> {
+  const { createPluginApiContext } = await import('../desktop-client/src/renderer/src/utils/pluginApi.ts')
+
+  // ---- 1. 没有任何声明时：读接口给空结果，写接口给逐项 permission-denied，一个都不许漏到宿主 ----
+  const bare = createPluginApiContext({
+    pluginCode: 'file_smoke_bare',
+    pluginName: '文件烟测（无权限）',
+    permissions: [],
+    getEnterAction: () => ({ code: 'main', type: 'open', payload: '' })
+  })
+  calls.length = 0
+  const bareFiles = await bare.api.readClipboardFiles()
+  const bareScan = await bare.api.file.scan(['C:\\tmp\\a.txt'])
+  const bareExists = await bare.api.file.exists(['C:\\tmp\\a.txt', 'C:\\tmp\\b.txt'])
+  const bareReveal = await bare.api.file.reveal('C:\\tmp\\a.txt')
+  const bareGrant = await bare.api.file.grant(['C:\\tmp\\a.txt'])
+  const bareRename = await bare.api.file.rename({ items: [{ from: 'C:\\tmp\\a.txt', to: 'C:\\tmp\\a2.txt' }] })
+  assert(Array.isArray(bareFiles) && bareFiles.length === 0, `没声明 clipboard:read 时应当返回空数组：${JSON.stringify(bareFiles)}`)
+  assert(Array.isArray(bareScan) && bareScan.length === 0, `没声明 file:read 时应当返回空数组：${JSON.stringify(bareScan)}`)
+  assert(JSON.stringify(bareExists) === '[false,false]', `没声明 file:read 时应当回等长的 false 数组：${JSON.stringify(bareExists)}`)
+  assert(bareReveal === false, `没声明 file:read 时 reveal 应当返回 false：${JSON.stringify(bareReveal)}`)
+  assert(bareGrant.granted.length === 0 && bareGrant.rejected.length === 1 && bareGrant.rejected[0].reason === 'permission-denied', `没声明 file:write 时 grant 应当逐项拒绝：${JSON.stringify(bareGrant)}`)
+  assert(bareRename.applied.length === 0 && bareRename.items.length === 1 && bareRename.items[0].status === 'failed' && bareRename.items[0].reason === 'permission-denied', `没声明 file:write 时 rename 应当给逐项 permission-denied：${JSON.stringify(bareRename)}`)
+  assert(calls.length === 0, `没有权限时不该有任何一次宿主调用：${JSON.stringify(calls)}`)
+  checks.push('未声明的权限全部拦在 api 层，读接口给空结果、写接口给逐项 permission-denied，宿主一次都没被打扰')
+
+  // ---- 2. 拖进来的文件反查本地路径不需要权限 ----
+  const dropped = bare.api.getPathForFile({ name: 'a.txt', path: 'C:\\tmp\\a.txt' } as unknown as File)
+  assert(dropped === 'C:\\tmp\\a.txt', `getPathForFile 应当把 File 反查成路径：${JSON.stringify(dropped)}`)
+  assert(lastCall() === 'getDroppedPath', `getPathForFile 应当走 getDroppedPath：${JSON.stringify(calls[calls.length - 1])}`)
+  const noFile = bare.api.getPathForFile(null as unknown as File)
+  assert(noFile === '', `拿不到文件时应当返回空串：${JSON.stringify(noFile)}`)
+  checks.push('getPathForFile 不需要权限，交给宿主的 getDroppedPath 反查，拿不到时返回空串')
+
+  // ---- 3. 只声明 clipboard:read：剪贴板文件放行，文件能力仍然全拦住 ----
+  const clipboardOnly = createPluginApiContext({
+    pluginCode: 'file_smoke_clipboard',
+    pluginName: '文件烟测（剪贴板）',
+    permissions: ['clipboard:read'],
+    getEnterAction: () => ({ code: 'main', type: 'open', payload: '' })
+  })
+  calls.length = 0
+  clipboardFileResult = ['C:\\tmp\\a.txt', 'C:\\tmp\\b.txt']
+  scanResult = [{ path: 'C:\\tmp\\a.txt', name: 'a.txt', isDirectory: false, sizeBytes: 1, modifiedAt: 1, exists: true }]
+  const clipboardFiles = await clipboardOnly.api.readClipboardFiles()
+  const clipboardScan = await clipboardOnly.api.file.scan(['C:\\tmp\\a.txt'])
+  assert(JSON.stringify(clipboardFiles) === '["C:\\\\tmp\\\\a.txt","C:\\\\tmp\\\\b.txt"]', `声明 clipboard:read 后应当转发宿主的路径：${JSON.stringify(clipboardFiles)}`)
+  assert(clipboardScan.length === 0, `只声明 clipboard:read 时 scan 仍应被拦住：${JSON.stringify(clipboardScan)}`)
+  assert(calls.length === 1 && lastCall() === 'readClipboardFiles', `只该有一次 readClipboardFiles 调用：${JSON.stringify(calls)}`)
+  checks.push('clipboard:read 单独放开 readClipboardFiles，file:read 不会被它顺带放开')
+
+  // ---- 4. 声明 file:read：扫描按 { paths, options } 转发，exists 按下标对应，reveal 转发 ----
+  const reader = createPluginApiContext({
+    pluginCode: 'file_smoke_reader',
+    pluginName: '文件烟测（读）',
+    permissions: ['file:read'],
+    getEnterAction: () => ({ code: 'main', type: 'open', payload: '' })
+  })
+  calls.length = 0
+  scanResult = [{ path: 'C:\\tmp\\a.txt', name: 'a.txt', isDirectory: false, sizeBytes: 5, modifiedAt: 1, exists: true }]
+  existsResult = [true, false]
+  const scanOptions = { recursive: true, match: '*.txt', limit: 10 }
+  const scanned = await reader.api.file.scan(['C:\\tmp\\a.txt'], scanOptions)
+  const exists = await reader.api.file.exists(['C:\\tmp\\a.txt', 'C:\\tmp\\b.txt'])
+  const revealed = await reader.api.file.reveal('C:\\tmp\\a.txt')
+  assert(scanned.length === 1 && scanned[0].name === 'a.txt', `有 file:read 时应当回元数据：${JSON.stringify(scanned)}`)
+  assert(calls[0] === `fileScan:${JSON.stringify({ paths: ['C:\\tmp\\a.txt'], options: scanOptions })}`, `scan 应当把 options 原样转发：${calls[0]}`)
+  assert(JSON.stringify(exists) === '[true,false]', `exists 应当与入参一一对应：${JSON.stringify(exists)}`)
+  assert(revealed === true, `reveal 应当转发给宿主：${JSON.stringify(revealed)}`)
+  assert(lastCall() === 'fileReveal', `reveal 应当走 fileReveal：${JSON.stringify(calls[calls.length - 1])}`)
+  const stillDenied = await reader.api.file.rename({ items: [{ from: 'C:\\tmp\\a.txt', to: 'C:\\tmp\\a2.txt' }] })
+  const stillGrantDenied = await reader.api.file.grant(['C:\\tmp\\a.txt'])
+  assert(stillDenied.items[0]?.reason === 'permission-denied', `file:read 不该放开 rename：${JSON.stringify(stillDenied)}`)
+  assert(stillGrantDenied.rejected[0]?.reason === 'permission-denied', `file:read 不该放开 grant：${JSON.stringify(stillGrantDenied)}`)
+  checks.push('file:read 放开 scan / exists / reveal（options 原样转发），rename / grant 仍然拦住')
+
+  // ---- 5. 宿主回的数组长度对不上时按下标安全处理，不让插件拿到错位结果 ----
+  calls.length = 0
+  existsResult = [true]
+  const misaligned = await reader.api.file.exists(['C:\\tmp\\a.txt', 'C:\\tmp\\b.txt'])
+  assert(JSON.stringify(misaligned) === '[false,false]', `宿主回的数组长度对不上时应当退化成都不存在：${JSON.stringify(misaligned)}`)
+  assert(lastCall() === 'fileExists', `这条仍然应当问过宿主：${JSON.stringify(calls[calls.length - 1])}`)
+  calls.length = 0
+  const emptyScan = await reader.api.file.scan([])
+  assert(emptyScan.length === 0 && calls.length === 0, `空路径列表不该打扰宿主：${JSON.stringify({ emptyScan, calls })}`)
+  checks.push('宿主回错长度时退化成「都不存在」，空入参直接短路不问宿主')
+
+  // ---- 6. 声明 file:write：rename / grant 转发，条目按 from/to 收窄且保留 dryRun ----
+  const writer = createPluginApiContext({
+    pluginCode: 'file_smoke_writer',
+    pluginName: '文件烟测（写）',
+    permissions: ['file:write'],
+    getEnterAction: () => ({ code: 'main', type: 'open', payload: '' })
+  })
+  calls.length = 0
+  renameResult = { dryRun: true, items: [{ from: 'C:\\tmp\\a.txt', to: 'C:\\tmp\\a2.txt', status: 'planned' }], applied: [] }
+  grantResult = { granted: ['C:\\tmp\\a.txt'], rejected: [{ path: 'relative.txt', reason: 'invalid' }] }
+  const renamed = await writer.api.file.rename({
+    items: [
+      { from: 'C:\\tmp\\a.txt', to: 'C:\\tmp\\a2.txt' },
+      { from: '  ', to: 'C:\\tmp\\c.txt' }
+    ],
+    dryRun: true,
+    onConflict: 'overwrite'
+  })
+  assert(JSON.stringify(renamed) === JSON.stringify(renameResult), `rename 应当把宿主结果原样交回插件：${JSON.stringify(renamed)}`)
+  assert(calls[0] === `fileRename:${JSON.stringify({ items: [{ from: 'C:\\tmp\\a.txt', to: 'C:\\tmp\\a2.txt' }], dryRun: true, onConflict: 'overwrite' })}`, `rename 应当收窄条目并保留 dryRun / onConflict：${calls[0]}`)
+  const granted = await writer.api.file.grant([' C:\\tmp\\a.txt ', ''])
+  assert(granted.granted.length === 1 && granted.rejected[0]?.reason === 'invalid', `grant 应当把宿主结果原样交回插件：${JSON.stringify(granted)}`)
+  assert(calls[1] === `fileGrant:${JSON.stringify(['C:\\tmp\\a.txt'])}`, `grant 应当去空白并丢掉空项：${calls[1]}`)
+  const writerScan = await writer.api.file.scan(['C:\\tmp\\a.txt'])
+  assert(writerScan.length === 0, `file:write 不该放开 scan：${JSON.stringify(writerScan)}`)
+  checks.push('file:write 放开 rename / grant（条目收窄、dryRun 与冲突策略原样转发），不放开读接口')
+
+  // ---- 7. 进入动作带着文件列表时原样交到插件手上 ----
+  const enterAction = { code: 'batch_rename', type: 'file', payload: 'C:\\tmp\\a.txt\nC:\\tmp\\b.txt', files: ['C:\\tmp\\a.txt', 'C:\\tmp\\b.txt'] }
+  const withAction = createPluginApiContext({
+    pluginCode: 'file_smoke_action',
+    pluginName: '文件烟测（进入动作）',
+    permissions: ['file:read'],
+    getEnterAction: () => enterAction
+  })
+  const seen = withAction.api.getEnterAction()
+  assert(seen?.type === 'file' && Array.isArray(seen.files) && seen.files.length === 2 && seen.payload.includes('\n'), `进入动作的文件列表应当原样交给插件：${JSON.stringify(seen)}`)
+  checks.push('enterAction 的 type=file 与 files 数组原样透传给插件')
+
+  for (const item of checks) console.log(`  ✅ ${item}`)
+  console.log('\nplugin file api: 渲染层验证通过')
+}
+
+run().catch((error) => {
+  for (const item of checks) console.log(`  ✅ ${item}`)
+  console.error(`\n  ❌ ${error instanceof Error ? error.message : String(error)}`)
+  process.exitCode = 1
+})

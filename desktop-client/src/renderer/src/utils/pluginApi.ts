@@ -18,6 +18,9 @@
  *   screenColorPick     ← utools.screenColorPick
  *   shellOpenExternal   ← utools.shellOpenExternal
  *   showOpenDialog / showSaveDialog / shellBeep ← uTools 文件对话框与系统提示音
+ *   getPathForFile      ← utools.getPathForFile（拖进来的文件反查本地路径）
+ *   file.scan/exists/reveal/rename/grant ← uTools getCopyedFiles / 批量改名的受控子集
+ *   readClipboardFiles  ← utools.getCopyedFiles 的文件部分
  *   getPrimaryDisplay / getAllDisplays / 坐标换算 ← uTools 屏幕 API
  *   isDarkColors        ← utools.isDarkColors
  *   setSubtitle         ← ToolZen 宿主标题栏副标题
@@ -110,6 +113,47 @@ export type ToolZenPluginApi = {
   showOpenDialog: (options?: PluginOpenDialogOptions) => Promise<string[]>
   /** 显示文件保存对话框；需要 file:dialog。 */
   showSaveDialog: (options?: PluginSaveDialogOptions) => Promise<string>
+  /**
+   * 读取剪贴板里的文件绝对路径；没有文件时返回空数组。需要 clipboard:read。
+   *
+   * Windows 上要多起一次 PowerShell 才拿得到完整列表（系统只把多文件放在 CF_HDROP 里，
+   * Electron 的剪贴板读不到），一次约 0.5s，宿主带 1 秒缓存；别放在循环或定时器里。
+   */
+  readClipboardFiles: () => Promise<string[]>
+  /**
+   * 把拖拽 / 拖放进来的浏览器 File 反查成本地绝对路径（Electron 32 起 File.path 已移除）。
+   *
+   * 拿不到路径（比如拖的是浏览器里的选区）时返回空串。不需要权限：文件是用户自己拖进来的。
+   */
+  getPathForFile: (file: File) => string
+  /**
+   * 文件能力。read / scan / exists / reveal 需要 file:read；grant / rename 需要 file:write。
+   *
+   * 写操作还有一层运行期护栏：rename 只肯动「本次会话里用户确实交出来过的路径」——
+   * 剪贴板里的文件、文件对话框选中的路径、拖放/粘贴登记过的路径、以及本插件事先 grant 过的路径。
+   */
+  file: {
+    /**
+     * 读取一批路径的元数据（名称 / 大小 / 修改时间 / 是否目录）。
+     *
+     * options.recursive 为 true 时目录会被展开成它下面的条目（目录自身不再单独出现），
+     * options.match 是简易 glob（* 不跨目录、** 跨目录、? 单字符），条数默认上限 2000、最大 10000。
+     */
+    scan: (paths: string[], options?: PluginFileScanOptions) => Promise<PluginFileEntry[]>
+    /** 批量判断路径是否存在，返回与入参一一对应的布尔数组（用于标出「同名文件已存在」）。 */
+    exists: (paths: string[]) => Promise<boolean[]>
+    /**
+     * 批量重命名。
+     *
+     * 先 dryRun 预检（结果里 planned 表示会这么改、skipped/failed 带上原因），确认后再真跑一遍；
+     * 返回的 applied 是真正落地的映射，反着再调一次就是撤销。单项失败不影响其它项。
+     */
+    rename: (request: PluginFileRenameRequest) => Promise<PluginFileRenameResult>
+    /** 把一批路径登记进本次会话的授权范围，返回收下的与拒掉的（只收绝对路径）。 */
+    grant: (paths: string[]) => Promise<PluginFileGrantResult>
+    /** 在资源管理器 / 访达里定位一个路径；路径已被删掉时退回打开它所在的目录。 */
+    reveal: (path: string) => Promise<boolean>
+  }
   /** 播放系统提示音。 */
   shellBeep: () => Promise<boolean>
   /** 最小化主窗口。 */
@@ -384,6 +428,67 @@ export function createPluginApiContext(options: {
     showSaveDialog: async (dialogOptions = {}) => {
       if (!hasPermission('file:dialog') || !window.toolzen?.showSaveDialog) return ''
       return String(await window.toolzen.showSaveDialog(dialogOptions) || '')
+    },
+    readClipboardFiles: async () => {
+      if (!hasPermission('clipboard:read') || !window.toolzen?.readClipboardFiles) return []
+      // 主进程读出来的文件路径。
+      const result = await window.toolzen.readClipboardFiles()
+      return Array.isArray(result) ? result.map(String) : []
+    },
+    getPathForFile: (file) => {
+      if (!file || !window.toolzen?.getDroppedPath) return ''
+      try {
+        return String(window.toolzen.getDroppedPath(file) || '')
+      } catch {
+        return ''
+      }
+    },
+    file: {
+      scan: async (paths, scanOptions = {}) => {
+        if (!hasPermission('file:read') || !window.toolzen?.fileScan) return []
+        // 收窄后的待扫描路径。
+        const targets = (Array.isArray(paths) ? paths : []).map((item) => String(item || '').trim()).filter(Boolean)
+        if (!targets.length) return []
+        const result = await window.toolzen.fileScan({ paths: targets, options: scanOptions })
+        return Array.isArray(result) ? result : []
+      },
+      exists: async (paths) => {
+        // 收窄后的待判断路径。
+        const targets = (Array.isArray(paths) ? paths : []).map((item) => String(item || ''))
+        if (!targets.length) return []
+        if (!hasPermission('file:read') || !window.toolzen?.fileExists) return targets.map(() => false)
+        const result = await window.toolzen.fileExists(targets)
+        // 长度对不上时按「都不存在」处理，避免插件拿到错位的下标。
+        return Array.isArray(result) && result.length === targets.length ? result.map(Boolean) : targets.map(() => false)
+      },
+      rename: async (request) => {
+        const dryRun = request?.dryRun === true
+        // 收窄后的重命名条目；缺 from / to 的直接不往下传。
+        const items = (Array.isArray(request?.items) ? request.items : [])
+          .map((item) => ({ from: String(item?.from || '').trim(), to: String(item?.to || '').trim() }))
+          .filter((item) => item.from && item.to)
+        // 没权限或没条目时返回同样的形状：插件解构 applied / items 不会炸。
+        if (!hasPermission('file:write') || !window.toolzen?.fileRename || !items.length) {
+          return { dryRun, items: items.map((item) => ({ ...item, status: 'failed' as const, reason: 'permission-denied' })), applied: [] }
+        }
+        const result = await window.toolzen.fileRename({ ...request, items })
+        return result && typeof result === 'object' ? result : { dryRun, items: [], applied: [] }
+      },
+      grant: async (paths) => {
+        // 收窄后的待授权路径。
+        const targets = (Array.isArray(paths) ? paths : []).map((item) => String(item || '').trim()).filter(Boolean)
+        if (!targets.length) return { granted: [], rejected: [] }
+        if (!hasPermission('file:write') || !window.toolzen?.fileGrant) {
+          return { granted: [], rejected: targets.map((path) => ({ path, reason: 'permission-denied' })) }
+        }
+        const result = await window.toolzen.fileGrant(targets)
+        return result && typeof result === 'object' ? result : { granted: [], rejected: [] }
+      },
+      reveal: async (path) => {
+        const target = String(path || '').trim()
+        if (!target || !hasPermission('file:read') || !window.toolzen?.fileReveal) return false
+        return Boolean(await window.toolzen.fileReveal(target))
+      }
     },
     shellBeep: async () => {
       if (!window.toolzen?.shellBeep) return false

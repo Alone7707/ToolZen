@@ -142,7 +142,7 @@ entryUrl: /store-packages/<code>/<version>/<entry>
   "tags": ["文本", "社区"],
   // ≤8 字符的字符/emoji，或 ≤300 字符的 http(s) 图片 URL
   "icon": "🔢",
-  // 权限声明制，白名单：clipboard:read / clipboard:write / network:fetch / file:dialog
+  // 权限声明制，白名单：clipboard:read / clipboard:write / network:fetch / file:dialog / file:read / file:write
   "permissions": ["clipboard:write"],
   // 商店详情页功能点列表，≤12 项；cmds 让功能可被主搜索直接触发（见 §8）
   "features": [
@@ -240,7 +240,7 @@ setup(props) {
     return navigator.clipboard.writeText(text)          // 预览环境兜底
   }
   props.api?.onPluginEnter((action) => {
-    // action = { code: featureCode, type: 'text'|'regex'|'over'|'img'|'open', payload }
+    // action = { code: featureCode, type: 'text'|'regex'|'over'|'img'|'file'|'open', payload, files? }
   })
 }
 ```
@@ -269,6 +269,14 @@ setup(props) {
 | `api.getCursorScreenPoint()` / `api.getDisplayNearestPoint()` / `api.getDisplayMatching()` | 对应 uTools 屏幕 API | 读取鼠标坐标与目标显示器 |
 | `api.screenToDipPoint()` / `api.dipToScreenPoint()` / `api.screenToDipRect()` / `api.dipToScreenRect()` | 对应 uTools 屏幕 API | 屏幕像素与 DIP 坐标换算 |
 | `api.isDarkColors()` | `utools.isDarkColors` | 是否深色主题 |
+| `api.setExpendHeight(height, options?)` | `utools.setExpendHeight` | 调整主窗口内容高度；`options.minimumHeight` 抬升窗口最小高度，`animate`/`durationMs` 控制过渡 |
+| `api.readClipboardFiles()` | `utools.getCopyedFiles` | 剪贴板里的文件绝对路径；需 `clipboard:read` |
+| `api.getPathForFile(file)` | `utools.getPathForFile` | 把拖进来的 `File` 反查成本地路径（拿不到返回 `''`） |
+| `api.file.scan(paths, options?)` | — | 文件元数据（名称/大小/修改时间/是否目录）；需 `file:read` |
+| `api.file.exists(paths)` | — | 批量判断路径是否存在，结果与入参一一对应；需 `file:read` |
+| `api.file.reveal(path)` | `utools.shellShowItemInFolder` | 在文件管理器里定位路径；需 `file:read` |
+| `api.file.grant(paths)` | — | 把路径登记进本次会话的授权范围；需 `file:write` |
+| `api.file.rename({ items, dryRun?, onConflict? })` | — | 批量重命名，逐项返回结果；需 `file:write` |
 
 ### 7.2 浏览器标准能力
 
@@ -313,9 +321,10 @@ setup(props) {
 | `{ type: 'regex', match, flags? }` | 输入整体命中正则，显示"快捷指令" | `{ code, type: 'regex', payload: 输入词 }` |
 | `{ type: 'over', minLength?, maxLength? }` | 任意文本长度落在区间内 | `{ code, type: 'over', payload: 输入词 }` |
 | `{ type: 'img' }` | 剪贴板图片 / 粘贴图片候选栏 | `{ code, type: 'img', payload: dataUrl }` |
+| `{ type: 'file' }` | 剪贴板里是文件（复制文件后按快捷键唤出） | `{ code, type: 'file', payload: 路径按 \n 拼接, files: [绝对路径] }` |
 
 - `code` 是回传给插件的功能编码（省略时为 `main`），一个功能最多 12 条指令；
-- 关键字指令是"输入命令打开功能"，regex/over 是"输入内容被识别"，img 走图片候选栏；
+- 关键字指令是"输入命令打开功能"，regex/over 是"输入内容被识别"，img 走图片候选栏，file 走剪贴板文件候选栏；
 - 与剪贴板识别互补：cmds 作用于**主搜索输入**，clipboardRules 作用于**快捷键唤出时的剪贴板**。
 
 ### 8.2 clipboardRules：剪贴板快捷识别
@@ -345,10 +354,51 @@ setup(props) {
 }
 ```
 
-- `matchType` 可选：`json`（可被 JSON.parse 的对象/数组）、`regex`（配 `regex`/`regexFlags`）、`url`、`timestamp`（10/13 位）、`color`（#RGB / rgb() / hsl()）。
+- `matchType` 可选：`json`（可被 JSON.parse 的对象/数组）、`regex`（配 `regex`/`regexFlags`）、`url`、`timestamp`（10/13 位）、`color`（#RGB / rgb() / hsl()）、`image`（剪贴板图片）、`file`（剪贴板里是文件）。
+- `matchType: "file"` 的规则不参与文本匹配：用户复制文件后按快捷键唤出主窗体时，宿主读出剪贴板里的文件路径，把声明了 `file` 规则的插件以「快捷识别」卡片排在最前；`pattern` / `example` / `action` 只作为文案，`regex` 不必填。
 - `pattern` / `example` / `action` 是给用户看的说明文案，会在商店详情页展示。
 - 正则须可编译且无灾难性回溯（审核项），匹配范围尽量克制，避免抢占其他插件的识别。
 - 不需要就写 `[]`（如取色器）。
+
+### 8.3 剪贴板文件与文件能力
+
+「复制文件 → 按快捷键 → 处理这批文件」这条路的完整写法：
+
+```jsonc
+// manifest.json
+{
+  "permissions": ["clipboard:read", "file:read", "file:write"],
+  "clipboardRules": [
+    { "name": "剪贴板文件", "pattern": "剪贴板中复制的文件", "example": "复制几个文件后唤出主窗口", "action": "批量重命名", "matchType": "file" }
+  ]
+}
+```
+
+```vue
+<script setup>
+const props = defineProps({ enterAction: { type: Object, default: null }, api: { type: Object, default: null } })
+// 本次要处理的文件路径：优先用进入动作带过来的，独立窗口或按插件名打开时回退到剪贴板。
+const files = ref([])
+
+/** 预检 + 真正落地：先 dryRun 给用户看清单，确认后再跑一遍。 */
+async function renameWithPrefix(prefix) {
+  const items = files.value.map((path) => ({ from: path, to: path.replace(/[^\\/]+$/, prefix + path.split(/[\\/]/).pop()) }))
+  const preview = await props.api.file.rename({ items, dryRun: true })
+  if (preview.items.some((item) => item.status !== 'planned')) return preview
+  return props.api.file.rename({ items })
+}
+</script>
+```
+
+要点：
+
+- 声明了 `matchType: "file"` 或 `cmds: [{ type: 'file' }]` 的插件，才会在剪贴板里有文件时出现在快捷识别卡片里；两者选一个就行，同时声明只是多一种触发方式；
+- 进入插件时 `enterAction` 是 `{ code, type: 'file', payload, files }`，`files` 是文件绝对路径数组，`payload` 是同样内容按 `\n` 拼接的兼容写法；
+- 独立窗口的进入动作会被标准化，跨窗口拿文件列表请直接调 `api.readClipboardFiles()`（Windows 上它有约 0.5s 的系统读取成本，别放进循环或定时器）；
+- `api.file.scan(paths, { recursive: true, match: '*.jpg' })` 用来读元数据、展开目录；`api.file.exists(paths)` 用来标出「同名文件已存在」；
+- `api.file.rename` 一定要先 `dryRun` 再落地：逐项结果里的 `reason` 会说明为什么没改（`target-exists`、`not-granted`、`missing`…），`applied` 数组把 `from`/`to` 对调再调一次就是撤销；
+- 用户**拖放**进插件的文件不会被宿主自动授权，必须自己反查路径再登记：`const path = api.getPathForFile(file)` → `await api.file.grant([path])`；粘贴到启动器搜索框的文件、剪贴板文件、文件对话框选中的路径由宿主自动登记；
+- 授权只活在本次运行期，不落盘也不跨会话；它挡的是误操作（路径过期、拼错、跨目录），不是恶意插件。
 
 ---
 

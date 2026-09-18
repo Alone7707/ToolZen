@@ -99,7 +99,7 @@ entryUrl = /store-packages/<code>/<version>/<entry>   （目录输出时补全�
 | 字段 | 校验 | 说明 |
 |------|------|------|
 | `code` | 可选；1-30 位字母开头的字母/数字/`_`/`-` | 功能编码，进入插件时通过 `enterAction.code` 回传 |
-| `cmds` | 可选；≤ 12 条 | 触发指令列表，四种形态见下 |
+| `cmds` | 可选；≤ 12 条 | 触发指令列表，五种形态见下 |
 
 指令形态：
 
@@ -109,6 +109,7 @@ entryUrl = /store-packages/<code>/<version>/<entry>   （目录输出时补全�
 | regex | `{ "type": "regex", "match": "^#[0-9a-f]{6}$", "flags": "i" }` | 输入整体命中正则（match ≤ 300 字符、须可编译） | `regex` |
 | over | `{ "type": "over", "minLength": 10, "maxLength": 500 }` | 任意文本长度落在区间内 | `over` |
 | img | `{ "type": "img" }` | 剪贴板/粘贴图片候选栏 | `img` |
+| file | `{ "type": "file" }` | 剪贴板里是文件时（复制文件后呼出主窗体）出现在快捷识别结果里 | `file` |
 
 ```json
 {
@@ -180,7 +181,7 @@ const text = ref(props.initialText)
 |------|------|------|
 | `config` | `Record<string, string \| number \| boolean>` | manifest 默认配置合并用户覆盖 |
 | `initialText` | `string` | 打开时带入文本（剪贴板识别 / 搜索）；无则 `''` |
-| `enterAction` | `{ code, type, payload }` | 本次进入动作：命中的 feature `code`（主入口 `main`、剪贴板 `clipboard`、跳转 `redirect`），`type` 为 `open`/`text`/`regex`/`over`/`img`，`payload` 为携带文本或图片 dataUrl |
+| `enterAction` | `{ code, type, payload, files? }` | 本次进入动作：命中的 feature `code`（主入口 `main`、剪贴板 `clipboard`、跳转 `redirect`），`type` 为 `open`/`text`/`regex`/`over`/`img`/`file`，`payload` 为携带文本、图片 dataUrl 或按 `\n` 拼接的文件路径；`type` 为 `file` 时 `files` 是文件绝对路径数组 |
 | `api` | `ToolZenPluginApi \| null` | 宿主 API 对象（见下「宿主 api」）；浏览器直开预览等场景可能为 null，注意判空 |
 
 ### 宿主 api（对齐 uTools window.utools）
@@ -205,10 +206,67 @@ const text = ref(props.initialText)
 | `isDarkColors` | `() => boolean` | `utools.isDarkColors` | 宿主当前是否深色主题 |
 | `setSubtitle` | `(text) => void` | — | 写宿主标题栏上的副标题（当前功能名），≤ 40 字；传 `''` 清掉。独立窗口内为无害空操作 |
 | `setDetachPayload` | `(fn \| null) => void` | — | 注册「双击标题栏分离时带走什么」，回调返回 `{ title?, featureCode?, initialText?, width?, height? }`；传 `null` 取消，此时落回本次进入动作的默认值 |
+| `showOpenDialog` / `showSaveDialog` | `(options?) => Promise<string[] \| string>` | `utools.showOpenDialog` / `utools.showSaveDialog` | 系统文件对话框；需声明 `file:dialog`。选中的路径由宿主自动登记进本次会话的授权范围 |
+| `setExpendHeight` | `(height, options?) => Promise<number>` | `utools.setExpendHeight` | 调整主窗口内容高度；`options.minimumHeight` 同时抬升窗口最小高度（整屏类工具用），`animate`/`durationMs` 控制过渡，返回最终落地高度。独立窗口内返回 0 |
+| `readClipboardFiles` | `() => Promise<string[]>` | `utools.getCopyedFiles` | 剪贴板里的文件绝对路径；需声明 `clipboard:read`。Windows 上要读一次系统文件列表（约 0.5s，宿主内部有 1 秒缓存），别放进循环 |
+| `getPathForFile` | `(file) => string` | `utools.getPathForFile` | 把拖拽进来的 `File` 反查成本地路径；拿不到时返回 `''`。不需要权限 |
+| `file.scan` | `(paths, options?) => Promise<PluginFileEntry[]>` | — | 读文件元数据（名称 / 大小 / 修改时间 / 是否目录）；需声明 `file:read`。`options.recursive` 递归展开目录（目录自身不再单独出现）、`options.match` 简易 glob、`options.limit` 默认 2000 上限 10000 |
+| `file.exists` | `(paths) => Promise<boolean[]>` | — | 批量判断路径是否存在，结果与入参一一对应；需声明 `file:read` |
+| `file.reveal` | `(path) => Promise<boolean>` | `utools.shellShowItemInFolder` | 在系统文件管理器里定位路径；路径已被删掉时退回打开它所在目录。需声明 `file:read` |
+| `file.grant` | `(paths) => Promise<{ granted, rejected }>` | — | 把绝对路径登记进本次会话的授权范围；需声明 `file:write`。宿主已自动登记剪贴板文件、对话框选中项与拖放/粘贴的路径 |
+| `file.rename` | `(request) => Promise<PluginFileRenameResult>` | — | 批量重命名；需声明 `file:write`。支持 `dryRun` 预检、`onConflict`/`allowOverwrite` 冲突策略，逐项返回结果，`applied` 可用于撤销；详见下方「文件能力」 |
 
 `api` 由 `RemotePluginHost` 创建（实现见 `desktop-client/src/renderer/src/utils/pluginApi.ts`），存储命名空间为 `toolzen-plugin-db:<code>:`。
 
 `detachWindow` 的 `options` 支持 `{ title?, featureCode?, initialText?, width?, height? }`。插件编码由宿主自动绑定，第三方插件不能替换自身身份或指定任意页面地址；同一 `pluginCode + featureCode` 重复调用时聚焦已有窗口。`setDetachPayload` 的回调返回值走同一份字段白名单，超出的字段一律丢弃。
+
+### 文件能力（剪贴板文件与 `api.file.*`）
+
+用户「复制文件 → 按呼出快捷键」时，宿主读一次剪贴板里的文件列表，把它声明过文件能力的插件以「快捷识别」卡片列在结果最前。声明方式二选一：
+
+```json
+{ "clipboardRules": [{ "name": "剪贴板文件", "pattern": "剪贴板中复制的文件", "example": "复制几个文件后唤出主窗口", "action": "批量重命名", "matchType": "file" }] }
+```
+
+```json
+{ "features": [{ "name": "批量重命名", "description": "给一批文件加前缀", "code": "batch_rename", "cmds": [{ "type": "file" }] }] }
+```
+
+点这张卡片进入插件时 `enterAction` 是 `{ code, type: 'file', payload, files }`：`files` 是文件绝对路径数组，`payload` 是同样的路径按 `\n` 拼成的字符串（给只认字符串的插件留的兼容写法）。**复制文件后按插件名打开插件**（不点卡片）时也会带上这个进入动作，前提是插件声明了 `clipboard:read`。独立窗口里的进入动作会被标准化，跨窗口要文件列表请直接调 `api.readClipboardFiles()`。
+
+权限分工：`clipboard:read` 管 `readClipboardFiles`，`file:read` 管 `scan` / `exists` / `reveal`，`file:write` 管 `grant` / `rename`。写入另有一层运行期护栏——见下。
+
+`api.file.scan` 的一项：
+
+```ts
+type PluginFileEntry = { path: string; name: string; isDirectory: boolean; sizeBytes: number; modifiedAt: number; exists: boolean }
+```
+
+- 不存在的路径也会回一项，`exists: false`，其余字段为零值，不抛错。
+- `options.recursive` 为 true 时目录被展开成它下面的条目（目录自身不再单独出现），深度最多 8 层。
+- `options.match` 是简易 glob，按条目名匹配：`*` 不跨目录分隔符、`**` 跨、`?` 单字符。
+- `options.limit` 默认 2000、上限 10000。
+
+`api.file.rename` 的请求与结果：
+
+```ts
+type PluginFileRenameRequest = {
+  items: Array<{ from: string; to: string }>
+  dryRun?: boolean
+  allowOverwrite?: boolean                 // onConflict: 'overwrite' 的别名
+  onConflict?: 'error' | 'skip' | 'overwrite'  // 默认 error
+}
+type PluginFileRenameItem = { from: string; to: string; status: 'planned' | 'applied' | 'skipped' | 'failed'; reason?: string; error?: string }
+type PluginFileRenameResult = { dryRun: boolean; items: PluginFileRenameItem[]; applied: Array<{ from: string; to: string }> }
+```
+
+- 推荐两步：先 `dryRun: true` 看一眼哪些是 `planned`、哪些被 `skipped`/`failed`，用户确认后再真跑一遍。
+- 单项失败不影响同批其它项，每一项都有自己的结果。
+- `reason` 取值：`permission-denied`（没声明 `file:write`）、`invalid`（空/相对路径，或把目录移进它自己里面）、`missing`（源不存在）、`not-granted`（源不在本次会话的授权范围内）、`cross-directory`（目标目录既不是源所在目录，也没被授权）、`same-path`、`target-exists`、`target-directory`（拒绝覆盖目录）、`failed`（系统拒绝，原文在 `error`）。
+- `applied` 是真正落地的映射，把 `from`/`to` 对调再调一次就是撤销。
+- 单次最多 5000 项，超出直接报错。
+
+**写入门槛**：`rename` 只肯动「本次会话里用户确实交出来过的路径」。宿主自动登记的有：剪贴板里的文件（`readClipboardFiles` 与 `type: 'file'` 进入动作读取时顺手登记）、`showOpenDialog` / `showSaveDialog` 选中的路径，以及用户粘贴到启动器搜索框的文件。用户**拖放**进插件自身的文件不会被自动登记，插件要自己 `api.getPathForFile(file)` 反查路径并 `api.file.grant([path])`。授权集合只活在本次运行期，不落盘、不跨会话。这条护栏防的是误操作（路径拼错、过期、跨目录），不是防恶意插件——有 `file:write` 的插件本来就能自己 `grant`。
 
 ### 标题栏由宿主渲染，插件不要自绘
 
@@ -257,7 +315,7 @@ const text = ref(props.initialText)
 | `pattern` | ≤ 200 字符 | 人类可读说明（商店展示） |
 | `example` | ≤ 200 字符 | 示例 |
 | `action` | ≤ 200 字符 | 命中后的动作说明 |
-| `matchType` | `json` \| `regex` \| `url` \| `timestamp` \| `color` | 匹配类型 |
+| `matchType` | `json` \| `regex` \| `url` \| `timestamp` \| `color` \| `image` \| `file` | 匹配类型；`file` 表示剪贴板里是文件，见 §3「文件能力」 |
 | `regex` | ≤ 300 字符、须可编译 | 仅 `matchType=regex` 必填 |
 | `regexFlags` | 默认 `i` | 正则标志 |
 
@@ -269,12 +327,16 @@ manifest 中声明、商店详情页向用户展示；未声明的能力后续�
 
 | 权限 | 含义 |
 |------|------|
-| `clipboard:read` | 读取系统剪贴板 |
+| `clipboard:read` | 读取系统剪贴板（含 `readClipboardFiles` 的文件列表） |
 | `clipboard:write` | 写入系统剪贴板（复制结果） |
 | `network:fetch` | 访问网络接口（fetch 请求） |
 | `file:dialog` | 打开系统文件选择或保存对话框 |
+| `file:read` | 读取文件信息（`file.scan` / `file.exists` / `file.reveal`） |
+| `file:write` | 登记授权路径与重命名文件（`file.grant` / `file.rename`，只限用户交给插件的路径） |
 
 声明白名单外的权限会被 400 拒绝。
+
+权限门在渲染层（`pluginApi.ts`）执行，与 `file:dialog` 同一套口径；`file.rename` 另有一层宿主侧护栏——只肯动本次会话里用户确实交出来过的路径（见 §3「文件能力」）。
 
 ## 6. 上传与发布 API
 

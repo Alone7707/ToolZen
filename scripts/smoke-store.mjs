@@ -128,9 +128,9 @@ function buildPackageFiles(code, version) {
     keywords: ['smoke', 'counter'],
     tags: ['测试'],
     icon: '#',
-    permissions: ['clipboard:write'],
-    features: [{ name: '计数', description: '点击 +1', code: 'counter', cmds: ['count', { type: 'regex', match: '^\\d+$' }] }],
-    clipboardRules: [],
+    permissions: ['clipboard:write', 'file:read', 'file:write'],
+    features: [{ name: '计数', description: '点击 +1', code: 'counter', cmds: ['count', { type: 'regex', match: '^\\d+$' }, { type: 'file' }] }],
+    clipboardRules: [{ name: '剪贴板文件', pattern: '剪贴板中复制的文件', example: '复制几个文件后唤出主窗口', action: '批量重命名', matchType: 'file' }],
     homepage: 'https://example.com/smoke-counter',
     platform: ['win32', 'darwin', 'linux'],
     changelog: [{ version, date: '2025-07-01', notes: '冒烟版本' }]
@@ -342,11 +342,27 @@ async function run() {
     await uploadZip(code, await buildPackageZip(buildPackageFiles('other_code', '1.0.0')), token, [400])
     // JSON 散文件协议已经撤掉，再拿 JSON 传包要给出可读的提示，而不是当成合法包收下。
     await request('POST', '/api/dev/plugins/' + code + '/package', { files: buildPackageFiles(code, '1.0.0') }, token, [400])
+    // 权限白名单之外的值必须被拒（file:delete 不在 clipboard:read / file:write 这一档里）。
+    await uploadZip(code, await buildPackageZip(buildPackageFiles(code, '1.0.0').map((file) => (
+      file.path === 'manifest.json'
+        ? { ...file, content: JSON.stringify({ ...JSON.parse(file.content), permissions: ['file:delete'] }, null, 2) }
+        : file
+    ))), token, [400])
+    // 剪贴板识别规则的 matchType 同理，写个不存在的类型要拒。
+    await uploadZip(code, await buildPackageZip(buildPackageFiles(code, '1.0.0').map((file) => (
+      file.path === 'manifest.json'
+        ? { ...file, content: JSON.stringify({ ...JSON.parse(file.content), clipboardRules: [{ name: 'x', pattern: 'x', example: 'x', action: 'x', matchType: 'folder' }] }, null, 2) }
+        : file
+    ))), token, [400])
 
     // 3. 合法上传 → draft，公开目录不可见。
     const uploaded = await uploadZip(code, await buildPackageZip(buildPackageFiles(code, '1.0.0')), token)
     assert(uploaded.payload.data.status === 'draft', 'uploaded package is not draft')
     assert(uploaded.payload.data.entryUrl === '/store-packages/' + code + '/1.0.0/index.js', 'entryUrl mismatch: ' + uploaded.payload.data.entryUrl)
+    // 新开放的文件权限与 file 形态的指令 / 剪贴板规则都要原样收下（白名单放宽之后别被顺手砍掉）。
+    assert((uploaded.payload.data.permissions || []).includes('file:read') && (uploaded.payload.data.permissions || []).includes('file:write'), 'uploaded manifest lost the new file permissions: ' + JSON.stringify(uploaded.payload.data.permissions))
+    assert((uploaded.payload.data.clipboardRules || []).some((rule) => rule.matchType === 'file'), 'uploaded manifest lost the file clipboard rule: ' + JSON.stringify(uploaded.payload.data.clipboardRules))
+    assert((uploaded.payload.data.features || []).some((feature) => (feature.cmds || []).some((cmd) => cmd && cmd.type === 'file')), 'uploaded manifest lost the file cmd: ' + JSON.stringify(uploaded.payload.data.features))
     const hiddenDownloadAttempt = await request('POST', '/api/store/plugins/' + code + '/download', null)
     // 未公开插件的下载计数上报结果。
     assert(hiddenDownloadAttempt.payload.data.downloadCount === null, 'draft plugin download reporting must be a no-op')
@@ -367,7 +383,8 @@ async function run() {
     assert(published, 'published plugin missing from catalog')
     assert(published.version === '1.0.0', 'published version mismatch')
     assert(published.entryUrl && published.entryUrl.startsWith('http'), 'catalog entryUrl is not absolute: ' + published.entryUrl)
-    assert(Array.isArray(published.features) && published.features[0]?.cmds?.length === 2, 'features[].cmds lost through publish')
+    assert(Array.isArray(published.features) && published.features[0]?.cmds?.length === 3, 'features[].cmds lost through publish')
+    assert((published.features[0]?.cmds || []).some((cmd) => cmd && cmd.type === 'file'), 'file cmd lost through publish')
     assert(published.homepage === 'https://example.com/smoke-counter', 'homepage lost through publish')
     assert(Array.isArray(published.changelog) && published.changelog.length === 1, 'changelog lost through publish')
     // manifest 里的 platform 是历史字段，服务端已废弃并 dropColumn（见 main.ts 的 store_plugins 迁移），

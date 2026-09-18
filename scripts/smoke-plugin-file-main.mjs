@@ -1,0 +1,111 @@
+/**
+ * 插件文件能力的主进程烟测跑手：直接用源码构建（out/）起客户端，抓 TOOLZEN_SMOKE_STATUS 里的
+ * pluginFileApiSmoke 一位。
+ *
+ * 为什么单独一个跑手：桌面烟测跑的是打包产物（release/win-unpacked），改一行主进程代码就要先打一次包；
+ * 这一份只要求 `pnpm --filter desktop-client build`，用来频繁验证解析 / 授权 / 扫描 / 重命名的判定。
+ *
+ * 需要连真剪贴板跑一遍（会起一次 PowerShell 并临时改写系统剪贴板，跑完还原）时：
+ *   TOOLZEN_SMOKE_CLIPBOARD_FILES=1 node scripts/smoke-plugin-file-main.mjs
+ */
+import { spawn, spawnSync } from 'node:child_process'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+
+const desktopDir = resolve(process.cwd(), 'desktop-client')
+// 桌面端工程目录（package.json 的 main 指向 out/main/index.js）。
+const timeoutMs = Number(process.env.SMOKE_PLUGIN_FILE_TIMEOUT || 180000)
+// 等状态行的超时。
+const smokeDir = mkdtempSync(join(tmpdir(), 'toolzen-plugin-file-smoke-'))
+// 本趟隔离出来的数据目录，跑完整个删掉。
+const smokeDataPath = join(smokeDir, 'toolzen-data.json')
+// 隔离的数据文件路径。
+const smokeUserDataDir = join(smokeDir, 'user-data')
+// 隔离的 userData 目录。
+
+/** 断言失败即中断。 */
+function assert(condition, message) {
+  if (!condition) throw new Error(message)
+}
+
+/** 结束子进程及其子孙进程。 */
+function stop(child) {
+  if (process.platform === 'win32' && child.pid) spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' })
+  else if (child.pid) child.kill('SIGKILL')
+  child.unref()
+}
+
+/** 起一趟客户端，等状态行里出现 pluginFileApiSmoke。 */
+function run() {
+  return new Promise((resolveRun, rejectRun) => {
+    const child = spawn(process.execPath, [resolve(process.cwd(), 'node_modules', 'electron', 'cli.js'), desktopDir], {
+      cwd: process.cwd(),
+      env: {
+        ...process.env,
+        TOOLZEN_SMOKE: '1',
+        TOOLZEN_DATA_PATH: smokeDataPath,
+        TOOLZEN_USER_DATA_PATH: smokeUserDataDir,
+        // 别让烟测打到真接口上，也别抢用户真实的全局快捷键。
+        TOOLZEN_API_BASE_URL: 'http://127.0.0.1:1',
+        TOOLZEN_SMOKE_SHORTCUT: process.env.SMOKE_PLUGIN_FILE_SHORTCUT || 'CommandOrControl+Alt+Shift+F6'
+      },
+      stdio: ['ignore', 'pipe', 'pipe']
+    })
+    // 子进程累计输出，失败时一起打出来。
+    let output = ''
+    // 已经拿到的状态对象。
+    let status = null
+    /** 读一段子进程输出，找状态行。 */
+    const consume = (chunk) => {
+      output += chunk.toString()
+      if (status) return
+      // 状态行是一整行 JSON。
+      const match = output.match(/TOOLZEN_SMOKE_STATUS (\{[^\n]+\})/)
+      if (!match) return
+      try {
+        status = JSON.parse(match[1])
+      } catch (error) {
+        rejectRun(new Error('状态行不是合法 JSON：' + (error instanceof Error ? error.message : String(error))))
+        return
+      }
+      resolveRun({ status, output: () => output, child })
+    }
+    child.stdout.on('data', consume)
+    child.stderr.on('data', consume)
+    child.on('exit', (code) => {
+      if (status) return
+      rejectRun(new Error(`客户端在给出状态行之前退出了（exit ${code}）：\n` + output))
+    })
+    // 超时兜底。
+    setTimeout(() => {
+      if (status) return
+      rejectRun(new Error('等状态行等到超时：\n' + output))
+    }, timeoutMs).unref()
+  })
+}
+
+run()
+  .then(({ status, output, child }) => {
+    // 本趟的插件文件能力烟测结果。
+    const result = status.pluginFileApiSmoke
+    stop(child)
+    try {
+      if (result) console.log('pluginFileApiSmoke: ' + JSON.stringify(result))
+      assert(result, '状态行里没有 pluginFileApiSmoke（主进程烟测没被调用？）：' + JSON.stringify(Object.keys(status)))
+      assert(result.passed === true, '插件文件能力烟测没通过：' + JSON.stringify(result))
+      console.log('  ✅ 解析 / 授权 / 扫描 / 重命名判定通过' + (result.clipboardRead === 'passed' ? '，真剪贴板读取也通过' : '（剪贴板真读：' + result.clipboardRead + '）'))
+      console.log('\nplugin file api（主进程）: 验证通过')
+    } catch (error) {
+      console.error('\n  ❌ ' + (error instanceof Error ? error.message : String(error)))
+      console.error('--- 客户端输出尾部 ---\n' + output().slice(-4000))
+      process.exitCode = 1
+    }
+  })
+  .catch((error) => {
+    console.error('\n  ❌ ' + (error instanceof Error ? error.message : String(error)))
+    process.exitCode = 1
+  })
+  .finally(() => {
+    rmSync(smokeDir, { recursive: true, force: true })
+  })

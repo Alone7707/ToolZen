@@ -123,6 +123,8 @@ let imageCandidateLoadingTimer = 0
 // 剪贴板图片加载态的兜底定时器句柄。
 const clipboardImageLoadingTimeoutMs = 8000
 // 加载态兜底时长：主进程正常都会补一条状态事件，这里只是防止意外时一直转圈。
+const clipboardFiles = ref<string[]>([])
+// 剪贴板文件候选（绝对路径），供声明 matchType:'file' 或 file 指令的插件使用。
 const currentUser = ref<UserProfile | null>(null)
 // 当前登录用户。
 const activeView = ref<ViewKey>('search')
@@ -270,6 +272,8 @@ let removeShortcutClipboardImageCandidateListener: (() => void) | null = null
 // 快捷键唤出剪贴板图片候选监听器清理函数。
 let removeShortcutClipboardImageStateListener: (() => void) | null = null
 // 快捷键唤出剪贴板图片读取状态监听器清理函数。
+let removeShortcutClipboardFileCandidateListener: (() => void) | null = null
+// 快捷键唤出剪贴板文件候选监听器清理函数。
 let removeSystemThemeChangedListener: (() => void) | null = null
 // 主进程系统主题变化事件清理方法。
 let removeApplicationUpdateStateListener: (() => void) | null = null
@@ -447,8 +451,8 @@ const applicationUpdateHoldsWindow = computed(() => personalCenterOpen.value && 
 // 必须带上 personalCenterOpen：检查更新按钮和确认框整段都挂在个人中心那层 v-if 里，个人中心一关
 // 它们就不在屏幕上了，锁再占着就是纯漏。曾经漏过一次——从确认框直接点进插件商店，个人中心被关掉、
 // 确认框连卸载都不通知，ref 留在 true，主窗体从此不再失焦隐藏、快捷键按下去只是把它收起来。
-const shouldShowSearchResults = computed(() => hasSearchKeyword.value || hasImageCandidate.value)
-// 是否应该显示搜索结果网格：输入了关键词或有图片候选。
+const shouldShowSearchResults = computed(() => hasSearchKeyword.value || hasImageCandidate.value || hasFileCandidate.value)
+// 是否应该显示搜索结果网格：输入了关键词、有图片候选或有文件候选。
 const isLauncherHome = computed(() => !personalCenterOpen.value && !pluginStoreOpen.value && activeView.value === 'search')
 // 主窗体是否停在启动器主页面（搜索页）。快捷键唤出时要不要读剪贴板看的就是它：个人中心与插件商店都是
 // 盖在搜索页上面的浮层，它们开着的时候用户看的是那一层，不算停在主页面。
@@ -1505,8 +1509,8 @@ function handleGlobalKeydown(event: KeyboardEvent): void {
       return
     }
   }
-  if (event.key === 'Backspace' && (imageCandidate.value || isImageCandidateLoading.value) && activeView.value === 'search') {
-    // 退格删图片：与 Esc、点 ✕ 同一件事，只是手不用离开键盘。
+  if (event.key === 'Backspace' && (imageCandidate.value || isImageCandidateLoading.value || clipboardFiles.value.length) && activeView.value === 'search') {
+    // 退格删候选：与 Esc、点 ✕ 同一件事，只是手不用离开键盘。
     // 只在「焦点在搜索框里、且搜索框是空的」时接管——搜索框里有字时退格是删字，
     // 用户在插件页的输入框里打字更不该被这里吃掉一个字符。
     const activeElement = document.activeElement
@@ -1516,7 +1520,8 @@ function handleGlobalKeydown(event: KeyboardEvent): void {
     if (searchInput && activeElement === searchInput && !keyword.value) {
       event.preventDefault()
       event.stopPropagation()
-      dismissImageCandidate()
+      if (imageCandidate.value || isImageCandidateLoading.value) dismissImageCandidate()
+      else dismissFileCandidate()
       return
     }
   }
@@ -1562,6 +1567,10 @@ function handleGlobalKeydown(event: KeyboardEvent): void {
   }
   if (imageCandidate.value || isImageCandidateLoading.value) {
     dismissImageCandidate()
+    return
+  }
+  if (clipboardFiles.value.length) {
+    dismissFileCandidate()
     return
   }
   if (keyword.value.trim()) {
@@ -1711,6 +1720,28 @@ function buildImageCandidateResults(): SearchResult[] {
 }
 
 /**
+ * 构建剪贴板文件候选对应的插件结果。
+ * 与图片候选同一路数：以「快捷识别」形式出现在结果网格最前，点选即把文件列表交给该插件。
+ */
+function buildFileCandidateResults(): SearchResult[] {
+  if (!hasFileCandidate.value) return []
+  // 候选卡片上的说明：单个文件报文件名，多个文件报个数。
+  const summary = clipboardFiles.value.length === 1
+    ? (clipboardFiles.value[0].split(/[\\/]/).pop() || '1 个文件')
+    : '共 ' + clipboardFiles.value.length + ' 个文件'
+  return clipboardFilePlugins.value.map((plugin) => ({
+    id: 'plugin-file-' + plugin.code,
+    itemKey: 'plugin:' + plugin.code,
+    itemType: 'plugin' as const,
+    type: '快捷识别',
+    title: plugin.name,
+    description: '处理剪贴板文件（' + summary + '）',
+    icon: pluginTileIcon(plugin),
+    action: () => openFileCandidatePlugin(plugin)
+  }))
+}
+
+/**
  * 构建全局搜索结果。
  */
 function buildSearchResults(word: string): SearchResult[] {
@@ -1718,8 +1749,12 @@ function buildSearchResults(word: string): SearchResult[] {
   // 搜索结果集合。
   const imageCandidateMatches = buildImageCandidateResults()
   // 图片候选插件结果，始终排在最前。
-  // 没输关键词时空词会命中全部条目，此时只展示图片插件，避免整个列表被倒出来。
-  if (imageCandidateMatches.length && !word.trim()) return imageCandidateMatches
+  const fileCandidateMatches = buildFileCandidateResults()
+  // 文件候选插件结果，与图片候选并列最前。
+  const topCandidateMatches = [...imageCandidateMatches, ...fileCandidateMatches]
+  // 剪贴板候选（图片 + 文件），排在所有常规结果之前。
+  // 没输关键词时空词会命中全部条目，此时只展示剪贴板候选，避免整个列表被倒出来。
+  if (topCandidateMatches.length && !word.trim()) return topCandidateMatches
   const webUrl = detectWebUrl(word)
   // 输入识别出的网址（已补全协议）。
   const webUrlMatches: SearchResult[] = webUrl
@@ -1758,10 +1793,10 @@ function buildSearchResults(word: string): SearchResult[] {
   const featureCmdMatches = buildFeatureCmdMatches(word)
   // 插件功能指令命中结果。
   results.push(...featureCmdMatches, ...encodingOperationMatches, ...pluginMatches, ...historyMatches, ...appMatches)
-  const rankedResults = dedupeSearchResults(results).filter((result) => !imageCandidateMatches.some((item) => item.itemKey === result.itemKey) && !webUrlMatches.some((item) => normalizeResultTitle(item.title) === normalizeResultTitle(result.title)))
-  // 常规结果，剔除与图片插件、置顶网址项重复的条目，避免同一入口出现两张卡片。
+  const rankedResults = dedupeSearchResults(results).filter((result) => !topCandidateMatches.some((item) => item.itemKey === result.itemKey) && !webUrlMatches.some((item) => normalizeResultTitle(item.title) === normalizeResultTitle(result.title)))
+  // 常规结果，剔除与剪贴板候选插件、置顶网址项重复的条目，避免同一入口出现两张卡片。
   // 网址项绕过了 dedupeSearchResults 以保证置顶，重复只能在这里剔除。
-  return [...webUrlMatches, ...imageCandidateMatches, ...rankedResults].slice(0, 50)
+  return [...webUrlMatches, ...topCandidateMatches, ...rankedResults].slice(0, 50)
 }
 
 /**
@@ -1791,6 +1826,8 @@ function matchClipboardRule(value: string, rule: PluginClipboardRule): boolean {
       || /^hsla?\(/i.test(trimmedValue)
   }
   if (matchType === 'image') return /^data:image\//i.test(trimmedValue)
+  // file 规则不走文本匹配：剪贴板里是文件时由主进程读路径、按候选插件列表处理（见 clipboardFilePlugins）。
+  if (matchType === 'file') return false
   if (matchType === 'regex' && rule.regex) {
     try {
       return new RegExp(rule.regex, rule.regexFlags || 'i').test(trimmedValue)
@@ -1855,10 +1892,27 @@ const imageCandidatePlugins = computed<PluginRecord[]>(() =>
 const hasImageCandidate = computed(() => Boolean(imageCandidate.value) && imageCandidatePlugins.value.length > 0)
 // 图片候选是否真正可用（有图片且有可处理它的插件）。
 
+/**
+ * 声明了文件识别规则或 file 指令的已启用插件。
+ *
+ * 复制文件后呼出主窗体时，宿主把剪贴板里的路径交给它们——插件自己不碰剪贴板也能拿到文件列表，
+ * 这正是「没有它时入口根本不出现」的那类能力。
+ */
+const clipboardFilePlugins = computed<PluginRecord[]>(() =>
+  enabledPlugins.value.filter((plugin) =>
+    (plugin.clipboardRules || []).some((rule) => rule.matchType === 'file')
+    || (plugin.features || []).some((feature) => (feature.cmds || []).some((cmd) => typeof cmd === 'object' && cmd.type === 'file'))
+  )
+)
+
+const hasFileCandidate = computed(() => clipboardFiles.value.length > 0 && clipboardFilePlugins.value.length > 0)
+// 文件候选是否真正可用（剪贴板里有文件且有可处理它的插件）。
+
 const searchPlaceholder = computed(() => isImageCandidateLoading.value
   ? '正在读取图片...'
-  : hasImageCandidate.value ? '已取到剪贴板图片，选择下方插件处理' : '搜索功能 / 粘贴文件、图片')
-// 搜索框占位提示：图片候选期间说明操作，可处理图片的插件以普通结果形式排在下方网格。
+  : hasImageCandidate.value ? '已取到剪贴板图片，选择下方插件处理'
+  : hasFileCandidate.value ? '已取到剪贴板文件，选择下方插件处理' : '搜索功能 / 粘贴文件、图片')
+// 搜索框占位提示：候选期间说明操作，可处理图片 / 文件的插件以普通结果形式排在下方网格。
 
 /**
  * 快捷键唤出时剪贴板图片的读取状态。
@@ -1907,10 +1961,72 @@ function handleShortcutClipboardImageCandidate(dataUrl: string): void {
 }
 
 /**
- * 搜索框粘贴图片：读取为 data URL 并在搜索框内挂出图片候选。
+ * 快捷键唤出时：剪贴板里是文件且有插件声明 file 能力，则在结果网格里挂出文件候选。
+ *
+ * 读文件要起一次 PowerShell，所以主进程这条事件来得比窗口晚；空数组既表示「剪贴板里没有文件」，
+ * 也是这次读取的收尾信号，收到就把上一次的候选收掉。
+ */
+function handleShortcutClipboardFileCandidate(paths: string[]): void {
+  // 主进程送过来的绝对路径。
+  const list = (Array.isArray(paths) ? paths : []).map((item) => String(item || '')).filter(Boolean)
+  if (!list.length || !clipboardFilePlugins.value.length) {
+    clipboardFiles.value = []
+    return
+  }
+  clipboardFiles.value = list
+  switchView('search')
+  focusSearchInput()
+}
+
+/**
+ * 用文件候选打开目标插件：把路径作为本次进入动作交给它。
+ */
+function openFileCandidatePlugin(plugin: PluginRecord): void {
+  // 本次交给插件的文件路径。
+  const files = [...clipboardFiles.value]
+  if (!files.length) return
+  // 声明了 file 指令的功能点；没有就用 clipboard 这个通用入口码。
+  const fileFeature = (plugin.features || []).find((feature) => (feature.cmds || []).some((cmd) => typeof cmd === 'object' && cmd.type === 'file'))
+  void openPlugin(plugin.code, files.join('\n'), { code: fileFeature?.code || 'clipboard', type: 'file', payload: files.join('\n'), files })
+}
+
+/**
+ * Esc / 退格移除搜索框内的文件候选，并把焦点交回输入框继续输入。
+ */
+function dismissFileCandidate(): void {
+  clipboardFiles.value = []
+  focusSearchInput()
+}
+
+/**
+ * 粘贴进来的是文件（非图片）时按文件候选处理：反查路径、登记授权，交给声明 file 能力的插件。
+ *
+ * 返回是否已经接管这次粘贴；接管了就不再走后面的图片分支。
+ */
+function handlePastedFiles(event: ClipboardEvent, droppedFiles: File[]): boolean {
+  if (!droppedFiles.length || !clipboardFilePlugins.value.length) return false
+  // 粘贴进来的文件对应的本地绝对路径。
+  const paths = droppedFiles.map((file) => String(window.toolzen.getDroppedPath(file) || '')).filter(Boolean)
+  if (!paths.length) return false
+  event.preventDefault()
+  // 粘贴进来的路径同样是用户交出来的，登记进会话授权范围，插件要改名不必再问一遍。
+  void window.toolzen.fileGrant(paths)
+  clipboardFiles.value = paths
+  switchView('search')
+  focusSearchInput()
+  return true
+}
+
+/**
+ * 搜索框粘贴：读取为 data URL 并在搜索框内挂出图片候选。
  */
 function handleSearchPaste(event: ClipboardEvent): void {
-  const imageFile = Array.from(event.clipboardData?.files || []).find((file) => file.type.startsWith('image/'))
+  // 粘贴内容里的全部文件。
+  const pastedFiles = Array.from(event.clipboardData?.files || [])
+  const imageFile = pastedFiles.find((file) => file.type.startsWith('image/'))
+  // 复制来的一批文件（图片文件仍走图片候选，保持原有行为）。
+  const droppedFiles = pastedFiles.filter((file) => !file.type.startsWith('image/'))
+  if (!imageFile && handlePastedFiles(event, droppedFiles)) return
   // 粘贴内容中的图片文件。
   if (!imageFile || !imageCandidatePlugins.value.length) return
   event.preventDefault()
@@ -3188,6 +3304,23 @@ function getPluginIconUrl(plugin: PluginRecord): string | undefined {
 }
 
 /**
+ * 没有显式进入动作时，按当前上下文拼一个默认的。
+ *
+ * 剪贴板里正放着一批文件、插件又声明了 clipboard:read 时按文件进入：用户「复制文件 → 唤起 →
+ * 搜插件名 → 回车」这条路也就拿得到文件列表，不必非得点那张快捷识别卡片。
+ */
+function buildDefaultEnterAction(plugin: PluginRecord, seed: string): PluginEnterAction {
+  // 当前剪贴板里的文件候选。
+  const files = clipboardFiles.value
+  if (!seed && files.length && (plugin.permissions || []).includes('clipboard:read')) {
+    // 声明了 file 指令的功能点；没有就用 clipboard 这个通用入口码。
+    const fileFeature = (plugin.features || []).find((feature) => (feature.cmds || []).some((cmd) => typeof cmd === 'object' && cmd.type === 'file'))
+    return { code: fileFeature?.code || 'clipboard', type: 'file', payload: files.join('\n'), files: [...files] }
+  }
+  return { code: 'main', type: seed ? 'text' : 'open', payload: seed }
+}
+
+/**
  * 打开插件并记录插件本身；seedText 传给本次打开的组件插件；
  * enterAction 为 feature cmds 命中信息（省略时按纯打开/文本进入构造）。
  */
@@ -3218,7 +3351,7 @@ async function openPlugin(code: string, seedText = '', enterAction?: PluginEnter
   // 远程插件本次打开的初始文本（剪贴板识别 / 搜索）。
   remotePluginSubtitle.value = ''
   // 上一个插件写在标题栏上的副标题不能留给下一个插件，等它自己再调 setSubtitle。
-  remotePluginEnterAction.value = enterAction || { code: 'main', type: seed ? 'text' : 'open', payload: seed }
+  remotePluginEnterAction.value = enterAction || buildDefaultEnterAction(plugin, seed)
   // 本次进入动作（供插件 onPluginEnter / getEnterAction）。
   if (seed) pluginInput.value = seed
   keyword.value = ''
@@ -4386,6 +4519,7 @@ onMounted(async () => {
     removeShortcutClipboardCandidateListener = window.toolzen.onShortcutClipboardCandidate(handleShortcutClipboardCandidate)
     removeShortcutClipboardImageCandidateListener = window.toolzen.onShortcutClipboardImageCandidate(handleShortcutClipboardImageCandidate)
     removeShortcutClipboardImageStateListener = window.toolzen.onShortcutClipboardImageState(handleShortcutClipboardImageState)
+    removeShortcutClipboardFileCandidateListener = window.toolzen.onShortcutClipboardFileCandidate(handleShortcutClipboardFileCandidate)
     removeWindowHiddenListener = window.toolzen.onWindowHidden(handleWindowHidden)
     removeWindowShownListener = window.toolzen.onWindowShown(handleWindowShown)
     removeApplicationsChangedListener = window.toolzen.onApplicationsChanged(handleApplicationsChanged)
@@ -4441,6 +4575,8 @@ onUnmounted(() => {
   removeShortcutClipboardImageCandidateListener = null
   removeShortcutClipboardImageStateListener?.()
   removeShortcutClipboardImageStateListener = null
+  removeShortcutClipboardFileCandidateListener?.()
+  removeShortcutClipboardFileCandidateListener = null
   removeApplicationUpdateStateListener?.()
   removeApplicationUpdateStateListener = null
   removeWindowHiddenListener?.()

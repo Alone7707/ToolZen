@@ -108,6 +108,23 @@ const api = {
   clearClipboard: () => invoke('clipboard:clear'),
   /** 将图片 Data URL 写入系统剪贴板。 */
   copyClipboardImage: (dataUrl: string) => invoke('clipboard:copy-image', dataUrl),
+  /**
+   * 读取系统剪贴板里的文件绝对路径；没有文件时返回空数组。
+   *
+   * Windows 上多文件列表只在 CF_HDROP 里，Electron 读不到，主进程会起一次 PowerShell 去取
+   * （约 0.5s，外面有 1 秒缓存），所以别在循环里调。
+   */
+  readClipboardFiles: () => invoke('clipboard:read-files'),
+  /** 读取一批路径的元数据（名称 / 大小 / 修改时间 / 是否目录）。 */
+  fileScan: (payload: { paths: string[]; options?: PluginFileScanOptions }) => invoke('file:scan', payload),
+  /** 批量判断路径是否存在，返回与入参一一对应的布尔数组。 */
+  fileExists: (paths: string[]) => invoke('file:exists', paths),
+  /** 批量重命名；dryRun 只预检，applied 是真正落地的映射（反着再调一次即回滚）。 */
+  fileRename: (payload: PluginFileRenameRequest) => invoke('file:rename', payload),
+  /** 在系统文件管理器里定位一个路径；路径已被删掉时退回打开它所在的目录。 */
+  fileReveal: (path: string) => invoke('file:reveal', path),
+  /** 把一批路径登记进本次会话的授权范围（rename 只肯动这些路径）。 */
+  fileGrant: (paths: string[]) => invoke('file:grant', paths),
   /** 读取当前账号的插件开发者申请与最新角色。 */
   getDeveloperApplication: () => invoke('developer:application'),
   /** 提交插件开发者申请。 */
@@ -387,6 +404,18 @@ const api = {
     // 快捷键唤出时剪贴板图片读取状态监听器。
     ipcRenderer.on('shortcut:clipboard-image-state', listener)
     return () => ipcRenderer.removeListener('shortcut:clipboard-image-state', listener)
+  },
+  /**
+   * 快捷键唤出时剪贴板里的文件路径。
+   *
+   * 读文件要起一次 PowerShell，所以这条事件来得比窗口晚：读到文件才发路径，没有文件（或读的过程中
+   * 窗口已经被收起）就发一个空数组，让渲染层把上一次的候选收掉。
+   */
+  onShortcutClipboardFileCandidate: (callback: (paths: string[]) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, paths: string[]) => callback(Array.isArray(paths) ? paths : [])
+    // 快捷键唤出时剪贴板文件候选监听器。
+    ipcRenderer.on('shortcut:clipboard-file-candidate', listener)
+    return () => ipcRenderer.removeListener('shortcut:clipboard-file-candidate', listener)
   },
   saveSettings: (settings: unknown) => invoke('settings:save', settings),
   /** 仅预览窗口透明度，不落盘。 */
