@@ -76,7 +76,7 @@ export type StoreFeature = {
 }
 
 /** 功能点的触发指令。 */
-export type StoreFeatureCommand = string | { type: 'regex'; match: string; flags?: string } | { type: 'over'; minLength?: number; maxLength?: number } | { type: 'img' }
+export type StoreFeatureCommand = string | { type: 'regex'; match: string; flags?: string } | { type: 'over'; minLength?: number; maxLength?: number } | { type: 'img' } | { type: 'file' }
 
 /** 剪贴板自动识别规则。 */
 export type StoreClipboardRule = {
@@ -84,7 +84,7 @@ export type StoreClipboardRule = {
   pattern: string
   example: string
   action: string
-  matchType?: 'json' | 'regex' | 'url' | 'timestamp' | 'color' | 'image'
+  matchType?: 'json' | 'regex' | 'url' | 'timestamp' | 'color' | 'image' | 'file'
   regex?: string
   regexFlags?: string
 }
