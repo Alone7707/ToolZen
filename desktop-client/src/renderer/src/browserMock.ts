@@ -38,7 +38,12 @@ const initialData: AppData = {
   plugins: [
     { id: 1, name: '编码助手', code: 'encoding_assistant', description: '编码、解码、哈希与常用格式转换', keywords: ['encode', 'decode', 'base64', 'url', 'unicode', 'hash', '编码', '解码'], enabled: true, pluginType: 'builtin', official: true, version: '1.0.0', author: 'system', icon: '<>', tone: 'sky' },
     { id: 2, name: 'JSON', code: 'json_toolbox', description: '官方内置插件：支持 JSON 美化、压缩、校验及 URL Params 转换。', keywords: ['json', 'format', 'pretty', 'compress', 'url params', 'JSON', '参数转换'], enabled: true, pluginType: 'builtin', official: true, version: '1.1.0', author: 'ToolZen Official', icon: '{}', tone: 'violet', permissions: ['clipboard:write'] },
-    { id: 3, name: '取色器', code: 'color_picker', description: '官方内置插件：打开即全屏取色，取色完成自动复制 HEX 色值。', keywords: ['color', 'eyedropper', 'hex', 'rgb', '取色', '拾色'], enabled: true, pluginType: 'builtin', official: true, version: '1.1.0', author: 'ToolZen Official', icon: '🎨', tone: 'rose', permissions: ['clipboard:write'] },
+    { id: 3, name: '取色面板', code: 'color_picker', description: '官方内置插件：一键全屏取色并复制 HEX 色值，可设置全局取色快捷键。', keywords: ['color', 'eyedropper', 'hex', 'rgb', '取色', '拾色', '面板'], enabled: true, pluginType: 'builtin', official: true, version: '1.2.0', author: 'ToolZen Official', icon: '🎨', tone: 'rose', permissions: ['clipboard:write'], features: [
+      { name: '取色面板', description: '一键全屏取色，查看最近取色并复制色值', code: 'main' },
+      { name: '全屏取色', description: '打开插件直接开始屏幕取色，可取任意窗口颜色', code: 'pick_color', cmds: ['取色', 'color', 'cp'] },
+      { name: '取色快捷键', description: '在面板里录制一个全局快捷键，任意应用中按下即取色并复制' },
+      { name: '自动复制', description: '取色完成自动复制 HEX 到剪贴板' }
+    ] },
     { id: 4, name: '悬浮图片', code: 'float_image', description: '官方内置插件：把剪贴板或粘贴的图片悬浮在屏幕最上层。', keywords: ['image', 'pin', 'float', '悬浮', '图片', '贴图'], enabled: true, pluginType: 'builtin', official: true, version: '1.0.0', author: 'ToolZen Official', icon: '🖼️', tone: 'amber', permissions: ['clipboard:read'] },
     { id: 5, name: 'AI 对话', code: 'ai_chat', description: '官方内置插件：多服务商、多模型的 AI 对话助手。登录后可直接用平台内置服务（每日有免费次数），也可以添加自己的服务商与密钥。', keywords: ['ai', 'chat', '对话', '聊天', '问答', 'gpt', 'claude', 'deepseek', '大模型', '助手'], enabled: true, pluginType: 'builtin', official: true, version: '1.0.0', author: 'ToolZen Official', icon: '💬', tone: 'violet', permissions: ['network:fetch', 'clipboard:write'] }
   ],
@@ -48,6 +53,7 @@ const initialData: AppData = {
   pinnedLaunchers: [],
   settings: {
     shortcut: getBrowserPlatformDefaultShortcut(),
+    colorPickerShortcut: '',
     theme: 'system',
     titleBarStyle: 'win',
     launcherLayout: 'grid',
@@ -532,11 +538,11 @@ function createBrowserApi(): ToolZenApi {
         },
         {
           id: 'store-color-picker',
-          name: '取色器',
+          name: '取色面板',
           code: 'color_picker',
-          description: '打开即全屏取色，自动复制 HEX',
+          description: '一键全屏取色并复制 HEX，可设置全局取色快捷键',
           author: 'ToolZen Official',
-          version: '1.1.0',
+          version: '1.2.0',
           category: '开发工具',
           downloads: '内置',
           icon: '🎨',
@@ -545,10 +551,10 @@ function createBrowserApi(): ToolZenApi {
           official: true,
           builtin: true,
           runtime: 'builtin' as const,
-          features: [{ name: '全屏取色', description: '打开插件直接开始屏幕取色' }, { name: '自动复制', description: '取色完成自动复制 HEX' }],
+          features: [{ name: '取色面板', description: '一键全屏取色，查看最近取色并复制色值' }, { name: '全屏取色', description: '打开插件直接开始屏幕取色' }, { name: '取色快捷键', description: '录制一个全局快捷键，任意应用中按下即取色并复制' }, { name: '自动复制', description: '取色完成自动复制 HEX' }],
           clipboardRules: [],
           packageHint: '随客户端内置，无需下载',
-          keywords: ['color', 'eyedropper', 'hex', 'rgb', '取色'],
+          keywords: ['color', 'eyedropper', 'hex', 'rgb', '取色', '面板'],
           permissions: ['clipboard:write']
         },
         {
@@ -620,11 +626,11 @@ function createBrowserApi(): ToolZenApi {
         },
         {
           id: 'store-color-picker',
-          name: '取色器',
+          name: '取色面板',
           code: 'color_picker',
-          description: '打开即全屏取色，自动复制 HEX',
+          description: '一键全屏取色并复制 HEX，可设置全局取色快捷键',
           author: 'ToolZen Official',
-          version: '1.1.0',
+          version: '1.2.0',
           category: '开发工具',
           downloads: '内置',
           icon: '🎨',
@@ -633,10 +639,10 @@ function createBrowserApi(): ToolZenApi {
           official: true,
           builtin: true,
           runtime: 'builtin',
-          features: [{ name: '全屏取色', description: '打开插件直接开始屏幕取色' }, { name: '自动复制', description: '取色完成自动复制 HEX' }],
+          features: [{ name: '取色面板', description: '一键全屏取色，查看最近取色并复制色值' }, { name: '全屏取色', description: '打开插件直接开始屏幕取色' }, { name: '取色快捷键', description: '录制一个全局快捷键，任意应用中按下即取色并复制' }, { name: '自动复制', description: '取色完成自动复制 HEX' }],
           clipboardRules: [],
           packageHint: '随客户端内置，无需下载',
-          keywords: ['color', 'eyedropper', 'hex', 'rgb', '取色'],
+          keywords: ['color', 'eyedropper', 'hex', 'rgb', '取色', '面板'],
           permissions: ['clipboard:write']
         },
         {

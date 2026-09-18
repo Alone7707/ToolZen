@@ -59,7 +59,7 @@ type RecentLauncherRecord = { id: number; itemKey: string; itemType: RecentLaunc
 type RecentLauncherPayload = Omit<RecentLauncherRecord, 'id' | 'lastUsedAt'>
 type PinnedLauncherRecord = { id: number; userId: number; itemKey: string; itemType: LauncherItemType; title: string; description: string; icon?: string; keyword?: string; applicationPath?: string; targetPath?: string; applicationLaunchCommand?: string; applicationLaunchArgs?: string[]; createdAt: string }
 type PinnedLauncherPayload = Omit<PinnedLauncherRecord, 'id' | 'userId' | 'createdAt'>
-type Settings = { shortcut: string; theme: 'light' | 'dark' | 'system'; /** 独立窗口自绘标题栏的风格；缺失或非法时按本机平台补默认。 */ titleBarStyle: 'mac' | 'win'; /** 主界面启动项的排布方式：grid 为多列图标网格，list 为单列列表。 */ launcherLayout: 'grid' | 'list'; searchHistoryEnabled: boolean; maxSearchHistory: number; opacity: number; sessionResetSeconds: number; autoLaunch: boolean; autoUpdate: boolean; /** 是否显示桌面悬浮球。 */ floatBallEnabled: boolean; /** 启动时是否自动打开悬浮球。 */ floatBallAutoStart: boolean; apiBaseUrl: string; syncEnabled: boolean; serverToken: string; webdavUrl: string; webdavUsername: string; webdavPassword: string; webdavRemotePath: string }
+type Settings = { shortcut: string; /** 取色面板的全局取色快捷键（Electron Accelerator）；空串表示没设。 */ colorPickerShortcut: string; theme: 'light' | 'dark' | 'system'; /** 独立窗口自绘标题栏的风格；缺失或非法时按本机平台补默认。 */ titleBarStyle: 'mac' | 'win'; /** 主界面启动项的排布方式：grid 为多列图标网格，list 为单列列表。 */ launcherLayout: 'grid' | 'list'; searchHistoryEnabled: boolean; maxSearchHistory: number; opacity: number; sessionResetSeconds: number; autoLaunch: boolean; autoUpdate: boolean; /** 是否显示桌面悬浮球。 */ floatBallEnabled: boolean; /** 启动时是否自动打开悬浮球。 */ floatBallAutoStart: boolean; apiBaseUrl: string; syncEnabled: boolean; serverToken: string; webdavUrl: string; webdavUsername: string; webdavPassword: string; webdavRemotePath: string }
 type AppData = { users: UserRecord[]; currentUserId: number | null; plugins: PluginRecord[]; devPlugins: DevPluginRecord[]; logs: OperationLog[]; searchHistory: SearchHistoryRecord[]; recentLaunchers: RecentLauncherRecord[]; pinnedLaunchers: PinnedLauncherRecord[]; settings: Settings }
 /**
  * 本地调试插件的登记信息。
@@ -336,6 +336,10 @@ type PluginShortcutRegistration = {
 const pluginShortcuts = new Map<string, PluginShortcutRegistration>()
 // 插件注册的全局快捷键：归一化组合键 → 登记项。
 const pluginShortcutOwnerIds = new Set<number>()
+/** 系统里当前登记的取色面板快捷键（Electron Accelerator）；空串表示没登记。 */
+let activeColorPickerShortcut = ''
+/** 取色面板快捷键此刻有没有真的登记进系统。 */
+let colorPickerShortcutRegistered = false
 // 已经挂过「窗口销毁就回收」监听的注册方 webContents id。
 let trayMenuLabels: string[] = []
 // 系统托盘菜单标签。
@@ -548,7 +552,7 @@ function getPlatformDefaultShortcut(): string {
   return 'CommandOrControl+Space'
 }
 
-const defaultSettings: Settings = { shortcut: getPlatformDefaultShortcut(), theme: 'system', titleBarStyle: getPlatformTitleBarStyle(), launcherLayout: 'grid', searchHistoryEnabled: true, maxSearchHistory: 100, opacity: 96, sessionResetSeconds: 30, autoLaunch: false, autoUpdate: true, floatBallEnabled: true, floatBallAutoStart: true, apiBaseUrl: resolveDefaultApiBaseUrl(), syncEnabled: false, serverToken: '', webdavUrl: '', webdavUsername: '', webdavPassword: '', webdavRemotePath: '/ToolZen/backups' }
+const defaultSettings: Settings = { shortcut: getPlatformDefaultShortcut(), colorPickerShortcut: '', theme: 'system', titleBarStyle: getPlatformTitleBarStyle(), launcherLayout: 'grid', searchHistoryEnabled: true, maxSearchHistory: 100, opacity: 96, sessionResetSeconds: 30, autoLaunch: false, autoUpdate: true, floatBallEnabled: true, floatBallAutoStart: true, apiBaseUrl: resolveDefaultApiBaseUrl(), syncEnabled: false, serverToken: '', webdavUrl: '', webdavUsername: '', webdavPassword: '', webdavRemotePath: '/ToolZen/backups' }
 // 默认设置。
 const defaultData: AppData = { users: [], currentUserId: null, plugins: defaultPlugins, devPlugins: [], logs: [], searchHistory: [], recentLaunchers: [], pinnedLaunchers: [], settings: defaultSettings }
 // 默认应用数据。
@@ -606,6 +610,7 @@ function normalizeSettings(settings?: Partial<Settings> & Record<string, unknown
     ...defaultSettings,
     ...(settings || {}),
     shortcut: normalizeShortcut(settings?.shortcut),
+    colorPickerShortcut: normalizeColorPickerShortcut(settings?.colorPickerShortcut),
     sessionResetSeconds: normalizeSessionResetSeconds(settings?.sessionResetSeconds as number | undefined)
   }
   // 合并后的设置。
@@ -614,6 +619,7 @@ function normalizeSettings(settings?: Partial<Settings> & Record<string, unknown
   delete (merged as Record<string, unknown>).imageBedToken
   return {
     shortcut: merged.shortcut,
+    colorPickerShortcut: merged.colorPickerShortcut,
     theme: merged.theme,
     titleBarStyle: normalizeTitleBarStyle(merged.titleBarStyle),
     launcherLayout: normalizeLauncherLayout(merged.launcherLayout),
@@ -1008,20 +1014,22 @@ const officialBuiltinPluginSeeds: OfficialBuiltinPluginSeed[] = [
     ]
   },
   {
-    name: '取色器',
+    name: '取色面板',
     code: 'color_picker',
-    description: '官方内置插件：打开即全屏取色，取色完成自动复制 HEX 色值。',
-    keywords: ['color', 'eyedropper', 'hex', 'rgb', '取色', '拾色'],
+    description: '官方内置插件：一键全屏取色并复制 HEX 色值，可设置全局取色快捷键。',
+    keywords: ['color', 'eyedropper', 'hex', 'rgb', '取色', '拾色', '面板'],
     enabled: true,
     pluginType: 'builtin',
     official: true,
-    version: '1.1.0',
+    version: '1.2.0',
     author: 'ToolZen Official',
     icon: '🎨',
     tone: 'rose',
     permissions: ['clipboard:write'],
     features: [
+      { name: '取色面板', description: '一键全屏取色，查看最近取色并复制色值', code: 'main' },
       { name: '全屏取色', description: '打开插件直接开始屏幕取色，可取任意窗口颜色', code: 'pick_color', cmds: ['取色', 'color', 'cp'] },
+      { name: '取色快捷键', description: '在面板里录制一个全局快捷键，任意应用中按下即取色并复制' },
       { name: '自动复制', description: '取色完成自动复制 HEX 到剪贴板' }
     ],
     clipboardRules: []
@@ -1268,8 +1276,8 @@ function normalizeRecentLaunchers(
     if (seenPluginKeys.has(itemKey)) return []
     seenPluginKeys.add(itemKey)
     const plugin = plugins.find((candidate) => candidate.code === baseCode)
-    // 当前插件元数据。
-    return [{ ...cleanItem, itemKey, pluginCode: baseCode, description: plugin?.description || cleanItem.description }]
+    // 当前插件元数据：名字和描述都按插件走，插件改过名以后旧记录不该还顶着老名字。
+    return [{ ...cleanItem, itemKey, pluginCode: baseCode, title: plugin?.name || cleanItem.title, description: plugin?.description || cleanItem.description }]
   })
 }
 
@@ -1303,16 +1311,18 @@ function normalizeSearchHistory(items: SearchHistoryRecord[]): SearchHistoryReco
 function normalizePinnedLaunchers(items: PinnedLauncherRecord[], plugins: PluginRecord[] = []): PinnedLauncherRecord[] {
   const installedCodes = new Set(plugins.map((plugin) => plugin.code))
   // 当前已安装插件编码。
-  return items.filter((item) => {
+  return items.flatMap((item) => {
     // 快捷网页已下线，旧库里固定的 link 项点了也没有去处，直接清掉。
-    if ((item.itemType as string) === 'link' || item.itemKey.startsWith('link:')) return false
-    if (item.itemType !== 'plugin' || !item.itemKey.startsWith('plugin:')) return true
+    if ((item.itemType as string) === 'link' || item.itemKey.startsWith('link:')) return []
+    if (item.itemType !== 'plugin' || !item.itemKey.startsWith('plugin:')) return [item]
     const baseCode = resolveBasePluginCode(undefined, item.itemKey)
     // 固定项对应的插件编码。
-    if (!baseCode || baseCode === 'encoding_assistant') return false
-    if (removedBuiltinPluginCodes.has(baseCode)) return false
-    if (installedCodes.size > 0 && !installedCodes.has(baseCode) && !builtinPluginCodes.has(baseCode)) return false
-    return true
+    if (!baseCode || baseCode === 'encoding_assistant') return []
+    if (removedBuiltinPluginCodes.has(baseCode)) return []
+    if (installedCodes.size > 0 && !installedCodes.has(baseCode) && !builtinPluginCodes.has(baseCode)) return []
+    const plugin = plugins.find((candidate) => candidate.code === baseCode)
+    // 当前插件元数据：固定项存的是标题快照，插件改过名要按插件元数据换掉。
+    return [{ ...item, title: plugin?.name || item.title, description: plugin?.description || item.description }]
   })
 }
 
@@ -6013,6 +6023,8 @@ function registerShortcut(): void {
     activeRegisteredShortcut = ''
   }
   syncWindowSystemMenuShortcut()
+  // 取色快捷键是用户在面板里自己配的，先让它占住键位，插件临时登记的同名组合键由下面的回收负责摘掉。
+  registerColorPickerShortcut()
   // 上面那次 unregisterAll 把插件快捷键一起抹掉了，这里补回来。
   reclaimPluginShortcuts()
 }
@@ -6040,8 +6052,9 @@ function emitCapturedDefaultShortcut(): void {
  */
 function suspendShortcutForRecording(): boolean {
   shortcutSuspendedForRecording = true
-  // 录制时用户要按的组合键可能正好是某个插件占着的，先摘掉它们。
+  // 录制时用户要按的组合键可能正好是某个插件或取色面板占着的，先摘掉它们。
   suspendPluginShortcuts()
+  suspendColorPickerShortcut()
   const captureShortcut = getPlatformDefaultShortcut()
   // 录制期间额外兜底捕获的平台默认快捷键。
   if (activeRegisteredShortcut === captureShortcut && shortcutRegistered) {
@@ -6267,6 +6280,103 @@ function unregisterPluginShortcutForSender(ownerId: number, payload: unknown): b
   const normalized = normalizePluginShortcut(value)
   if (!normalized) return false
   return releasePluginShortcut(normalized.key, ownerId)
+}
+
+/**
+ * 规范化取色快捷键：只认「至少一个修饰键 + 一个主键」，写不成 Accelerator 的一律当没设。
+ *
+ * 空串是合法状态（用户没配），所以这里只负责挡掉写坏的写法，被占用与否要等真去登记才知道。
+ */
+function normalizeColorPickerShortcut(shortcut?: unknown): string {
+  const value = String(shortcut ?? '').trim()
+  // 设置里存的取色快捷键原文。
+  if (!value) return ''
+  return normalizePluginShortcut(value)?.accelerator || ''
+}
+
+/**
+ * 取色快捷键登记不上时给出可读原因；没配或者能登记上就返回空串。
+ *
+ * 只在「刚按设置登记完」的时刻调用有意义：taken 看的是登记结果，所以调用前得先跑一遍
+ * registerColorPickerShortcut。
+ */
+function getColorPickerShortcutProblem(shortcut: string): 'invalid' | 'reserved' | 'taken' | '' {
+  if (!shortcut) return ''
+  const normalized = normalizePluginShortcut(shortcut)
+  // 设置里那条组合键的规范化形式。
+  if (!normalized) return 'invalid'
+  if (isReservedPluginShortcut(normalized.key)) return 'reserved'
+  return colorPickerShortcutRegistered ? '' : 'taken'
+}
+
+/** 录制应用快捷键期间把取色快捷键也让出来，别把用户按下的组合键抢走。 */
+function suspendColorPickerShortcut(): void {
+  if (!activeColorPickerShortcut || !colorPickerShortcutRegistered) return
+  try {
+    globalShortcut.unregister(activeColorPickerShortcut)
+  } catch {
+    // 系统侧已经不认这条了，登记状态照样要改。
+  }
+  colorPickerShortcutRegistered = false
+}
+
+/** 按设置重新登记取色快捷键；登记不上时把结果和原因交给调用方。 */
+function registerColorPickerShortcut(): { ok: boolean; reason?: 'invalid' | 'reserved' | 'taken' } {
+  if (activeColorPickerShortcut) {
+    try {
+      globalShortcut.unregister(activeColorPickerShortcut)
+    } catch {
+      // 系统侧已经不认这条了，接着按设置重新登记。
+    }
+  }
+  activeColorPickerShortcut = ''
+  colorPickerShortcutRegistered = false
+  const shortcut = readData().settings.colorPickerShortcut
+  // 设置里的取色快捷键。
+  if (!shortcut) return { ok: true }
+  const normalized = normalizePluginShortcut(shortcut)
+  // 设置里那条组合键的规范化形式。
+  if (!normalized) return { ok: false, reason: 'invalid' }
+  if (isReservedPluginShortcut(normalized.key)) return { ok: false, reason: 'reserved' }
+  // 录制应用快捷键期间不抢键位，等录制结束 registerShortcut 再补登记。
+  if (shortcutSuspendedForRecording) return { ok: true }
+  try {
+    colorPickerShortcutRegistered = globalShortcut.register(normalized.accelerator, () => { void runColorPickerShortcut() })
+  } catch {
+    colorPickerShortcutRegistered = false
+  }
+  if (!colorPickerShortcutRegistered) return { ok: false, reason: 'taken' }
+  activeColorPickerShortcut = normalized.accelerator
+  return { ok: true }
+}
+
+/**
+ * 取到颜色之后收尾：复制 HEX 并弹一条系统通知。
+ *
+ * 单独拎出来是为了让烟测能验这一段——取色浮层要人点，跑不了无人值守。
+ */
+function finishColorPickerShortcutPick(hex: string): boolean {
+  if (!hex) return false
+  clipboard.writeText(hex)
+  showSystemNotification('取色面板', '已复制 ' + hex + ' 到剪贴板')
+  return true
+}
+
+/**
+ * 取色快捷键被按下：直接拉起全屏取色浮层，取到就复制，不再惊动主窗体。
+ *
+ * 主窗体收起由取色流程自己负责（pickScreenColorFromScreen 会把它藏起来），这样用户按完热键
+ * 就能直接去别处粘贴；失败（没有屏幕录制权限等）时什么都不弹，面板里能看到状态。
+ */
+async function runColorPickerShortcut(): Promise<void> {
+  if (shortcutSuspendedForRecording) return
+  try {
+    const result = await pickScreenColorFromScreen()
+    // 本次取色结果（null 表示用户取消）。
+    finishColorPickerShortcutPick(result?.sRGBHex ? result.sRGBHex.toUpperCase() : '')
+  } catch {
+    // 抓屏失败或覆盖窗建不起来：静默收场，别在用户正在干别的活时弹报错。
+  }
 }
 
 /**
@@ -7133,6 +7243,109 @@ async function reloadRendererAfterLocalDataSmoke(): Promise<void> {
 }
 
 /**
+ * 验证取色面板那条全局快捷键：登记、录制期让位与录完回收、被占用/保留/非法写法，
+ * 以及取到颜色之后的复制收尾。
+ *
+ * 系统级热键没法在烟测里真按一下（按下去的是人），所以这里验的是「登记这条链」和热键按下之后
+ * 要走的那半截（finishColorPickerShortcutPick）——中间那半截会拉起全屏取色浮层，要人点，跑不了。
+ */
+async function runColorPickerShortcutSmoke(): Promise<Record<string, unknown>> {
+  const problems: string[] = []
+  // 这一轮验出来的问题。
+  const accelerator = 'Control+Alt+Shift+F7'
+  // 主用例的组合键，跟应用自己的呼出键撞不上。
+  const contestedAccelerator = 'Control+Alt+Shift+F6'
+  // 用来验「被别的应用占着」的组合键。
+  const originalShortcut = readData().settings.colorPickerShortcut
+  // 烟测前的取色快捷键，结束时原样还回去。
+  const writeShortcut = (value: string): void => {
+    const data = readData()
+    data.settings.colorPickerShortcut = value
+    writeData(data)
+  }
+  try {
+    // ---- 正常登记 ----
+    writeShortcut(accelerator)
+    registerShortcut()
+    const registeredOnSystem = globalShortcut.isRegistered(accelerator)
+    // 组合键是不是真的进了系统。
+    const acceptedProblem = getColorPickerShortcutProblem(accelerator)
+    // 能登记上时不该报问题。
+    if (!registeredOnSystem || acceptedProblem) problems.push('取色快捷键没有登记成功：' + JSON.stringify({ registeredOnSystem, acceptedProblem }))
+
+    // ---- 录制应用快捷键期间让位，录完回收 ----
+    suspendShortcutForRecording()
+    const releasedForRecording = !globalShortcut.isRegistered(accelerator)
+    // 录制期间系统里还有没有这条组合键。
+    resumeShortcutAfterRecording()
+    const reclaimedAfterRecording = globalShortcut.isRegistered(accelerator)
+    // 录制结束之后有没有补登记回来。
+    if (!releasedForRecording || !reclaimedAfterRecording) problems.push('录制期间没有让位或录完没有回收：' + JSON.stringify({ releasedForRecording, reclaimedAfterRecording }))
+
+    // ---- 取到颜色之后的收尾 ----
+    const copiedHex = '#3B82F6'
+    const copied = finishColorPickerShortcutPick(copiedHex)
+    // 收尾有没有真的复制。
+    const clipboardText = clipboard.readText()
+    if (!copied || clipboardText !== copiedHex) problems.push('取到颜色之后没有复制到剪贴板：' + JSON.stringify({ copied, clipboardText }))
+
+    // ---- 保留写法：应用呼出键与窗口系统菜单 ----
+    const reservedKeys = [readData().settings.shortcut, windowSystemMenuShortcut]
+    // 宿主自己占着的组合键。
+    const reservedProblems = reservedKeys.map((shortcut) => getColorPickerShortcutProblem(shortcut))
+    // 这几条被当成保留键了吗。
+    if (reservedProblems.some((problem) => problem !== 'reserved')) problems.push('宿主自己的快捷键没有被当成保留键：' + JSON.stringify({ reservedKeys, reservedProblems }))
+
+    // ---- 非法写法 ----
+    const invalidProblems = ['F8', 'Control+', 'Foo+K', ''].map((value) => (value ? getColorPickerShortcutProblem(value) : 'empty'))
+    // 写不成 Accelerator 的写法。
+    if (invalidProblems.slice(0, 3).some((problem) => problem !== 'invalid')) problems.push('非法写法没有被挡掉：' + JSON.stringify(invalidProblems))
+
+    // ---- 被别的应用占着 ----
+    try {
+      globalShortcut.register(contestedAccelerator, () => undefined)
+    } catch {
+      // 这一步占不上就说明这条组合键本来就被别的应用拿着，下面照样能验。
+    }
+    writeShortcut(contestedAccelerator)
+    const contestedState = registerColorPickerShortcut()
+    // 让位给别的东西之后再登记的结果。
+    const contestedRejected = contestedState.ok === false && contestedState.reason === 'taken' && !colorPickerShortcutRegistered
+    if (!contestedRejected) problems.push('组合键被占用时没有如实报 taken：' + JSON.stringify(contestedState))
+    try {
+      globalShortcut.unregister(contestedAccelerator)
+    } catch {
+      // 已经掉了就算了。
+    }
+
+    // ---- 清空之后真的注销 ----
+    writeShortcut('')
+    registerShortcut()
+    const releasedAfterClear = !globalShortcut.isRegistered(accelerator)
+    // 清空设置之后系统里还有没有这条组合键。
+    if (!releasedAfterClear) problems.push('清空取色快捷键之后系统里还留着登记')
+
+    return {
+      passed: problems.length === 0,
+      problems,
+      accelerator,
+      registeredOnSystem,
+      releasedForRecording,
+      reclaimedAfterRecording,
+      copiedHex,
+      clipboardText,
+      reservedProblems,
+      invalidProblems,
+      contestedState,
+      releasedAfterClear
+    }
+  } finally {
+    writeShortcut(originalShortcut)
+    registerShortcut()
+  }
+}
+
+/**
  * 输出桌面运行态烟测状态。
  */
 async function emitSmokeStatus(): Promise<void> {
@@ -7144,6 +7357,8 @@ async function emitSmokeStatus(): Promise<void> {
   const pluginActiveWindowSmoke = await runPluginActiveWindowSmoke()
   const pluginShortcutSmoke = await runPluginShortcutSmoke()
   // 插件全局快捷键烟测结果。
+  const colorPickerShortcutSmoke = await runColorPickerShortcutSmoke()
+  // 取色面板全局快捷键烟测结果。
   // 快捷键唤出剪贴板自动搜索烟测结果。
   const pluginFixedHeightSmoke = await runPluginFixedHeightSmoke()
   // 插件固定窗口高度烟测结果。
@@ -7203,7 +7418,7 @@ async function emitSmokeStatus(): Promise<void> {
   const applicationIconSize = nativeImage.createFromPath(applicationIconPath).getSize()
   // 打包运行时实际解出的应用图标尺寸。图标资源没进 files 白名单、或者导出成了 Electron 解不了的
   // 格式时，这里会是 0×0——那时任务栏和托盘都会退回宿主 exe 的图标，界面上看不出报错。
-  const status = { appUserModelId: process.platform === 'win32' ? applicationUserModelId : '', applicationIconSize, windowVisible: isMainWindowPresented(), windowBounds, windowVerticalCenterOffset, windowTopOffset, expectedWindowTopOffset, taskbarHidden: mainWindowSkipsTaskbar, configuredShortcut, windowToggleSmoke, shortcutClipboardSearchSmoke, shortcutClipboardImageHintSmoke, pluginActiveWindowSmoke, pluginShortcutSmoke, pluginFixedHeightSmoke, applicationLaunchHideSmoke, windowRecallAfterBlurSmoke, trayClickToggleSmoke, floatBallSmoke, nativeDialogVisibilitySmoke, restoreVisibilitySmoke, updateDialogVisibilitySmoke, updateVisibilityHandoffSmoke, trayReady: Boolean(tray), trayMenuLabels, shortcutRegistered, applicationCount: applications.length, applicationIconCount, qqApplicationCount, qqApplicationIconCount, qqApplicationPngIconCount, uninstallApplicationCount, rendererSmoke, localDataSmoke }
+  const status = { appUserModelId: process.platform === 'win32' ? applicationUserModelId : '', applicationIconSize, windowVisible: isMainWindowPresented(), windowBounds, windowVerticalCenterOffset, windowTopOffset, expectedWindowTopOffset, taskbarHidden: mainWindowSkipsTaskbar, configuredShortcut, windowToggleSmoke, shortcutClipboardSearchSmoke, shortcutClipboardImageHintSmoke, pluginActiveWindowSmoke, pluginShortcutSmoke, colorPickerShortcutSmoke, pluginFixedHeightSmoke, applicationLaunchHideSmoke, windowRecallAfterBlurSmoke, trayClickToggleSmoke, floatBallSmoke, nativeDialogVisibilitySmoke, restoreVisibilitySmoke, updateDialogVisibilitySmoke, updateVisibilityHandoffSmoke, trayReady: Boolean(tray), trayMenuLabels, shortcutRegistered, applicationCount: applications.length, applicationIconCount, qqApplicationCount, qqApplicationIconCount, qqApplicationPngIconCount, uninstallApplicationCount, rendererSmoke, localDataSmoke }
   // 桌面烟测状态。
   const serializedStatus = JSON.stringify(status)
   // 序列化后的烟测状态。
@@ -9645,6 +9860,17 @@ function registerIpc(): void {
       if (isMainWindowPresented()) mainWindow?.setOpacity(mainWindowTargetOpacity)
       registerShortcut()
       throw new Error('快捷键已被系统或其他应用占用')
+    }
+    // 只在「这一次真的动了取色快捷键」时才拦：别的设置项不该被一条早就失效的取色快捷键永久顶回去。
+    if (data.settings.colorPickerShortcut !== previousSettings.colorPickerShortcut && data.settings.colorPickerShortcut && !colorPickerShortcutRegistered) {
+      const problem = getColorPickerShortcutProblem(data.settings.colorPickerShortcut)
+      // 取色快捷键没占上：整份设置一起回滚，免得用户以为存下来了。
+      data.settings = previousSettings
+      writeData(data)
+      mainWindowTargetOpacity = previousSettings.opacity / 100
+      if (isMainWindowPresented()) mainWindow?.setOpacity(mainWindowTargetOpacity)
+      registerShortcut()
+      throw new Error(problem === 'invalid' ? '取色快捷键写法不合法，至少要一个修饰键' : problem === 'reserved' ? '这个组合键已经是 ToolZen 自己的快捷键' : '取色快捷键已被系统或其他应用占用')
     }
     // 悬浮球放在开机自启之前生效：那一步失败会抛错，但它只回滚 autoLaunch，
     // 悬浮球开关已经落盘了，不该等到下次启动才看见。

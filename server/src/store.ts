@@ -1113,11 +1113,11 @@ function getStoreCatalogSeed(): StoreCatalogItem[] {
     },
     {
       id: 'store-color-picker',
-      name: '取色器',
+      name: '取色面板',
       code: 'color_picker',
-      description: '官方内置插件：打开即全屏取色，取色完成自动复制 HEX 色值。',
+      description: '官方内置插件：一键全屏取色并复制 HEX 色值，可设置全局取色快捷键。',
       author: 'ToolZen Official',
-      version: '1.1.0',
+      version: '1.2.0',
       category: '开发工具',
       downloads: '内置',
       icon: '🎨',
@@ -1127,10 +1127,12 @@ function getStoreCatalogSeed(): StoreCatalogItem[] {
       official: true,
       runtime: 'builtin',
       packageHint: '随客户端内置，无需下载',
-      keywords: ['color', 'eyedropper', 'hex', 'rgb', '取色', '拾色'],
+      keywords: ['color', 'eyedropper', 'hex', 'rgb', '取色', '拾色', '面板'],
       permissions: ['clipboard:write'],
       features: [
+        { name: '取色面板', description: '一键全屏取色，查看最近取色并复制色值', code: 'main' },
         { name: '全屏取色', description: '打开插件直接开始屏幕取色，可取任意窗口颜色', code: 'pick_color', cmds: ['取色', 'color', 'cp'] },
+        { name: '取色快捷键', description: '在面板里录制一个全局快捷键，任意应用中按下即取色并复制' },
         { name: '自动复制', description: '取色完成自动复制 HEX 到剪贴板' }
       ],
       clipboardRules: []

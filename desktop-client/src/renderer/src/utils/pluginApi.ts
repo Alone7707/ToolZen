@@ -401,7 +401,7 @@ export function createPluginApiContext(options: {
         options.closeCurrentPlugin()
         return
       }
-      // 宿主全局监听 Escape 关闭插件工作区（与官方取色器一致的退出方式）。
+      // 宿主全局监听 Escape 关闭插件工作区（与官方取色面板一致的退出方式）。
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
     },
     detachWindow: async (windowOptions = {}) => {

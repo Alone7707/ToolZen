@@ -426,6 +426,8 @@ type PinnedLauncherPayload = Omit<PinnedLauncher, 'id' | 'userId' | 'createdAt'>
 
 type Settings = {
   shortcut: string
+  /** 取色面板的全局取色快捷键（Electron Accelerator）；空串表示没设。 */
+  colorPickerShortcut: string
   theme: 'light' | 'dark' | 'system'
   /** 独立窗口自绘标题栏的风格；缺失或非法时由主进程按本机平台补默认。 */
   titleBarStyle: 'mac' | 'win'

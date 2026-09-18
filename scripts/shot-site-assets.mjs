@@ -13,7 +13,7 @@ import { join, resolve } from 'node:path'
  *   - 每张图前面都跟一条 assert。构图错了的图不会报错，只会安安静静上线一张空白截图，
  *     所以宁可让脚本挂掉。
  *
- * **不拍取色器插件**：utils/screenEyeDropper.ts 在 browserMock 环境下会把 window.EyeDropper
+ * **不拍取色面板插件**：utils/screenEyeDropper.ts 在 browserMock 环境下会把 window.EyeDropper
  * 换成 ScreenEyeDropper，而 browserMock.pickScreenColor 又反过来 new window.EyeDropper()，
  * 两者互相调用形成无限异步递归，渲染进程 100% CPU，capturePage 抓不到稳定帧。
  */

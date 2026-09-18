@@ -5,14 +5,26 @@ import ColorPickerPlugin from './builtin/ColorPickerPlugin.vue'
 import FloatImagePlugin from './builtin/FloatImagePlugin.vue'
 import JsonToolboxPlugin from './builtin/JsonToolboxPlugin.vue'
 
-const props = withDefaults(defineProps<{ pluginCode: string; initialText?: string; detached?: boolean }>(), { initialText: '', detached: false })
+const props = withDefaults(defineProps<{
+  pluginCode: string
+  initialText?: string
+  detached?: boolean
+  /** 本次进入的功能编码（features[].code）：取色面板靠它区分「立即全屏取色」与「开面板」。 */
+  featureCode?: string
+  /** 这个插件当前占用的全局快捷键展示文案（目前只有取色面板用）。 */
+  featureShortcutLabel?: string
+  /** 这个插件是不是正在录全局快捷键。 */
+  isRecordingFeatureShortcut?: boolean
+}>(), { initialText: '', detached: false, featureCode: 'main', featureShortcutLabel: '', isRecordingFeatureShortcut: false })
 // 当前内置插件、初始文本及窗口形态。
 
 const emit = defineEmits<{
   status: [message: string]
   detach: [options: { featureCode: string; initialText: string }]
+  'start-feature-shortcut-recording': []
+  'clear-feature-shortcut': []
 }>()
-// 内置插件状态提示与分离事件。
+// 内置插件状态提示、分离事件与全局快捷键录制请求。
 
 const builtinPluginComponents: Record<string, Component> = {
   json_toolbox: JsonToolboxPlugin,
@@ -41,7 +53,7 @@ const activePlugin = ref<{ requestDetach?: () => void } | null>(null)
  *
  * 顶栏归主窗体所有（PluginFrameBar.vue），双击落在宿主身上，但分离要带走的是插件当下的内容，
  * 只有插件组件自己知道。所以统一契约是插件组件暴露 requestDetach，宿主顺着这条链路调下来，
- * 载荷仍由插件自己组装（emit('detach', …)）。没暴露的插件（取色器 / 悬浮图片）双击不做事。
+ * 载荷仍由插件自己组装（emit('detach', …)）。没暴露的插件（取色面板 / 悬浮图片）双击不做事。
  */
 defineExpose({
   requestDetach: (): void => {
@@ -52,9 +64,22 @@ defineExpose({
 
 <template>
   <div class="builtin-plugin-host">
+    <!-- 取色面板多两个口子：进入时的功能编码，以及它自己那条全局快捷键的录制。 -->
+    <ColorPickerPlugin
+      v-if="selectedComponent && pluginCode === 'color_picker'"
+      ref="activePlugin"
+      :feature-code="featureCode"
+      :shortcut-label="featureShortcutLabel"
+      :is-recording-shortcut="isRecordingFeatureShortcut"
+      :initial-text="initialText"
+      :detached="detached"
+      @status="emit('status', $event)"
+      @start-feature-shortcut-recording="emit('start-feature-shortcut-recording')"
+      @clear-feature-shortcut="emit('clear-feature-shortcut')"
+    />
     <component
       :is="selectedComponent"
-      v-if="selectedComponent"
+      v-else-if="selectedComponent"
       ref="activePlugin"
       :initial-text="initialText"
       :detached="detached"

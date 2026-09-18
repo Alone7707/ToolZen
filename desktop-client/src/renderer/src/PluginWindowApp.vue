@@ -169,6 +169,7 @@ onUnmounted(() => {
         v-else-if="context.pluginType === 'builtin'"
         class="builtin-plugin-page-host"
         :plugin-code="context.pluginCode"
+        :feature-code="context.featureCode || 'main'"
         :initial-text="enterText"
         detached
         @status="setStatus"

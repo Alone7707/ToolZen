@@ -823,7 +823,7 @@ async function run() {
 
     // 顶栏是同一个组件，但插件名 / 副标题 / 能不能分离是逐个插件配的，所以逐个走真实入口过一遍。
     // 两个可分离的插件还各走一条不同的分离链路（编码助手 / 内置插件宿主）。
-    // 取色器进页面就拉起全屏取色浮层，没法在无人值守下点，这里覆盖不到，它与悬浮图片同构。
+    // 取色面板的顶栏由 scripts/smoke-color-panel.mjs 覆盖（走插件入口是面板，不拉浮层）；它走「全屏取色」功能指令进来才会立刻拉起浮层，那条路这里点不了。
     await checkOfficialPlugin(mainSession, { keyword: 'md5', tile: 'MD5', label: '编码助手', title: '编码助手', subtitle: 'MD5 encrypt(MD5加密)', windowTitle: '编码助手' })
     await checkOfficialPlugin(mainSession, { keyword: 'json', tile: 'JSON', label: 'JSON 工具', title: 'JSON', subtitle: '格式化与转换', windowTitle: 'JSON' })
     await checkOfficialPlugin(mainSession, { keyword: '悬浮', tile: '悬浮图片', label: '悬浮图片', title: '悬浮图片', subtitle: '图片置顶' })

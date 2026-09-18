@@ -217,7 +217,7 @@ const remotePluginSubtitle = ref('')
 const builtinWorkspaceSubtitles: Record<string, string> = { json_toolbox: '格式化与转换', color_picker: '屏幕取色', float_image: '图片置顶', ai_chat: '多模型对话' }
 // 内置工作区插件的功能副标题：文案沿用它们各自撤掉的那条工具栏里的浅色标签。
 const detachablePluginCodes = new Set(['encoding_assistant', 'json_toolbox', 'ai_chat'])
-// 支持双击标题栏分离的官方插件；取色器与悬浮图片本来就没有分离能力，双击不做事。
+// 支持双击标题栏分离的官方插件；取色面板与悬浮图片本来就没有分离能力，双击不做事。
 const applicationUpdateState = ref<AppUpdateState>({
   currentVersion: '',
   latestVersion: null,
@@ -250,7 +250,9 @@ const selectedWebDavBackupPath = ref('')
 // 当前选择的 WebDAV 备份文件路径。
 const isRecordingShortcut = ref(false)
 // 快捷键录制状态。
-const settings = reactive<Settings>({ shortcut: getPlatformDefaultShortcut(), theme: 'system', titleBarStyle: 'win', launcherLayout: 'grid', searchHistoryEnabled: true, maxSearchHistory: 100, opacity: 96, sessionResetSeconds: 30, autoLaunch: false, autoUpdate: true, floatBallEnabled: true, floatBallAutoStart: true, apiBaseUrl: import.meta.env.DEV ? 'http://localhost:4392' : 'https://api.toolzen.top', syncEnabled: false, serverToken: '', webdavUrl: '', webdavUsername: '', webdavPassword: '', webdavRemotePath: '/ToolZen/backups' })
+const shortcutRecordingTarget = ref<'app' | 'color_picker'>('app')
+// 这次录的是谁的快捷键：应用自己的呼出键（app），还是取色面板的全局取色快捷键。
+const settings = reactive<Settings>({ shortcut: getPlatformDefaultShortcut(), colorPickerShortcut: '', theme: 'system', titleBarStyle: 'win', launcherLayout: 'grid', searchHistoryEnabled: true, maxSearchHistory: 100, opacity: 96, sessionResetSeconds: 30, autoLaunch: false, autoUpdate: true, floatBallEnabled: true, floatBallAutoStart: true, apiBaseUrl: import.meta.env.DEV ? 'http://localhost:4392' : 'https://api.toolzen.top', syncEnabled: false, serverToken: '', webdavUrl: '', webdavUsername: '', webdavPassword: '', webdavRemotePath: '/ToolZen/backups' })
 // 应用设置。首屏占位值，主进程 loadData 后会被真实设置覆盖，这里也按环境区分免得闪一下错地址。
 const defaultTitleBarStyle = ref<'mac' | 'win'>('win')
 // 本机平台默认的标题栏风格。标题栏风格没有「跟随系统」这一档，恢复默认与选项标注都得靠它。
@@ -1071,8 +1073,9 @@ function toPinnedLauncherPayload(item: LauncherContextItem): PinnedLauncherPaylo
 /**
  * 暂停当前全局快捷键并开始录制。
  */
-async function startShortcutRecording(): Promise<void> {
+async function startShortcutRecording(target: 'app' | 'color_picker' = 'app'): Promise<void> {
   if (isRecordingShortcut.value) return
+  shortcutRecordingTarget.value = target
   isRecordingShortcut.value = true
   try {
     const suspended = await window.toolzen.suspendGlobalShortcut()
@@ -1081,6 +1084,7 @@ async function startShortcutRecording(): Promise<void> {
     setStatus('请按下快捷键组合，Esc 取消')
   } catch (error) {
     isRecordingShortcut.value = false
+    shortcutRecordingTarget.value = 'app'
     await window.toolzen.resumeGlobalShortcut()
     setStatus(error instanceof Error ? error.message : '快捷键录制启动失败')
   }
@@ -1093,6 +1097,7 @@ async function stopShortcutRecording(): Promise<void> {
   const wasRecording = isRecordingShortcut.value
   // 停止前是否处于录制状态。
   isRecordingShortcut.value = false
+  shortcutRecordingTarget.value = 'app'
   if (wasRecording) await window.toolzen.resumeGlobalShortcut()
 }
 
@@ -1179,6 +1184,10 @@ async function recordShortcutFromEvent(event: KeyboardEvent): Promise<void> {
  * 保存录制得到的快捷键并恢复全局监听。
  */
 async function saveRecordedShortcut(shortcut: string): Promise<void> {
+  if (shortcutRecordingTarget.value === 'color_picker') {
+    await saveColorPickerShortcut(shortcut)
+    return
+  }
   const previousShortcut = settings.shortcut
   // 保存前的快捷键，用于注册失败时恢复。
   settings.shortcut = shortcut
@@ -1190,6 +1199,44 @@ async function saveRecordedShortcut(shortcut: string): Promise<void> {
     settings.shortcut = previousShortcut
     await window.toolzen.resumeGlobalShortcut()
     setStatus(error instanceof Error ? error.message : '快捷键保存失败')
+  }
+}
+
+/**
+ * 保存取色面板录制的全局取色快捷键。
+ *
+ * 登记由主进程按设置来做，登记不上时它会整份回滚并抛出可读原因，这里只负责把本地设置还原。
+ */
+async function saveColorPickerShortcut(shortcut: string): Promise<void> {
+  const previousShortcut = settings.colorPickerShortcut
+  // 保存前的取色快捷键，用于注册失败时恢复。
+  settings.colorPickerShortcut = shortcut
+  isRecordingShortcut.value = false
+  shortcutRecordingTarget.value = 'app'
+  try {
+    await saveSettings()
+    setStatus('取色快捷键已生效：' + formatShortcutLabel(shortcut))
+  } catch (error) {
+    settings.colorPickerShortcut = previousShortcut
+    await window.toolzen.resumeGlobalShortcut()
+    setStatus(error instanceof Error ? error.message : '取色快捷键保存失败')
+  }
+}
+
+/**
+ * 清除取色面板的全局取色快捷键。
+ */
+async function clearColorPickerShortcut(): Promise<void> {
+  if (!settings.colorPickerShortcut) return
+  const previousShortcut = settings.colorPickerShortcut
+  // 清除前的取色快捷键，用于失败时恢复。
+  settings.colorPickerShortcut = ''
+  try {
+    await saveSettings()
+    setStatus('已取消取色快捷键')
+  } catch (error) {
+    settings.colorPickerShortcut = previousShortcut
+    setStatus(error instanceof Error ? error.message : '取色快捷键取消失败')
   }
 }
 
@@ -4619,9 +4666,14 @@ onUnmounted(() => {
           ref='pluginWorkspaceRef'
           class='builtin-plugin-page-host'
           :plugin-code='selectedPlugin.code'
+          :feature-code='remotePluginEnterAction?.code || "main"'
+          :feature-shortcut-label='formatShortcutLabel(settings.colorPickerShortcut)'
+          :is-recording-feature-shortcut='isRecordingShortcut && shortcutRecordingTarget === "color_picker"'
           :initial-text='remotePluginSeedText'
           @detach='detachBuiltinPlugin'
           @status='setStatus'
+          @start-feature-shortcut-recording='startShortcutRecording("color_picker")'
+          @clear-feature-shortcut='clearColorPickerShortcut'
         />
         <RemotePluginHost
           v-else-if='isSelectedRemoteVuePlugin() && selectedPlugin'
