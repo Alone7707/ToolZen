@@ -376,7 +376,8 @@ async function run() {
           assert(status.rendererSmoke.recentFirstRowHeight <= 104, 'launcher tiles exceed the compact reference size')
           // 网格改为 8 列按 1fr 均分（824px / 8 ≈ 103px），不再是固定 104px。
           assert(status.rendererSmoke.recentTileWidth > 0 && status.rendererSmoke.recentTileWidth <= 104, 'launcher tile width does not match the fluid 8-column reference size')
-          assert(Math.abs(status.rendererSmoke.recentIconWidth - 48) <= 1, 'launcher icon width does not match the compact reference size')
+          // 主界面瓦片图标由 48px 收一号到 44px（瓦片本身仍是 95px，行高不变）。
+          assert(Math.abs(status.rendererSmoke.recentIconWidth - 44) <= 1, 'launcher icon width does not match the compact reference size')
           assert(Math.abs(status.rendererSmoke.recentColumnGap - 8) <= 1, 'launcher column spacing does not match the current grid reference')
           assert(status.rendererSmoke.recentCollapsedHeight <= status.rendererSmoke.recentFirstRowHeight + 1, 'recent list does not default to one row')
           assert(status.rendererSmoke.recentScrollHeight > status.rendererSmoke.recentCollapsedHeight, 'recent overflow content was not clipped')

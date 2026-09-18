@@ -8568,8 +8568,10 @@ body,
 .icon-result-tile .tile-icon,
 .icon-result-tile .tile-image {
   display: block;
-  width: 48px;
-  height: 48px;
+  /* 主界面瓦片图标收一号（48 → 44）：95px 的瓦片里图标原来几乎顶满，缩一点留出呼吸感，
+     瓦片高度由 min-height: 95px 钉住，行高与收起/展开那套计算都不用跟着动。 */
+  width: 44px;
+  height: 44px;
   aspect-ratio: 1 / 1;
   border-radius: 14px;
   transition: transform 200ms var(--launcher-ease-out);
@@ -8619,7 +8621,8 @@ body,
   align-items: center;
   justify-content: center;
   color: #ffffff;
-  font-size: 18px;
+  /* 字母图标跟着图标框一起收一号，保持字母与方框的比例。 */
+  font-size: 17px;
   font-weight: 600;
   background: linear-gradient(150deg, #72b9f2, #4b69d8);
   border: 0;
