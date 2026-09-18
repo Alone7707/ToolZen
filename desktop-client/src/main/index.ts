@@ -3396,6 +3396,26 @@ function buildScreenPickOverlayHtml(): string {
     'const sampleContext=sampleCanvas.getContext("2d");',
     '/* 局部像素画布的绘制上下文。 */',
     "const hexLabel=document.getElementById('hex');",
+    'const zoomSize=132;',
+    '/* 放大镜里采样画布的边长。 */',
+    'const loupeHeight=zoomSize+18;',
+    '/* 放大镜整体高度：画布 + 底部色值条。 */',
+    'const loupeGap=24;',
+    '/* 放大镜与光标之间留出的距离。 */',
+    "const gridShadowColor='rgba(0,0,0,.42)';",
+    "const gridLightColor='rgba(255,255,255,.5)';",
+    '/* 网格线两层颜色：先压深色再错开一像素压浅色，白底黑底各有一层看得见。 */',
+    "const markerDarkColor='rgba(0,0,0,.85)';",
+    "const markerLightColor='rgba(255,255,255,.95)';",
+    '/* 中心像素标记的外圈深色与内圈浅色。 */',
+    'const deviceRatio=Math.max(1,window.devicePixelRatio||1);',
+    '/* 屏幕缩放比：1.25 / 1.5 / 1.75 这种小数也要认。 */',
+    'const canvasPixelSize=Math.max(zoomSize,Math.round(zoomSize*deviceRatio));',
+    '/* 画布后备像素边长：按物理像素开，高分屏上放大镜才是清晰的。 */',
+    'zoom.width=canvasPixelSize;',
+    'zoom.height=canvasPixelSize;',
+    "zoom.style.width=zoomSize+'px';",
+    "zoom.style.height=zoomSize+'px';",
     "let currentHex='';",
     'let latestPointer=null;',
     'let sampleScheduled=false;',
@@ -3410,15 +3430,44 @@ function buildScreenPickOverlayHtml(): string {
     'sampleContext.putImageData(imageData,0,0);',
     'currentHex=sample.hex;',
     'hexLabel.textContent=sample.hex;',
+    'const columns=sample.width;',
+    'const rows=sample.height;',
+    '/* 采样块的列数与行数。 */',
+    'const cell=canvasPixelSize/columns;',
+    '/* 放大镜里每个采样像素占的物理像素边长。 */',
+    'const lineWidth=Math.max(1,Math.round(canvasPixelSize/zoomSize));',
+    '/* 网格线宽：至少 1 个物理像素，高分屏上也不至于细成一条灰影。 */',
+    'const lineOffset=lineWidth%2===0?0:.5;',
+    '/* 奇数线宽错开半个像素，线才不会糊成两像素。 */',
     'zctx.imageSmoothingEnabled=false;',
-    'zctx.clearRect(0,0,110,110);',
-    'zctx.drawImage(sampleCanvas,0,0,sample.width,sample.height,0,0,110,110);',
-    "zctx.strokeStyle='rgba(255,255,255,.9)';",
-    'zctx.strokeRect(50,50,10,10);',
-    'const left=clientX+150>window.innerWidth?clientX-134:clientX+24;',
-    'const top=clientY+160>window.innerHeight?clientY-150:clientY+24;',
+    'zctx.clearRect(0,0,canvasPixelSize,canvasPixelSize);',
+    'zctx.drawImage(sampleCanvas,0,0,columns,rows,0,0,canvasPixelSize,canvasPixelSize);',
+    'zctx.lineWidth=lineWidth;',
+    'zctx.strokeStyle=gridShadowColor;',
+    'zctx.beginPath();',
+    'for(let column=1;column<columns;column+=1){const x=Math.round(column*cell)+lineOffset;zctx.moveTo(x,0);zctx.lineTo(x,canvasPixelSize);}',
+    'for(let row=1;row<rows;row+=1){const y=Math.round(row*cell)+lineOffset;zctx.moveTo(0,y);zctx.lineTo(canvasPixelSize,y);}',
+    'zctx.stroke();',
+    'zctx.strokeStyle=gridLightColor;',
+    'zctx.beginPath();',
+    'for(let column=1;column<columns;column+=1){const x=Math.round(column*cell)+lineWidth+lineOffset;zctx.moveTo(x,0);zctx.lineTo(x,canvasPixelSize);}',
+    'for(let row=1;row<rows;row+=1){const y=Math.round(row*cell)+lineWidth+lineOffset;zctx.moveTo(0,y);zctx.lineTo(canvasPixelSize,y);}',
+    'zctx.stroke();',
+    'const markerColumn=Number.isFinite(sample.centerX)?sample.centerX:Math.floor(columns/2);',
+    'const markerRow=Number.isFinite(sample.centerY)?sample.centerY:Math.floor(rows/2);',
+    '/* 中心像素在采样块里的下标。 */',
+    'const markerLeft=Math.round(markerColumn*cell);',
+    'const markerTop=Math.round(markerRow*cell);',
+    'zctx.lineWidth=lineWidth*2;',
+    'zctx.strokeStyle=markerDarkColor;',
+    'zctx.strokeRect(markerLeft-lineWidth,markerTop-lineWidth,cell+lineWidth*2,cell+lineWidth*2);',
+    'zctx.lineWidth=lineWidth;',
+    'zctx.strokeStyle=markerLightColor;',
+    'zctx.strokeRect(markerLeft-lineWidth/2,markerTop-lineWidth/2,cell+lineWidth,cell+lineWidth);',
+    'const left=clientX+zoomSize+loupeGap>window.innerWidth?clientX-zoomSize-loupeGap:clientX+loupeGap;',
+    'const top=clientY+loupeHeight+loupeGap>window.innerHeight?clientY-loupeHeight-loupeGap:clientY+loupeGap;',
     "loupe.style.transform='translate('+left+'px,'+top+'px)';",
-    "loupe.style.display='block';",
+    "loupe.style.display='flex';",
     '}',
     'async function requestSample(){',
     'sampleScheduled=false;',
@@ -3462,11 +3511,11 @@ function buildScreenPickOverlayHtml(): string {
   return [
     '<!DOCTYPE html><html><head><meta charset="utf-8"><style>',
     'html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:transparent;cursor:crosshair;}',
-    '#loupe{position:fixed;left:0;top:0;display:none;pointer-events:none;border:2px solid rgba(255,255,255,.9);border-radius:10px;overflow:hidden;box-shadow:0 4px 16px rgba(0,0,0,.45);}',
-    '#zoom{display:block;width:110px;height:110px;image-rendering:pixelated;background:#000;}',
-    '#hex{position:absolute;left:0;right:0;bottom:0;padding:2px 0;font:12px/16px monospace;text-align:center;color:#fff;background:rgba(0,0,0,.6);}',
+    '#loupe{position:fixed;left:0;top:0;display:none;flex-direction:column;pointer-events:none;border-radius:10px;overflow:hidden;box-shadow:0 0 0 1px rgba(0,0,0,.62),0 0 0 2px rgba(255,255,255,.85),0 6px 22px rgba(0,0,0,.45);}',
+    '#zoom{display:block;flex:0 0 auto;image-rendering:pixelated;background:#000;}',
+    '#hex{flex:0 0 auto;height:18px;font:600 12px/18px ui-monospace,SFMono-Regular,Consolas,monospace;letter-spacing:.04em;text-align:center;color:#fff;background:rgba(16,16,20,.94);text-shadow:0 1px 2px rgba(0,0,0,.6);}',
     '</style></head><body>',
-    '<div id="loupe"><canvas id="zoom" width="110" height="110"></canvas><span id="hex">#000000</span></div>',
+    '<div id="loupe"><canvas id="zoom"></canvas><span id="hex">#000000</span></div>',
     `<script>${script}</script></body></html>`
   ].join('')
 }
@@ -3628,7 +3677,7 @@ async function captureScreenPickSources(displays: Display[], hideSettled: Promis
 /**
  * 读取覆盖窗光标附近的像素块，返回放大镜图像与中心颜色。
  */
-function sampleScreenPick(contentsId: number, payload: { x?: unknown; y?: unknown }): { width: number; height: number; rgba: Buffer; hex: string } | null {
+function sampleScreenPick(contentsId: number, payload: { x?: unknown; y?: unknown }): { width: number; height: number; rgba: Buffer; hex: string; centerX: number; centerY: number } | null {
   const target = screenPickSources.get(contentsId)
   // 当前覆盖窗口对应的屏幕截图来源。
   if (!target) return null
@@ -3672,7 +3721,8 @@ function sampleScreenPick(contentsId: number, payload: { x?: unknown; y?: unknow
   // 中心像素在 RGBA 数组中的偏移量。
   const hex = `#${rgba[centerOffset].toString(16).padStart(2, '0')}${rgba[centerOffset + 1].toString(16).padStart(2, '0')}${rgba[centerOffset + 2].toString(16).padStart(2, '0')}`.toUpperCase()
   // 中心像素对应的六位 HEX 色值。
-  return { width: cropWidth, height: cropHeight, rgba, hex }
+  // 贴边采样时裁剪块会往回收，中心像素不一定落在正中间那一格，所以把下标一并交给放大镜。
+  return { width: cropWidth, height: cropHeight, rgba, hex, centerX: sampleX, centerY: sampleY }
 }
 
 /**

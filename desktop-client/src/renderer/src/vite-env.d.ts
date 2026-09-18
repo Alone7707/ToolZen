@@ -745,8 +745,8 @@ type ToolZenApi = {
   screenToDipRect: (rect: PluginScreenRect) => Promise<PluginScreenRect>
   /** 将 DIP 矩形转换为屏幕像素矩形。 */
   dipToScreenRect: (rect: PluginScreenRect) => Promise<PluginScreenRect>
-  /** 读取取色覆盖窗当前光标附近的小块像素（仅覆盖窗使用）。 */
-  sampleScreenPick: (payload: { x: number; y: number }) => Promise<{ width: number; height: number; rgba: Uint8Array; hex: string } | null>
+  /** 读取取色覆盖窗当前光标附近的小块像素（仅覆盖窗使用）；centerX/centerY 是中心像素在采样块里的下标。 */
+  sampleScreenPick: (payload: { x: number; y: number }) => Promise<{ width: number; height: number; rgba: Uint8Array; hex: string; centerX: number; centerY: number } | null>
   /** 接收取色截图就绪、清理状态与首帧光标位置（仅覆盖窗使用）。 */
   onScreenPickState: (callback: (state: { ready: boolean; x?: number; y?: number }) => void) => () => void
   /** 取色覆盖窗回传取色结果（仅覆盖窗使用）。 */

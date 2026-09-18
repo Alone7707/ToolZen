@@ -30,6 +30,7 @@
     "smoke:ai-draft": "pnpm --filter desktop-client build && electron scripts/smoke-ai-chat-send-draft.mjs",
     "smoke:clipboard-hint": "pnpm --filter desktop-client build && electron scripts/smoke-clipboard-image-hint.mjs",
     "smoke:color-panel": "pnpm --filter desktop-client build && electron scripts/smoke-color-panel.mjs",
+    "smoke:pick-loupe": "node scripts/smoke-screen-pick-loupe.mjs",
     "shot:developer": "pnpm --filter desktop-client build && electron scripts/shot-developer-panel.mjs",
     "shot:feedback": "pnpm --filter desktop-client build && electron scripts/shot-feedback-panel.mjs",
     "shot:donation": "pnpm --filter desktop-client build && electron scripts/shot-donation-panel.mjs",
