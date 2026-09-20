@@ -1010,7 +1010,12 @@ export async function listProviderModels(provider) {
   const response = await request(url, { method: 'GET', headers })
   if (!response.ok) {
     const detail = await readHttpError(response)
-    throw new AIError(`${detail}(该地址可能需要额外的鉴权参数,也可直接手动维护模型)`)
+    // 把实际用的地址与密钥面貌带上：这类 401 常见原因是「地址与密钥来自两个不同的服务」配错了一对，
+    // 光看服务端那句 missing or invalid API key 分辨不出来，只能靠对比这两项。
+    const keyHint = key ? `${key.slice(0, 8)}…${key.slice(-4)}` : '未填写'
+    throw new AIError(
+      `${detail}(用 ${url} 与密钥 ${keyHint} 请求返回 ${response.status}；请确认地址与密钥来自同一个服务，也可直接手动维护模型)`
+    )
   }
 
   let json = null
