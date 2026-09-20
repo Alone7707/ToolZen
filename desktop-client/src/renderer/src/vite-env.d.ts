@@ -362,6 +362,25 @@ type PluginFileExistsResult = { ok: boolean; exists: boolean[]; code?: PluginFil
 /** 登记授权路径的结果。 */
 type PluginFileGrantResult = { ok: boolean; granted: string[]; rejected: Array<{ path: string; reason: string }> }
 
+/** 交给主进程代发的一次请求。 */
+type PluginNetworkFetchPayload = {
+  /** 目标地址，只接受 http / https。 */
+  url: string
+  /** 已经大写的 HTTP 方法。 */
+  method: string
+  /** 请求头，按 [名, 值] 成对传，避免同名头被对象覆盖。 */
+  headers: Array<[string, string]>
+  /** 请求体；只支持字符串，插件自己序列化。 */
+  body: string
+  /** 等待响应头的上限（毫秒）；不填由宿主给默认值。 */
+  timeoutMs?: number
+}
+
+/** 主进程开始代发的结果：响应头先回，body 之后按事件推。 */
+type PluginNetworkFetchStart =
+  | { ok: true; id: string; status: number; statusText: string; headers: Array<[string, string]> }
+  | { ok: false; code: string; message: string }
+
 /** 插件屏幕坐标点。 */
 type PluginScreenPoint = { x: number; y: number }
 
@@ -895,6 +914,16 @@ type ToolZenApi = {
   fileReveal: (path: string) => Promise<boolean>
   /** 把一批路径登记进本次会话的授权范围。 */
   fileGrant: (paths: string[]) => Promise<PluginFileGrantResult>
+  /** 交给主进程代发一次网络请求（不受 CORS 限制）；立刻返回本次请求 id，body 通过 onNetworkFetchChunk 陆续推来。 */
+  networkFetchStart: (payload: PluginNetworkFetchPayload) => Promise<PluginNetworkFetchStart>
+  /** 中断一次代发请求；已经结束时返回 false。 */
+  networkFetchAbort: (id: string) => Promise<boolean>
+  /** 订阅代发请求的响应分块；返回取消订阅函数。 */
+  onNetworkFetchChunk: (callback: (payload: { id: string; chunk: Uint8Array }) => void) => () => void
+  /** 订阅代发请求正常结束；返回取消订阅函数。 */
+  onNetworkFetchEnd: (callback: (payload: { id: string }) => void) => () => void
+  /** 订阅代发请求失败或中断；返回取消订阅函数。 */
+  onNetworkFetchError: (callback: (payload: { id: string; code: string; message: string }) => void) => () => void
   /** 快捷键唤出时剪贴板里的文件路径；没有文件时回一个空数组，用来收掉上一次的候选。 */
   onShortcutClipboardFileCandidate: (callback: (paths: string[]) => void) => () => void
   /** 播放系统提示音。 */

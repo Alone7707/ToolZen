@@ -5,6 +5,9 @@ import { onBeforeUnmount, onMounted, watch } from 'vue'
 // 那个目录刻意不叫 lib：实测在 src 下名为 lib 的目录会让 vue-tsc 解析不出同级 .vue 的类型声明，
 // 引用它的组件一律报「找不到模块」，换个名字即恢复正常。
 import { state, init, flush, pushDraftText, syncPlatform } from './core/store'
+// 网络请求交给宿主主进程代发：插件在渲染层直连会被同源策略挡住（自建网关普遍不给 CORS 头）。
+import { setHostFetch } from './core/providers'
+import { createHostNetworkFetch } from '../../../../utils/hostNetworkFetch'
 import { setToastApi } from './core/toast'
 import ChatView from './components/ChatView.vue'
 import ImagePanel from './components/ImagePanel.vue'
@@ -29,6 +32,10 @@ onMounted(() => {
   // 内置插件直接用 window.toolzen：与远程插件拿到的是同一套能力，只是不必再经 props 转发一层。
   const host = typeof window !== 'undefined' ? window.toolzen : null
   init(host)
+  // 内置插件拿到的 window.toolzen 是原始桥接，上面没有 api.network，所以这里自己建一份代发实现
+  // （与远程插件的 api.network.fetch 共用同一份代码）。浏览器预览里没有主进程、也没有这些桥接方法，
+  // 这时交回浏览器 fetch，插件的行为与之前一致。
+  setHostFetch(typeof host?.networkFetchStart === 'function' ? createHostNetworkFetch(() => true) : null)
   // 每次进来都回到对话页。上次离开时可能停在设置或生图上，重新进来还停在那儿，
   // 看起来就像「没退出去」——插件本身没有「上次看到哪」这回事。
   state.view = 'chat'

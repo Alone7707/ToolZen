@@ -348,7 +348,7 @@ function handleUninstall(item: StorePluginItem): void {
 const permissionDescriptions: Record<string, string> = {
   'clipboard:read': '读取系统剪贴板内容',
   'clipboard:write': '写入系统剪贴板（复制结果）',
-  'network:fetch': '访问网络接口（fetch 请求）',
+  'network:fetch': '代发网络请求（由宿主发出，不受跨域限制）',
   'file:dialog': '打开系统文件选择或保存对话框',
   'file:read': '读取文件信息（名称、大小、修改时间）',
   'file:write': '重命名文件（仅限用户交给插件的文件）'

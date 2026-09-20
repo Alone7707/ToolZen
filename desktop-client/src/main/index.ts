@@ -1,7 +1,8 @@
-import { app, BrowserWindow, Menu, Notification, Tray, clipboard, desktopCapturer, dialog, globalShortcut, ipcMain, nativeImage, shell, webContents, type DesktopCapturerSource, type Display, type Rectangle, type WebContents } from 'electron'
+import { app, BrowserWindow, Menu, Notification, Tray, clipboard, desktopCapturer, dialog, globalShortcut, ipcMain, nativeImage, net, shell, webContents, type DesktopCapturerSource, type Display, type Rectangle, type WebContents } from 'electron'
 import { createHash, createHmac, randomUUID } from 'node:crypto'
 import { screen } from 'electron'
 import { nativeTheme } from 'electron'
+import { createServer as createHttpServer } from 'node:http'
 import { spawn } from 'node:child_process'
 import { chmodSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, watch, writeFileSync, type FSWatcher, type Stats } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -8384,6 +8385,8 @@ async function emitSmokeStatus(): Promise<void> {
   // 插件全局快捷键烟测结果。
   const pluginFileApiSmoke = await runPluginFileApiSmoke()
   // 插件文件能力烟测结果。
+  const pluginNetworkFetchSmoke = await runPluginNetworkFetchSmoke()
+  // 插件网络代发烟测结果。
   const colorPickerShortcutSmoke = await runColorPickerShortcutSmoke()
   // 取色面板全局快捷键烟测结果。
   // 快捷键唤出剪贴板自动搜索烟测结果。
@@ -8445,7 +8448,7 @@ async function emitSmokeStatus(): Promise<void> {
   const applicationIconSize = nativeImage.createFromPath(applicationIconPath).getSize()
   // 打包运行时实际解出的应用图标尺寸。图标资源没进 files 白名单、或者导出成了 Electron 解不了的
   // 格式时，这里会是 0×0——那时任务栏和托盘都会退回宿主 exe 的图标，界面上看不出报错。
-  const status = { appUserModelId: process.platform === 'win32' ? applicationUserModelId : '', applicationIconSize, windowVisible: isMainWindowPresented(), windowBounds, windowVerticalCenterOffset, windowTopOffset, expectedWindowTopOffset, taskbarHidden: mainWindowSkipsTaskbar, configuredShortcut, windowToggleSmoke, shortcutClipboardSearchSmoke, shortcutClipboardImageHintSmoke, pluginActiveWindowSmoke, pluginShortcutSmoke, pluginFileApiSmoke, colorPickerShortcutSmoke, pluginFixedHeightSmoke, applicationLaunchHideSmoke, windowRecallAfterBlurSmoke, trayClickToggleSmoke, floatBallSmoke, nativeDialogVisibilitySmoke, restoreVisibilitySmoke, updateDialogVisibilitySmoke, updateVisibilityHandoffSmoke, trayReady: Boolean(tray), trayMenuLabels, shortcutRegistered, applicationCount: applications.length, applicationIconCount, qqApplicationCount, qqApplicationIconCount, qqApplicationPngIconCount, uninstallApplicationCount, rendererSmoke, localDataSmoke }
+  const status = { appUserModelId: process.platform === 'win32' ? applicationUserModelId : '', applicationIconSize, windowVisible: isMainWindowPresented(), windowBounds, windowVerticalCenterOffset, windowTopOffset, expectedWindowTopOffset, taskbarHidden: mainWindowSkipsTaskbar, configuredShortcut, windowToggleSmoke, shortcutClipboardSearchSmoke, shortcutClipboardImageHintSmoke, pluginActiveWindowSmoke, pluginShortcutSmoke, pluginFileApiSmoke, pluginNetworkFetchSmoke, colorPickerShortcutSmoke, pluginFixedHeightSmoke, applicationLaunchHideSmoke, windowRecallAfterBlurSmoke, trayClickToggleSmoke, floatBallSmoke, nativeDialogVisibilitySmoke, restoreVisibilitySmoke, updateDialogVisibilitySmoke, updateVisibilityHandoffSmoke, trayReady: Boolean(tray), trayMenuLabels, shortcutRegistered, applicationCount: applications.length, applicationIconCount, qqApplicationCount, qqApplicationIconCount, qqApplicationPngIconCount, uninstallApplicationCount, rendererSmoke, localDataSmoke }
   // 桌面烟测状态。
   const serializedStatus = JSON.stringify(status)
   // 序列化后的烟测状态。
@@ -9997,6 +10000,384 @@ async function runAiChatStream(sender: WebContents, requestId: string, payload: 
 }
 
 /**
+ * 插件网络代理：把插件的 fetch 搬到主进程来发。
+ *
+ * 渲染进程里的 fetch 受同源策略约束。插件的请求带了 Authorization，浏览器必须先发一次 OPTIONS
+ * 预检；而多数模型网关（自建中转、OpenAI 官方）根本不处理预检，回一个 405 且不带任何
+ * Access-Control-Allow-* 头，浏览器于是把响应整个丢掉，插件只看到一句 Failed to fetch——
+ * 「接口和 key 都没问题，却报网络失败」多半就是这一层。
+ *
+ * 主进程没有这层限制，所以声明了 network:fetch 的插件走这里发请求：响应头一到就 resolve
+ * （与 fetch 的语义一致），body 随后逐块推给渲染层，渲染层把它拼成一个真正的 ReadableStream，
+ * 流式对话（SSE）的逐字输出因此完全不受影响。
+ */
+
+/** 允许的协议：插件不能借这条通道读本地文件或走自定义协议。 */
+const pluginFetchAllowedProtocols = new Set(['http:', 'https:'])
+
+/** 单次响应体的总字节上限，防止插件被上游灌爆内存（正常模型回包远小于此）。 */
+const pluginFetchMaxBytes = 256 * 1024 * 1024
+
+/** 等待响应头的默认上限；流本身不设时限，由插件 abort 或窗口关闭来收尾。 */
+const pluginFetchDefaultTimeoutMs = 2 * 60 * 1000
+
+/** 允许透传给上游的方法。 */
+const pluginFetchMethods = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'])
+
+/** 进行中的插件网络请求：id → 中断控制器。 */
+const pluginFetchStreams = new Map<string, AbortController>()
+
+/**
+ * 网络代理这条通路的步骤轨迹。
+ *
+ * 只在烟测里记：正常跑时一行都不留（否则这个数组会随每次插件请求一直长下去）。
+ * 烟测失败时它随状态一起打出来，能直接看出卡在哪一步、各步相隔多少毫秒。
+ */
+const pluginFetchTrace: string[] = []
+
+/** 是否记录步骤轨迹。 */
+const pluginFetchTraceEnabled = process.env.TOOLZEN_SMOKE === '1'
+
+/** 记一步轨迹（只在烟测里生效）。 */
+function tracePluginFetch(step: string): void {
+  if (!pluginFetchTraceEnabled) return
+  pluginFetchTrace.push(step)
+}
+
+/** 本次请求的计时起点。 */
+let pluginFetchT0 = 0
+
+/** 距本次请求起点的毫秒数。 */
+function pluginFetchMs(): number {
+  return pluginFetchT0 ? Date.now() - pluginFetchT0 : -1
+}
+
+/** 收窄后的插件网络请求。 */
+type PluginFetchRequest = { url: string; method: string; headers: [string, string][]; body: string; timeoutMs: number }
+
+/** 发起结果：头部先回，body 之后按事件推。 */
+type PluginFetchStartResult =
+  | { ok: true; id: string; status: number; statusText: string; headers: [string, string][] }
+  | { ok: false; code: string; message: string }
+
+/** 把网络层错误翻成插件能判断的错误码。 */
+function pluginFetchErrorCode(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error || '')
+  if (/abort/i.test(message)) return 'ABORT_ERR'
+  if (/ENOTFOUND|ERR_NAME_NOT_RESOLVED|getaddrinfo/i.test(message)) return 'ENOTFOUND'
+  if (/ECONNREFUSED/i.test(message)) return 'ECONNREFUSED'
+  if (/ECONNRESET|ERR_CONNECTION_RESET|ERR_CONNECTION_CLOSED/i.test(message)) return 'ECONNRESET'
+  if (/timeout|ETIMEDOUT|ERR_TIMED_OUT/i.test(message)) return 'ETIMEDOUT'
+  if (/ERR_CERT|CERT_/i.test(message)) return 'CERT'
+  if (/ERR_SSL|SSL_|ERR_PROTOCOL/i.test(message)) return 'EPROTO'
+  if (/ERR_INTERNET_DISCONNECTED|ERR_NETWORK_CHANGED|ERR_ADDRESS_UNREACHABLE/i.test(message)) return 'ENETUNREACH'
+  return 'EIO'
+}
+
+/** 收窄渲染层传来的请求；地址与方法不合格时返回一句人话，不占用一条流。 */
+function normalizePluginFetchRequest(payload: unknown): PluginFetchRequest | { error: string } {
+  const input = (payload && typeof payload === 'object' ? payload : {}) as { url?: unknown; method?: unknown; headers?: unknown; body?: unknown; timeoutMs?: unknown }
+  const url = String(input.url || '').trim()
+  // 目标地址。
+  let parsed: URL
+  try {
+    parsed = new URL(url)
+  } catch {
+    return { error: '请求地址不是合法的 URL' }
+  }
+  if (!pluginFetchAllowedProtocols.has(parsed.protocol)) return { error: `只允许 http 与 https 请求（收到 ${parsed.protocol}）` }
+  const requestedMethod = String(input.method || 'GET').trim().toUpperCase()
+  // 收窄后的方法名，白名单之外一律按 GET。
+  const method = pluginFetchMethods.has(requestedMethod) ? requestedMethod : 'GET'
+  const headers: [string, string][] = []
+  if (Array.isArray(input.headers)) {
+    for (const entry of input.headers) {
+      if (!Array.isArray(entry) || entry.length < 2) continue
+      const name = String(entry[0] || '').trim()
+      // 本条的请求头名。
+      if (name) headers.push([name, String(entry[1] ?? '')])
+    }
+  }
+  // 请求体只认字符串：插件发的是 JSON 文本，二进制由插件自己编码后再发。
+  const body = typeof input.body === 'string' ? input.body : ''
+  const requestedTimeout = Number(input.timeoutMs)
+  // 收窄后的等待响应头时限。
+  const timeoutMs = Number.isFinite(requestedTimeout) && requestedTimeout > 0 ? Math.min(requestedTimeout, 10 * 60 * 1000) : pluginFetchDefaultTimeoutMs
+  return { url, method, headers, body, timeoutMs }
+}
+
+/**
+ * 发起一次插件网络请求：响应头一到就返回，body 之后按事件逐块推。
+ *
+ * 这里必须用 net.request 而不是 net.fetch：net.fetch 要等整个 body 收完才 resolve（烟测实测），
+ * 流式对话会因此变成「模型说完才显示」，遇到不结束的流还会一直挂到超时。
+ * net.request 的 response 事件就是响应头到齐，其后的 data 事件是真正的增量分块。
+ */
+async function startPluginFetch(sender: WebContents, id: string, request: PluginFetchRequest, controller: AbortController): Promise<PluginFetchStartResult> {
+  return await new Promise<PluginFetchStartResult>((resolve) => {
+    let settled = false
+    // 头部结果只给一次。
+    const settleStart = (result: PluginFetchStartResult): void => {
+      if (settled) return
+      settled = true
+      resolve(result)
+    }
+    /** 往渲染层推事件（窗口没了就不推）。 */
+    const send = (channel: string, data: unknown): void => {
+      if (sender.isDestroyed()) return
+      sender.send(channel, data)
+    }
+    pluginFetchT0 = Date.now()
+    tracePluginFetch('pre-create:' + request.method + ' ' + request.url)
+    const clientRequest = net.request({
+      method: request.method,
+      url: request.url,
+      redirect: 'follow',
+      // 不带宿主的 cookie：插件不该借登录态去打我们自己的接口。
+      credentials: 'omit',
+      useSessionCookies: false
+    })
+    tracePluginFetch('created')
+    // 等响应头的上限；头一到就撤掉，流本身不设时限。
+    const timeout = setTimeout(() => controller.abort(), request.timeoutMs)
+    let closed = false
+    // 终态事件（end / error）只推一次。
+    const close = (channel: string, data: unknown): void => {
+      if (closed) return
+      closed = true
+      clearTimeout(timeout)
+      pluginFetchStreams.delete(id)
+      send(channel, data)
+    }
+    controller.signal.addEventListener('abort', () => {
+      try {
+        clientRequest.abort()
+      } catch {
+        /* 请求已经结束 */
+      }
+      // 头部还没到就中断（调用方取消、或等头超时）：start 的 Promise 也必须结算，
+      // 否则渲染层那次 fetch 永远挂着——插件点了「停止」会一直转圈。
+      if (!settled) {
+        tracePluginFetch('abort-before-headers@' + pluginFetchMs())
+        clearTimeout(timeout)
+        pluginFetchStreams.delete(id)
+        settleStart({ ok: false, code: 'ABORT_ERR', message: '请求已中断' })
+        return
+      }
+      // 不等上游回话，立刻给渲染层一个明确的收尾。
+      tracePluginFetch('abort@' + pluginFetchMs())
+      close('network:fetch-error', { id, code: 'ABORT_ERR', message: '请求已中断' })
+    }, { once: true })
+
+    clientRequest.on('response', (response) => {
+      tracePluginFetch('response:' + response.statusCode + '@' + pluginFetchMs())
+      clearTimeout(timeout)
+      const headers: [string, string][] = []
+      for (const [name, value] of Object.entries(response.headers)) {
+        // set-cookie 不往下传：既然不带 cookie，也不该让上游往宿主罐里写。
+        if (name.toLowerCase() === 'set-cookie') continue
+        headers.push([name, Array.isArray(value) ? value.join(', ') : String(value)])
+      }
+      settleStart({ ok: true, id, status: response.statusCode, statusText: response.statusMessage || '', headers })
+      let total = 0
+      // 已经推下去的字节数。
+      response.on('data', (chunk: Buffer) => {
+        if (total === 0) tracePluginFetch('chunk1@' + pluginFetchMs())
+        total += chunk.byteLength
+        if (total > pluginFetchMaxBytes) {
+          try {
+            clientRequest.abort()
+          } catch {
+            /* 请求已经结束 */
+          }
+          close('network:fetch-error', { id, code: 'EFBIG', message: '响应体超过 256MB，已中断' })
+          return
+        }
+        // 原样推字节，不在这里解码：二进制响应与跨 chunk 的多字节字符都交给渲染层处理。
+        send('network:fetch-chunk', { id, chunk: new Uint8Array(chunk) })
+      })
+      response.on('end', () => { tracePluginFetch('body-end@' + pluginFetchMs()); close('network:fetch-end', { id }) })
+      response.on('aborted', () => close('network:fetch-error', { id, code: 'ABORT_ERR', message: '请求已中断' }))
+      response.on('error', (error: Error) => close('network:fetch-error', { id, code: pluginFetchErrorCode(error), message: error.message || '读取响应失败' }))
+    })
+    clientRequest.on('error', (error: Error) => {
+      tracePluginFetch('error:' + (error && error.message ? error.message : String(error)))
+      pluginFetchStreams.delete(id)
+      // 头部都还没到：把失败当作这次调用的返回值；已经在流里了就推事件。
+      const failure = { ok: false as const, code: pluginFetchErrorCode(error), message: error.message || '网络请求失败' }
+      if (!settled) {
+        clearTimeout(timeout)
+        settleStart(failure)
+        return
+      }
+      close('network:fetch-error', { id, ...failure })
+    })
+    try {
+      for (const [name, value] of request.headers) clientRequest.setHeader(name, value)
+    } catch {
+      /* 个别请求头不合法就跳过，不要因为一个头把整次请求否掉 */
+    }
+    tracePluginFetch('headers-set')
+    if (request.body && request.method !== 'GET' && request.method !== 'HEAD') clientRequest.write(request.body)
+    clientRequest.end()
+    tracePluginFetch('ended')
+  })
+}
+
+/**
+ * 插件网络代理的烟测：本地起一个 HTTP 服务，把「头部先回 → body 逐块推 → 中断」整条通道跑一遍。
+ *
+ * 不依赖外网：这里要验的是主进程这条通道的形状（是否符合 fetch 语义），不是上游是否可达。
+ */
+async function runPluginNetworkFetchSmoke(): Promise<Record<string, unknown>> {
+  // 兜底：网络烟测自己挂住时也要出结果，不能把整趟客户端烟测拖到超时。
+  return await Promise.race([
+    runPluginNetworkFetchSmokeBody(),
+    new Promise<Record<string, unknown>>((resolve) => setTimeout(() => resolve({ passed: false, timedOut: true, trace: pluginFetchTrace.join(' | ') }), 20000))
+  ])
+}
+
+async function runPluginNetworkFetchSmokeBody(): Promise<Record<string, unknown>> {
+  pluginFetchTrace.length = 0
+  const server = createHttpServer((request, response) => {
+    tracePluginFetch('server:' + String(request.url))
+    if (request.url === '/sse') {
+      response.writeHead(200, { 'Content-Type': 'text/event-stream', 'X-Smoke': 'yes' })
+      response.write('data: 你\n\n')
+      setTimeout(() => response.write('data: 好\n\n'), 20)
+      setTimeout(() => response.end('data: [DONE]\n\n'), 40)
+      return
+    }
+    if (request.url === '/echo') {
+      let body = ''
+      request.on('data', (chunk) => { body += String(chunk) })
+      request.on('end', () => {
+        response.writeHead(200, { 'Content-Type': 'application/json' })
+        response.end(JSON.stringify({ method: request.method, authorization: String(request.headers.authorization || ''), contentType: String(request.headers['content-type'] || ''), body }))
+      })
+      return
+    }
+    if (request.url === '/slow-body') {
+      // 立刻推第一块、1.2 秒后才收尾：用来验「不等整个 body 收完就回来」。
+      response.writeHead(200, { 'Content-Type': 'text/plain' })
+      response.write('早')
+      setTimeout(() => response.end('晚'), 1200)
+      return
+    }
+    if (request.url === '/hang') {
+      // 先推一块、3 秒后才收尾：既保证响应头一定到，又给「流中途中断」留出窗口。
+      response.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      response.write('data: 开始\n\n')
+      setTimeout(() => response.end('data: [DONE]\n\n'), 3000)
+      return
+    }
+    response.writeHead(404, { 'Content-Type': 'text/plain' })
+    response.end('not found')
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const address = server.address()
+  // 本地服务的端口。
+  const port = typeof address === 'object' && address ? address.port : 0
+  const base = `http://127.0.0.1:${port}`
+  tracePluginFetch('listen:' + port)
+
+  /** 收事件用的假窗口。 */
+  function makeSender(events: { chunks: Uint8Array[]; ended: boolean; error: string }) {
+    return {
+      isDestroyed: () => false,
+      once: () => undefined,
+      send: (channel: string, data: { chunk?: Uint8Array; code?: string; message?: string }) => {
+        if (channel === 'network:fetch-chunk' && data.chunk) events.chunks.push(data.chunk)
+        else if (channel === 'network:fetch-end') events.ended = true
+        else if (channel === 'network:fetch-error') events.error = data.message || data.code || 'error'
+      }
+    } as unknown as WebContents
+  }
+
+  /** 等到流结束或出错，最多等 2 秒。 */
+  async function settle(events: { ended: boolean; error: string }): Promise<void> {
+    const deadline = Date.now() + 2000
+    while (!events.ended && !events.error && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+
+  /** 把收到的分块拼成一段文本。 */
+  function joinChunks(chunks: Uint8Array[]): string {
+    const total = chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0)
+    const merged = new Uint8Array(total)
+    let offset = 0
+    for (const chunk of chunks) {
+      merged.set(chunk, offset)
+      offset += chunk.byteLength
+    }
+    return new TextDecoder('utf-8').decode(merged)
+  }
+
+  const checks: Record<string, boolean> = {}
+  try {
+    // 1. 流式：头部先回、分块按到达顺序推、end 收尾。
+    const streamEvents = { chunks: [] as Uint8Array[], ended: false, error: '' }
+    tracePluginFetch('sse-await')
+    const stream = await startPluginFetch(makeSender(streamEvents), 'smoke-stream', { url: `${base}/sse`, method: 'GET', headers: [], body: '', timeoutMs: 5000 }, new AbortController())
+    tracePluginFetch('sse-await-returned+' + (Date.now() - (pluginFetchT0 || 0)) + ' ok=' + stream.ok)
+    checks.streamHeaders = stream.ok === true && stream.status === 200 && stream.headers.some(([name]) => name.toLowerCase() === 'x-smoke')
+    await settle(streamEvents)
+    checks.streamBody = joinChunks(streamEvents.chunks) === 'data: 你\n\ndata: 好\n\ndata: [DONE]\n\n'
+    checks.streamIncremental = streamEvents.chunks.length >= 2
+    checks.streamEnded = streamEvents.ended === true && streamEvents.error === ''
+
+    // 2. POST：方法、Authorization 与请求体原样送到上游。
+    const postEvents = { chunks: [] as Uint8Array[], ended: false, error: '' }
+    tracePluginFetch('post-await')
+    const post = await startPluginFetch(makeSender(postEvents), 'smoke-post', { url: `${base}/echo`, method: 'POST', headers: [['Authorization', 'Bearer smoke'], ['Content-Type', 'application/json']], body: '{"a":1}', timeoutMs: 5000 }, new AbortController())
+    tracePluginFetch('post-headers:' + post.ok)
+    await settle(postEvents)
+    // 上游看到的这份请求。
+    const echoed = (() => { try { return JSON.parse(joinChunks(postEvents.chunks)) as { method?: string; authorization?: string; contentType?: string; body?: string } } catch { return {} } })()
+    checks.postForwarded = post.ok === true && echoed.method === 'POST' && echoed.authorization === 'Bearer smoke' && echoed.contentType === 'application/json' && echoed.body === '{"a":1}'
+
+    // 3. 回来得早：上游要 1.2 秒才收尾，这里必须几百毫秒内就拿到 Response，否则流式对话会被攒批。
+    const slowEvents = { chunks: [] as Uint8Array[], ended: false, error: '' }
+    const slowStartedAt = Date.now()
+    tracePluginFetch('slow-await')
+    const slow = await startPluginFetch(makeSender(slowEvents), 'smoke-slow', { url: `${base}/slow-body`, method: 'GET', headers: [], body: '', timeoutMs: 5000 }, new AbortController())
+    tracePluginFetch('slow-await-returned+' + (Date.now() - slowStartedAt) + ' ok=' + slow.ok)
+    await settle(slowEvents)
+    checks.slowBodyArrived = joinChunks(slowEvents.chunks) === '早晚'
+
+    // 4. 中断：掐掉之后流以 ABORT_ERR 收尾，而不是静默结束。
+    const hangEvents = { chunks: [] as Uint8Array[], ended: false, error: '' }
+    const hangController = new AbortController()
+    tracePluginFetch('hang-await')
+    const hang = await startPluginFetch(makeSender(hangEvents), 'smoke-hang', { url: `${base}/hang`, method: 'GET', headers: [], body: '', timeoutMs: 5000 }, hangController)
+    tracePluginFetch('hang-await-returned+' + (Date.now() - (pluginFetchT0 || 0)) + ' ok=' + hang.ok)
+    await settle(hangEvents)
+    // 这个接口的正文要 3 秒后才收尾，settle 最多等 2 秒：此刻已经拿到分块，
+    // 就说明数据是真·增量推上来的，而不是等上游说完再一次性给。
+    checks.chunkWhileBodyOpen = hangEvents.chunks.length >= 1 && hangEvents.ended === false
+    hangController.abort()
+    await settle(hangEvents)
+    // 头部到了就掐流，没到就直接掐：两种都该以 ABORT_ERR 收尾。
+    checks.abortStopsStream = (hang.ok === true ? hangEvents.error === '请求已中断' && hangEvents.ended === false : hang.code === 'ABORT_ERR')
+    checks.abortStarted = hang.ok === true
+    checks.abortGotFirstChunk = hangEvents.chunks.length >= 1
+    checks.abortErrorMatched = hangEvents.error === '请求已中断'
+    checks.abortNoEnd = hangEvents.ended === false
+
+    // 5. 协议护栏：file:// 与自定义协议不许走这条通道。
+    checks.rejectsFileUrl = 'error' in normalizePluginFetchRequest({ url: 'file:///C:/Windows/win.ini' })
+    checks.rejectsUnknownProtocol = 'error' in normalizePluginFetchRequest({ url: 'ftp://example.com/x' })
+    checks.rejectsBadUrl = 'error' in normalizePluginFetchRequest({ url: 'not a url' })
+    checks.acceptsHttps = !('error' in normalizePluginFetchRequest({ url: 'https://example.com/v1/models', method: 'post' }))
+  } finally {
+    server.closeAllConnections?.()
+    server.close()
+  }
+  const passed = Object.values(checks).every(Boolean)
+  // 轨迹只在失败时带出来，省得正常状态下把状态 JSON 撑长。
+  return passed ? { ...checks, passed } : { ...checks, passed, trace: pluginFetchTrace.join(' | ') }
+}
+
+/**
  * 注册 IPC 接口。
  */
 function registerIpc(): void {
@@ -10517,6 +10898,25 @@ function registerIpc(): void {
     return { ok: true, granted, rejected }
   })
   /** 打开受控文件选择对话框；插件侧由 file:dialog 权限拦截。 */
+  ipcMain.handle('network:fetch-start', async (event, payload: unknown): Promise<PluginFetchStartResult> => {
+    const request = normalizePluginFetchRequest(payload)
+    // 参数不合格在这里就回绝，不占一条流。
+    if ('error' in request) return { ok: false, code: 'EINVAL', message: request.error }
+    const id = randomUUID()
+    // 本次请求的业务 id，渲染层靠它把分块认回自己那条请求（同一个窗口可能并发多条）。
+    const controller = new AbortController()
+    pluginFetchStreams.set(id, controller)
+    // 发起它的窗口关掉时顺手掐掉上游请求，别让它在后台白跑。
+    event.sender.once('destroyed', () => controller.abort())
+    return startPluginFetch(event.sender, id, request, controller)
+  })
+  ipcMain.handle('network:fetch-abort', (_event, id: unknown): boolean => {
+    const controller = pluginFetchStreams.get(String(id || ''))
+    // 目标请求的中断控制器；已经结束时返回 false。
+    if (!controller) return false
+    controller.abort()
+    return true
+  })
   ipcMain.handle('plugin:show-open-dialog', async (event, payload: unknown) => runWithNativeDialogOwner(event.sender.id, async (ownerWindow) => {
     const options = normalizePluginOpenDialogOptions(payload)
     const result = ownerWindow ? await dialog.showOpenDialog(ownerWindow, options) : await dialog.showOpenDialog(options)

@@ -89,12 +89,18 @@ run()
   .then(({ status, output, child }) => {
     // 本趟的插件文件能力烟测结果。
     const result = status.pluginFileApiSmoke
+    // 本趟的插件网络代理烟测结果。
+    const network = status.pluginNetworkFetchSmoke
     stop(child)
     try {
       if (result) console.log('pluginFileApiSmoke: ' + JSON.stringify(result))
+      if (network) console.log('pluginNetworkFetchSmoke: ' + JSON.stringify(network))
       assert(result, '状态行里没有 pluginFileApiSmoke（主进程烟测没被调用？）：' + JSON.stringify(Object.keys(status)))
       assert(result.passed === true, '插件文件能力烟测没通过：' + JSON.stringify(result))
+      assert(network, '状态行里没有 pluginNetworkFetchSmoke：' + JSON.stringify(Object.keys(status)))
+      assert(network.passed === true, '插件网络代理烟测没通过：' + JSON.stringify(network))
       console.log('  ✅ 解析 / 授权 / 扫描 / 重命名判定通过' + (result.clipboardRead === 'passed' ? '，真剪贴板读取也通过' : '（剪贴板真读：' + result.clipboardRead + '）'))
+      console.log('  ✅ 网络代理：头部先回 / 分块流式 / 中断 / 协议护栏通过')
       console.log('\nplugin file api（主进程）: 验证通过')
     } catch (error) {
       console.error('\n  ❌ ' + (error instanceof Error ? error.message : String(error)))

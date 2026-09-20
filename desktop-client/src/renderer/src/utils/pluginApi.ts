@@ -20,6 +20,7 @@
  *   showOpenDialog / showSaveDialog / shellBeep ← uTools 文件对话框与系统提示音
  *   getPathForFile      ← utools.getPathForFile（拖进来的文件反查本地路径）
  *   file.scan/exists/reveal/rename/grant ← uTools getCopyedFiles / 批量改名的受控子集
+ *   network.fetch       ← 宿主主进程代发网络请求（不受 CORS 限制，需声明 network:fetch）
  *   readClipboardFiles  ← utools.getCopyedFiles 的文件部分
  *   getPrimaryDisplay / getAllDisplays / 坐标换算 ← uTools 屏幕 API
  *   isDarkColors        ← utools.isDarkColors
@@ -33,6 +34,9 @@
  * 插件不用也不该自绘（见 components/plugins/PluginFrameBar.vue）。插件能往那条顶栏里塞的
  * 只有两样东西：setSubtitle 写当前功能名，setDetachPayload 交出「双击分离时带走什么」。
  */
+
+// 网络能力的具体实现单独成模块：内置插件拿不到 api.network，也要用同一份。
+import { createHostNetworkFetch } from './hostNetworkFetch'
 
 /** 插件进入动作（见 vite-env.d.ts 的 PluginEnterAction）。 */
 export type PluginApiEnterAction = PluginEnterAction
@@ -154,6 +158,22 @@ export type ToolZenPluginApi = {
     grant: (paths: string[]) => Promise<PluginFileGrantResult>
     /** 在资源管理器 / 访达里定位一个路径；路径已被删掉时退回打开它所在的目录。 */
     reveal: (path: string) => Promise<boolean>
+  }
+  /**
+   * 网络能力。需要 network:fetch。
+   *
+   * 与浏览器 fetch 同名同形，区别是请求由宿主主进程发出，因此不受同源策略约束——
+   * 自建网关、官方接口这类不返回 CORS 头的服务，只有走这里才调得通。
+   * 响应体会边收边推，流式对话（SSE）的逐字输出与直连时一样。
+   */
+  network: {
+    /**
+     * 发起一次网络请求，返回与浏览器一致的 Response（含可读的 body 流）。
+     *
+     * 只接受 http / https；请求不带宿主的 cookie；body 只支持字符串，请自行序列化。
+     * 失败时按 fetch 的约定抛错：中断是 AbortError，其余是带 code 的 TypeError。
+     */
+    fetch: (input: string | Request, init?: RequestInit) => Promise<Response>
   }
   /** 播放系统提示音。 */
   shellBeep: () => Promise<boolean>
@@ -502,6 +522,10 @@ export function createPluginApiContext(options: {
         if (!target || !hasPermission('file:read') || !window.toolzen?.fileReveal) return false
         return Boolean(await window.toolzen.fileReveal(target))
       }
+    },
+    network: {
+      // 权限门在这里：声明过 network:fetch 才放行，具体实现与内置插件共用一份。
+      fetch: createHostNetworkFetch(() => hasPermission('network:fetch'))
     },
     shellBeep: async () => {
       if (!window.toolzen?.shellBeep) return false

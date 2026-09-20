@@ -125,6 +125,34 @@ const api = {
   fileReveal: (path: string) => invoke('file:reveal', path),
   /** 把一批路径登记进本次会话的授权范围（rename 只肯动这些路径）。 */
   fileGrant: (paths: string[]) => invoke('file:grant', paths),
+  /**
+   * 交给主进程代发一次网络请求：渲染进程里的 fetch 受同源策略约束，模型网关大多不支持 CORS，
+   * 主进程没有这层限制。立刻返回本次请求 id，响应体通过 onNetworkFetchChunk 陆续推来。
+   */
+  networkFetchStart: (payload: unknown) => invoke('network:fetch-start', payload),
+  /** 中断一次代发请求（用户点「停止」）；已经结束时返回 false。 */
+  networkFetchAbort: (id: string) => invoke('network:fetch-abort', id),
+  /** 订阅代发请求的响应分块；返回取消订阅函数。 */
+  onNetworkFetchChunk: (callback: (payload: { id: string; chunk: Uint8Array }) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: { id: string; chunk: Uint8Array }) => callback(payload)
+    // 主进程推来的响应分块。
+    ipcRenderer.on('network:fetch-chunk', listener)
+    return () => ipcRenderer.removeListener('network:fetch-chunk', listener)
+  },
+  /** 订阅代发请求正常结束；返回取消订阅函数。 */
+  onNetworkFetchEnd: (callback: (payload: { id: string }) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: { id: string }) => callback(payload)
+    // 主进程推来的结束事件。
+    ipcRenderer.on('network:fetch-end', listener)
+    return () => ipcRenderer.removeListener('network:fetch-end', listener)
+  },
+  /** 订阅代发请求失败或中断；返回取消订阅函数。 */
+  onNetworkFetchError: (callback: (payload: { id: string; code: string; message: string }) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: { id: string; code: string; message: string }) => callback(payload)
+    // 主进程推来的失败事件。
+    ipcRenderer.on('network:fetch-error', listener)
+    return () => ipcRenderer.removeListener('network:fetch-error', listener)
+  },
   /** 读取当前账号的插件开发者申请与最新角色。 */
   getDeveloperApplication: () => invoke('developer:application'),
   /** 提交插件开发者申请。 */

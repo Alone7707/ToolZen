@@ -215,6 +215,7 @@ const text = ref(props.initialText)
 | `file.reveal` | `(path) => Promise<boolean>` | `utools.shellShowItemInFolder` | 在系统文件管理器里定位路径；路径已被删掉时退回打开它所在目录。需声明 `file:read` |
 | `file.grant` | `(paths) => Promise<{ ok: boolean, granted: string[], rejected: { path, reason }[] }>` | — | 把绝对路径登记进本次会话的授权范围；需声明 `file:write`。宿主已自动登记剪贴板文件、对话框选中项与拖放/粘贴的路径 |
 | `file.rename` | `(request) => Promise<PluginFileRenameResult>` | — | 批量重命名；需声明 `file:write`。支持 `dryRun` 预检、`onConflict`/`allowOverwrite` 冲突策略与 `continueOnError`，逐项返回契约口径的 `results` 和宿主诊断口径的 `items`，`applied` 可用于撤销；详见下方「文件能力」 |
+| `network.fetch` | `(input, init?) => Promise<Response>` | — | 由宿主主进程代发网络请求，不受同源策略限制，返回真正的 `Response`（含 body 流）；需声明 `network:fetch`，详见下方「网络能力」 |
 
 `api` 由 `RemotePluginHost` 创建（实现见 `desktop-client/src/renderer/src/utils/pluginApi.ts`），存储命名空间为 `toolzen-plugin-db:<code>:`。
 
@@ -317,6 +318,29 @@ type PluginFileRenameItem = {
 
 **写入门槛**：`rename` 只肯动「本次会话里用户确实交出来过的路径」。宿主自动登记的有：剪贴板里的文件（`readClipboardFiles` 与 `type: 'file'` 进入动作读取时顺手登记）、`showOpenDialog` / `showSaveDialog` 选中的路径，以及用户粘贴到启动器搜索框的文件。用户**拖放**进插件自身的文件不会被自动登记，插件要自己 `api.getPathForFile(file)` 反查路径并 `api.file.grant([path])`。授权集合只活在本次运行期，不落盘、不跨会话。这条护栏防的是误操作（路径拼错、过期、跨目录），不是防恶意插件——有 `file:write` 的插件本来就能自己 `grant`。
 
+### 网络能力（`api.network.fetch`）
+
+插件与宿主同处渲染进程，插件里的浏览器 `fetch` 受同源策略约束：目标服务不返回 CORS 头的（多数自建模型网关、部分官方接口都是这样），预检或正式响应会被浏览器整个丢掉，插件只看到一句 `Failed to fetch`。声明 `network:fetch` 后，请求改由**宿主主进程**发出，不受同源策略限制；响应体边收边推，流式对话（SSE）的逐字输出与直连一致。
+
+签名与浏览器 `fetch` 同名同形，返回真正的 `Response`。契约：
+
+| 项 | 约定 |
+|------|------|
+| 签名 | `api.network.fetch(input: string \| Request, init?: RequestInit) => Promise<Response>` |
+| 权限 | 必须声明 `network:fetch`；未声明时直接抛 `TypeError`（消息里点明缺哪个权限），不会真的发出请求 |
+| 协议 | 只接受 `http:` / `https:`；`file:` 与自定义 scheme 一律拒绝 |
+| 请求头 | 按 `[名, 值]` 成对传递，同名头逐条原样传、不合并覆盖；也接受普通对象或 `Headers` |
+| 请求体 | 只支持字符串；`FormData` / `Blob` 等抛 `TypeError`，序列化由插件负责（如 `JSON.stringify`） |
+| 凭据 | 不带宿主自己的 cookie，上游 `set-cookie` 也不透传——插件拿不到宿主的登录态，也不能往宿主罐里写 cookie |
+| 响应 | `status` / `statusText` / `ok` / `headers` / `body` 流均可用，`resp.text()` / `resp.json()` 照常用 |
+| 无正文响应 | `204` / `205` / `304` 的 `resp.body` 为 `null`（`Response` 构造本身不允许这类状态带正文） |
+| 超时 | 等待响应头默认 2 分钟、上限 10 分钟；响应体本身不设时限，靠中断结束 |
+| 体积上限 | 单次响应体 256 MB，超出以 `EFBIG` 收尾 |
+| 失败形态 | 中断（`init.signal` 触发或用户点停止）以 `AbortError` 收尾（`error.name === 'AbortError'`）；其余失败抛 `TypeError` 并带 `code` 字段（`ENOTFOUND` / `ETIMEDOUT` / `ECONNREFUSED` / `ABORT_ERR` 等） |
+| 浏览器预览 | 浏览器直开预览（没有主进程）时调用以 `NOT_SUPPORTED` 失败（抛出的 `TypeError` 带该 `code`） |
+
+没有这个能力的旧宿主不会提供 `api.network.fetch`，插件应能退回浏览器 `fetch`（仅在目标服务返回 CORS 头时可用）。可复制的用法与错误处理见[插件开发指南](./plugin-dev-guide.md) §7.3。
+
 ### 标题栏由宿主渲染，插件不要自绘
 
 插件在主窗体内运行时，顶部 48px 的标题栏由宿主提供（`components/plugins/PluginFrameBar.vue`），与主窗体同底色：左侧 `插件图标 + 插件名 · 功能副标题`，右侧 `← 返回启动器`，整条可按住拖动窗口、双击分离为独立窗口。独立窗口内则由窗口外壳自带标题栏。
@@ -378,14 +402,14 @@ manifest 中声明、商店详情页向用户展示；未声明的能力后续�
 |------|------|
 | `clipboard:read` | 读取系统剪贴板（含 `readClipboardFiles` 的文件列表） |
 | `clipboard:write` | 写入系统剪贴板（复制结果） |
-| `network:fetch` | 访问网络接口（fetch 请求） |
+| `network:fetch` | 由宿主主进程代发网络请求（`api.network.fetch`），不受同源策略 / CORS 限制 |
 | `file:dialog` | 打开系统文件选择或保存对话框 |
 | `file:read` | 读取文件信息（`file.scan` / `file.exists` / `file.reveal`） |
 | `file:write` | 登记授权路径与重命名文件（`file.grant` / `file.rename`，只限用户交给插件的路径） |
 
 声明白名单外的权限会被 400 拒绝。
 
-权限门在渲染层（`pluginApi.ts`）执行，与 `file:dialog` 同一套口径；`file.rename` 另有一层宿主侧护栏——只肯动本次会话里用户确实交出来过的路径（见 §3「文件能力」）。
+权限门在渲染层（`pluginApi.ts`）执行，与 `file:dialog` 同一套口径；`network:fetch` 已经是硬拦截——未声明时 `api.network.fetch` 直接抛 `TypeError`，请求不会发出。`file.rename` 另有一层宿主侧护栏——只肯动本次会话里用户确实交出来过的路径（见 §3「文件能力」）。
 
 ## 6. 上传与发布 API
 
@@ -443,7 +467,7 @@ curl -X POST "$API/api/dev/plugins/my_tool/package" \
 
 ### 外链模式（备选）
 
-不上传包也可 `POST /api/dev/plugins` 登记自托管 `entryUrl`（http(s) 或以 `/` 开头的站内路径）。审核发布流程一致；自托管地址需保证 CORS 允许桌面端加载，且生产环境要求 https。
+不上传包也可 `POST /api/dev/plugins` 登记自托管 `entryUrl`（http(s) 或以 `/` 开头的站内路径）。审核发布流程一致；自托管地址需保证 CORS 允许桌面端加载（这是加载**插件入口自身**，与插件发起的接口请求无关——后者走 `network:fetch` 由主进程代发，不需要目标服务支持 CORS），且生产环境要求 https。
 
 ## 7. 本地开发
 

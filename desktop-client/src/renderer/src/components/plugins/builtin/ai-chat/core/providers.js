@@ -1,9 +1,29 @@
 // 网络层:把归一化消息翻译成三家(三类)协议的请求,并处理流式 SSE / 非流式 JSON。
 //
 // 归一化消息形如 { role: 'user' | 'assistant', content: string }。
-// 因为插件运行在渲染层、只能用浏览器 fetch,目标服务商必须允许跨域(CORS):
+// 请求优先走宿主代发(宿主能力 network:fetch):插件跑在渲染层,直接 fetch 受同源策略约束,
+// 自建网关/中转站大多不返回 CORS 头,会直接报「获取失败:Failed to fetch」。
+// 宿主没给这个能力时(浏览器预览、老版本宿主)退回浏览器 fetch,这时才需要目标服务商允许跨域:
 //   OpenAI / Gemini 原生支持浏览器跨域;
 //   Anthropic 需附带 anthropic-dangerous-direct-browser-access: true 请求头。
+
+/**
+ * 宿主代发的网络请求。
+ *
+ * 插件在渲染进程里跑,直连会被同源策略挡住;宿主提供了 network:fetch(请求由主进程发出,
+ * 不受 CORS 限制)。由插件入口在挂载时通过 setHostFetch 注入,没注入时退回浏览器 fetch。
+ */
+let hostFetchImpl = null
+
+/** 注入宿主的网络实现;传空表示退回浏览器 fetch。 */
+export function setHostFetch(impl) {
+  hostFetchImpl = typeof impl === 'function' ? impl : null
+}
+
+/** 发一次请求:优先走宿主,没有则退回浏览器 fetch。 */
+function request(input, init) {
+  return hostFetchImpl ? hostFetchImpl(input, init) : fetch(input, init)
+}
 
 export class AIError extends Error {
   constructor(message) {
@@ -537,7 +557,7 @@ async function requestChat(provider, opts) {
     })
     let resp
     try {
-      resp = await fetch(built.url, {
+      resp = await request(built.url, {
         method: 'POST',
         headers: built.headers,
         body: JSON.stringify(built.body),
@@ -987,7 +1007,7 @@ export async function listProviderModels(provider) {
     if (key) headers.Authorization = `Bearer ${key}`
   }
 
-  const response = await fetch(url, { method: 'GET', headers })
+  const response = await request(url, { method: 'GET', headers })
   if (!response.ok) {
     const detail = await readHttpError(response)
     throw new AIError(`${detail}(该地址可能需要额外的鉴权参数,也可直接手动维护模型)`)

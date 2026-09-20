@@ -277,6 +277,7 @@ setup(props) {
 | `api.file.reveal(path)` | `utools.shellShowItemInFolder` | 在文件管理器里定位路径；需 `file:read` |
 | `api.file.grant(paths)` | — | 把路径登记进本次会话的授权范围，返回 `{ ok, granted, rejected }`；需 `file:write` |
 | `api.file.rename({ items, dryRun?, onConflict?, continueOnError? })` | — | 批量重命名，逐项返回 `results`（`ok`/`code`）与 `items`（`status`/`reason`）；需 `file:write` |
+| `api.network.fetch(input, init?)` | — | 宿主主进程代发的网络请求，不受同源策略限制，返回真正的 `Response`（含 body 流）；需 `network:fetch`，用法见 §7.3 |
 
 ### 7.2 浏览器标准能力
 
@@ -285,16 +286,51 @@ setup(props) {
 | 能力 | 用法 | 对应权限声明 |
 |------|------|--------------|
 | 全屏取色 | `new window.EyeDropper().open()`（标准 EyeDropper API） | — |
-| 网络请求 | 标准 `fetch`（注意目标服务的 CORS） | `network:fetch` |
 | 哈希计算 | `await window.toolzen.hashText({ algorithm: 'md5'\|'sha1'\|'sha256'…, text })` | — |
 
 说明：
 
+- **网络请求**：普通 `fetch` 只在目标服务返回 CORS 头时可用；自建网关、多数模型接口不返回，请改用 `api.network.fetch`（见 §7.3）。
 - **剪贴板**：优先 `api.copyText` 而不是 `navigator.clipboard.writeText`——后者在应用窗口隐藏/失焦时会失败（浏览器安全策略）。
 - **取色**：桌面端已把 `window.EyeDropper` 替换为全屏实现（原生 Electron 只能取本窗口内像素），按标准 API 调用即可取全屏任意位置颜色；取消时抛 `AbortError`。
 - **Toast 与通知**：`api.toast()` 显示 ToolZen 主应用的站内全局提示，不需要权限；`api.showNotification()` 发送 Electron 系统通知，浏览器预览环境降级为 Web Notification（需用户授权）。
 - **独立窗口**：`await api.detachWindow({ title, featureCode, initialText, width, height })`；插件身份和入口由宿主从安装记录绑定，同一功能重复调用只聚焦已有窗口。独立窗口内调用 `api.outPlugin()` 会关闭当前窗口。一般不用自己调——用户双击宿主标题栏就能分离，只要用 `api.setDetachPayload(() => ({ initialText: 当前内容 }))` 告诉宿主要带走什么。
 - **标题栏**：插件在主窗体里运行时，顶部 48px 的标题栏由宿主渲染（图标 / 插件名 / 功能副标题 / 返回启动器 / 按住拖窗口 / 双击分离），和主窗体同底色。插件**不要**自绘标题栏、不要摆「返回启动器」/「分离为独立窗口」按钮，也**不要**声明 `-webkit-app-region: drag`（该区域在 Windows 上被系统当成原生标题栏，按下后鼠标消息不再进 DOM，里面的按钮、划选、双击全部失效）。插件能定制的只有 `api.setSubtitle(功能名)` 与 `api.setDetachPayload(fn)` 两项，示例见 `plugin-api-example/src/App.vue` 的 `onMounted`。
+
+### 7.3 网络请求（`api.network.fetch`，宿主主进程代发）
+
+插件跑在宿主渲染进程里（没有 iframe 沙箱），插件里的浏览器 `fetch` 受同源策略约束：目标服务不返回 CORS 头就会直接失败，报 `Failed to fetch`——用户的自建模型网关、多数中转 API 都不返回 CORS 头。声明 `network:fetch` 后改用 `api.network.fetch`，请求由**宿主主进程**发出，不受 CORS 限制；响应体边收边推，流式对话（SSE）的逐字输出与直连时完全一样。
+
+先在 manifest 里声明权限：
+
+```jsonc
+// manifest.json
+{ "permissions": ["network:fetch"] }
+```
+
+用法与浏览器 `fetch` 同名同形：
+
+```js
+const resp = await api.network.fetch('https://example.com/v1/chat/completions', {
+  method: 'POST',
+  headers: [['Authorization', 'Bearer sk-xxx'], ['Content-Type', 'application/json']],
+  body: JSON.stringify({ model: 'gpt-4o', messages: [{ role: 'user', content: '你好' }], stream: true })
+})
+if (!resp.ok) throw new Error(`HTTP ${resp.status}: ${await resp.text()}`)
+const reader = resp.body.getReader()      // 与直连一样，可以边收边读
+```
+
+要点：
+
+- **必须先声明 `network:fetch`**：没声明的插件调用它会直接抛 `TypeError`（消息里点明缺哪个权限），宿主不会真的替它发请求；
+- 只接受 `http:` / `https:`，`file:` 与自定义 scheme 会被拒；请求不带宿主自己的 cookie，上游 `set-cookie` 也不透传；
+- 请求头按 `[名, 值]` 成对传，同名头逐条原样传、不会被合并覆盖；普通对象或 `Headers` 也收；
+- 请求体**只支持字符串**：`FormData` / `Blob` 等会被拒绝并抛 `TypeError`，请自己序列化（如 `JSON.stringify`）；
+- 返回的是真正的 `Response`：`status` / `statusText` / `ok` / `headers` / `body` 流都在，`resp.text()` / `resp.json()` 照常用；`204` / `205` / `304` 这类没有正文的响应，`resp.body` 为 `null`，别直接 `.getReader()`；
+- 失败怎么分辨：中断（`init.signal` 触发，或用户点停止）以 `AbortError` 收尾（`error.name === 'AbortError'`），其余失败抛 `TypeError` 并带一个 `code` 字段（`ENOTFOUND`、`ETIMEDOUT`、`ECONNREFUSED`、`ABORT_ERR` 等），按 `code` 给提示比读 message 稳；
+- 等待响应头有超时（默认 2 分钟、上限 10 分钟）；响应体本身不设时限，靠中断结束；单次响应体上限 256 MB，超出以 `EFBIG` 收尾；
+- **预览模式不可用**：浏览器直开预览（没有主进程）时 `api.network.fetch` 会以 `NOT_SUPPORTED` 失败（抛出的 `TypeError` 带该 `code`），预览时请退回浏览器 `fetch` 或给假数据；
+- **兼容旧宿主**：早期版本没有这个能力，插件应能退回浏览器 `fetch`——仓库内置的 AI 对话插件就是注入 `setHostFetch(...)`，没注入时用全局 `fetch`（见 `desktop-client/src/renderer/src/components/plugins/builtin/ai-chat/core/providers.js`）。
 
 ---
 
@@ -424,7 +460,7 @@ async function renameWithPrefix(prefix) {
 |------|------|
 | `远程插件入口须为 http(s) 地址` | entryUrl 不是 http(s) |
 | `远程插件未按规范导出组件` | 没有 `export default`（或 `export { Plugin }`），或导出的不是组件 |
-| 加载超时（20s） | 服务未启动 / CORS 拦截 / 网络不通 |
+| 加载超时（20s） | 服务未启动 / 入口地址被 CORS 拦截 / 网络不通 |
 | 白屏且控制台报 `window.Vue` 相关 | 没有使用模板的 Vite 配置，或没有通过 ToolZen 宿主加载 `dist` |
 
 ---
@@ -475,7 +511,7 @@ node scripts/publish-plugin.mjs <插件目录>/dist \
 官方插件的 zip 上传（后台「上传官方插件」用的那条）另带两个 query 开关：`?officialUpload=1&featured=1`，`featured` 是发布时是否同时加入平台推荐。
 
 
-也可以不上传包，用 `POST /api/dev/plugins` 登记**自托管** `entryUrl`（http(s) 或以 `/` 开头的站内路径）；自托管需保证 CORS 允许桌面端加载，生产环境要求 https。
+也可以不上传包，用 `POST /api/dev/plugins` 登记**自托管** `entryUrl`（http(s) 或以 `/` 开头的站内路径）；自托管需保证 CORS 允许桌面端加载（这里说的是加载**插件入口自身**，与插件发起的接口请求无关——后者走 `network:fetch` 由主进程代发，不需要目标服务支持 CORS），生产环境要求 https。
 
 ### 10.4 审核会看什么
 
@@ -502,6 +538,9 @@ node scripts/publish-plugin.mjs <插件目录>/dist \
 
 **Q：商店详情页的截图 / 更新记录怎么加？**
 manifest 里配 `screenshots`（包内相对图片路径或外链）与 `changelog`（`{ version, date?, notes }` 数组，新→旧）。图片文件直接放进插件包一起上传（`.png/.jpg/.jpeg/.webp/.gif/.svg` 均在白名单内，注意单文件 512 KB / 包 2 MB 限制）。
+
+**Q：调自建网关报 `Failed to fetch`，但接口地址和 key 都没问题？**
+多半是同源策略挡的：插件里的浏览器 `fetch` 要求目标服务返回 CORS 头，而多数自建网关、中转 API 不返回。改用 `api.network.fetch`（manifest 里声明 `network:fetch`）由宿主主进程代发即可，不受 CORS 限制，流式输出也照常；用法与错误码见 §7.3。
 
 ---
 

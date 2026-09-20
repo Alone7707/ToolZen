@@ -49,6 +49,7 @@
     "smoke:plugin-shortcut": "tsx scripts/smoke-plugin-shortcut-api.ts",
     "smoke:plugin-file": "tsx scripts/smoke-plugin-file-api.ts",
     "smoke:plugin-file-main": "pnpm --filter desktop-client build && node scripts/smoke-plugin-file-main.mjs",
+    "smoke:plugin-network": "tsx scripts/smoke-plugin-network-api.ts",
     "smoke:app-live-watch": "pnpm --filter desktop-client build && electron scripts/smoke-app-live-watch.mjs",
     "smoke:search-history": "node scripts/smoke-search-history.mjs",
     "smoke:url-params": "node scripts/smoke-url-params.mjs",

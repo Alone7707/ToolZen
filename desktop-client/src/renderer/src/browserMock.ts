@@ -400,6 +400,12 @@ function createBrowserApi(): ToolZenApi {
     fileRename: async (payload) => ({ ok: true, dryRun: payload?.dryRun === true, results: [], succeeded: 0, failed: 0, items: [], applied: [] }),
     fileReveal: async () => false,
     fileGrant: async () => ({ ok: true, granted: [], rejected: [] }),
+    // 浏览器预览没有主进程，代发网络请求这件事做不了：如实回绝，别假装发成功了。
+    networkFetchStart: async () => ({ ok: false as const, code: 'NOT_SUPPORTED', message: '浏览器预览模式没有主进程，无法代发网络请求' }),
+    networkFetchAbort: async () => false,
+    onNetworkFetchChunk: () => () => undefined,
+    onNetworkFetchEnd: () => () => undefined,
+    onNetworkFetchError: () => () => undefined,
     // 预览模式没有服务端也没有主进程：开发者相关能力一律返回空态，
     // 让个人中心那一栏可以走通，但不假装申请真的提交出去了。
     getDeveloperApplication: async () => {
