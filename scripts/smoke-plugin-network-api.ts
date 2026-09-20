@@ -239,14 +239,22 @@ async function run(): Promise<void> {
     // 插件（内置那份）用到的服务商配置。
     const provider = { kind: 'openai', baseUrl: 'https://gateway.example/v1', apiKey: 'sk-smoke' }
     const seen: string[] = []
-    providers.setHostFetch(async (url: string) => {
+    // 记下宿主实现收到的 init.headers：插件用普通对象传 headers，这一步必须把鉴权头带过来
+    // （对象 → [名, 值] 成对数组的转换在 createHostNetworkFetch 里做，由上面第 3 项覆盖）。
+    const seenHeaders: unknown[] = []
+    providers.setHostFetch(async (url: string, init?: { headers?: unknown }) => {
       seen.push(String(url))
+      seenHeaders.push(JSON.parse(JSON.stringify(init?.headers ?? null)))
       return new Response(JSON.stringify({ data: [{ id: 'smoke-model', name: 'Smoke' }] }), { status: 200, headers: { 'content-type': 'application/json' } })
     })
     const models = await providers.listProviderModels(provider)
     assert(seen.length === 1 && seen[0].endsWith('/models') && seen[0].includes('gateway.example'), `注入宿主实现后模型列表请求应当走宿主：${JSON.stringify(seen)}`)
+    assert(
+      JSON.stringify(seenHeaders[0]) === JSON.stringify({ Authorization: 'Bearer sk-smoke' }),
+      `插件传的 Authorization 必须原样到达宿主（否则网关会报缺密钥）：${JSON.stringify(seenHeaders[0])}`
+    )
     assert(Array.isArray(models) && models.length === 1 && models[0].id === 'smoke-model', `模型列表应当能解析出来：${JSON.stringify(models)}`)
-    checks.push('AI 对话插件注入宿主实现后，请求确实走宿主（不受 CORS 限制那条路）')
+    checks.push('AI 对话插件注入宿主实现后，请求确实走宿主，且对象形式的 Authorization 原样到达')
 
     // 浏览器直开预览 / 旧宿主没有这个能力：注入被清掉后必须退回浏览器 fetch，行为与改动前一致。
     const browserSeen: string[] = []

@@ -1010,11 +1010,22 @@ export async function listProviderModels(provider) {
   const response = await request(url, { method: 'GET', headers })
   if (!response.ok) {
     const detail = await readHttpError(response)
-    // 把实际用的地址与密钥面貌带上：这类 401 常见原因是「地址与密钥来自两个不同的服务」配错了一对，
-    // 光看服务端那句 missing or invalid API key 分辨不出来，只能靠对比这两项。
-    const keyHint = key ? `${key.slice(0, 8)}…${key.slice(-4)}` : '未填写'
+    // 把「实际用的地址 / 协议 / 鉴权头」都带上。这类 401 在服务端只有一句 missing or invalid API key，
+    // 但原因可能完全不同：地址与密钥来自两个服务配错了一对、密钥没填、或者协议选错导致鉴权头不是
+    // Authorization: Bearer（三者请求的地址可以完全一样）。带上这三项才分辨得出来。
+    const authEntries = Object.entries(headers).filter(([name]) => /authorization|api-key/i.test(name))
+    const authHint = authEntries.length
+      ? authEntries
+          .map(([name, value]) => {
+            const text = String(value || '')
+            const bearer = /^bearer\s+/i.test(text) ? text.slice(0, 7) : ''
+            const secret = bearer ? text.slice(7) : text
+            return `${name}: ${bearer}${secret ? `${secret.slice(0, 6)}…${secret.slice(-4)}` : '（空）'}`
+          })
+          .join('；')
+      : '未带鉴权头'
     throw new AIError(
-      `${detail}(用 ${url} 与密钥 ${keyHint} 请求返回 ${response.status}；请确认地址与密钥来自同一个服务，也可直接手动维护模型)`
+      `${detail}(用 ${url} 以 ${kind} 协议请求返回 ${response.status}；${authHint}；请确认地址、密钥与协议来自同一个服务，也可直接手动维护模型)`
     )
   }
 
