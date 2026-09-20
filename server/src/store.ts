@@ -1599,7 +1599,12 @@ export function registerStoreRoutes(app: Express, options: StoreModuleOptions): 
       // 是否可以查看全部插件。
       const plugins = all.filter((item) => item.authorUserId === user.id || canViewAll)
       // 本人或管理员可见列表。
-      response.json(ok(plugins))
+      // 图标要按请求源补全：库里存的是站内相对路径（/store-packages/...），后台页面拿它当 src 时
+      // 会以「后台前端自己的域名」去解析，取回来的是页面 HTML 而不是图片，于是显示成裂图。
+      // 公开目录（toPublicCatalogItem）一直是补全过的，后台这条路径漏了，这里补齐。
+      const origin = requestOrigin(request, port)
+      // 当前请求源。
+      response.json(ok(plugins.map((item) => ({ ...item, icon: resolveIconUrl(item.icon, origin) }))))
     } catch (error) {
       sendStoreError(response, error, '获取开发者插件列表失败')
     }

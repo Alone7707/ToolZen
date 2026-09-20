@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import ChartCard from '../components/ChartCard.vue'
 import DataCard from '../components/DataCard.vue'
 import PageHeader from '../components/PageHeader.vue'
+import PluginIcon from '../components/PluginIcon.vue'
 import { ApiError, fetchDashboard } from '../api'
 import { STATUS_LABELS, formatTime } from '../format'
 import { hasAdminPermission, session } from '../session'
@@ -197,7 +198,7 @@ onMounted(load)
           <span class="rank-no" :class="{ top: index < 3 }">{{ index + 1 }}</span>
           <div class="rank-main">
             <div class="rank-name">
-              {{ item.icon }} {{ item.name }}
+              <PluginIcon :icon="item.icon" /> {{ item.name }}
               <a-tag v-if="item.featured" color="purple" class="rank-tag">推荐</a-tag>
               <a-tag v-else-if="item.official" color="blue" class="rank-tag">官方</a-tag>
             </div>
@@ -239,7 +240,7 @@ onMounted(load)
           <template v-if="column.key === 'card'">
             <DataCard>
               <template #title>
-                <div>{{ record.icon }} {{ record.name }}</div>
+                <div><PluginIcon :icon="record.icon" /> {{ record.name }}</div>
                 <div class="mono muted small card-code">{{ record.code }}</div>
               </template>
               <template #extra>
@@ -264,7 +265,7 @@ onMounted(load)
           </template>
 
           <template v-else-if="column.key === 'plugin'">
-            <div>{{ record.icon }} {{ record.name }}</div>
+            <div><PluginIcon :icon="record.icon" /> {{ record.name }}</div>
             <div class="mono muted small">{{ record.code }}</div>
           </template>
 
