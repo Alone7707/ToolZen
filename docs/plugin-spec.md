@@ -336,7 +336,7 @@ type PluginFileRenameItem = {
 | 无正文响应 | `204` / `205` / `304` 的 `resp.body` 为 `null`（`Response` 构造本身不允许这类状态带正文） |
 | 超时 | 等待响应头默认 2 分钟、上限 10 分钟；响应体本身不设时限，靠中断结束 |
 | 体积上限 | 单次响应体 256 MB，超出以 `EFBIG` 收尾 |
-| 失败形态 | 中断（`init.signal` 触发或用户点停止）以 `AbortError` 收尾（`error.name === 'AbortError'`）；其余失败抛 `TypeError` 并带 `code` 字段（`ENOTFOUND` / `ETIMEDOUT` / `ECONNREFUSED` / `ABORT_ERR` 等） |
+| 失败形态 | 中断（`init.signal` 触发或用户点停止）以 `AbortError` 收尾（`error.name === 'AbortError'`）；其余失败抛 `TypeError` 并带 `code` 字段（`ENOTFOUND` / `ETIMEDOUT` / `ECONNREFUSED` / `ABORT_ERR` / `EINVALID_HEADER` 等）。其中 `EINVALID_HEADER` 表示某个请求头的值不合法，请求被拒绝、未发出——宿主不会为了把请求发出去而静默丢掉某个头 |
 | 浏览器预览 | 浏览器直开预览（没有主进程）时调用以 `NOT_SUPPORTED` 失败（抛出的 `TypeError` 带该 `code`） |
 
 没有这个能力的旧宿主不会提供 `api.network.fetch`，插件应能退回浏览器 `fetch`（仅在目标服务返回 CORS 头时可用）。可复制的用法与错误处理见[插件开发指南](./plugin-dev-guide.md) §7.3。

@@ -327,7 +327,7 @@ const reader = resp.body.getReader()      // 与直连一样，可以边收边�
 - 请求头按 `[名, 值]` 成对传，同名头逐条原样传、不会被合并覆盖；普通对象或 `Headers` 也收；
 - 请求体**只支持字符串**：`FormData` / `Blob` 等会被拒绝并抛 `TypeError`，请自己序列化（如 `JSON.stringify`）；
 - 返回的是真正的 `Response`：`status` / `statusText` / `ok` / `headers` / `body` 流都在，`resp.text()` / `resp.json()` 照常用；`204` / `205` / `304` 这类没有正文的响应，`resp.body` 为 `null`，别直接 `.getReader()`；
-- 失败怎么分辨：中断（`init.signal` 触发，或用户点停止）以 `AbortError` 收尾（`error.name === 'AbortError'`），其余失败抛 `TypeError` 并带一个 `code` 字段（`ENOTFOUND`、`ETIMEDOUT`、`ECONNREFUSED`、`ABORT_ERR` 等），按 `code` 给提示比读 message 稳；
+- 失败怎么分辨：中断（`init.signal` 触发，或用户点停止）以 `AbortError` 收尾（`error.name === 'AbortError'`），其余失败抛 `TypeError` 并带一个 `code` 字段（`ENOTFOUND`、`ETIMEDOUT`、`ECONNREFUSED`、`ABORT_ERR`、`EINVALID_HEADER` 等），按 `code` 给提示比读 message 稳；其中 `EINVALID_HEADER` 是请求头的值不合法（比如从剪贴板粘贴密钥时带进了换行），请求被拒绝、没有发出——宿主不会为了发出去而悄悄丢掉某个头；
 - 等待响应头有超时（默认 2 分钟、上限 10 分钟）；响应体本身不设时限，靠中断结束；单次响应体上限 256 MB，超出以 `EFBIG` 收尾；
 - **预览模式不可用**：浏览器直开预览（没有主进程）时 `api.network.fetch` 会以 `NOT_SUPPORTED` 失败（抛出的 `TypeError` 带该 `code`），预览时请退回浏览器 `fetch` 或给假数据；
 - **兼容旧宿主**：早期版本没有这个能力，插件应能退回浏览器 `fetch`——仓库内置的 AI 对话插件就是注入 `setHostFetch(...)`，没注入时用全局 `fetch`（见 `desktop-client/src/renderer/src/components/plugins/builtin/ai-chat/core/providers.js`）。
