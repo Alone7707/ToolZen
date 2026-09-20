@@ -10095,7 +10095,9 @@ function normalizePluginFetchRequest(payload: unknown): PluginFetchRequest | { e
       if (!Array.isArray(entry) || entry.length < 2) continue
       const name = String(entry[0] || '').trim()
       // 本条的请求头名。
-      if (name) headers.push([name, String(entry[1] ?? '')])
+      // 值里的换行一律去掉：HTTP 头逐行解析，带换行的值不合法，setHeader 会直接抛错。
+      // 粘贴密钥时很容易在末尾带一个换行，去掉它比让整条请求失去鉴权头划算得多。
+      if (name) headers.push([name, String(entry[1] ?? '').replace(/[\r\n]+/g, '')])
     }
   }
   // 请求体只认字符串：插件发的是 JSON 文本，二进制由插件自己编码后再发。
@@ -10212,10 +10214,13 @@ async function startPluginFetch(sender: WebContents, id: string, request: Plugin
       }
       close('network:fetch-error', { id, ...failure })
     })
-    try {
-      for (const [name, value] of request.headers) clientRequest.setHeader(name, value)
-    } catch {
-      /* 个别请求头不合法就跳过，不要因为一个头把整次请求否掉 */
+    for (const [name, value] of request.headers) {
+      try {
+        clientRequest.setHeader(name, value)
+      } catch {
+        // 逐个头兜住：一个头不合法（例如值里混进了不可见字符）不能把后面的头一起带走——
+        // 真发生过：Authorization 因此被丢掉，请求裸奔出去，上游只回「缺密钥」。
+      }
     }
     tracePluginFetch('headers-set')
     if (request.body && request.method !== 'GET' && request.method !== 'HEAD') clientRequest.write(request.body)
@@ -10253,7 +10258,7 @@ async function runPluginNetworkFetchSmokeBody(): Promise<Record<string, unknown>
       request.on('data', (chunk) => { body += String(chunk) })
       request.on('end', () => {
         response.writeHead(200, { 'Content-Type': 'application/json' })
-        response.end(JSON.stringify({ method: request.method, authorization: String(request.headers.authorization || ''), contentType: String(request.headers['content-type'] || ''), body }))
+        response.end(JSON.stringify({ method: request.method, authorization: String(request.headers.authorization || ''), contentType: String(request.headers['content-type'] || ''), weird: String(request.headers['x-weird'] || ''), body }))
       })
       return
     }
@@ -10334,6 +10339,26 @@ async function runPluginNetworkFetchSmokeBody(): Promise<Record<string, unknown>
     // 上游看到的这份请求。
     const echoed = (() => { try { return JSON.parse(joinChunks(postEvents.chunks)) as { method?: string; authorization?: string; contentType?: string; body?: string } } catch { return {} } })()
     checks.postForwarded = post.ok === true && echoed.method === 'POST' && echoed.authorization === 'Bearer smoke' && echoed.contentType === 'application/json' && echoed.body === '{"a":1}'
+
+    // 3.5 某个头的值里带换行（粘贴密钥的典型脏数据）：它要被清掉，且绝不能连累 Authorization。
+    const weirdEvents = { chunks: [] as Uint8Array[], ended: false, error: '' }
+    const weird = await startPluginFetch(
+      makeSender(weirdEvents),
+      'smoke-weird',
+      { url: `${base}/echo`, method: 'POST', headers: [['X-Weird', 'a\nb'], ['Authorization', 'Bearer keep']], body: '{}', timeoutMs: 5000 },
+      new AbortController()
+    )
+    await settle(weirdEvents)
+    const weirdEchoed = (() => {
+      try {
+        return JSON.parse(joinChunks(weirdEvents.chunks)) as { authorization?: string; weird?: string }
+      } catch {
+        return {}
+      }
+    })()
+    // 换行必须被清掉（HTTP 头不能带换行，setHeader 会抛错），同时 Authorization 不能受牵连。
+    // 值首尾的空白由 HTTP 解析器决定，这里只认「换行没了」。
+    checks.badHeaderKeepsAuth = weird.ok === true && weirdEchoed.authorization === 'Bearer keep' && !String(weirdEchoed.weird || '').includes('\n')
 
     // 3. 回来得早：上游要 1.2 秒才收尾，这里必须几百毫秒内就拿到 Response，否则流式对话会被攒批。
     const slowEvents = { chunks: [] as Uint8Array[], ended: false, error: '' }

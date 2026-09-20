@@ -96,10 +96,21 @@ export function validateProvider(provider, modelId) {
   if (!base) return '请填写 Base URL 服务地址'
   if (!provider.kind) return '请选择接口协议'
   if (provider.kind === 'anthropic' || provider.kind === 'gemini') {
-    if (!provider.apiKey) return '该接口需要填写 API Key'
+    if (!cleanKey(provider.apiKey)) return '该接口需要填写 API Key'
   }
   if (!modelId) return '该服务商还没有可用模型'
   return null
+}
+
+/**
+ * 清洗从表单/粘贴来的密钥。
+ *
+ * trim() 只能去掉常规空白，去不掉零宽空格(U+200B)、零宽连接符、BOM 这类不可见字符——
+ * 它们会被原样当成密钥字节发出去，网关只会回 invalid API key，而界面上「前 6 位…后 4 位」
+ * 看起来完全正常，极难排查。密钥里本就不该有空白，这里一律去掉。
+ */
+function cleanKey(value) {
+  return String(value || '').replace(/[\s\u200b-\u200f\ufeff]/g, '')
 }
 
 /** 组出 request 需要的 headers,合并用户自定义请求头。 */
@@ -123,7 +134,7 @@ function buildRequest(provider, opts) {
   const model = String(opts.modelId || '').trim()
   const { systemPrompt, messages, temperature, maxTokens, reasoningEffort } = opts
   const stream = Boolean(opts.stream)
-  const key = String(provider.apiKey || '').trim()
+  const key = cleanKey(provider.apiKey)
   const system = String(systemPrompt || '').trim()
   // OpenAI 兼容的推理强度(low / medium / high),仅对 OpenAI 格式请求生效
   const effort = ['low', 'medium', 'high'].includes(reasoningEffort) ? reasoningEffort : null
@@ -986,7 +997,7 @@ export async function listProviderModels(provider) {
   const kind = provider.kind
   const base = normalizeBase(provider.baseUrl)
   if (!base) throw new AIError('请先填写 Base URL 服务地址')
-  const key = String(provider.apiKey || '').trim()
+  const key = cleanKey(provider.apiKey)
 
   let url
   let headers = {}
