@@ -1,9 +1,11 @@
 <script setup lang="ts">
 // @ts-nocheck —— 实现从独立插件工程整体搬来，保持原样不做类型检查，只要求能被解析与引用。
 import { computed, nextTick, reactive, ref } from 'vue'
-import { KIND_META, KIND_ORDER, PROVIDER_PRESETS, presetProvider, blankProvider, kindMeta } from '../core/presets'
+import { PROVIDER_PRESETS, presetProvider, blankProvider, kindMeta } from '../core/presets'
 import { testProvider, listProviderModels } from '../core/providers'
 import { toast } from '../core/toast'
+// 协议选择器自绘：原生 <option> 里放不了各家官方标志的内联 svg。
+import KindSelect from './KindSelect.vue'
 
 defineOptions({ name: 'ProviderForm' })
 
@@ -81,7 +83,6 @@ function useKindPreset() {
   lastBaseWhenKindChanged = ''
 }
 
-const kindOptions = computed(() => KIND_ORDER.map((kind) => ({ kind, meta: KIND_META[kind] })))
 const meta = computed(() => kindMeta(draft.kind))
 
 const missing = computed(() => {
@@ -291,11 +292,7 @@ async function onTest() {
           </label>
           <label class="plugin-field">
             <span class="plugin-field-label">接口协议</span>
-            <select v-model="draft.kind" class="plugin-select" @change="onKindChange">
-              <option v-for="opt in kindOptions" :key="opt.kind" :value="opt.kind">
-                {{ opt.meta.icon }} {{ opt.meta.label }}
-              </option>
-            </select>
+            <KindSelect v-model="draft.kind" :hint="meta.hint" @change="onKindChange" />
           </label>
         </div>
 
