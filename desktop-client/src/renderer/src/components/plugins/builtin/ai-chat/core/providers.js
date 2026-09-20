@@ -1013,6 +1013,13 @@ export async function listProviderModels(provider) {
     // 把「实际用的地址 / 协议 / 鉴权头」都带上。这类 401 在服务端只有一句 missing or invalid API key，
     // 但原因可能完全不同：地址与密钥来自两个服务配错了一对、密钥没填、或者协议选错导致鉴权头不是
     // Authorization: Bearer（三者请求的地址可以完全一样）。带上这三项才分辨得出来。
+    // 密钥本身的面貌：长度与不可见字符数。粘贴来的密钥里混进零宽字符/换行时，网关只会回
+    // invalid API key，而「前 6 位…后 4 位」看起来完全正常，只有长度和字符种类能暴露它。
+    const weirdKeyChars = [...key].filter((ch) => {
+      const code = ch.codePointAt(0) || 0
+      return code < 0x21 || code > 0x7e
+    }).length
+    const keyShape = key ? `密钥长度 ${key.length}${weirdKeyChars ? `、含 ${weirdKeyChars} 个不可见字符` : ''}` : '密钥为空'
     const authEntries = Object.entries(headers).filter(([name]) => /authorization|api-key/i.test(name))
     const authHint = authEntries.length
       ? authEntries
@@ -1025,7 +1032,7 @@ export async function listProviderModels(provider) {
           .join('；')
       : '未带鉴权头'
     throw new AIError(
-      `${detail}(用 ${url} 以 ${kind} 协议请求返回 ${response.status}；${authHint}；请确认地址、密钥与协议来自同一个服务，也可直接手动维护模型)`
+      `${detail}(用 ${url} 以 ${kind} 协议请求返回 ${response.status}；${authHint}；${keyShape}；请确认地址、密钥与协议来自同一个服务，也可直接手动维护模型)`
     )
   }
 
