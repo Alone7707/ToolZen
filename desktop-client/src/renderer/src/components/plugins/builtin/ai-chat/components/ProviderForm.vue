@@ -75,7 +75,6 @@ function onKindChange() {
   if (candidateKind && candidateKind !== draft.kind) {
     candidateModels.value = []
     candidateKind = ''
-    toast('接口协议已切换,原有模型候选已清空,请重新获取', 4000)
   }
 }
 
