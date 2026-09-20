@@ -679,7 +679,6 @@ function featureCmdLabels(feature: PluginFeatureItem): string[] {
                 <p class="plugin-store-detail-desc">{{ selectedPlugin.description }}</p>
                 <div class="plugin-store-card-tags">
                   <em v-for="tag in selectedPlugin.tags" :key="tag">{{ tag }}</em>
-                  <em>{{ selectedPlugin.runtime === 'vue' ? '远程 Vue' : '内置' }}</em>
                 </div>
               </section>
 
