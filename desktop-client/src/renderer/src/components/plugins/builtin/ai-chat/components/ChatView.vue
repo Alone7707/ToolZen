@@ -717,7 +717,16 @@ watch(
 )
 watch(
   () => state.activeId,
-  () => focusComposer()
+  () => {
+    focusComposer()
+    // 换会话要回到最新一条（底部），和刚打开插件时的行为一致（见 onMounted）。
+    // 这里必须先把跟随状态重置为 true：上一个会话里用户可能往上翻过，那时 stickToBottom 是
+    // false，不重置的话新会话会停在顶部，而且后续新消息也不会自动跟随。
+    // 用瞬时滚动而非平滑：切会话是「跳到另一段内容」，滚动动画没有意义，还会在过程中
+    // 把跟随判定反复打成 false（同 backToBottom 的理由）。
+    stickToBottom.value = true
+    nextTick(() => scrollToBottom(false))
+  }
 )
 
 // 修正常旧会话:模型已删/未选时补到第一个
