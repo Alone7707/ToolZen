@@ -132,6 +132,17 @@ async function run(): Promise<void> {
     )
     assert(response.status === 200 && response.ok === true, `状态与 ok 应当来自主进程：${response.status}`)
     checks.push('方法 / 请求头（成对传，不丢同名头）/ 请求体原样转给主进程')
+
+    // 3.1 headers 传「普通对象」——这是插件最常用的写法（AI 对话插件就是），必须一样能转过去。
+    //     这里曾经因为 if-else 链没写大括号而让对象分支挂到内层 if 上，导致头静默变成空数组。
+    calls.length = 0
+    startResult = { ok: true, id: 'r3b', status: 200, statusText: 'OK', headers: [] }
+    await api.network.fetch('https://example.com/v1/models', { method: 'GET', headers: { Authorization: 'Bearer object-form' } })
+    assert(
+      calls[0] === 'networkFetchStart:' + JSON.stringify({ url: 'https://example.com/v1/models', method: 'GET', headers: [['Authorization', 'Bearer object-form']], body: '' }),
+      `对象形式的 headers 必须照样转成成对数组（丢了就会变成裸请求）：${calls[0]}`
+    )
+    checks.push('headers 传普通对象（插件最常用的写法）照样转成成对数组，不会静默丢头')
   }
 
   // ---- 4. 流式响应：跨 chunk 的中文字节边界不裂，text() 拿到完整正文 ----

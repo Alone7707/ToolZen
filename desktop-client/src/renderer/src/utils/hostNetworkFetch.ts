@@ -52,9 +52,18 @@ export function createHostNetworkFetch(isAllowed: () => boolean): (input: string
     // 请求头：init 优先，其次是 Request 自带的那份。
     const headers: Array<[string, string]> = []
     const rawHeaders: unknown = init.headers || (request ? request.headers : undefined)
-    if (rawHeaders instanceof Headers) rawHeaders.forEach((value, name) => headers.push([name, value]))
-    else if (Array.isArray(rawHeaders)) for (const entry of rawHeaders) if (Array.isArray(entry) && entry.length >= 2) headers.push([String(entry[0]), String(entry[1])])
-    else if (rawHeaders && typeof rawHeaders === 'object') for (const [name, value] of Object.entries(rawHeaders as unknown as Record<string, unknown>)) headers.push([name, String(value)])
+    // 三分支都必须带大括号：写成不带大括号的 if-else 链时，最后一个 else if 会绑定到内层 if 上，
+    // 于是传「普通对象」（插件最常用的写法）时一个分支都不执行，请求头静默变成空数组——
+    // 请求裸奔出去，上游只回 missing or invalid API key，极难定位（真踩过）。
+    if (rawHeaders instanceof Headers) {
+      rawHeaders.forEach((value, name) => headers.push([name, value]))
+    } else if (Array.isArray(rawHeaders)) {
+      for (const entry of rawHeaders) {
+        if (Array.isArray(entry) && entry.length >= 2) headers.push([String(entry[0]), String(entry[1])])
+      }
+    } else if (rawHeaders && typeof rawHeaders === 'object') {
+      for (const [name, value] of Object.entries(rawHeaders as unknown as Record<string, unknown>)) headers.push([name, String(value)])
+    }
     // 请求体：宿主只代发字符串，怎么序列化由插件决定（不猜 FormData / Blob 的意图）。
     if (init.body != null && typeof init.body !== 'string') throw new TypeError('api.network.fetch 的 body 只支持字符串，请先自行序列化')
     const started = await startFetch({ url, method, headers, body: typeof init.body === 'string' ? init.body : '' })
