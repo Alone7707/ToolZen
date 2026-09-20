@@ -1030,7 +1030,15 @@ export async function listProviderModels(provider) {
       const code = ch.codePointAt(0) || 0
       return code < 0x21 || code > 0x7e
     }).length
-    const keyShape = key ? `密钥长度 ${key.length}${weirdKeyChars ? `、含 ${weirdKeyChars} 个不可见字符` : ''}` : '密钥为空'
+    // 指纹：长度相同、首尾相同、中间差一位的密钥，只看首尾永远分辨不出来；指纹能。
+    let fingerprint = 0x811c9dc5
+    for (let index = 0; index < key.length; index += 1) {
+      fingerprint ^= key.charCodeAt(index)
+      fingerprint = Math.imul(fingerprint, 0x01000193) >>> 0
+    }
+    const keyShape = key
+      ? `密钥长度 ${key.length}、指纹 ${fingerprint.toString(16).padStart(8, '0')}${weirdKeyChars ? `、含 ${weirdKeyChars} 个不可见字符` : ''}`
+      : '密钥为空'
     const authEntries = Object.entries(headers).filter(([name]) => /authorization|api-key/i.test(name))
     const authHint = authEntries.length
       ? authEntries
