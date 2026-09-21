@@ -23,10 +23,47 @@ function deepClone(value) {
   return JSON.parse(JSON.stringify(value))
 }
 
+/**
+ * 密钥清单 → 多行文本。
+ *
+ * 老数据只有单个 apiKey 时也要能显示出来（编辑旧服务商不该看到空框）。
+ */
+function keysToText(provider) {
+  const list = Array.isArray(provider && provider.apiKeys) && provider.apiKeys.length
+    ? provider.apiKeys
+    : provider && provider.apiKey
+      ? [provider.apiKey]
+      : []
+  return list.join('\n')
+}
+
+/**
+ * 多行文本 → 密钥清单。
+ *
+ * 一行一个：去空行、去首尾空白、去重复，保持顺序（顺序就是轮询顺序）。
+ */
+function parseKeys(text) {
+  const keys = []
+  const seen = new Set()
+  for (const line of String(text || '').split(/\r?\n/)) {
+    // 零宽字符一并去掉：粘贴密钥时常带进来，肉眼看不出来但会让上游判成 invalid。
+    const key = line.replace(/[\s\u200b-\u200f\ufeff]/g, '')
+    if (!key || seen.has(key)) continue
+    seen.add(key)
+    keys.push(key)
+  }
+  return keys
+}
+
 function seed() {
-  if (props.provider) return deepClone(props.provider)
-  if (props.presetKey) return presetProvider(props.presetKey)
-  return blankProvider('openai')
+  if (props.provider) {
+    const cloned = deepClone(props.provider)
+    // 表单用多行文本编辑密钥；提交时再拆回清单。
+    cloned.apiKeysText = keysToText(cloned)
+    return cloned
+  }
+  if (props.presetKey) return { ...presetProvider(props.presetKey), apiKeysText: '' }
+  return { ...blankProvider('openai'), apiKeysText: '' }
 }
 
 // “候选模型池”:由「⚡ 获取模型」拉取(或官方预设自带)得到,供每行的下拉选择,
@@ -88,7 +125,7 @@ const missing = computed(() => {
   const list = []
   if (!String(draft.name || '').trim()) list.push('服务商名称')
   if (!String(draft.baseUrl || '').trim()) list.push('Base URL 服务地址')
-  if ((draft.kind === 'anthropic' || draft.kind === 'gemini') && !String(draft.apiKey || '').trim()) {
+  if ((draft.kind === 'anthropic' || draft.kind === 'gemini') && !parseKeys(draft.apiKeysText).length) {
     list.push('API Key')
   }
   const validModels = (draft.models || []).filter((m) => String(m.id || '').trim())
@@ -100,7 +137,7 @@ const canSave = computed(() => !missing.value.length)
 // 能否一键拉取模型:至少要有地址;Anthropic / Gemini 必须有 Key
 const canFetchModels = computed(() => {
   if (!String(draft.baseUrl || '').trim()) return false
-  if ((draft.kind === 'anthropic' || draft.kind === 'gemini') && !String(draft.apiKey || '').trim()) {
+  if ((draft.kind === 'anthropic' || draft.kind === 'gemini') && !parseKeys(draft.apiKeysText).length) {
     return false
   }
   return true
@@ -195,7 +232,8 @@ function toPlain() {
     kind: draft.kind,
     preset: draft.preset || 'custom',
     baseUrl: draft.baseUrl,
-    apiKey: draft.apiKey,
+    // 多行文本 → 密钥清单（一行一个，顺序即轮询顺序）。
+    apiKeys: parseKeys(draft.apiKeysText),
     headers: (draft.headers || [])
       .filter((h) => String(h.key || '').trim())
       .map((h) => ({ key: String(h.key).trim(), value: String(h.value || '') })),
@@ -223,7 +261,7 @@ function providerLike() {
   return {
     kind: draft.kind,
     baseUrl: draft.baseUrl,
-    apiKey: draft.apiKey,
+    apiKeys: parseKeys(draft.apiKeysText),
     headers: (draft.headers || []).map((h) => ({ key: h.key, value: h.value }))
   }
 }
@@ -311,12 +349,14 @@ async function onTest() {
 
         <label class="plugin-field">
           <span class="plugin-field-label">API Key</span>
-          <input
-            v-model="draft.apiKey"
-            class="plugin-input"
-            type="text"
-            :placeholder="(draft.kind === 'anthropic' || draft.kind === 'gemini') ? '必填' : '服务商要求则填写'"
-          />
+          <textarea
+            v-model="draft.apiKeysText"
+            class="plugin-input plugin-pform__keys"
+            rows="3"
+            spellcheck="false"
+            :placeholder="(draft.kind === 'anthropic' || draft.kind === 'gemini') ? '必填；一行一个可填多个' : '服务商要求则填写；一行一个可填多个'"
+          ></textarea>
+          <span class="plugin-hint">一行一个。某个密钥被限流或失效时会自动换下一个。</span>
         </label>
 
         <!-- 模型列表 -->
@@ -534,6 +574,14 @@ async function onTest() {
 }
 .plugin-pform__kind-hint {
   margin-top: -4px;
+}
+/* 密钥文本域：等宽字体便于核对，且高度够看清两三个 key。 */
+.plugin-pform__keys {
+  min-height: 62px;
+  resize: vertical;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 12.5px;
+  line-height: 1.5;
 }
 .plugin-pform__block {
   border: 1px solid var(--tz-border);

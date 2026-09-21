@@ -585,7 +585,24 @@ export function goSettings() {
 /** 规范化服务商:清理 model / baseUrl。返回 provider。 */
 function normalizeProvider(provider) {
   provider.baseUrl = String(provider.baseUrl || '').trim()
-  provider.apiKey = String(provider.apiKey || '').trim()
+  // 密钥清单：去空白与重复，保持用户填写的顺序（顺序就是轮询顺序）。
+  const keys = []
+  const seenKeys = new Set()
+  for (const item of Array.isArray(provider.apiKeys) ? provider.apiKeys : []) {
+    const key = String(item || '').replace(/[\s\u200b-\u200f\ufeff]/g, '')
+    if (!key || seenKeys.has(key)) continue
+    seenKeys.add(key)
+    keys.push(key)
+  }
+  // 老数据只有单个 apiKey 时补进清单，两处始终一致。
+  const single = String(provider.apiKey || '').replace(/[\s\u200b-\u200f\ufeff]/g, '')
+  if (single && !seenKeys.has(single)) {
+    seenKeys.add(single)
+    keys.push(single)
+  }
+  provider.apiKeys = keys
+  // apiKey 保留「第一把」的语义：老代码路径与展示都读它。
+  provider.apiKey = keys[0] || ''
   provider.name = String(provider.name || '').trim()
   provider.headers = (provider.headers || []).filter((h) => String(h.key || '').trim())
   const seen = new Set()

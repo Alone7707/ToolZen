@@ -32,6 +32,23 @@ const providers = computed(() => state.settings.providers)
 const usableCount = computed(() => providers.value.filter((p) => p.kind === 'platform' || p.apiKey).length)
 
 /**
+ * 服务商卡片上的密钥摘要。
+ *
+ * 多密钥时报「几个 + 第一把的后四位」：只报后四位看不出配了几个，
+ * 只报个数又对不上手里那把 key，两样一起给才够用。
+ */
+function keySummary(provider) {
+  const list = Array.isArray(provider.apiKeys) && provider.apiKeys.length
+    ? provider.apiKeys
+    : provider.apiKey
+      ? [provider.apiKey]
+      : []
+  if (!list.length) return '未填 API Key'
+  const tail = String(list[0]).slice(-4)
+  return list.length > 1 ? `API Key ×${list.length} ······${tail}` : `API Key ······${tail}`
+}
+
+/**
  * 平台服务商的额度文案;当前列表里没有平台服务商时返回空串。
  *
  * 额度按模型算，这里没有「一个总数」可报，所以报的是「还有几个模型能用」，
@@ -277,7 +294,7 @@ async function runTest(provider) {
                     <path d="M18 5l2 2" />
                     <path d="M15 8l2 2" />
                   </svg>
-                  <span>{{ provider.apiKey ? `API Key ······${provider.apiKey.slice(-4)}` : '未填 API Key' }}</span>
+                  <span>{{ keySummary(provider) }}</span>
                 </div>
               </template>
             </div>

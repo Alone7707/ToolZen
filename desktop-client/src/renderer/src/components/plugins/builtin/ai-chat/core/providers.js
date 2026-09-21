@@ -96,7 +96,7 @@ export function validateProvider(provider, modelId) {
   if (!base) return '请填写 Base URL 服务地址'
   if (!provider.kind) return '请选择接口协议'
   if (provider.kind === 'anthropic' || provider.kind === 'gemini') {
-    if (!cleanKey(provider.apiKey)) return '该接口需要填写 API Key'
+    if (!apiKeysOf(provider).length) return '该接口需要填写 API Key'
   }
   if (!modelId) return '该服务商还没有可用模型'
   return null
@@ -111,6 +111,27 @@ export function validateProvider(provider, modelId) {
  */
 function cleanKey(value) {
   return String(value || '').replace(/[\s\u200b-\u200f\ufeff]/g, '')
+}
+
+/**
+ * 取一个服务商的密钥清单。
+ *
+ * provider.apiKeys 是清单；老数据只有单个 apiKey 时兜底成 [apiKey]。
+ * 清洗（去空白与零宽字符）与去重都在这里做，后面按顺序轮询。
+ */
+export function apiKeysOf(provider) {
+  const raw = Array.isArray(provider && provider.apiKeys) ? provider.apiKeys : []
+  const keys = []
+  const seen = new Set()
+  for (const item of raw) {
+    const key = cleanKey(item)
+    if (!key || seen.has(key)) continue
+    seen.add(key)
+    keys.push(key)
+  }
+  if (keys.length) return keys
+  const single = cleanKey(provider && provider.apiKey)
+  return single ? [single] : []
 }
 
 /** 组出 request 需要的 headers,合并用户自定义请求头。 */
@@ -134,7 +155,8 @@ function buildRequest(provider, opts) {
   const model = String(opts.modelId || '').trim()
   const { systemPrompt, messages, temperature, maxTokens, reasoningEffort } = opts
   const stream = Boolean(opts.stream)
-  const key = cleanKey(provider.apiKey)
+  // 这次请求用哪把密钥：多密钥轮询时由调用方指定，否则用清单第一把。
+  const key = opts.keyOverride ? cleanKey(opts.keyOverride) : apiKeysOf(provider)[0] || ''
   const system = String(systemPrompt || '').trim()
   // OpenAI 兼容的推理强度(low / medium / high),仅对 OpenAI 格式请求生效
   const effort = ['low', 'medium', 'high'].includes(reasoningEffort) ? reasoningEffort : null
@@ -555,42 +577,57 @@ async function requestChat(provider, opts) {
   let last = null
   const PARAM_ERROR_RE = /temperature|reasoning\s*_?effort|max[_\s-]?token|unsupported|parameter|only 1 is allowed/i
 
+  // 这个服务商配的密钥清单：一个 key 不行就换下一个（限流 / 失效 / 服务端故障）。
+  const keys = apiKeysOf(provider)
+
   for (const combo of combos) {
-    const key = `${combo.r === undefined ? 'u' : combo.r}|${combo.t === undefined ? 'u' : combo.t}|${combo.m === undefined ? 'u' : combo.m}`
-    if (tried.has(key)) continue
-    tried.add(key)
+    const comboKey = `${combo.r === undefined ? 'u' : combo.r}|${combo.t === undefined ? 'u' : combo.t}|${combo.m === undefined ? 'u' : combo.m}`
+    if (tried.has(comboKey)) continue
+    tried.add(comboKey)
 
-    const built = buildRequest(provider, {
-      ...opts,
-      reasoningEffort: combo.r,
-      temperature: combo.t,
-      maxTokens: combo.m
-    })
-    let resp
-    try {
-      resp = await request(built.url, {
-        method: 'POST',
-        headers: built.headers,
-        body: JSON.stringify(built.body),
-        signal: opts.signal
+    for (const candidate of keys) {
+      const built = buildRequest(provider, {
+        ...opts,
+        reasoningEffort: combo.r,
+        temperature: combo.t,
+        maxTokens: combo.m,
+        keyOverride: candidate
       })
-    } catch (error) {
-      if (isAbortError(error)) throw error
-      const netError = new AIError(
-        `网络请求失败:${error && error.message ? error.message : error}(POST ${built.url})`
-      )
-      netError.network = true
-      throw netError
+      let resp
+      try {
+        resp = await request(built.url, {
+          method: 'POST',
+          headers: built.headers,
+          body: JSON.stringify(built.body),
+          signal: opts.signal
+        })
+      } catch (error) {
+        if (isAbortError(error)) throw error
+        const netError = new AIError(
+          `网络请求失败:${error && error.message ? error.message : error}(POST ${built.url})`
+        )
+        netError.network = true
+        // 网络不通：换参数组合或换 key 都没有意义，直接抛出。
+        throw netError
+      }
+      if (resp.ok) return { built, resp }
+
+      const raw = await resp.text().catch(() => '')
+      const detail = extractResponseMessage(raw, resp.status)
+      last = { detail, status: resp.status, url: built.url }
+
+      // 参数类报错：换参数组合重试（密钥没问题，不必换 key）。
+      if (PARAM_ERROR_RE.test(detail)) break
+      // 其余（限流 / 鉴权失效 / 服务端故障）：还有别的 key 就换下一个继续试。
+      const retryable = RETRYABLE_STATUS.has(resp.status) || resp.status === 401 || resp.status === 403
+      if (retryable) {
+        if (keys.length > 1 && candidate !== keys[keys.length - 1]) continue
+        // 所有 key 都试过了（或本来就只有一把）：立刻抛出，不要再落到外层去换参数组合——
+        // 那会把同一个限流错误放大成「key 数 × 参数组合数」次请求。
+        throw httpError(detail, resp.status, built.url, opts.modelId)
+      }
+      throw httpError(detail, resp.status, built.url, opts.modelId)
     }
-    if (resp.ok) return { built, resp }
-
-    const raw = await resp.text().catch(() => '')
-    const detail = extractResponseMessage(raw, resp.status)
-    last = { detail, status: resp.status, url: built.url }
-
-    // 只有“参数类”报错才换组合重试,其余(鉴权/网络/模型不存在等)立即抛出
-    if (PARAM_ERROR_RE.test(detail)) continue
-    throw httpError(detail, resp.status, built.url, opts.modelId)
   }
 
   throw httpError(last.detail, last.status, last.url, opts.modelId)
@@ -997,35 +1034,30 @@ export async function listProviderModels(provider) {
   const kind = provider.kind
   const base = normalizeBase(provider.baseUrl)
   if (!base) throw new AIError('请先填写 Base URL 服务地址')
-  const key = cleanKey(provider.apiKey)
+  // 密钥清单：一个不行就换下一个（限流 / 失效 / 服务端故障）。
+  const keys = apiKeysOf(provider)
+  if (!keys.length && (kind === 'anthropic' || kind === 'gemini')) throw new AIError('获取模型需要填写 API Key')
+  // 没有密钥也允许试一次：有些自建网关不需要鉴权。
+  const candidates = keys.length ? keys : ['']
 
-  let url
-  let headers = {}
-  if (kind === 'anthropic') {
-    if (!key) throw new AIError('获取模型需要填写 API Key')
-    url = anthropicModelsEndpoint(base)
-    headers = {
-      'anthropic-version': '2023-06-01',
-      'anthropic-dangerous-direct-browser-access': 'true'
+  /** 按协议组出这次请求的地址与请求头。 */
+  const buildModelsRequest = (key) => {
+    if (kind === 'anthropic') {
+      return {
+        url: anthropicModelsEndpoint(base),
+        headers: {
+          'anthropic-version': '2023-06-01',
+          'anthropic-dangerous-direct-browser-access': 'true',
+          ...(key ? { 'x-api-key': key } : {})
+        }
+      }
     }
-    if (key) headers['x-api-key'] = key
-  } else if (kind === 'gemini') {
-    if (!key) throw new AIError('获取模型需要填写 API Key')
-    url = geminiModelsEndpoint(base)
-    headers = { 'x-goog-api-key': key }
-  } else {
-    url = openaiModelsEndpoint(base)
-    if (key) headers.Authorization = `Bearer ${key}`
+    if (kind === 'gemini') return { url: geminiModelsEndpoint(base), headers: { 'x-goog-api-key': key } }
+    return { url: openaiModelsEndpoint(base), headers: key ? { Authorization: `Bearer ${key}` } : {} }
   }
 
-  const response = await request(url, { method: 'GET', headers })
-  if (!response.ok) {
-    const detail = await readHttpError(response)
-    // 把「实际用的地址 / 协议 / 鉴权头」都带上。这类 401 在服务端只有一句 missing or invalid API key，
-    // 但原因可能完全不同：地址与密钥来自两个服务配错了一对、密钥没填、或者协议选错导致鉴权头不是
-    // Authorization: Bearer（三者请求的地址可以完全一样）。带上这三项才分辨得出来。
-    // 密钥本身的面貌：长度与不可见字符数。粘贴来的密钥里混进零宽字符/换行时，网关只会回
-    // invalid API key，而「前 6 位…后 4 位」看起来完全正常，只有长度和字符种类能暴露它。
+  /** 失败时把「实际用的地址 / 协议 / 鉴权头 / 密钥面貌」拼成一句话，便于对照排查。 */
+  const describeFailure = (key, url, headers, status) => {
     const weirdKeyChars = [...key].filter((ch) => {
       const code = ch.codePointAt(0) || 0
       return code < 0x21 || code > 0x7e
@@ -1050,8 +1082,34 @@ export async function listProviderModels(provider) {
           })
           .join('；')
       : '未带鉴权头'
+    return { authHint, keyShape, suffix: `用 ${url} 以 ${kind} 协议请求返回 ${status}；${authHint}；${keyShape}` }
+  }
+
+  let response = null
+  let lastFailure = null
+  for (const candidate of candidates) {
+    const { url, headers } = buildModelsRequest(candidate)
+    const attempt = await request(url, { method: 'GET', headers })
+    if (attempt.ok) {
+      response = attempt
+      break
+    }
+    const detail = await readHttpError(attempt)
+    const described = describeFailure(candidate, url, headers, attempt.status)
+    // 限流 / 鉴权失效 / 服务端故障：换下一个密钥再试；
+    // 其余（地址不对、模型接口不存在）换 key 也没用，直接报。
+    const retryable = attempt.status === 401 || attempt.status === 403 || attempt.status === 429 || attempt.status >= 500
+    if (candidates.length > 1 && retryable) {
+      lastFailure = { detail, described }
+      continue
+    }
+    throw new AIError(`${detail}(${described.suffix}；请确认地址、密钥与协议来自同一个服务，也可直接手动维护模型)`)
+  }
+
+  if (!response) {
+    // 所有密钥都失败：回报最后一个的错误，并说明试了几个。
     throw new AIError(
-      `${detail}(用 ${url} 以 ${kind} 协议请求返回 ${response.status}；${authHint}；${keyShape}；请确认地址、密钥与协议来自同一个服务，也可直接手动维护模型)`
+      `${lastFailure.detail}(${lastFailure.described.suffix}；已试过 ${candidates.length} 个密钥；请确认地址、密钥与协议来自同一个服务，也可直接手动维护模型)`
     )
   }
 

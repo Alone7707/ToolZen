@@ -704,7 +704,7 @@ export type AiChatProviderModel = {
   dailyLimit?: number
 }
 
-/** 后台看到的一条平台服务商；密钥只回「配没配」。 */
+/** 后台看到的一条平台服务商；密钥只回「配了几个」。 */
 export type AiChatProviderView = {
   id: number
   name: string
@@ -713,14 +713,19 @@ export type AiChatProviderView = {
   enabled: boolean
   sortOrder: number
   hasKey: boolean
+  /** 已配置的密钥数量（值本身不出服务端）。 */
+  keyCount: number
 }
 
 /** 新增或更新服务商时提交的内容。 */
 export type AiChatProviderInput = {
   name: string
   baseUrl: string
-  /** 留空表示沿用原来的密钥，不会被清掉。 */
-  apiKey?: string
+  /**
+   * 密钥清单（按顺序轮询/故障转移）。
+   * 留空数组表示沿用原来的密钥，不会被清掉。
+   */
+  apiKeys?: string[]
   models: AiChatProviderModel[]
   enabled: boolean
   sortOrder: number
@@ -755,7 +760,8 @@ export async function deleteAiChatProvider(id: number): Promise<{ id: number }> 
 export async function fetchProviderModels(payload: {
   providerId?: number
   baseUrl?: string
-  apiKey?: string
+  /** 内联密钥清单（新建、或刚改完还没保存时用）；为空则用库里已保存的那一串。 */
+  apiKeys?: string[]
 }): Promise<{ models: string[] }> {
   return request('POST', '/api/admin/ai-chat/models', payload)
 }

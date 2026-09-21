@@ -176,19 +176,58 @@ export type AiChatProvider = {
   name: string
   baseUrl: string
   apiKey: string
+  /** 密钥清单（按顺序轮询/故障转移）；至少一项，旧数据由 api_key 单值兜底。 */
+  apiKeys: string[]
   models: AiChatModelOption[]
   enabled: boolean
   sortOrder: number
 }
 
-/** 后台看到的一条服务商：密钥只回「配没配」，值本身不出服务端。 */
-export type AiChatProviderView = Omit<AiChatProvider, 'apiKey'> & { hasKey: boolean }
+/** 后台看到的一条服务商：密钥只回「配了几个」，值本身不出服务端。 */
+export type AiChatProviderView = Omit<AiChatProvider, 'apiKey' | 'apiKeys'> & { hasKey: boolean; keyCount: number }
 
 /** 转成后台可看的样子。 */
 function toProviderView(provider: AiChatProvider): AiChatProviderView {
-  const { apiKey, ...rest } = provider
+  const { apiKey, apiKeys, ...rest } = provider
   // 去掉密钥后的字段。
-  return { ...rest, hasKey: Boolean(apiKey) }
+  return { ...rest, hasKey: Boolean(apiKey || apiKeys.length), keyCount: apiKeys.length }
+}
+
+/**
+ * 归一化一份密钥清单：去掉空白与重复，保持用户填写的顺序。
+ *
+ * 顺序有意义——轮询与故障转移都按这个顺序走，用户把「主力 key」放前面是常见诉求。
+ */
+function normalizeApiKeys(value: unknown): string[] {
+  const list = Array.isArray(value) ? value : []
+  const keys: string[] = []
+  const seen = new Set<string>()
+  for (const item of list) {
+    const key = String(item || '').trim()
+    if (!key || seen.has(key)) continue
+    seen.add(key)
+    keys.push(key)
+  }
+  return keys
+}
+
+/**
+ * 解析库里存的密钥清单。
+ *
+ * 兼容三种历史形态：新的 api_keys 数组、只有 api_key 单值、两者都有（以数组为准，
+ * 单值列只是数组第一项的镜像，方便旧备份与手工查库时还能看到第一个）。
+ */
+function resolveApiKeys(rawApiKeys: unknown, rawApiKey: unknown): string[] {
+  let parsed: unknown = []
+  try {
+    parsed = JSON.parse(String(rawApiKeys || '[]'))
+  } catch {
+    parsed = []
+  }
+  const keys = normalizeApiKeys(parsed)
+  if (keys.length) return keys
+  const single = String(rawApiKey || '').trim()
+  return single ? [single] : []
 }
 
 /** 从上游 /models 的响应里取出模型名清单，兼容常见的几种包装。 */
@@ -260,7 +299,7 @@ function extractUpstreamImages(payload: unknown): { dataUrl: string }[] {
 function normalizeProviderInput(raw: unknown, requireBaseUrl: boolean): {
   name: string
   baseUrl: string
-  apiKey: string
+  apiKeys: string[]
   models: AiChatModelOption[]
   enabled: boolean
   sortOrder: number
@@ -279,10 +318,12 @@ function normalizeProviderInput(raw: unknown, requireBaseUrl: boolean): {
   // 模型清单，按库里那套规则收窄一遍。
   const sortOrder = Number(body.sortOrder)
   // 展示顺序。
+  // 密钥：优先收 apiKeys 数组；只给了单个 apiKey 时当成长度为 1 的清单。
+  const apiKeys = normalizeApiKeys(Array.isArray(body.apiKeys) ? body.apiKeys : body.apiKey ? [body.apiKey] : [])
   return {
     name,
     baseUrl,
-    apiKey: String(body.apiKey || '').trim(),
+    apiKeys,
     models,
     enabled: body.enabled === undefined ? true : Boolean(body.enabled),
     sortOrder: Number.isFinite(sortOrder) ? Math.floor(sortOrder) : 0
@@ -295,6 +336,7 @@ type AiChatProviderRow = {
   name: string | null
   base_url: string | null
   api_key: string | null
+  api_keys: string | null
   models: string | null
   enabled: number | null
   sort_order: number | null
@@ -334,20 +376,26 @@ function parseStoredModels(raw: unknown): AiChatModelOption[] {
 /** 读出服务商；onlyEnabled 为真时只回启用的那些。 */
 async function readProviders(db: DbClient, onlyEnabled = false): Promise<AiChatProvider[]> {
   const rows = await db.query<AiChatProviderRow>(
-    `SELECT id, name, base_url, api_key, models, enabled, sort_order
+    `SELECT id, name, base_url, api_key, api_keys, models, enabled, sort_order
        FROM ai_chat_providers
       ${onlyEnabled ? 'WHERE enabled = 1' : ''}
       ORDER BY sort_order ASC, id ASC`
   )
-  return rows.map((row) => ({
-    id: Number(row.id),
-    name: String(row.name || ''),
-    baseUrl: String(row.base_url || ''),
-    apiKey: String(row.api_key || ''),
-    models: parseStoredModels(row.models),
-    enabled: Number(row.enabled ?? 1) !== 0,
-    sortOrder: Number(row.sort_order || 0)
-  }))
+  return rows.map((row) => {
+    const apiKeys = resolveApiKeys(row.api_keys, row.api_key)
+    // 有效密钥清单：新列优先，旧单值兜底。
+    return {
+      id: Number(row.id),
+      name: String(row.name || ''),
+      baseUrl: String(row.base_url || ''),
+      // apiKey 保留「首个」的语义：流式与图片那几处仍在用单值，读它等价于读清单第一项。
+      apiKey: apiKeys[0] || '',
+      apiKeys,
+      models: parseStoredModels(row.models),
+      enabled: Number(row.enabled ?? 1) !== 0,
+      sortOrder: Number(row.sort_order || 0)
+    }
+  })
 }
 
 /**
@@ -432,6 +480,8 @@ export async function migrateAiChatProviders(db: DbClient): Promise<void> {
     name: '默认服务商',
     base_url: baseUrl.replace(/\/+$/, ''),
     api_key: getSettingString('AI_CHAT_API_KEY'),
+    // 种子只给一个 key：api_keys 与单值列保持一致，后台之后可以再加。
+    api_keys: JSON.stringify(normalizeApiKeys([getSettingString('AI_CHAT_API_KEY')])),
     models: JSON.stringify(models),
     enabled: 1,
     sort_order: 0
@@ -963,8 +1013,8 @@ export function registerAiChatRoutes(app: Express, dependencies: AiChatRouteDepe
     // 真正发给上游的模型名：对外那个复合标识到此为止，不下传给上游。
     const endpoint = `${provider.baseUrl.replace(/\/+$/, '')}/chat/completions`
     // 这家服务商自己的对话接口地址。
-    const apiKey = provider.apiKey
-    // 这家服务商自己的密钥。
+    const apiKeys = provider.apiKeys
+    // 这家服务商自己的密钥清单（按顺序轮询/故障转移）。
     const abortController = new AbortController()
     // 上游请求的中断控制器。
     // 超时与客户端断开都收敛到这一个控制器上，省得给 fetch 传两个 signal。
@@ -978,29 +1028,44 @@ export function registerAiChatRoutes(app: Express, dependencies: AiChatRouteDepe
     response.on('close', onClientClose)
 
     try {
-      const upstream = await fetch(endpoint, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${apiKey}`
-        },
-        body: JSON.stringify({
-          model,
-          messages,
-          stream: true,
-          ...readSamplingParams(body)
-        }),
-        signal: abortController.signal
-      })
+      // 逐个密钥试：某个 key 被限流 / 失效（429、401、403、5xx）就换下一个，
+      // 全都不行才把最后一个的错误如实报给客户端。已经往 response 写过字节就不再换，
+      // 否则会把两段流拼在一起。
+      let upstream: Awaited<ReturnType<typeof fetch>> | null = null
+      let lastStatus = 0
+      let lastDetail = ''
+      for (const candidate of apiKeys) {
+        const attempt = await fetch(endpoint, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${candidate}`
+          },
+          body: JSON.stringify({
+            model,
+            messages,
+            stream: true,
+            ...readSamplingParams(body)
+          }),
+          signal: abortController.signal
+        })
+        if (attempt.ok && attempt.body) {
+          upstream = attempt
+          break
+        }
+        // 记下这次的状态与正文，供全部失败时回报。
+        lastStatus = attempt.status
+        lastDetail = await attempt.text().catch(() => '')
+        // 客户端已经断开（用户点了停止）就没必要再换 key 重试了。
+        if (abortController.signal.aborted) break
+      }
 
-      if (!upstream.ok || !upstream.body) {
-        const detail = await upstream.text().catch(() => '')
-        // 上游返回的错误正文。
+      if (!upstream) {
         await releaseUsage(db, ticket.userId, date, provider.id, parsedModel.modelId)
         reserved = false
         response.status(502).json({
           code: 502,
-          message: `上游服务返回异常（HTTP ${upstream.status}）${detail ? '：' + detail.slice(0, 300) : ''}`,
+          message: `上游服务返回异常（HTTP ${lastStatus}）${lastDetail ? '：' + lastDetail.slice(0, 300) : ''}`,
           data: null
         })
         return
@@ -1014,7 +1079,10 @@ export function registerAiChatRoutes(app: Express, dependencies: AiChatRouteDepe
       response.setHeader('X-Accel-Buffering', 'no')
       response.flushHeaders()
 
-      for await (const chunk of upstream.body) {
+      // 收成局部常量并显式判空：upstream 是 let，TS 不会把 body 的非空收窄带过 for await。
+      const upstreamBody = upstream.body
+      if (!upstreamBody) throw new Error('上游没有返回响应体')
+      for await (const chunk of upstreamBody) {
         response.write(chunk)
       }
       response.end()
@@ -1108,30 +1176,41 @@ export function registerAiChatRoutes(app: Express, dependencies: AiChatRouteDepe
     const timer = setTimeout(() => controller.abort(), IMAGE_TIMEOUT_MS)
     // 生图超时定时器。
     try {
-      const upstream = await fetch(`${provider.baseUrl.replace(/\/+$/, '')}/images/generations`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${provider.apiKey}`
-        },
-        body: JSON.stringify({
-          model: parsedModel.modelId,
-          prompt,
-          n: 1,
-          // 要 base64 而不是临时链接：上游给的 URL 大多一小时就失效，
-          // 不管是存进会话还是转发给别人，回头都会变成坏图。
-          response_format: 'b64_json',
-          ...(size ? { size } : {})
-        }),
-        signal: controller.signal
-      })
-      if (!upstream.ok) {
-        const detail = await upstream.text().catch(() => '')
-        // 上游返回的错误正文。
+      // 生图同样逐个密钥试：某个 key 被限流 / 失效就换下一个，全失败才回报。
+      let upstream: Awaited<ReturnType<typeof fetch>> | null = null
+      let lastStatus = 0
+      let lastDetail = ''
+      for (const candidate of provider.apiKeys) {
+        const attempt = await fetch(`${provider.baseUrl.replace(/\/+$/, '')}/images/generations`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${candidate}`
+          },
+          body: JSON.stringify({
+            model: parsedModel.modelId,
+            prompt,
+            n: 1,
+            // 要 base64 而不是临时链接：上游给的 URL 大多一小时就失效，
+            // 不管是存进会话还是转发给别人，回头都会变成坏图。
+            response_format: 'b64_json',
+            ...(size ? { size } : {})
+          }),
+          signal: controller.signal
+        })
+        if (attempt.ok) {
+          upstream = attempt
+          break
+        }
+        lastStatus = attempt.status
+        lastDetail = await attempt.text().catch(() => '')
+        if (controller.signal.aborted) break
+      }
+      if (!upstream) {
         await releaseUsage(db, ticket.userId, date, provider.id, parsedModel.modelId)
         response.status(502).json({
           code: 502,
-          message: `上游服务返回异常（HTTP ${upstream.status}）${detail ? '：' + detail.slice(0, 300) : ''}`,
+          message: `上游服务返回异常（HTTP ${lastStatus}）${lastDetail ? '：' + lastDetail.slice(0, 300) : ''}`,
           data: null
         })
         return
@@ -1186,7 +1265,9 @@ export function registerAiChatRoutes(app: Express, dependencies: AiChatRouteDepe
       const statement = buildInsert('ai_chat_providers', {
         name: input.name,
         base_url: input.baseUrl.replace(/\/+$/, ''),
-        api_key: input.apiKey,
+        api_key: input.apiKeys[0] || '',
+        // 单值列存首个，兼容旧备份与手工查库。
+        api_keys: JSON.stringify(input.apiKeys),
         models: JSON.stringify(input.models),
         enabled: input.enabled ? 1 : 0,
         sort_order: input.sortOrder
@@ -1219,14 +1300,17 @@ export function registerAiChatRoutes(app: Express, dependencies: AiChatRouteDepe
         response.status(400).json({ code: 400, message: '请填写服务商名称', data: null })
         return
       }
+      // 密钥留空表示沿用原来的：多密钥下「空」就是空数组，不能把已有的一串抹掉。
+      const nextApiKeys = input.apiKeys.length ? input.apiKeys : existing.apiKeys
       await db.exec(
         `UPDATE ai_chat_providers
-            SET name = ?, base_url = ?, api_key = ?, models = ?, enabled = ?, sort_order = ?
+            SET name = ?, base_url = ?, api_key = ?, api_keys = ?, models = ?, enabled = ?, sort_order = ?
           WHERE id = ?`,
         [
           input.name,
           (input.baseUrl || existing.baseUrl).replace(/\/+$/, ''),
-          input.apiKey || existing.apiKey,
+          nextApiKeys[0] || '',
+          JSON.stringify(nextApiKeys),
           JSON.stringify(input.models),
           input.enabled ? 1 : 0,
           input.sortOrder,
@@ -1287,7 +1371,8 @@ export function registerAiChatRoutes(app: Express, dependencies: AiChatRouteDepe
       const providerId = Number(body.providerId)
       // 已保存的服务商编号；新建时为空。
       let baseUrl = String(body.baseUrl || '').trim()
-      let apiKey = String(body.apiKey || '').trim()
+      // 内联提交的密钥清单（新建、或刚改完还没保存时用）。
+      let inlineKeys = normalizeApiKeys(Array.isArray(body.apiKeys) ? body.apiKeys : body.apiKey ? [body.apiKey] : [])
       if (Number.isFinite(providerId) && providerId > 0) {
         const saved = (await readProviders(getDb())).find((item) => item.id === providerId)
         // 库里那条服务商。
@@ -1296,13 +1381,25 @@ export function registerAiChatRoutes(app: Express, dependencies: AiChatRouteDepe
           return
         }
         baseUrl = baseUrl || saved.baseUrl
-        apiKey = apiKey || saved.apiKey
+        inlineKeys = inlineKeys.length ? inlineKeys : saved.apiKeys
       }
-      if (!baseUrl || !apiKey) {
+      if (!baseUrl || !inlineKeys.length) {
         response.status(400).json({ code: 400, message: '服务地址与密钥尚未配齐，填好之后再拉取', data: null })
         return
       }
-      const models = await fetchUpstreamModels(baseUrl, apiKey)
+      // 逐个密钥试：第一个不行就换下一个，全都拉不到才报最后一个的错。
+      let models: string[] = []
+      let lastError: unknown = null
+      for (const candidate of inlineKeys) {
+        try {
+          models = await fetchUpstreamModels(baseUrl, candidate)
+          lastError = null
+          break
+        } catch (error) {
+          lastError = error
+        }
+      }
+      if (lastError) throw lastError
       // 上游返回的模型名。
       response.json(ok({ models }, `拉到 ${models.length} 个模型`))
     } catch (error) {

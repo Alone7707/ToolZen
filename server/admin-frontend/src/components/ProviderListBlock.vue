@@ -33,9 +33,11 @@ type ProviderDraft = {
   id: number
   name: string
   baseUrl: string
-  /** 留空表示沿用原来的密钥。 */
-  apiKey: string
+  /** 多行文本，每行一个密钥；留空表示沿用原来的那一串。 */
+  apiKeysText: string
   hasKey: boolean
+  /** 已配置的密钥数量（值不出服务端）。 */
+  keyCount: number
   models: AiChatProviderModel[]
   enabled: boolean
   sortOrder: number
@@ -69,8 +71,9 @@ function toDraft(item: AiChatProviderView): ProviderDraft {
     id: item.id,
     name: item.name,
     baseUrl: item.baseUrl,
-    apiKey: '',
+    apiKeysText: '',
     hasKey: item.hasKey,
+    keyCount: Number(item.keyCount || 0),
     // kind 一定要带上：漏了它，勾过的「生图」在保存后重新拉取时会被抹回对话模型，
     // 看起来就像勾选没生效。
     models: item.models.map((model) => ({
@@ -86,6 +89,23 @@ function toDraft(item: AiChatProviderView): ProviderDraft {
     fetching: false,
     saving: false
   }
+}
+
+/**
+ * 多行文本 → 密钥清单。
+ *
+ * 一行一个：去空行、去首尾空白、去重复，保持用户写的顺序（顺序就是轮询顺序）。
+ */
+function parseApiKeys(text: string): string[] {
+  const keys: string[] = []
+  const seen = new Set<string>()
+  for (const line of String(text || '').split(/\r?\n/)) {
+    const key = line.trim()
+    if (!key || seen.has(key)) continue
+    seen.add(key)
+    keys.push(key)
+  }
+  return keys
 }
 
 /** 拉取服务商列表。 */
@@ -109,8 +129,9 @@ function addProvider(): void {
       id: 0,
       name: '',
       baseUrl: '',
-      apiKey: '',
+      apiKeysText: '',
       hasKey: false,
+      keyCount: 0,
       models: [],
       enabled: true,
       sortOrder: providers.value.length,
@@ -135,23 +156,26 @@ async function save(draft: ProviderDraft): Promise<void> {
   }
   draft.saving = true
   try {
+    // 多行文本 → 密钥清单：一行一个，去空行、去重复，顺序即轮询顺序。
+    const apiKeys = parseApiKeys(draft.apiKeysText)
     const payload = {
       name: draft.name.trim(),
       baseUrl: draft.baseUrl.trim(),
-      apiKey: draft.apiKey.trim(),
+      apiKeys,
       models: draft.models,
       enabled: draft.enabled,
       sortOrder: draft.sortOrder
     }
-    // 提交内容；apiKey 为空表示不改密钥。
+    // 提交内容；apiKeys 为空数组表示不改密钥。
     if (draft.id) await updateAiChatProvider(draft.id, payload)
     else {
       const created = await createAiChatProvider(payload)
       // 新建返回的编号，回填后这条就变成已保存状态。
       draft.id = created.id
     }
-    draft.apiKey = ''
-    draft.hasKey = draft.hasKey || Boolean(payload.apiKey)
+    draft.apiKeysText = ''
+    draft.hasKey = draft.hasKey || apiKeys.length > 0
+    draft.keyCount = apiKeys.length || draft.keyCount
     emit('changed')
     message.success('已保存服务商')
     await load()
@@ -182,12 +206,13 @@ async function remove(draft: ProviderDraft, index: number): Promise<void> {
 async function pullModels(draft: ProviderDraft): Promise<void> {
   draft.fetching = true
   try {
+    const apiKeys = parseApiKeys(draft.apiKeysText)
     const result = await fetchProviderModels({
       providerId: draft.id || undefined,
       baseUrl: draft.baseUrl.trim(),
-      apiKey: draft.apiKey.trim() || undefined
+      apiKeys: apiKeys.length ? apiKeys : undefined
     })
-    // apiKey 留空时服务端会用库里已保存的那把。
+    // apiKeys 为空时服务端会用库里已保存的那一串。
     draft.candidates = Array.isArray(result.models) ? result.models : []
     message.success(`拉到 ${draft.candidates.length} 个模型，点一下加进清单`)
   } catch (caught) {
@@ -267,7 +292,10 @@ onMounted(load)
         </a-button>
         <span class="provider__name">{{ draft.name || '未命名服务商' }}</span>
         <a-tag v-if="!draft.enabled" color="default">已停用</a-tag>
-        <a-tag v-else-if="draft.id && !draft.hasKey && !draft.apiKey" color="orange">缺密钥</a-tag>
+        <a-tag v-else-if="draft.id && !draft.hasKey && !parseApiKeys(draft.apiKeysText).length" color="orange">缺密钥</a-tag>
+        <a-tag v-else-if="draft.keyCount > 1 || parseApiKeys(draft.apiKeysText).length > 1" color="blue">
+          {{ Math.max(draft.keyCount, parseApiKeys(draft.apiKeysText).length) }} 个密钥
+        </a-tag>
         <span class="provider__count">{{ draft.models.length }} 个模型</span>
         <span class="provider__spacer" />
         <a-button size="small" :loading="draft.fetching" :disabled="!canManage" @click="pullModels(draft)">
@@ -288,11 +316,17 @@ onMounted(load)
           <a-input v-model:value="draft.baseUrl" :disabled="!canManage" placeholder="https://api.deepseek.com/v1" />
 
           <label class="grid__label">密钥</label>
-          <a-input
-            v-model:value="draft.apiKey"
-            :disabled="!canManage"
-            :placeholder="draft.hasKey ? '已配置，留空表示不改' : 'sk-...'"
-          />
+          <div>
+            <a-textarea
+              v-model:value="draft.apiKeysText"
+              :disabled="!canManage"
+              :rows="3"
+              :placeholder="draft.hasKey ? `已配置 ${draft.keyCount} 个，留空表示不改；换行可填多个` : 'sk-...（一行一个，可填多个）'"
+            />
+            <p class="hint">
+              一行一个，按顺序轮询：某个被限流或失效（429 / 401 / 5xx）会自动换下一个。
+            </p>
+          </div>
 
           <label class="grid__label">启用</label>
           <a-switch v-model:checked="draft.enabled" :disabled="!canManage" />
