@@ -64,9 +64,10 @@ function handleDoubleClick(): void {
       </template>
     </div>
     <div class="plugin-frame-actions">
-      <button type="button" class="plugin-tool-return" @click="emit('back')">
+      <!-- 只留箭头：文字在这么窄的一条顶栏里占位明显，图标本身已经足够表意。
+           无障碍标签补上，读屏与悬停都还能知道这是「返回」。 -->
+      <button type="button" class="plugin-tool-return" title="返回启动器" aria-label="返回启动器" @click="emit('back')">
         <ArrowLeft :size="15" :stroke-width="2.2" />
-        返回
       </button>
     </div>
   </header>

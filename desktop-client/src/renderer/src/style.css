@@ -10254,6 +10254,10 @@ body,
 
 .plugin-tool-return {
   margin-right: 2px;
+  /* 只放一个箭头，不摆文字：padding 按文字算会把它撑成一颗长胶囊，
+     这里改成等宽，让它是一颗正圆按钮（高度仍沿用上面的 36px）。 */
+  width: 36px;
+  padding: 0;
 }
 
 .plugin-tool-return:focus-visible,
@@ -10834,18 +10838,6 @@ body,
 @media (max-width: 560px) {
   .plugin-tool-tab-muted {
     display: none;
-  }
-
-  .plugin-tool-return {
-    width: 36px;
-    padding: 0;
-    overflow: hidden;
-    color: transparent;
-  }
-
-  .plugin-tool-return svg {
-    position: absolute;
-    color: var(--plugin-text);
   }
 }
 
