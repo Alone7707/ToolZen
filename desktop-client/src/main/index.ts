@@ -11286,6 +11286,19 @@ function registerIpc(): void {
     }
   })
   /**
+   * 拉取待审核插件（仅管理员 / 创始人；客户端商店的「审核专区」用）。
+   *
+   * 与 store:list-plugins 的区别：那条走公开目录，只返回已发布版本；这条返回待审版本本身，
+   * 管理员装上就能先跑一遍看内容。权限由服务端判（要 plugins.view），非管理员拿到 403。
+   */
+  ipcMain.handle('store:list-review-plugins', async () => {
+    const data = readData()
+    // 当前应用数据。
+    if (data.currentUserId == null || !data.settings.serverToken) throw new Error('请先登录账号')
+    // 走 requestServer：令牌、过期处理与错误上报都统一在这里。
+    return await requestServer<StoreCatalogItem[]>(data.settings, '/api/admin/store/review-plugins')
+  })
+  /**
    * 拉取官方商店插件详情。
    */
   ipcMain.handle('store:get-plugin', async (_event, code: string) => {

@@ -3763,6 +3763,18 @@ const developerError = ref('')
  */
 const isDeveloperAccount = computed(() => Boolean(currentUser.value?.isDeveloper))
 
+/**
+ * 当前账号是否管理员 / 创始人。
+ *
+ * 商店的「审核专区」按它显示：待审插件是还没发布的代码，只有能审核的人才该看到入口。
+ * 与开发者权限分开判——开发者只能管自己的插件，审核要看所有人的待审件。
+ * 真正的闸门在服务端（要 plugins.view），这里只决定要不要画出那个入口。
+ */
+const isReviewerAccount = computed(() => {
+  const role = currentUser.value?.role
+  return role === 'admin' || role === 'founder'
+})
+
 /** 个人中心侧栏那一项的文案，也是「申请」与「专区」两态的唯一判据。 */
 const developerNavLabel = computed(() => (isDeveloperAccount.value ? '开发者专区' : '申请插件开发者'))
 
@@ -5138,6 +5150,7 @@ onUnmounted(() => {
         :theme-class='themeClass'
         :installed-plugins='plugins'
         :authenticated='Boolean(currentUser)'
+        :can-review='isReviewerAccount'
         @close='closePluginStore'
         @download='downloadOfficialPluginFromStore'
         @open-installed='openInstalledPluginFromStore'

@@ -807,6 +807,13 @@ type ToolZenApi = {
   }) => Promise<PluginRecord[]>
   /** 拉取官方商店目录。 */
   listStorePlugins: (query?: { keyword?: string; category?: string; sort?: string }) => Promise<StoreCatalogItem[]>
+  /**
+   * 拉取待审核插件（仅管理员 / 创始人；商店「审核专区」用）。
+   *
+   * 与 listStorePlugins 的区别：那条只返回已发布版本；这条返回待审版本本身（含它自己的
+   * entryUrl），装上就能先跑一遍看内容。非管理员由服务端回 403。
+   */
+  listStoreReviewPlugins: () => Promise<StoreCatalogItem[]>
   /** 拉取商店分类（后台可配）；拉不到时返回空数组，调用方回落到内置分类。 */
   getStoreCategories: () => Promise<string[]>
   /** 拉取官方商店插件详情。 */

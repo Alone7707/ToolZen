@@ -10,14 +10,16 @@ export type StorePluginItem = StoreCatalogItem & {
   isOfficial: boolean
 }
 
-/** 侧栏导航模式：发现（含平台推荐）/ 全部 / 已安装。 */
-type StoreNavMode = 'discover' | 'all' | 'installed'
+/** 侧栏导航模式：发现（含平台推荐）/ 全部 / 已安装 / 审核专区（仅管理员与创始人）。 */
+type StoreNavMode = 'discover' | 'all' | 'installed' | 'review'
 
 const props = defineProps<{
   open: boolean
   themeClass: string
   installedPlugins: PluginRecord[]
   authenticated: boolean
+  /** 当前账号是否管理员 / 创始人：决定侧栏是否出现「审核专区」。 */
+  canReview: boolean
 }>()
 
 const emit = defineEmits<{
@@ -41,6 +43,12 @@ const selectedCode = ref<string | null>(null)
 // 详情页当前插件编码。
 const catalog = ref<StoreCatalogItem[]>([])
 // 接口返回的商店目录。
+const reviewCatalog = ref<StoreCatalogItem[]>([])
+// 待审核插件（仅管理员/创始人可见，接口单独拉）。
+const reviewLoading = ref(false)
+// 待审列表加载中。
+const reviewError = ref('')
+// 待审列表加载错误。
 const loading = ref(false)
 // 目录加载中。
 const loadError = ref('')
@@ -51,11 +59,16 @@ const featuredCarouselElement = ref<HTMLElement | null>(null)
 // 平台推荐横向轮播容器。
 
 /** 侧栏导航项（对齐原型的 商店 / 发现 / 我的插件 三段式）。 */
-const navItems = [
-  { mode: 'discover', label: '发现', icon: Compass },
-  { mode: 'all', label: '全部插件', icon: Store },
-  { mode: 'installed', label: '已安装', icon: Package }
-] as const
+const navItems = computed(() => {
+  const items: Array<{ mode: StoreNavMode; label: string; icon: unknown }> = [
+    { mode: 'discover', label: '发现', icon: Compass },
+    { mode: 'all', label: '全部插件', icon: Store },
+    { mode: 'installed', label: '已安装', icon: Package }
+  ]
+  // 审核专区只给管理员与创始人看：待审插件是还没发布的代码，不该让普通用户看到入口。
+  if (props.canReview) items.push({ mode: 'review', label: '审核专区', icon: ShieldCheck })
+  return items
+})
 /** 后台没读到分类时的兜底；正常路径是 loadCatalog() 里从 /api/store/categories 拉当前清单。 */
 const FALLBACK_CATEGORIES = ['开发工具', '效率办公', '媒体处理', '系统工具']
 const storeCategories = ref<string[]>([...FALLBACK_CATEGORIES])
@@ -136,6 +149,28 @@ async function loadCatalog(): Promise<void> {
   }
 }
 
+/**
+ * 拉取待审核插件（仅管理员/创始人）。
+ *
+ * 单独一个接口：公开目录只返回已发布版本，而审核要看的是待审版本本身。
+ * 权限在服务端判（要 plugins.view），这里拿到 403 就如实显示，不做前端假放行。
+ */
+async function loadReviewCatalog(): Promise<void> {
+  if (!props.canReview) return
+  reviewLoading.value = true
+  reviewError.value = ''
+  try {
+    reviewCatalog.value = await window.toolzen.listStoreReviewPlugins()
+  } catch (error) {
+    const message = error instanceof Error ? error.message : '待审核插件加载失败'
+    // 待审列表加载失败提示。
+    reviewError.value = message
+    reviewCatalog.value = []
+  } finally {
+    reviewLoading.value = false
+  }
+}
+
 const storeItems = computed<StorePluginItem[]>(() => {
   const installedCodes = new Set(props.authenticated ? props.installedPlugins.map((item) => item.code) : [])
   // 已安装插件编码集合。
@@ -153,11 +188,24 @@ const storeItems = computed<StorePluginItem[]>(() => {
 /** 已安装数量（侧栏角标）。 */
 const installedCount = computed(() => storeItems.value.filter((item) => item.installed).length)
 
+/** 审核模式下的条目：待审记录本身（不进公开目录，故单独映射）。 */
+const reviewItems = computed<StorePluginItem[]>(() =>
+  reviewCatalog.value.map((item) => ({ ...item, isOfficial: Boolean(item.official), installed: props.installedPlugins.some((local) => local.code === item.code) }))
+)
+
+/** 当前模式下的数据源：审核专区看待审列表，其余看公开目录。 */
+const sourceItems = computed<StorePluginItem[]>(() => (navMode.value === 'review' ? reviewItems.value : storeItems.value))
+
 const filteredPlugins = computed(() => {
   const word = keyword.value.trim().toLowerCase()
   // 搜索词。
-  return storeItems.value.filter((item) => {
+  return sourceItems.value.filter((item) => {
     if (navMode.value === 'installed' && !item.installed) return false
+    // 审核专区不看分类：待审插件数量少，且分类 pill 对它是噪音。
+    if (navMode.value === 'review') {
+      if (!word) return true
+      return [item.name, item.description, item.author, item.code, ...(item.tags || [])].join(' ').toLowerCase().includes(word)
+    }
     if (activeCategory.value !== '全部' && item.category !== activeCategory.value) return false
     if (!word) return true
     return [item.name, item.description, item.author, item.code, item.packageHint, ...item.tags].join(' ').toLowerCase().includes(word)
@@ -205,13 +253,18 @@ const selectedPlugin = computed(() => {
 
 const showFeatured = computed(() => featuredPlugins.value.length > 0 && !loading.value && !loadError.value)
 
+/** 审核专区不显示分类 pill 与平台推荐：那两样是给「挑插件装」用的，审核只看待审件。 */
+const showCategoryToolbar = computed(() => navMode.value !== 'review')
+
 const listTitle = computed(() => {
+  if (navMode.value === 'review') return '待审核插件'
   if (navMode.value === 'installed') return '已安装'
   if (activeCategory.value !== '全部') return activeCategory.value
   return '全部插件'
 })
 
 const listSubtitle = computed(() => {
+  if (navMode.value === 'review') return '还没发布的插件版本。装上先跑一遍看内容，确认没问题再回后台发布。'
   if (navMode.value === 'installed') return '本机已安装的插件，可直接打开或卸载。'
   if (activeCategory.value !== '全部') return '该分类下的全部插件，点击卡片查看详情与权限声明。'
   return '浏览全部可安装插件，点击卡片查看详情与权限声明。'
@@ -227,9 +280,12 @@ watch(
       activeCategory.value = '全部'
       activeSort.value = 'recommended'
       loadError.value = ''
+      reviewError.value = ''
       return
     }
     void loadCatalog()
+    // 管理员/创始人顺带拉一次待审列表，侧栏角标与专区都要用。
+    void loadReviewCatalog()
   },
   { immediate: true }
 )
@@ -248,6 +304,7 @@ function selectNavMode(mode: StoreNavMode): void {
     activeCategory.value = '全部'
     activeSort.value = 'recommended'
   }
+  if (mode === 'review') void loadReviewCatalog()
   void nextTick(() => storeScrollElement.value?.scrollTo({ top: 0, behavior: 'auto' }))
 }
 
@@ -397,6 +454,7 @@ function featureCmdLabels(feature: PluginFeatureItem): string[] {
           <component :is="item.icon" :size="17" />
           <span>{{ item.label }}</span>
           <em v-if="item.mode === 'installed' && installedCount > 0">{{ installedCount }}</em>
+          <em v-if="item.mode === 'review' && reviewCatalog.length > 0">{{ reviewCatalog.length }}</em>
         </button>
       </nav>
       <button type="button" class="plugin-store-back-home" @click="emit('close')">
@@ -550,15 +608,27 @@ function featureCmdLabels(feature: PluginFeatureItem): string[] {
                     </h2>
                     <p>{{ listSubtitle }}</p>
                   </div>
-                  <span v-if="!loading && !loadError" class="plugin-store-section-count">{{ sortedPlugins.length }} 个</span>
+                  <span v-if="!(navMode === 'review' ? reviewLoading : loading) && !(navMode === 'review' ? reviewError : loadError)" class="plugin-store-section-count">{{ sortedPlugins.length }} 个</span>
                 </div>
 
-                <div v-if="loading" class="plugin-store-empty">正在加载商店目录…</div>
-                <div v-else-if="loadError" class="plugin-store-empty">
-                  <button type="button" class="plugin-store-secondary" @click="loadCatalog">重新加载商店目录</button>
-                </div>
-                <div v-else-if="sortedPlugins.length === 0" class="plugin-store-empty">没有匹配的插件</div>
-                <div v-else class="plugin-store-grid wide">
+                <!-- 审核专区的加载/错误/空态与公开目录分开：两个接口各自会失败，不能互相顶替。 -->
+                <template v-if="navMode === 'review'">
+                  <div v-if="reviewLoading" class="plugin-store-empty">正在加载待审核插件…</div>
+                  <div v-else-if="reviewError" class="plugin-store-empty">
+                    <button type="button" class="plugin-store-secondary" @click="loadReviewCatalog">重新加载待审核插件</button>
+                  </div>
+                  <div v-else-if="sortedPlugins.length === 0" class="plugin-store-empty">当前没有待审核的插件</div>
+                </template>
+                <template v-else>
+                  <div v-if="loading" class="plugin-store-empty">正在加载商店目录…</div>
+                  <div v-else-if="loadError" class="plugin-store-empty">
+                    <button type="button" class="plugin-store-secondary" @click="loadCatalog">重新加载商店目录</button>
+                  </div>
+                  <div v-else-if="sortedPlugins.length === 0" class="plugin-store-empty">没有匹配的插件</div>
+                </template>
+
+                <!-- 卡片网格两种模式共用：只是数据源不同（待审 vs 公开目录）。 -->
+                <div v-if="sortedPlugins.length > 0" class="plugin-store-grid wide">
                   <article
                     v-for="item in sortedPlugins"
                     :key="item.id"

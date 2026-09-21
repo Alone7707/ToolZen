@@ -506,6 +506,8 @@ function createBrowserApi(): ToolZenApi {
       writeBrowserData(data)
       return data.plugins
     },
+    // 浏览器预览没有服务端与登录态，拿不到待审插件；如实回空数组（审核专区会显示空态）。
+    listStoreReviewPlugins: async () => [],
     listStorePlugins: async () => {
       return [
         {

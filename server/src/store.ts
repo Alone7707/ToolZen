@@ -1610,6 +1610,43 @@ export function registerStoreRoutes(app: Express, options: StoreModuleOptions): 
     }
   })
 
+  /**
+   * 管理员 / 创始人：待审核插件（客户端商店的「审核专区」用）。
+   *
+   * 与公开目录的区别：这里返回的是**待审版本**本身（status 为 submitted 的记录，
+   * entryUrl 指向刚上传、还没发布的那份包），管理员装上就能先跑一遍看内容；
+   * 公开目录只暴露已发布版本（toPublicCatalogItem 开头那句 publishedVersion 判断）。
+   *
+   * 闸门与后台审核页一致：要 plugins.view。非管理员一律 403，不泄露待审内容。
+   * 图标按请求源补全（同 /api/dev/plugins：库里存的是站内相对路径，不补全会裂图）。
+   */
+  app.get('/api/admin/store/review-plugins', requireAuthenticatedRequest, async (request, response) => {
+    try {
+      if (!hasAdminPermission(request, 'plugins.view')) {
+        response.status(403).json({ code: 403, message: '需要插件审核权限', data: null })
+        return
+      }
+      const all = await readDevStorePlugins()
+      // 待审记录：状态为 submitted，且确实有可加载的入口。
+      const pending = all.filter((item) => item.status === 'submitted' && !item.builtin && item.entryUrl)
+      const origin = requestOrigin(request, port)
+      // 当前请求源。
+      response.json(
+        ok(
+          pending.map((item) => ({
+            ...item,
+            icon: resolveIconUrl(item.icon, origin),
+            // 待审版本的入口：客户端装上先跑这一份，而不是已发布的旧版本。
+            entryUrl: resolveEntryUrl(item.entryUrl, origin),
+            screenshots: resolveMediaList(item.screenshots, origin)
+          }))
+        )
+      )
+    } catch (error) {
+      sendStoreError(response, error, '获取待审核插件失败')
+    }
+  })
+
   /** 开发者：创建或更新插件元数据（draft）。 */
   app.post('/api/dev/plugins', requireAuthenticatedRequest, async (request, response) => {
     try {

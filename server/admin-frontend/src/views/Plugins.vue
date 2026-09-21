@@ -472,9 +472,6 @@ onMounted(load)
             <!-- 卡片里的按钮不用 size="small"：24px 高的触摸目标偏小。 -->
             <a-tag v-if="record.builtin" color="cyan">客户端内置</a-tag>
             <template v-else>
-              <a-button v-if="record.entryUrl" :href="record.entryUrl" target="_blank" rel="noreferrer">
-                看入口
-              </a-button>
               <a-button
                 v-if="canPublishPlugins"
                 type="primary"
@@ -545,9 +542,6 @@ onMounted(load)
         <a-space :size="6" wrap>
           <a-tag v-if="record.builtin" color="cyan">客户端内置</a-tag>
           <template v-else>
-            <a-button v-if="record.entryUrl" size="small" :href="record.entryUrl" target="_blank" rel="noreferrer">
-              看入口
-            </a-button>
             <a-tooltip v-if="canPublishPlugins" :title="record.entryUrl ? '' : '尚未上传插件包或登记 entryUrl，无法发布'">
               <a-button
                 type="primary"

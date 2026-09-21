@@ -222,6 +222,8 @@ const api = {
   importPlugin: () => invoke('plugin:import'),
   installRemotePlugin: (payload: unknown) => invoke('plugin:install-remote', payload),
   listStorePlugins: (query?: unknown) => invoke('store:list-plugins', query),
+  /** 拉取待审核插件（仅管理员 / 创始人；商店「审核专区」用）。 */
+  listStoreReviewPlugins: () => invoke('store:list-review-plugins'),
   /** 拉取商店分类（公开接口）；拉不到回空数组，渲染层自行回落。 */
   getStoreCategories: () => invoke('store:categories'),
   getStorePlugin: (code: string) => invoke('store:get-plugin', code),
