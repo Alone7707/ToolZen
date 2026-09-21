@@ -254,6 +254,7 @@ async function run() {
           assert(status.pluginActiveWindowSmoke?.passed === true, 'plugin api isWindowActive did not report the calling window state: ' + JSON.stringify(status.pluginActiveWindowSmoke))
           assert(status.pluginShortcutSmoke?.passed === true, 'plugin api did not register, dispatch and release global shortcuts correctly: ' + JSON.stringify(status.pluginShortcutSmoke))
           assert(status.pluginFileApiSmoke?.passed === true, 'plugin file api (parse, grant, scan, rename) did not behave as specified: ' + JSON.stringify(status.pluginFileApiSmoke))
+          assert(status.hostScreenCaptureSmoke?.passed === true, 'host screen capture api (sources, file write guard, media status, session hold, bare F-keys) did not behave as specified: ' + JSON.stringify(status.hostScreenCaptureSmoke))
           assert(status.colorPickerShortcutSmoke?.passed === true, 'color panel shortcut did not register, yield to the recorder or release correctly: ' + JSON.stringify(status.colorPickerShortcutSmoke))
           assert(status.pluginFixedHeightSmoke?.passed === true, 'plugin workspace did not keep its fixed window height: ' + JSON.stringify(status.pluginFixedHeightSmoke))
           assert(status.applicationLaunchHideSmoke === true, 'desktop window did not hide after an application launch')

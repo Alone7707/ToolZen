@@ -8564,6 +8564,8 @@ async function emitSmokeStatus(): Promise<void> {
   // 插件文件能力烟测结果。
   const pluginNetworkFetchSmoke = await runPluginNetworkFetchSmoke()
   // 插件网络代发烟测结果。
+  const hostScreenCaptureSmoke = await runHostScreenCaptureSmoke()
+  // 宿主屏幕采集能力烟测结果。
   const colorPickerShortcutSmoke = await runColorPickerShortcutSmoke()
   // 取色面板全局快捷键烟测结果。
   // 快捷键唤出剪贴板自动搜索烟测结果。
@@ -8625,7 +8627,7 @@ async function emitSmokeStatus(): Promise<void> {
   const applicationIconSize = nativeImage.createFromPath(applicationIconPath).getSize()
   // 打包运行时实际解出的应用图标尺寸。图标资源没进 files 白名单、或者导出成了 Electron 解不了的
   // 格式时，这里会是 0×0——那时任务栏和托盘都会退回宿主 exe 的图标，界面上看不出报错。
-  const status = { appUserModelId: process.platform === 'win32' ? applicationUserModelId : '', applicationIconSize, windowVisible: isMainWindowPresented(), windowBounds, windowVerticalCenterOffset, windowTopOffset, expectedWindowTopOffset, taskbarHidden: mainWindowSkipsTaskbar, configuredShortcut, windowToggleSmoke, shortcutClipboardSearchSmoke, shortcutClipboardImageHintSmoke, pluginActiveWindowSmoke, pluginShortcutSmoke, pluginFileApiSmoke, pluginNetworkFetchSmoke, colorPickerShortcutSmoke, pluginFixedHeightSmoke, applicationLaunchHideSmoke, windowRecallAfterBlurSmoke, trayClickToggleSmoke, floatBallSmoke, nativeDialogVisibilitySmoke, restoreVisibilitySmoke, updateDialogVisibilitySmoke, updateVisibilityHandoffSmoke, trayReady: Boolean(tray), trayMenuLabels, shortcutRegistered, applicationCount: applications.length, applicationIconCount, qqApplicationCount, qqApplicationIconCount, qqApplicationPngIconCount, uninstallApplicationCount, rendererSmoke, localDataSmoke }
+  const status = { appUserModelId: process.platform === 'win32' ? applicationUserModelId : '', applicationIconSize, windowVisible: isMainWindowPresented(), windowBounds, windowVerticalCenterOffset, windowTopOffset, expectedWindowTopOffset, taskbarHidden: mainWindowSkipsTaskbar, configuredShortcut, windowToggleSmoke, shortcutClipboardSearchSmoke, shortcutClipboardImageHintSmoke, pluginActiveWindowSmoke, pluginShortcutSmoke, pluginFileApiSmoke, pluginNetworkFetchSmoke, hostScreenCaptureSmoke, colorPickerShortcutSmoke, pluginFixedHeightSmoke, applicationLaunchHideSmoke, windowRecallAfterBlurSmoke, trayClickToggleSmoke, floatBallSmoke, nativeDialogVisibilitySmoke, restoreVisibilitySmoke, updateDialogVisibilitySmoke, updateVisibilityHandoffSmoke, trayReady: Boolean(tray), trayMenuLabels, shortcutRegistered, applicationCount: applications.length, applicationIconCount, qqApplicationCount, qqApplicationIconCount, qqApplicationPngIconCount, uninstallApplicationCount, rendererSmoke, localDataSmoke }
   // 桌面烟测状态。
   const serializedStatus = JSON.stringify(status)
   // 序列化后的烟测状态。
@@ -10430,6 +10432,161 @@ async function startPluginFetch(sender: WebContents, id: string, request: Plugin
  *
  * 不依赖外网：这里要验的是主进程这条通道的形状（是否符合 fetch 语义），不是上游是否可达。
  */
+/**
+ * 宿主屏幕采集能力的应用内烟测：建一个隐藏窗口，通过 **preload 暴露的 window.toolzen**
+ * 调真实的 IPC 通道（与插件实际走的是同一条路），而不是复刻一份逻辑。
+ *
+ * 覆盖主进程那半边真正容易写错的地方：
+ *  - desktopCapturer 枚举的形状（id / kind / display_id / 缩略图与图标按尺寸与判空规则给）
+ *  - file:write-content 的授权护栏（未授权拒绝、授权后落盘、真实路径、父目录补建、非二进制）
+ *  - plugin:media-access-status 的取值收窄
+ *  - window:hold-session-reset 的持有语义
+ *  - normalizePluginShortcut 对裸功能键的放行与对裸字母数字的拒绝
+ *
+ * getDisplayMedia 与 loopback 音轨依赖真实用户手势与屏幕内容，放在 data/ui-shots 的
+ * Electron 端到端脚本里验（那里有显示窗口与一次真实采集）。
+ */
+async function runHostScreenCaptureSmoke(): Promise<Record<string, unknown>> {
+  const root = mkdtempSync(join(tmpdir(), 'toolzen-capture-smoke-'))
+  // 烟测自己的临时目录。
+  const allowedDir = join(root, '允许')
+  // 已授权目录。
+  const blockedDir = join(root, '未授权')
+  // 没被授权的目录，用来验护栏。
+  const targetFile = join(allowedDir, 'out.bin')
+  // 授权目录里的目标文件。
+  const blockedFile = join(blockedDir, 'nope.bin')
+  // 未授权目录里的目标文件。
+  let smokeWindow: BrowserWindow | null = null
+  try {
+    mkdirSync(allowedDir, { recursive: true })
+    mkdirSync(blockedDir, { recursive: true })
+
+    smokeWindow = new BrowserWindow({
+      show: false,
+      webPreferences: { preload: join(__dirname, '../preload/index.js'), contextIsolation: true, nodeIntegration: false }
+    })
+    await smokeWindow.loadURL('data:text/html,<html><body>host-screen-capture-smoke</body></html>')
+    // 走 preload 桥接，与插件调用完全同一条路。
+    const bridge = <T>(expression: string): Promise<T> => smokeWindow!.webContents.executeJavaScript(expression) as Promise<T>
+
+    // ---- 1. 采集源枚举 ----
+    const sources = await bridge<Array<Record<string, unknown>>>(
+      `window.toolzen.getDesktopSources({ types: ['screen', 'window'], thumbnailSize: { width: 320, height: 200 }, fetchWindowIcons: true })`
+    )
+    // 屏幕源。
+    const screens = sources.filter((item) => item.kind === 'screen')
+    // 窗口源。
+    const windows = sources.filter((item) => item.kind === 'window')
+    // 只枚举不取缩略图。
+    const bare = await bridge<Array<Record<string, unknown>>>(
+      `window.toolzen.getDesktopSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } })`
+    )
+    // 混入非法类型：只保留合法的两种。
+    const narrowed = await bridge<Array<Record<string, unknown>>>(
+      `window.toolzen.getDesktopSources({ types: ['screen', 'bogus', 'window'], thumbnailSize: { width: 0, height: 0 } })`
+    )
+    const sourceChecks = {
+      isArray: Array.isArray(sources),
+      hasScreen: screens.length > 0,
+      hasWindow: windows.length > 0,
+      screenIdShape: screens.every((item) => String(item.id).startsWith('screen:')),
+      windowIdShape: windows.every((item) => String(item.id).startsWith('window:')),
+      // 缩略图是 Data URL；屏幕源的 appIcon 必须为空串（不判空会抛）。
+      screenThumbnail: screens.every((item) => String(item.thumbnail).startsWith('data:image/')),
+      screenAppIconEmpty: screens.every((item) => item.appIcon === ''),
+      // 尺寸给 0 时不取缩略图：省时间的关键。
+      bareSkipsThumbnail: bare.length > 0 && bare.every((item) => item.thumbnail === ''),
+      // 收窄：只认 screen / window，别的类型被丢掉。
+      narrowsTypes: narrowed.length > 0 && narrowed.every((item) => item.kind === 'screen' || item.kind === 'window')
+    }
+
+    // ---- 2. file:write-content 的授权护栏 ----
+    const writeViaBridge = (path: string, text: string): Promise<Record<string, unknown>> => bridge<Record<string, unknown>>(
+      `(() => {
+        const bytes = new TextEncoder().encode(${JSON.stringify(text)});
+        return window.toolzen.writeFileContent({ path: ${JSON.stringify(path)}, data: bytes.buffer });
+      })()`
+    )
+    const blocked = await writeViaBridge(blockedFile, 'nope')
+    // 相对路径直接判非法。
+    const relative = await bridge<Record<string, unknown>>(
+      `window.toolzen.writeFileContent({ path: 'relative.bin', data: new Uint8Array([1]).buffer })`
+    )
+    const fileChecks: Record<string, unknown> = {
+      // 未授权目录里的路径必须被拒，且真的没落盘。
+      blocksUnauthorized: blocked?.ok === false && blocked?.code === 'not-granted',
+      unauthorizedNotWritten: !existsSync(blockedFile),
+      rejectsRelative: relative?.ok === false && relative?.code === 'invalid'
+    }
+    // 授权这个目录之后，同一个路径应当能写。
+    grantPluginFilePaths([allowedDir])
+    const written = await writeViaBridge(targetFile, 'payload')
+    // 落盘内容。
+    const bytes = existsSync(targetFile) ? readFileSync(targetFile) : Buffer.alloc(0)
+    fileChecks.writesAfterGrant = written?.ok === true && written?.path === targetFile
+    fileChecks.contentLanded = bytes.toString('utf-8') === 'payload'
+    // 非二进制内容判非法。要放在授权之后测：handler 先判授权再判 data，
+    // 拿未授权路径去测只会拿到 not-granted，测不到 invalid 这条。
+    const nonBinary = await bridge<Record<string, unknown>>(
+      `window.toolzen.writeFileContent({ path: ${JSON.stringify(targetFile)}, data: 'not-bytes' })`
+    )
+    fileChecks.rejectsNonBinary = nonBinary?.ok === false && nonBinary?.code === 'invalid'
+    // 父目录不存在时自动补建：写进一个还没建过的子目录。
+    const nestedTarget = join(allowedDir, '深层', '子目录', 'nested.bin')
+    const nestedWritten = await writeViaBridge(nestedTarget, 'deep')
+    fileChecks.createsParent = nestedWritten?.ok === true && existsSync(nestedTarget)
+
+    // ---- 3. 媒体权限状态：取值必须落在契约里 ----
+    const statuses = await bridge<string[]>(
+      `Promise.all(['screen', 'microphone', 'camera', 'bogus'].map((type) => window.toolzen.getMediaAccessStatus(type)))`
+    )
+    const allowedStatuses = ['not-determined', 'granted', 'denied', 'restricted', 'unknown']
+    const mediaChecks = {
+      allInContract: statuses.every((value) => allowedStatuses.includes(String(value))),
+      // 非法类型统一回 unknown。
+      bogusIsUnknown: statuses[3] === 'unknown'
+    }
+
+    // ---- 4. 会话重置持有语义 ----
+    const heldBefore = await bridge<boolean>('window.toolzen.holdSessionReset(true)')
+    const heldAfter = await bridge<boolean>('window.toolzen.holdSessionReset(false)')
+    const holdChecks = {
+      holdReportsHeld: heldBefore === true,
+      releaseReportsFree: heldAfter === false
+    }
+
+    // ---- 5. 快捷键策略：裸功能键放行、裸字母数字仍然拒绝 ----
+    const shortcutChecks = {
+      bareF10: normalizePluginShortcut('F10') !== null,
+      bareF1: normalizePluginShortcut('F1') !== null,
+      bareF24: normalizePluginShortcut('F24') !== null,
+      // F25 不在 F1–F24 范围里。
+      bareF25: normalizePluginShortcut('F25') === null,
+      // 裸字母 / 数字仍然拒绝：那会把整个系统的那个键抢走。
+      bareLetter: normalizePluginShortcut('A') === null,
+      bareDigit: normalizePluginShortcut('5') === null,
+      // 裸命名键（空格 / 回车等）也仍然拒绝。
+      bareSpace: normalizePluginShortcut('Space') === null,
+      // 带修饰键的组合照旧。
+      comboStillWorks: normalizePluginShortcut('CommandOrControl+Shift+K') !== null
+    }
+
+    const passed = Object.values(sourceChecks).every(Boolean)
+      && Object.values(fileChecks).every(Boolean)
+      && Object.values(mediaChecks).every(Boolean)
+      && Object.values(holdChecks).every(Boolean)
+      && Object.values(shortcutChecks).every(Boolean)
+
+    return { passed, sourceChecks, fileChecks, mediaChecks, holdChecks, shortcutChecks, sourceCount: sources.length }
+  } catch (error) {
+    return { passed: false, error: error instanceof Error ? error.message : String(error) }
+  } finally {
+    if (smokeWindow && !smokeWindow.isDestroyed()) smokeWindow.destroy()
+    rmSync(root, { recursive: true, force: true })
+  }
+}
+
 async function runPluginNetworkFetchSmoke(): Promise<Record<string, unknown>> {
   // 兜底：网络烟测自己挂住时也要出结果，不能把整趟客户端烟测拖到超时。
   return await Promise.race([
