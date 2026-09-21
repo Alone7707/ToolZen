@@ -10572,13 +10572,88 @@ async function runHostScreenCaptureSmoke(): Promise<Record<string, unknown>> {
       comboStillWorks: normalizePluginShortcut('CommandOrControl+Shift+K') !== null
     }
 
+    // ---- 6. 区域选区覆盖层：真开一层、验坐标换算、验用完自关 ----
+    //
+    // 坐标换算与「覆盖层原点」是这段最容易写错的地方，所以这里驱动真实的覆盖层窗口。
+    // 全程带超时护栏：覆盖层是置顶窗，万一没按预期关闭，不能让整条烟测挂住。
+    const regionChecks: Record<string, unknown> = {}
+    const displays = screen.getAllDisplays()
+    // 覆盖层原点：所有显示器边界的左上角（与 selectScreenRegion 的算法一致）。
+    const originX = Math.min(...displays.map((item) => item.bounds.x))
+    // 覆盖层原点纵坐标。
+    const originY = Math.min(...displays.map((item) => item.bounds.y))
+
+    /** 等一个「新出现的窗口」（就是覆盖层）。 */
+    const waitForOverlay = async (knownIds: Set<number>, timeoutMs: number): Promise<BrowserWindow | null> => {
+      const deadline = Date.now() + timeoutMs
+      while (Date.now() < deadline) {
+        const found = BrowserWindow.getAllWindows().find((item) => !knownIds.has(item.id) && !item.isDestroyed())
+        // 新出现的那个窗口就是覆盖层。
+        if (found) return found
+        await new Promise((resolve) => setTimeout(resolve, 100))
+      }
+      return null
+    }
+    /** 给一个 promise 加超时，超时回 fallback。 */
+    const withTimeout = async <T>(promise: Promise<T>, timeoutMs: number, fallback: T): Promise<T> => {
+      return await Promise.race([
+        promise,
+        new Promise<T>((resolve) => setTimeout(() => resolve(fallback), timeoutMs))
+      ])
+    }
+
+    const idsBefore = new Set(BrowserWindow.getAllWindows().map((item) => item.id))
+    const regionPromise = bridge<Record<string, number> | null>('window.toolzen.selectScreenRegion()')
+    const overlay = await waitForOverlay(idsBefore, 8000)
+    regionChecks.overlayOpened = Boolean(overlay)
+    if (overlay) {
+      // 覆盖层页面要真的渲染出来（半透明遮罩 + 拖拽提示）。
+      regionChecks.overlayRendered = await withTimeout(
+        overlay.webContents.executeJavaScript('document.body.innerText.includes("拖拽框选录制区域")'),
+        5000,
+        false
+      )
+      // 从烟测窗口回传矩形：handler 不校验 sender，落到的是当前这一轮选区。
+      await bridge<boolean>('window.toolzen.regionSelectDone({ x: 10, y: 20, width: 300, height: 200 })')
+      const rect = await withTimeout(regionPromise, 5000, null)
+      // 回传的坐标要带上覆盖层原点，否则多屏/负坐标布局下选区会整体偏移。
+      regionChecks.originOffsetApplied = rect?.x === originX + 10
+        && rect?.y === originY + 20
+        && rect?.width === 300
+        && rect?.height === 200
+      await new Promise((resolve) => setTimeout(resolve, 400))
+      // 覆盖层用完必须自己关掉，不能留一层透明窗盖在桌面上。
+      regionChecks.overlayClosed = !BrowserWindow.getAllWindows().some((item) => item.id === overlay.id)
+
+      // 取消：应当回 null，且同样把覆盖层关掉。
+      const idsBeforeCancel = new Set(BrowserWindow.getAllWindows().map((item) => item.id))
+      const cancelPromise = bridge<Record<string, number> | null>('window.toolzen.selectScreenRegion()')
+      const cancelOverlay = await waitForOverlay(idsBeforeCancel, 8000)
+      if (cancelOverlay) {
+        await bridge<boolean>('window.toolzen.regionSelectCancel()')
+        regionChecks.cancelsToNull = (await withTimeout(cancelPromise, 5000, undefined as unknown as null)) === null
+        await new Promise((resolve) => setTimeout(resolve, 400))
+        regionChecks.cancelClosedOverlay = !BrowserWindow.getAllWindows().some((item) => item.id === cancelOverlay.id)
+      } else {
+        regionChecks.cancelsToNull = false
+        regionChecks.cancelClosedOverlay = false
+      }
+    } else {
+      regionChecks.overlayRendered = false
+      regionChecks.originOffsetApplied = false
+      regionChecks.overlayClosed = false
+      regionChecks.cancelsToNull = false
+      regionChecks.cancelClosedOverlay = false
+    }
+
     const passed = Object.values(sourceChecks).every(Boolean)
       && Object.values(fileChecks).every(Boolean)
       && Object.values(mediaChecks).every(Boolean)
       && Object.values(holdChecks).every(Boolean)
       && Object.values(shortcutChecks).every(Boolean)
+      && Object.values(regionChecks).every(Boolean)
 
-    return { passed, sourceChecks, fileChecks, mediaChecks, holdChecks, shortcutChecks, sourceCount: sources.length }
+    return { passed, sourceChecks, fileChecks, mediaChecks, holdChecks, shortcutChecks, regionChecks, sourceCount: sources.length }
   } catch (error) {
     return { passed: false, error: error instanceof Error ? error.message : String(error) }
   } finally {
