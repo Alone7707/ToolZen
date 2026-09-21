@@ -704,7 +704,7 @@ export type AiChatProviderModel = {
   dailyLimit?: number
 }
 
-/** 后台看到的一条平台服务商；密钥只回「配了几个」。 */
+/** 后台看到的一条平台服务商；密钥只回「配了几个」与每把的掩码尾巴。 */
 export type AiChatProviderView = {
   id: number
   name: string
@@ -713,19 +713,25 @@ export type AiChatProviderView = {
   enabled: boolean
   sortOrder: number
   hasKey: boolean
-  /** 已配置的密钥数量（值本身不出服务端）。 */
+  /** 已配置的密钥数量（完整值不出服务端）。 */
   keyCount: number
+  /** 每把密钥的掩码尾巴（形如 `····abcd`），按顺序与清单一一对应。 */
+  keyHints: string[]
 }
 
 /** 新增或更新服务商时提交的内容。 */
 export type AiChatProviderInput = {
   name: string
   baseUrl: string
-  /**
-   * 密钥清单（按顺序轮询/故障转移）。
-   * 留空数组表示沿用原来的密钥，不会被清掉。
-   */
+  /** **新增**的密钥清单（一行一个）；已有的不用重填。 */
   apiKeys?: string[]
+  /**
+   * 要保留的已有密钥下标。
+   *
+   * 密钥值不出服务端，所以删除已有密钥只能用下标引用；传了它就走「保留 + 追加」语义，
+   * 不传则整体替换（旧行为）。
+   */
+  keepKeyIndexes?: number[]
   models: AiChatProviderModel[]
   enabled: boolean
   sortOrder: number

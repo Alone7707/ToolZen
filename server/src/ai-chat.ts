@@ -183,14 +183,35 @@ export type AiChatProvider = {
   sortOrder: number
 }
 
-/** 后台看到的一条服务商：密钥只回「配了几个」，值本身不出服务端。 */
-export type AiChatProviderView = Omit<AiChatProvider, 'apiKey' | 'apiKeys'> & { hasKey: boolean; keyCount: number }
+/** 后台看到的一条服务商：密钥只回「配了几个」与每把的掩码尾巴，完整值不出服务端。 */
+export type AiChatProviderView = Omit<AiChatProvider, 'apiKey' | 'apiKeys'> & {
+  hasKey: boolean
+  keyCount: number
+  /**
+   * 每把密钥的掩码尾巴（形如 `····abcd`），按顺序与清单一一对应。
+   *
+   * 露后 4 位是为了让后台能「只加一把、或删掉其中一把」：全藏起来的话管理员看不见
+   * 现有清单，一提交就只能整串替换。能看这个字段的人本来就有 ai.settings 权限、
+   * 可以直接改这些密钥，露 4 位不扩大泄露面。
+   */
+  keyHints: string[]
+}
+
+/** 把一把密钥变成可展示的掩码尾巴。 */
+function maskApiKey(key: string): string {
+  const value = String(key || '')
+  if (!value) return ''
+  // 短密钥（自建网关可能就给几位）多露一点才认得出是哪把，但不能把整串暴露出来：
+  // 长度 6 以内露末 3 位、再短就露末 2 位；常规长度露末 4 位。
+  const tail = value.length <= 4 ? 2 : value.length <= 8 ? 3 : 4
+  return `····${value.slice(-tail)}`
+}
 
 /** 转成后台可看的样子。 */
 function toProviderView(provider: AiChatProvider): AiChatProviderView {
   const { apiKey, apiKeys, ...rest } = provider
   // 去掉密钥后的字段。
-  return { ...rest, hasKey: Boolean(apiKey || apiKeys.length), keyCount: apiKeys.length }
+  return { ...rest, hasKey: Boolean(apiKey || apiKeys.length), keyCount: apiKeys.length, keyHints: apiKeys.map(maskApiKey) }
 }
 
 /**
@@ -300,6 +321,8 @@ function normalizeProviderInput(raw: unknown, requireBaseUrl: boolean): {
   name: string
   baseUrl: string
   apiKeys: string[]
+  /** 要保留的已有密钥下标；undefined 表示这次提交不涉及旧密钥（按旧语义整体替换）。 */
+  keepKeyIndexes: number[] | undefined
   models: AiChatModelOption[]
   enabled: boolean
   sortOrder: number
@@ -318,12 +341,18 @@ function normalizeProviderInput(raw: unknown, requireBaseUrl: boolean): {
   // 模型清单，按库里那套规则收窄一遍。
   const sortOrder = Number(body.sortOrder)
   // 展示顺序。
-  // 密钥：优先收 apiKeys 数组；只给了单个 apiKey 时当成长度为 1 的清单。
+  // 新增的密钥：优先收 apiKeys 数组；只给了单个 apiKey 时当成长度为 1 的清单。
   const apiKeys = normalizeApiKeys(Array.isArray(body.apiKeys) ? body.apiKeys : body.apiKey ? [body.apiKey] : [])
+  // 要保留的旧密钥下标。传了数组（哪怕空数组）就走「保留 + 追加」语义；
+  // 没传则维持旧行为（整体替换），兼容还没升级的调用方。
+  const keepKeyIndexes = Array.isArray(body.keepKeyIndexes)
+    ? [...new Set(body.keepKeyIndexes.map((item) => Number(item)).filter((index) => Number.isInteger(index) && index >= 0))]
+    : undefined
   return {
     name,
     baseUrl,
     apiKeys,
+    keepKeyIndexes,
     models,
     enabled: body.enabled === undefined ? true : Boolean(body.enabled),
     sortOrder: Number.isFinite(sortOrder) ? Math.floor(sortOrder) : 0
@@ -1300,8 +1329,20 @@ export function registerAiChatRoutes(app: Express, dependencies: AiChatRouteDepe
         response.status(400).json({ code: 400, message: '请填写服务商名称', data: null })
         return
       }
-      // 密钥留空表示沿用原来的：多密钥下「空」就是空数组，不能把已有的一串抹掉。
-      const nextApiKeys = input.apiKeys.length ? input.apiKeys : existing.apiKeys
+      // 密钥合并：把「保留的旧密钥」与「这次新填的」按顺序拼起来。
+      //
+      // 密钥值不出服务端，所以后台用下标引用旧密钥（keepKeyIndexes）。这样管理员可以
+      // 只加一把而不动原有的，也可以勾掉其中一把；两者都不传时才沿用旧行为（整体替换）。
+      let nextApiKeys: string[]
+      if (input.keepKeyIndexes) {
+        const kept = input.keepKeyIndexes
+          .map((index) => existing.apiKeys[index])
+          .filter((key): key is string => Boolean(key))
+        // 旧密钥 + 新增；去重且保持「旧在前、新在后」的顺序。
+        nextApiKeys = normalizeApiKeys([...kept, ...input.apiKeys])
+      } else {
+        nextApiKeys = input.apiKeys.length ? input.apiKeys : existing.apiKeys
+      }
       await db.exec(
         `UPDATE ai_chat_providers
             SET name = ?, base_url = ?, api_key = ?, api_keys = ?, models = ?, enabled = ?, sort_order = ?
