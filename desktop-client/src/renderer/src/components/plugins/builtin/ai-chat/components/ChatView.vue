@@ -121,10 +121,14 @@ const providerModelKey = computed({
     return p.models.length ? `${p.id}::${p.models[0].id}` : ''
   },
   set(value) {
-    const s = session.value
-    if (!s || !value) return
+    if (!value) return
     const sep = value.indexOf('::')
     if (sep < 0) return
+    // 还没有会话时先建一个再写：空态下（没对话也没手动新建）模型下拉本来是「选不动」的，
+    // 而发送却能自动建会话——同一个动作两套行为，看着就像坏了。
+    // 建出来的会话正好就是要发第一条消息的那个，不会多出一个空会话。
+    const s = session.value || ensureSession()
+    if (!s) return
     const pid = value.slice(0, sep)
     const mid = value.slice(sep + 2)
     setSessionProvider(s, pid)
@@ -145,7 +149,11 @@ const canReasoning = computed(() => {
 })
 const reasoningEffort = computed({
   get: () => (session.value ? session.value.reasoningEffort || '' : ''),
-  set: (v) => session.value && setSessionReasoning(session.value, v)
+  // 与模型下拉同理：没有会话时先建一个再写，别让控件看着能动、实际被静默丢弃。
+  set: (v) => {
+    const s = session.value || ensureSession()
+    if (s) setSessionReasoning(s, v)
+  }
 })
 
 const nowLabel = computed(() => {
