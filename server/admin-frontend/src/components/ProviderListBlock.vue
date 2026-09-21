@@ -33,15 +33,11 @@ type ProviderDraft = {
   id: number
   name: string
   baseUrl: string
-  /** 多行文本，每行一个**新增**的密钥；已有的不用重填。 */
+  /** 多行文本，每行一个密钥；服务端回的清单直接显示在这里，可手动增删改。 */
   apiKeysText: string
   hasKey: boolean
-  /** 已配置的密钥数量（值不出服务端）。 */
+  /** 已配置的密钥数量。 */
   keyCount: number
-  /** 已有密钥的掩码尾巴（形如 ····abcd），与 keepFlags 一一对应。 */
-  keyHints: string[]
-  /** 逐把「保留」开关：取消勾选即删除该密钥。 */
-  keepFlags: boolean[]
   models: AiChatProviderModel[]
   enabled: boolean
   sortOrder: number
@@ -75,12 +71,10 @@ function toDraft(item: AiChatProviderView): ProviderDraft {
     id: item.id,
     name: item.name,
     baseUrl: item.baseUrl,
-    apiKeysText: '',
+    // 服务端回的是全量明文清单，直接铺进文本框：所见即所存，改哪把就改哪把。
+    apiKeysText: (Array.isArray(item.apiKeys) ? item.apiKeys : []).join('\n'),
     hasKey: item.hasKey,
     keyCount: Number(item.keyCount || 0),
-    keyHints: Array.isArray(item.keyHints) ? [...item.keyHints] : [],
-    // 默认全部保留：只加不减是更常见的操作，要删就手动取消勾选。
-    keepFlags: (Array.isArray(item.keyHints) ? item.keyHints : []).map(() => true),
     // kind 一定要带上：漏了它，勾过的「生图」在保存后重新拉取时会被抹回对话模型，
     // 看起来就像勾选没生效。
     models: item.models.map((model) => ({
@@ -139,8 +133,6 @@ function addProvider(): void {
       apiKeysText: '',
       hasKey: false,
       keyCount: 0,
-      keyHints: [],
-      keepFlags: [],
       models: [],
       enabled: true,
       sortOrder: providers.value.length,
@@ -165,35 +157,26 @@ async function save(draft: ProviderDraft): Promise<void> {
   }
   draft.saving = true
   try {
-    // 新填的密钥（追加用）：一行一个，去空行、去重复。
+    // 文本框里就是全部密钥：一行一个，去空行、去重复，顺序即轮询顺序。
     const apiKeys = parseApiKeys(draft.apiKeysText)
-    // 保留哪些已有密钥：按勾选状态换算成下标提交（密钥值不出服务端，只能用下标引用）。
-    const keepKeyIndexes = draft.keepFlags
-      .map((keep, index) => (keep ? index : -1))
-      .filter((index) => index >= 0)
     const payload = {
       name: draft.name.trim(),
       baseUrl: draft.baseUrl.trim(),
       apiKeys,
-      // 新增的服务商没有旧密钥，传空数组即可（语义一致：一个旧的都不保留）。
-      keepKeyIndexes: draft.id ? keepKeyIndexes : [],
       models: draft.models,
       enabled: draft.enabled,
       sortOrder: draft.sortOrder
     }
-    // 提交内容：旧密钥按勾选保留、新密钥追加在后面。
+    // 提交内容：所见即所存。
     if (draft.id) await updateAiChatProvider(draft.id, payload)
     else {
       const created = await createAiChatProvider(payload)
       // 新建返回的编号，回填后这条就变成已保存状态。
       draft.id = created.id
     }
-    draft.apiKeysText = ''
-    // 数量与掩码尾巴都以服务端为准：合并规则在服务端（去重、保序），本地算容易算歪。
-    // 这里先乐观更新，紧接着的 load() 会用真实值覆盖。
-    const keptCount = keepKeyIndexes.length
-    draft.keyCount = draft.id ? keptCount + apiKeys.length : apiKeys.length
-    draft.hasKey = draft.keyCount > 0
+    // 提交什么就是什么，本地直接按提交值更新；紧接着的 load() 还会用服务端值覆盖一次。
+    draft.keyCount = apiKeys.length
+    draft.hasKey = apiKeys.length > 0
     emit('changed')
     message.success('已保存服务商')
     await load()
@@ -335,26 +318,19 @@ onMounted(load)
 
           <label class="grid__label">密钥</label>
           <div>
-            <!-- 已有的逐把列出：勾选=保留，取消勾选=保存时删掉。密钥值不出服务端，只显示掩码尾巴。 -->
-            <div v-if="draft.keyHints.length" class="keys">
-              <label v-for="(hint, keyIndex) in draft.keyHints" :key="keyIndex" class="keys__row">
-                <a-checkbox v-model:checked="draft.keepFlags[keyIndex]" :disabled="!canManage" />
-                <span class="keys__hint mono">{{ hint }}</span>
-                <a-tag v-if="keyIndex === 0" color="blue">主力</a-tag>
-              </label>
-            </div>
-            <p v-if="draft.keyHints.length" class="hint">
-              取消勾选 = 保存后删除该密钥。下面填的会追加在后面。
-            </p>
-
+            <!--
+              直接显示全部密钥、手动改（所见即所存）：
+              这里回的本来就是全量清单（要 ai.settings 权限才看得到），藏起来只会让
+              「加一把、改一把」变得别扭。一行一个，顺序即轮询顺序。
+            -->
             <a-textarea
               v-model:value="draft.apiKeysText"
               :disabled="!canManage"
-              :rows="2"
-              :placeholder="draft.hasKey ? '追加新密钥：一行一个，留空表示不改动已有密钥' : 'sk-...（一行一个，可填多个）'"
+              :rows="4"
+              :placeholder="'sk-...（一行一个，可填多个）'"
             />
             <p class="hint">
-              一行一个，按顺序轮询：某个被限流或失效（429 / 401 / 5xx）会自动换下一个。
+              一行一个，按顺序轮询：某个被限流或失效（429 / 401 / 5xx）会自动换下一个。留空即清空全部密钥。
             </p>
           </div>
 
@@ -472,25 +448,6 @@ onMounted(load)
 
 .provider__name {
   font-weight: 600;
-}
-
-/* 已有密钥清单：每行一个掩码尾巴，勾选框控制保留与否。 */
-.keys {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  margin-bottom: 6px;
-}
-.keys__row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0;
-  font-weight: normal;
-}
-.keys__hint {
-  color: var(--text-2, #666);
-  font-size: 12px;
 }
 
 .provider__count {

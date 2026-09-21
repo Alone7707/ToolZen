@@ -704,7 +704,13 @@ export type AiChatProviderModel = {
   dailyLimit?: number
 }
 
-/** 后台看到的一条平台服务商；密钥只回「配了几个」与每把的掩码尾巴。 */
+/**
+ * 后台看到的一条平台服务商。
+ *
+ * `apiKeys` 是**全量明文**：这条接口只在管理后台用（要 ai.settings 权限），客户端那条线走的是
+ * /api/user/ai-chat/config，只给模型清单与额度、从不带密钥。管理员本来就能改这些密钥，
+ * 回掩码只会让「加一把、改一把」变得别扭，所以直接给全量、手动改。
+ */
 export type AiChatProviderView = {
   id: number
   name: string
@@ -713,25 +719,18 @@ export type AiChatProviderView = {
   enabled: boolean
   sortOrder: number
   hasKey: boolean
-  /** 已配置的密钥数量（完整值不出服务端）。 */
+  /** 已配置的密钥数量。 */
   keyCount: number
-  /** 每把密钥的掩码尾巴（形如 `····abcd`），按顺序与清单一一对应。 */
-  keyHints: string[]
+  /** 完整密钥清单（一行一个编辑，顺序即轮询顺序）。 */
+  apiKeys: string[]
 }
 
 /** 新增或更新服务商时提交的内容。 */
 export type AiChatProviderInput = {
   name: string
   baseUrl: string
-  /** **新增**的密钥清单（一行一个）；已有的不用重填。 */
+  /** 完整密钥清单；所见即所存（空数组 = 清空密钥）。 */
   apiKeys?: string[]
-  /**
-   * 要保留的已有密钥下标。
-   *
-   * 密钥值不出服务端，所以删除已有密钥只能用下标引用；传了它就走「保留 + 追加」语义，
-   * 不传则整体替换（旧行为）。
-   */
-  keepKeyIndexes?: number[]
   models: AiChatProviderModel[]
   enabled: boolean
   sortOrder: number
