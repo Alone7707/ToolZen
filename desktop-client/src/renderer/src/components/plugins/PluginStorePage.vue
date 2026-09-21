@@ -408,7 +408,8 @@ const permissionDescriptions: Record<string, string> = {
   'network:fetch': '代发网络请求（由宿主发出，不受跨域限制）',
   'file:dialog': '打开系统文件选择或保存对话框',
   'file:read': '读取文件信息（名称、大小、修改时间）',
-  'file:write': '重命名文件（仅限用户交给插件的文件）'
+  'file:write': '重命名与写入文件（仅限用户交给插件的文件）',
+  'screen:capture': '录屏与窗口采集（枚举屏幕窗口、采集画面与系统声音）'
 }
 
 /**

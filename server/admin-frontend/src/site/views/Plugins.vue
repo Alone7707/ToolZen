@@ -43,7 +43,8 @@ const PERMISSION_LABELS: Record<string, string> = {
   'network:fetch': '代发网络请求',
   'file:dialog': '文件对话框',
   'file:read': '读文件信息',
-  'file:write': '重命名文件'
+  'file:write': '重命名与写文件',
+  'screen:capture': '屏幕采集'
 }
 // 权限编码到中文说明的映射。
 const clipboardRules = computed(() =>

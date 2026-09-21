@@ -901,6 +901,19 @@ function createBrowserApi(): ToolZenApi {
     showOpenDialog: async () => [],
     /** Browser preview cannot write to a native save dialog. */
     showSaveDialog: async () => '',
+    /**
+     * 浏览器预览里没有主进程，屏幕采集相关的桥接一律如实回「不支持」。
+     *
+     * 不返回假数据：插件据此走降级分支（提示「需要宿主开放」），而不是以为能录屏却拿到空流。
+     */
+    getDesktopSources: async () => [],
+    selectCaptureSource: async () => false,
+    getMediaAccessStatus: async () => 'unknown' as const,
+    writeFileContent: async () => ({ ok: false, code: 'not-granted' as const, message: '浏览器预览不支持写入本地文件' }),
+    holdSessionReset: async () => false,
+    selectScreenRegion: async () => null,
+    regionSelectDone: async () => false,
+    regionSelectCancel: async () => false,
     /** Browser preview has no native system beep. */
     shellBeep: async () => false,
     /** Browser preview opens external HTTP(S) links in a new tab. */

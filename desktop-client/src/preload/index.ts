@@ -380,6 +380,26 @@ const api = {
   showOpenDialog: (options?: unknown) => invoke('plugin:show-open-dialog', options || {}),
   /** 显示插件文件保存对话框。 */
   showSaveDialog: (options?: unknown) => invoke('plugin:show-save-dialog', options || {}),
+  /**
+   * 枚举可录制的屏幕与窗口（插件侧由 screen:capture 权限拦截）。
+   *
+   * 渲染层永远枚举不到采集源（W3C 禁止），窗口录制只能靠主进程这一次调用。
+   */
+  getDesktopSources: (options?: unknown) => invoke('plugin:desktop-sources', options || {}),
+  /** 声明这次要采集哪个源；随后的 getDisplayMedia 由主进程据此授权。 */
+  selectCaptureSource: (payload: unknown) => invoke('plugin:capture-select', payload || {}),
+  /** 查询系统级媒体权限状态：'not-determined' | 'granted' | 'denied' | 'restricted' | 'unknown'。 */
+  getMediaAccessStatus: (type: string) => invoke('plugin:media-access-status', type),
+  /** 把二进制内容写入磁盘；只受理本次会话授权过的路径。 */
+  writeFileContent: (payload: unknown) => invoke('file:write-content', payload),
+  /** 要求宿主在录制期间不要做会话重置（避免插件页被卸载导致录制中断）。 */
+  holdSessionReset: (held: boolean) => invoke('window:hold-session-reset', held),
+  /** 打开桌面级区域选区覆盖层；返回屏幕坐标矩形，取消时为 null。 */
+  selectScreenRegion: () => invoke('overlay:select-region'),
+  /** 区域选区覆盖层回传框选结果。 */
+  regionSelectDone: (rect: { x: number; y: number; width: number; height: number }) => invoke('overlay:region-done', rect),
+  /** 区域选区覆盖层取消框选。 */
+  regionSelectCancel: () => invoke('overlay:region-cancel'),
   /** 播放系统提示音。 */
   shellBeep: () => invoke('system:beep'),
   /** 使用系统默认浏览器打开 HTTP(S) 链接。 */

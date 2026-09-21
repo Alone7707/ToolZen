@@ -142,7 +142,7 @@ entryUrl: /store-packages/<code>/<version>/<entry>
   "tags": ["文本", "社区"],
   // ≤8 字符的字符/emoji，或 ≤300 字符的 http(s) 图片 URL
   "icon": "🔢",
-  // 权限声明制，白名单：clipboard:read / clipboard:write / network:fetch / file:dialog / file:read / file:write
+  // 权限声明制，白名单：clipboard:read / clipboard:write / network:fetch / file:dialog / file:read / file:write / screen:capture
   "permissions": ["clipboard:write"],
   // 商店详情页功能点列表，≤12 项；cmds 让功能可被主搜索直接触发（见 §8）
   "features": [
@@ -278,6 +278,46 @@ setup(props) {
 | `api.file.grant(paths)` | — | 把路径登记进本次会话的授权范围，返回 `{ ok, granted, rejected }`；需 `file:write` |
 | `api.file.rename({ items, dryRun?, onConflict?, continueOnError? })` | — | 批量重命名，逐项返回 `results`（`ok`/`code`）与 `items`（`status`/`reason`）；需 `file:write` |
 | `api.network.fetch(input, init?)` | — | 宿主主进程代发的网络请求，不受同源策略限制，返回真正的 `Response`（含 body 流）；需 `network:fetch`，用法见 §7.3 |
+| `api.file.write({ path, name?, data, mimeType? })` | — | 把二进制内容写入磁盘，返回 `{ ok, path }`（`path` 是**真实落盘路径**，可直接喂给 `api.file.reveal`）；需 `file:write`，且路径必须是本次会话里用户交出来的（`showSaveDialog` 选中 / 剪贴板文件 / 拖放登记 / 事先 `grant`），否则回 `{ ok: false, code: 'not-granted' }`；单次上限 512MB |
+| `api.desktopCapturer.getSources(options?)` | — | 枚举可录制的屏幕与窗口（标题 / 缩略图 / 应用图标）；需 `screen:capture`。`thumbnailSize` 给 `{width:0,height:0}` 表示不要缩略图，枚举更快 |
+| `api.capture.getStream({ sourceId, audio?, fps? })` | — | 按源取流，返回 `MediaStream`；需 `screen:capture`。**必须在用户手势里调用**（规范要求 transient user activation，且文档要处于聚焦状态）。`audio.speaker` 请求系统声音 |
+| `api.systemPreferences.getMediaAccessStatus(type)` | — | 查 `'screen'` / `'microphone'` / `'camera'` 的系统级权限状态，用于给出「去系统设置授权」这种可操作提示；需 `screen:capture` |
+| `api.overlay.selectRegion()` | — | 在**真实桌面**上开一层透明置顶覆盖层让用户框选，返回 DIP 屏幕坐标矩形（取消为 `null`）；需 `screen:capture` |
+| `api.holdSessionReset(held)` | — | 录制期间阻止会话重置：主窗口收起 30 秒后插件页默认会被卸载，录制会断。开始录制 hold、结束 release；窗口关闭时宿主自动释放；需 `screen:capture` |
+
+### 7.1.1 屏幕采集（`screen:capture`）
+
+录屏 / 截屏类插件需要的整块能力，一个权限全包：
+
+```js
+// 1) 枚举（窗口录制的前提：渲染层永远枚举不到采集源）
+const sources = await api.desktopCapturer.getSources({ thumbnailSize: { width: 320, height: 200 } })
+const target = sources.find((s) => s.kind === 'window')
+
+// 2) 取流 —— 必须写在用户点击的回调里
+button.onclick = async () => {
+  const stream = await api.capture.getStream({
+    sourceId: target.id,
+    audio: { speaker: true },   // 系统声音（Windows 可靠）
+    fps: 30
+  })
+  const recorder = new MediaRecorder(stream)
+  // ...
+}
+
+// 3) 录制期间别让宿主把插件页重置掉
+await api.holdSessionReset(true)
+// ... 录制结束 ...
+await api.holdSessionReset(false)
+```
+
+几个容易踩的点：
+
+- **取流必须在用户手势里**。`getDisplayMedia` 要求 transient user activation 且文档处于聚焦状态；放在定时器或 `await` 之后再调会被拒。
+- **系统声音看平台**。Windows 可靠；macOS 需要 14.2+ 且宿主 `Info.plist` 带 `NSAudioCaptureUsageDescription`（缺了会**静默**给一条永远没有数据的音轨）；Linux 不支持。拿不到音轨时宿主会在控制台留一条警告——结合 `api.systemPreferences.getMediaAccessStatus('screen')` 判断是不是被系统拒了。
+- **`getSources` 的缩略图是 base64**。只枚举不显示时传 `{ width: 0, height: 0 }`，明显更快、IPC 也更小。
+- **`overlay.selectRegion()` 返回的是 DIP 屏幕坐标**，配合 `api.screen.getDisplayMatching(rect)` 换算到采集流内的位置。
+- **写文件要先拿路径**。`api.file.write` 只肯写用户交出来的路径：先 `api.showSaveDialog()` 拿到路径（宿主会自动登记授权），再写。这样保存后能拿到真实路径并 `api.file.reveal(path)` 定位。
 
 ### 7.2 浏览器标准能力
 

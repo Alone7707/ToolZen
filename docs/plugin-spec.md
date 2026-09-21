@@ -216,6 +216,12 @@ const text = ref(props.initialText)
 | `file.grant` | `(paths) => Promise<{ ok: boolean, granted: string[], rejected: { path, reason }[] }>` | — | 把绝对路径登记进本次会话的授权范围；需声明 `file:write`。宿主已自动登记剪贴板文件、对话框选中项与拖放/粘贴的路径 |
 | `file.rename` | `(request) => Promise<PluginFileRenameResult>` | — | 批量重命名；需声明 `file:write`。支持 `dryRun` 预检、`onConflict`/`allowOverwrite` 冲突策略与 `continueOnError`，逐项返回契约口径的 `results` 和宿主诊断口径的 `items`，`applied` 可用于撤销；详见下方「文件能力」 |
 | `network.fetch` | `(input, init?) => Promise<Response>` | — | 由宿主主进程代发网络请求，不受同源策略限制，返回真正的 `Response`（含 body 流）；需声明 `network:fetch`，详见下方「网络能力」 |
+| `file.write` | `(request) => Promise<{ ok, path?, code?, message? }>` | — | 把二进制内容写入磁盘并返回**真实落盘路径**；需声明 `file:write`。只受理本次会话授权过的路径（`showSaveDialog` 选中 / 剪贴板文件 / 拖放登记 / 事先 `grant`），否则回 `not-granted`；上限 512MB（`EFBIG`） |
+| `desktopCapturer.getSources` | `(options?) => Promise<PluginDesktopSource[]>` | — | 枚举可录制的屏幕与窗口（标题 / 缩略图 / 应用图标）；需声明 `screen:capture`，详见 §5.1 |
+| `capture.getStream` | `(options?) => Promise<MediaStream>` | — | 按 `sourceId` 取流，可请求系统声音；需声明 `screen:capture`，**必须在用户手势里调用**，详见 §5.1 |
+| `systemPreferences.getMediaAccessStatus` | `(type) => Promise<string>` | — | 查询 `'screen' \| 'microphone' \| 'camera'` 的系统级权限状态；需声明 `screen:capture` |
+| `overlay.selectRegion` | `() => Promise<PluginScreenRect \| null>` | — | 桌面级区域选区，返回 DIP 屏幕坐标矩形；需声明 `screen:capture` |
+| `holdSessionReset` | `(held) => Promise<boolean>` | — | 录制期间阻止会话重置（避免插件页被卸载导致录制中断）；需声明 `screen:capture` |
 
 `api` 由 `RemotePluginHost` 创建（实现见 `desktop-client/src/renderer/src/utils/pluginApi.ts`），存储命名空间为 `toolzen-plugin-db:<code>:`。
 
@@ -405,11 +411,30 @@ manifest 中声明、商店详情页向用户展示；未声明的能力后续�
 | `network:fetch` | 由宿主主进程代发网络请求（`api.network.fetch`），不受同源策略 / CORS 限制 |
 | `file:dialog` | 打开系统文件选择或保存对话框 |
 | `file:read` | 读取文件信息（`file.scan` / `file.exists` / `file.reveal`） |
-| `file:write` | 登记授权路径与重命名文件（`file.grant` / `file.rename`，只限用户交给插件的路径） |
+| `file:write` | 登记授权路径、重命名与写入文件（`file.grant` / `file.rename` / `file.write`，只限用户交给插件的路径） |
+| `screen:capture` | 屏幕采集：枚举屏幕与窗口、按源取流、系统声音、区域选区、录制期保持会话（`desktopCapturer` / `capture` / `systemPreferences` / `overlay` / `holdSessionReset`） |
 
 声明白名单外的权限会被 400 拒绝。
 
-权限门在渲染层（`pluginApi.ts`）执行，与 `file:dialog` 同一套口径；`network:fetch` 已经是硬拦截——未声明时 `api.network.fetch` 直接抛 `TypeError`，请求不会发出。`file.rename` 另有一层宿主侧护栏——只肯动本次会话里用户确实交出来过的路径（见 §3「文件能力」）。
+权限门在渲染层（`pluginApi.ts`）执行，与 `file:dialog` 同一套口径；`network:fetch` 已经是硬拦截——未声明时 `api.network.fetch` 直接抛 `TypeError`，请求不会发出。`file.rename` 与 `file.write` 另有一层宿主侧护栏——只肯动 / 只肯写本次会话里用户确实交出来过的路径（见 §3「文件能力」）。`screen:capture` 未声明时，枚举回空数组、取流直接抛错，区域选区回 `null`。
+
+## 5.1 屏幕采集能力
+
+屏幕采集是一整块能力，全部归 `screen:capture` 一个权限管。插件跑在宿主渲染进程里，但**采集源无法在渲染层枚举**（W3C 规范明确禁止 `enumerateDevices` 暴露它们），所以枚举必须走宿主主进程。
+
+| 接口 | 签名 | 说明 |
+|------|------|------|
+| `api.desktopCapturer.getSources` | `(options?) => Promise<PluginDesktopSource[]>` | 枚举屏幕与窗口（标题 / 缩略图 / 应用图标）。`thumbnailSize` 给 0 表示不要缩略图，枚举更快 |
+| `api.capture.getStream` | `(options?) => Promise<MediaStream>` | 按 `sourceId` 取流；**必须在用户手势里调用**（规范要求 transient user activation，且文档要处于聚焦状态） |
+| `api.systemPreferences.getMediaAccessStatus` | `(type) => Promise<'not-determined' \| 'granted' \| 'denied' \| 'restricted' \| 'unknown'>` | 系统级媒体权限状态（macOS 的 TCC、Windows 的隐私总开关） |
+| `api.overlay.selectRegion` | `() => Promise<PluginScreenRect \| null>` | 在真实桌面上开一层透明置顶覆盖层让用户框选，返回屏幕坐标（DIP）矩形；取消为 `null` |
+| `api.holdSessionReset` | `(held: boolean) => Promise<boolean>` | 录制期间阻止会话重置，避免插件页被卸载导致录制中断 |
+
+**按源取流为什么要先告诉宿主**：`getDisplayMedia` 按规范不接受 `deviceId`（W3C 禁止枚举采集源），插件没法在调用时指定「我要第三个窗口」。所以 `api.capture.getStream` 内部先把选择通过 IPC 交给主进程，宿主安装的 `setDisplayMediaRequestHandler` 再据此授权。
+
+**系统声音**：`options.audio.speaker` 请求系统回环音频。Windows 可靠；macOS 需要 14.2+ 且宿主 `Info.plist` 带 `NSAudioCaptureUsageDescription`（缺了会**静默**给一条永远没有数据的音轨）；Linux（PulseAudio / PipeWire）不支持，会被忽略。宿主没给出音轨时会在控制台留一条警告，插件应结合 `getMediaAccessStatus` 给用户可操作提示。
+
+**平台差异**：`getMediaAccessStatus` 在 Linux 上可能直接抛，宿主统一回 `'unknown'`。区域选区返回的是 **DIP 屏幕坐标**，可直接喂给 `screen.getDisplayMatching` 换算到采集流内的位置。
 
 ## 6. 上传与发布 API
 

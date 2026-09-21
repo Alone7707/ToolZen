@@ -23,6 +23,8 @@ let renameResult: unknown = { dryRun: false, items: [], applied: [] }
 // 宿主对下一次 fileRename 的回答。
 let grantResult: unknown = { granted: [], rejected: [] }
 // 宿主对下一次 fileGrant 的回答。
+let writeResult: unknown = { ok: true, path: 'C:\\tmp\\out.bin' }
+// 宿主对下一次 writeFileContent 的回答。
 let clipboardFileResult: unknown = []
 // 宿主对下一次 readClipboardFiles 的回答。
 
@@ -59,6 +61,13 @@ const bridge = {
   fileReveal: async (payload: unknown) => {
     record('fileReveal', payload)
     return true
+  },
+  writeFileContent: async (payload: unknown) => {
+    // 二进制内容不能直接 JSON 化（会把 ArrayBuffer 变成 {}），只记路径与字节数。
+    const body = payload as { path?: string; data?: ArrayBuffer | ArrayBufferView }
+    const bytes = body?.data instanceof ArrayBuffer ? body.data.byteLength : (body?.data as ArrayBufferView | undefined)?.byteLength || 0
+    record('writeFileContent', { path: body?.path, bytes })
+    return writeResult
   }
 }
 // 被替换成 bridge 的那部分 window.toolzen。
@@ -101,12 +110,14 @@ async function run(): Promise<void> {
   const bareReveal = await bare.api.file.reveal('C:\\tmp\\a.txt')
   const bareGrant = await bare.api.file.grant(['C:\\tmp\\a.txt'])
   const bareRename = await bare.api.file.rename({ items: [{ from: 'C:\\tmp\\a.txt', to: 'C:\\tmp\\a2.txt' }] })
+  const bareWrite = await bare.api.file.write({ path: 'C:\\tmp\\out.bin', data: new Uint8Array([1, 2, 3]).buffer })
   assert(Array.isArray(bareFiles) && bareFiles.length === 0, `没声明 clipboard:read 时应当返回空数组：${JSON.stringify(bareFiles)}`)
   assert(bareScan.ok === false && bareScan.code === 'NOT_SUPPORTED' && bareScan.entries.length === 0 && bareScan.truncated === false, `没声明 file:read 时应当回 NOT_SUPPORTED 空信封：${JSON.stringify(bareScan)}`)
   assert(bareExists.ok === false && bareExists.code === 'NOT_SUPPORTED' && JSON.stringify(bareExists.exists) === '[false,false]', `没声明 file:read 时应当回等长的 false 数组 + NOT_SUPPORTED：${JSON.stringify(bareExists)}`)
   assert(bareReveal === false, `没声明 file:read 时 reveal 应当返回 false：${JSON.stringify(bareReveal)}`)
   assert(bareGrant.ok === false && bareGrant.granted.length === 0 && bareGrant.rejected.length === 1 && bareGrant.rejected[0].reason === 'permission-denied', `没声明 file:write 时 grant 应当逐项拒绝：${JSON.stringify(bareGrant)}`)
   assert(bareRename.ok === false && bareRename.code === 'NOT_SUPPORTED' && bareRename.results.length === 1 && bareRename.results[0].ok === false && bareRename.applied.length === 0 && bareRename.items.length === 1 && bareRename.items[0].status === 'failed' && bareRename.items[0].reason === 'permission-denied', `没声明 file:write 时 rename 应当给逐项 permission-denied 与 NOT_SUPPORTED 信封：${JSON.stringify(bareRename)}`)
+  assert(bareWrite.ok === false && bareWrite.code === 'not-granted', `没声明 file:write 时 write 应当回 not-granted：${JSON.stringify(bareWrite)}`)
   assert(calls.length === 0, `没有权限时不该有任何一次宿主调用：${JSON.stringify(calls)}`)
   checks.push('未声明的权限全部拦在 api 层，读接口给空结果、写接口给逐项 permission-denied，宿主一次都没被打扰')
 
@@ -197,6 +208,27 @@ async function run(): Promise<void> {
   const writerScan = await writer.api.file.scan(['C:\\tmp\\a.txt'])
   assert(writerScan.ok === false && writerScan.entries.length === 0, `file:write 不该放开 scan：${JSON.stringify(writerScan)}`)
   checks.push('file:write 放开 rename / grant（条目收窄、dryRun 与冲突策略原样转发），不放开读接口')
+
+  // ---- 6.1 file.write：权限放行后转发二进制，并把真实路径交回插件 ----
+  calls.length = 0
+  const bytes = new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0x00, 0x01])
+  const written = await writer.api.file.write({ path: ' C:\\tmp\\out.webm ', name: 'out.webm', data: bytes.buffer, mimeType: 'video/webm' })
+  assert(written.ok === true && written.path === 'C:\\tmp\\out.bin', `write 应当把宿主结果原样交回插件（含真实路径）：${JSON.stringify(written)}`)
+  assert(calls[0] === `writeFileContent:${JSON.stringify({ path: 'C:\\tmp\\out.webm', bytes: 6 })}`, `write 应当去空白并原样转发字节数：${calls[0]}`)
+  // 非二进制内容要在渲染层就被挡掉，不要打扰宿主。
+  calls.length = 0
+  const badData = await writer.api.file.write({ path: 'C:\\tmp\\out.webm', data: 'not-binary' as unknown as ArrayBuffer })
+  assert(badData.ok === false && badData.code === 'invalid', `data 不是二进制时应当回 invalid：${JSON.stringify(badData)}`)
+  // 空路径同样在渲染层短路。
+  const emptyPath = await writer.api.file.write({ path: '   ', data: bytes.buffer })
+  assert(emptyPath.ok === false && emptyPath.code === 'invalid', `空路径应当回 invalid：${JSON.stringify(emptyPath)}`)
+  assert(calls.length === 0, `参数不合法时不该打扰宿主：${JSON.stringify(calls)}`)
+  // 未授权路径的判定在主进程，渲染层只负责原样把结果交回去。
+  writeResult = { ok: false, code: 'not-granted', message: '不在授权范围内' }
+  const notGranted = await writer.api.file.write({ path: 'C:\\tmp\\out.webm', data: bytes.buffer })
+  assert(notGranted.ok === false && notGranted.code === 'not-granted', `宿主回 not-granted 时应当原样交回：${JSON.stringify(notGranted)}`)
+  writeResult = { ok: true, path: 'C:\\tmp\\out.bin' }
+  checks.push('file.write 转发二进制与真实路径，非二进制 / 空路径在渲染层短路，宿主拒绝时原样透传')
 
   // ---- 7. 进入动作带着文件列表时原样交到插件手上 ----
   const enterAction = { code: 'batch_rename', type: 'file', payload: 'C:\\tmp\\a.txt\nC:\\tmp\\b.txt', files: ['C:\\tmp\\a.txt', 'C:\\tmp\\b.txt'] }

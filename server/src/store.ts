@@ -220,7 +220,7 @@ export async function seedStoreCategories(db: DbClient): Promise<void> {
 }
 
 /** 允许声明的权限。 */
-export const STORE_PERMISSIONS = ['clipboard:read', 'clipboard:write', 'network:fetch', 'file:dialog', 'file:read', 'file:write'] as const
+export const STORE_PERMISSIONS = ['clipboard:read', 'clipboard:write', 'network:fetch', 'file:dialog', 'file:read', 'file:write', 'screen:capture'] as const
 
 /** permissions 数组的项数上限。跟权限白名单长度是两回事，别再拿 STORE_PERMISSIONS.length 当上限。 */
 const PERMISSIONS_MAX_ITEMS = 12

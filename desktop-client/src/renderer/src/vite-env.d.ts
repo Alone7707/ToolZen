@@ -362,6 +362,58 @@ type PluginFileExistsResult = { ok: boolean; exists: boolean[]; code?: PluginFil
 /** 登记授权路径的结果。 */
 type PluginFileGrantResult = { ok: boolean; granted: string[]; rejected: Array<{ path: string; reason: string }> }
 
+/** 插件写入磁盘的请求。 */
+type PluginFileWriteRequest = {
+  /** 目标绝对路径；必须已在本次会话的授权范围内。 */
+  path: string
+  /** 文件名（仅作参考，落盘路径以 path 为准）。 */
+  name?: string
+  /** 二进制内容。 */
+  data: ArrayBuffer | ArrayBufferView
+  /** MIME 类型，仅作参考。 */
+  mimeType?: string
+}
+
+/** 写入结果；成功时 path 是真实落盘路径，可直接喂给 file.reveal。 */
+type PluginFileWriteResult = {
+  ok: boolean
+  path?: string
+  /** 失败码：invalid / not-granted / EFBIG / failed。 */
+  code?: 'invalid' | 'not-granted' | 'EFBIG' | 'failed'
+  message?: string
+}
+
+/** 枚举屏幕 / 窗口采集源的参数。 */
+type PluginDesktopSourcesOptions = {
+  /** 要枚举的类型；不传时屏幕与窗口都要。 */
+  types?: Array<'screen' | 'window'>
+  /** 缩略图尺寸；给 0 表示不要缩略图（枚举更快、IPC 更小）。 */
+  thumbnailSize?: { width: number; height: number }
+  /** 是否抓取窗口图标；默认 true。 */
+  fetchWindowIcons?: boolean
+}
+
+/** 一个可录制的采集源。 */
+type PluginDesktopSource = {
+  /** 传给采集接口的源标识，形如 `screen:0:0` / `window:123:0`。 */
+  id: string
+  /** 窗口标题 / 屏幕名，列表直接显示。 */
+  name: string
+  kind: 'screen' | 'window'
+  /** 屏幕源才有，对应 Display.id。 */
+  display_id: string
+  /** 缩略图 Data URL；未请求缩略图时为空串。 */
+  thumbnail: string
+  /** 应用图标 Data URL；屏幕源恒为空串。 */
+  appIcon: string
+}
+
+/** 可查询的系统媒体权限类型。 */
+type PluginMediaAccessType = 'screen' | 'microphone' | 'camera'
+
+/** 系统媒体权限状态。 */
+type PluginMediaAccessStatus = 'not-determined' | 'granted' | 'denied' | 'restricted' | 'unknown'
+
 /** 交给主进程代发的一次请求。 */
 type PluginNetworkFetchPayload = {
   /** 目标地址，只接受 http / https。 */
@@ -909,6 +961,26 @@ type ToolZenApi = {
   showOpenDialog: (options?: PluginOpenDialogOptions) => Promise<string[]>
   /** 显示文件保存对话框。 */
   showSaveDialog: (options?: PluginSaveDialogOptions) => Promise<string>
+  /**
+   * 枚举可录制的屏幕与窗口（插件侧由 screen:capture 权限拦截）。
+   *
+   * 渲染层永远枚举不到采集源（W3C 规范禁止 enumerateDevices 暴露它们），窗口录制只能靠它。
+   */
+  getDesktopSources: (options?: PluginDesktopSourcesOptions) => Promise<PluginDesktopSource[]>
+  /** 声明这次要采集哪个源；随后的 getDisplayMedia 由主进程据此授权。 */
+  selectCaptureSource: (payload: { sourceId?: string; speaker?: boolean }) => Promise<boolean>
+  /** 查询系统级媒体权限状态（macOS 的 TCC、Windows 的隐私总开关）。 */
+  getMediaAccessStatus: (type: PluginMediaAccessType) => Promise<PluginMediaAccessStatus>
+  /** 把二进制内容写入磁盘；只受理本次会话授权过的路径（showSaveDialog / file.grant）。 */
+  writeFileContent: (payload: PluginFileWriteRequest) => Promise<PluginFileWriteResult>
+  /** 要求宿主在录制期间不要做会话重置，避免插件页被卸载导致录制中断。 */
+  holdSessionReset: (held: boolean) => Promise<boolean>
+  /** 打开桌面级区域选区覆盖层；返回屏幕坐标（DIP）矩形，取消时为 null。 */
+  selectScreenRegion: () => Promise<PluginScreenRect | null>
+  /** 区域选区覆盖层回传框选结果（覆盖层内部用）。 */
+  regionSelectDone: (rect: PluginScreenRect) => Promise<boolean>
+  /** 区域选区覆盖层取消框选（覆盖层内部用）。 */
+  regionSelectCancel: () => Promise<boolean>
   /** 读取系统剪贴板里的文件绝对路径；没有文件时返回空数组。 */
   readClipboardFiles: () => Promise<string[]>
   /** 读取一批路径的元数据（名称 / 大小 / 修改时间 / 是否目录）。 */

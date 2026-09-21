@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Menu, Notification, Tray, clipboard, desktopCapturer, dialog, globalShortcut, ipcMain, nativeImage, net, shell, webContents, type DesktopCapturerSource, type Display, type Rectangle, type WebContents } from 'electron'
+import { app, BrowserWindow, Menu, Notification, Tray, clipboard, desktopCapturer, dialog, globalShortcut, ipcMain, nativeImage, net, session, shell, systemPreferences, webContents, type DesktopCapturerSource, type Display, type Rectangle, type Session as PluginSession, type WebContents } from 'electron'
 import { createHash, createHmac, randomUUID } from 'node:crypto'
 import { screen } from 'electron'
 import { nativeTheme } from 'electron'
@@ -6,7 +6,7 @@ import { createServer as createHttpServer } from 'node:http'
 import { spawn } from 'node:child_process'
 import { chmodSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, watch, writeFileSync, type FSWatcher, type Stats } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { readdir } from 'node:fs/promises'
+import { readdir, writeFile } from 'node:fs/promises'
 import { basename, delimiter, dirname, extname, isAbsolute, join, resolve } from 'node:path'
 import { Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
@@ -3224,6 +3224,8 @@ function isSessionResetDue(): boolean {
   if (mainWindowHiddenAt === 0 || mainWindowSessionClean) return false
   // 可见性锁期间（原生对话框等）必须立即显示，不能为重置而延迟。
   if (windowVisibilityLockCount > 0) return false
+  // 有插件正在录制并明确要求保持会话：这时候重置会把插件页卸载掉，录制直接断。
+  if (sessionResetHolds.size > 0) return false
   const resetSeconds = normalizeSessionResetSeconds(readData().settings.sessionResetSeconds)
   // 当前设置的隐藏后重置秒数。
   return Date.now() - mainWindowHiddenAt >= resetSeconds * 1000
@@ -5345,6 +5347,171 @@ function isPluginPathGranted(target: string): boolean {
   }
 }
 
+/** 插件单次写入的字节上限：IPC 会把整块内容复制一份，再大就得不偿失。 */
+const PLUGIN_FILE_WRITE_MAX_BYTES = 512 * 1024 * 1024
+
+/**
+ * 插件请求屏幕采集时记下的「这次要录哪个源」。
+ *
+ * getDisplayMedia 按规范不接受 deviceId（W3C 明确禁止枚举采集源），插件没法在调用时直接指定
+ * 「我要第三个窗口」，只能先通过 IPC 把选择告诉主进程，request handler 再据此授权。
+ */
+const pluginCaptureSelections = new Map<number, { sourceId: string; speaker: boolean }>()
+/** 已经挂过 destroyed 清理的窗口，避免重复监听。 */
+const pluginCaptureCleanupHooked = new Set<number>()
+
+/**
+ * 明确要求「别做会话重置」的窗口。
+ *
+ * 录制中的插件页一旦被会话重置卸载，录制就断了；插件在开始录制时 hold、结束时 release。
+ */
+const sessionResetHolds = new Set<number>()
+/** 已经挂过 destroyed 清理的会话重置持有者。 */
+const sessionResetHoldCleanupHooked = new Set<number>()
+
+/** 屏幕采集 handler 只装在装过的 session 上，避免重复安装。 */
+const displayMediaHandlerSessions = new WeakSet<PluginSession>()
+
+/**
+ * 安装屏幕采集请求处理器（getDisplayMedia 的唯一通路，也是系统声音的唯一通路）。
+ *
+ * 不装的话 getDisplayMedia 必抛 NotSupportedError。装了之后由这里决定给哪条流：
+ * 只有「刚通过 IPC 声明过要录哪个源」的窗口才放行——否则宿主自己的页面也能静默拿到整屏。
+ */
+function installDisplayMediaRequestHandler(target?: PluginSession): void {
+  const targetSession = target || session.defaultSession
+  // 目标会话；同一个会话只装一次。
+  if (!targetSession || displayMediaHandlerSessions.has(targetSession)) return
+  displayMediaHandlerSessions.add(targetSession)
+  targetSession.setDisplayMediaRequestHandler(async (request, callback) => {
+    const frameContents = request.frame ? webContents.fromFrame(request.frame) : undefined
+    // 发起这次采集的渲染层；拿不到就一律拒绝。
+    const selection = frameContents ? pluginCaptureSelections.get(frameContents.id) : undefined
+    if (!selection) {
+      callback({})
+      return
+    }
+    try {
+      // 缩略图尺寸给 0：这里只要源对象本身，不要缩略图，能明显省时间。
+      const sources = await desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { width: 0, height: 0 } })
+      const picked = sources.find((item) => item.id === selection.sourceId) || sources[0]
+      // 选中的源没找到就退回第一个；一个都没有时只能拒绝。
+      if (!picked) {
+        callback({})
+        return
+      }
+      callback({
+        video: picked,
+        // 系统回环音频：Windows 可靠；macOS 需要 14.2+ 且 Info.plist 带 NSAudioCaptureUsageDescription；
+        // Linux（PulseAudio / PipeWire）不支持，传了会失败，所以干脆不给。
+        ...(selection.speaker && process.platform !== 'linux' ? { audio: 'loopback' as const } : {})
+      })
+    } catch {
+      callback({})
+    }
+  })
+}
+
+/** 区域选区覆盖层当前这一轮的会话。 */
+let regionSelectSession: {
+  window: BrowserWindow
+  origin: { x: number; y: number }
+  finish: (rect: PluginScreenRect | null) => void
+} | null = null
+
+/** 区域选区覆盖层的页面：半透明遮罩 + 拖拽选框。 */
+function buildRegionSelectOverlayHtml(): string {
+  return [
+    '<!DOCTYPE html><html><head><meta charset="utf-8"><style>',
+    'html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:rgba(12,14,18,.34);cursor:crosshair;user-select:none;}',
+    '#hint{position:fixed;left:50%;top:18px;transform:translateX(-50%);padding:7px 14px;border-radius:999px;background:rgba(16,16,20,.82);color:#fff;font:500 13px/1.4 system-ui,sans-serif;pointer-events:none;white-space:nowrap;}',
+    '#sel{position:fixed;display:none;border:2px solid #0a84ff;background:rgba(10,132,255,.16);pointer-events:none;}',
+    '#size{position:fixed;display:none;padding:3px 8px;border-radius:6px;background:rgba(16,16,20,.86);color:#fff;font:600 12px/1.4 ui-monospace,Consolas,monospace;pointer-events:none;}',
+    '</style></head><body>',
+    '<div id="hint">拖拽框选录制区域 · Esc 取消</div>',
+    '<div id="sel"></div><div id="size"></div>',
+    '<script>',
+    'var sel=document.getElementById("sel"),size=document.getElementById("size");',
+    'var startX=0,startY=0,dragging=false,current=null;',
+    'function paint(x,y){',
+    'var left=Math.min(startX,x),top=Math.min(startY,y),w=Math.abs(x-startX),h=Math.abs(y-startY);',
+    'sel.style.display="block";sel.style.left=left+"px";sel.style.top=top+"px";sel.style.width=w+"px";sel.style.height=h+"px";',
+    'size.style.display="block";size.textContent=w+" x "+h;',
+    'size.style.left=left+"px";size.style.top=(top>26?top-24:top+4)+"px";',
+    'current={x:left,y:top,width:w,height:h};}',
+    'document.addEventListener("mousedown",function(e){dragging=true;startX=e.clientX;startY=e.clientY;paint(e.clientX,e.clientY);});',
+    'document.addEventListener("mousemove",function(e){if(dragging)paint(e.clientX,e.clientY);});',
+    'document.addEventListener("mouseup",function(){if(!dragging)return;dragging=false;',
+    'if(!current||current.width<8||current.height<8){window.toolzen.regionSelectCancel();return;}',
+    'window.toolzen.regionSelectDone(current);});',
+    'document.addEventListener("keydown",function(e){if(e.key==="Escape")window.toolzen.regionSelectCancel();});',
+    '</script></body></html>'
+  ].join('')
+}
+
+/** 结束这一轮区域选区；只生效一次。 */
+function finishRegionSelect(rect: PluginScreenRect | null): void {
+  const active = regionSelectSession
+  // 已经结束过就直接返回，避免重复 resolve。
+  if (!active) return
+  regionSelectSession = null
+  if (!active.window.isDestroyed()) active.window.destroy()
+  active.finish(rect)
+}
+
+/**
+ * 在真实桌面上开一层透明置顶覆盖层，让用户框选区域，返回屏幕坐标（DIP）。
+ *
+ * 覆盖层横跨所有显示器的并集，所以跨屏框选也能一次画完。返回的是 Electron 一贯的
+ * DIP 屏幕坐标，可直接喂给 screen.getDisplayMatching 换算到采集流内的位置。
+ */
+async function selectScreenRegion(): Promise<PluginScreenRect | null> {
+  // 同一时刻只允许一轮选区。
+  if (regionSelectSession) return null
+  const displays = screen.getAllDisplays()
+  if (!displays.length) return null
+  const minX = Math.min(...displays.map((item) => item.bounds.x))
+  // 并集左上角横坐标。
+  const minY = Math.min(...displays.map((item) => item.bounds.y))
+  // 并集左上角纵坐标。
+  const maxX = Math.max(...displays.map((item) => item.bounds.x + item.bounds.width))
+  // 并集右下角横坐标。
+  const maxY = Math.max(...displays.map((item) => item.bounds.y + item.bounds.height))
+  // 并集右下角纵坐标。
+  const overlay = new BrowserWindow({
+    x: minX,
+    y: minY,
+    width: maxX - minX,
+    height: maxY - minY,
+    frame: false,
+    show: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    skipTaskbar: true,
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    fullscreenable: false,
+    hasShadow: false,
+    roundedCorners: false,
+    enableLargerThanScreen: true,
+    webPreferences: { preload: join(__dirname, '../preload/index.js'), contextIsolation: true, nodeIntegration: false, backgroundThrottling: false }
+  })
+  // 覆盖层要压在所有窗口之上，包括全屏应用。
+  overlay.setAlwaysOnTop(true, 'screen-saver')
+  overlay.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+  return await new Promise<PluginScreenRect | null>((resolve) => {
+    regionSelectSession = { window: overlay, origin: { x: minX, y: minY }, finish: resolve }
+    overlay.on('closed', () => finishRegionSelect(null))
+    overlay.once('ready-to-show', () => {
+      if (overlay.isDestroyed()) return
+      overlay.show()
+      overlay.focus()
+    })
+    overlay.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(buildRegionSelectOverlayHtml())).catch(() => finishRegionSelect(null))
+  })
+}
+
 /**
  * 读取剪贴板里的文件绝对路径。
  *
@@ -6818,7 +6985,17 @@ function normalizePluginShortcut(accelerator: unknown): { accelerator: string; k
   if (!value || value.length > 60) return null
   const parts = value.split('+').map((part) => part.trim()).filter(Boolean)
   // 拆出来的每一段：前面是修饰键，最后一段是主键。
-  if (parts.length < 2 || parts.length > 5) return null
+  // 单键：只放行 F1–F24。功能键不是文本输入键，插件也只在录制会话期临时注册；
+  // 单字母 / 数字仍然拒绝——那会把整个系统的那个键从所有应用手里抢走。
+  if (parts.length === 1) {
+    const onlyKey = parts[0]
+    // 唯一的这一段。
+    if (!/^f([1-9]|1\d|2[0-4])$/i.test(onlyKey)) return null
+    const canonicalOnly = onlyKey.toUpperCase()
+    // 判重用的主键写法。
+    return { accelerator: canonicalOnly, key: canonicalOnly }
+  }
+  if (parts.length > 5) return null
   const keyName = parts[parts.length - 1]
   // 组合键里的主键。
   if (pluginShortcutModifierNames[keyName.toLowerCase()]) return null
@@ -10955,6 +11132,140 @@ function registerIpc(): void {
     }
     return { ok: true, granted, rejected }
   })
+  /**
+   * 枚举可录制的屏幕与窗口（插件侧由 screen:capture 权限拦截）。
+   *
+   * desktopCapturer 自 Electron 17 起只在主进程可用，而渲染层永远枚举不到采集源
+   * （W3C 规范明确禁止 enumerateDevices 暴露它们），所以「窗口录制」必须走这条 IPC。
+   */
+  ipcMain.handle('plugin:desktop-sources', async (_event, payload: unknown) => {
+    const options = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>
+    // 插件请求的采集类型。
+    const requestedTypes = Array.isArray(options.types) ? options.types.map((item) => String(item)) : []
+    // 收窄后的类型：只认 screen / window，空数组时按两者都要处理。
+    const types = requestedTypes.filter((item): item is 'screen' | 'window' => item === 'screen' || item === 'window')
+    const size = (options.thumbnailSize && typeof options.thumbnailSize === 'object' ? options.thumbnailSize : {}) as Record<string, unknown>
+    // 缩略图尺寸要设上限：它是 base64 图片，窗口多的时候给太大会一次塞几十 MB 进 IPC。
+    const width = Math.max(0, Math.min(1024, Math.round(Number(size.width) || 0)))
+    // 缩略图宽。
+    const height = Math.max(0, Math.min(1024, Math.round(Number(size.height) || 0)))
+    // 缩略图高。
+    const sources = await desktopCapturer.getSources({
+      types: types.length ? types : ['screen', 'window'],
+      thumbnailSize: { width, height },
+      fetchWindowIcons: options.fetchWindowIcons !== false
+    })
+    return sources.map((source) => ({
+      id: String(source.id),
+      name: String(source.name || ''),
+      kind: String(source.id).startsWith('screen:') ? 'screen' : 'window',
+      display_id: String(source.display_id || ''),
+      // 尺寸给 0 时不要取缩略图：那一次编码纯属浪费。
+      thumbnail: width > 0 && height > 0 && !source.thumbnail.isEmpty() ? source.thumbnail.toDataURL() : '',
+      // 屏幕源的 appIcon 恒为空，fetchWindowIcons:false 时也是——必须判空，否则取图会抛。
+      appIcon: source.appIcon && !source.appIcon.isEmpty() ? source.appIcon.toDataURL() : ''
+    }))
+  })
+  /** 插件声明这次要采集哪个源；随后的 getDisplayMedia 由 request handler 据此授权。 */
+  ipcMain.handle('plugin:capture-select', (event, payload: unknown) => {
+    const body = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>
+    const senderId = event.sender.id
+    // 发起采集的窗口标识。
+    pluginCaptureSelections.set(senderId, { sourceId: String(body.sourceId || ''), speaker: Boolean(body.speaker) })
+    // 窗口关掉就把选择一并清掉，别让这个 id 留在表里等着被复用。
+    if (!pluginCaptureCleanupHooked.has(senderId)) {
+      pluginCaptureCleanupHooked.add(senderId)
+      event.sender.once('destroyed', () => {
+        pluginCaptureSelections.delete(senderId)
+        pluginCaptureCleanupHooked.delete(senderId)
+      })
+    }
+    return true
+  })
+  /** 查询系统级媒体权限状态（macOS 的 TCC、Windows 的隐私总开关）。 */
+  ipcMain.handle('plugin:media-access-status', (_event, payload: unknown) => {
+    const type = String(payload || '')
+    if (type !== 'screen' && type !== 'microphone' && type !== 'camera') return 'unknown'
+    try {
+      return systemPreferences.getMediaAccessStatus(type)
+    } catch {
+      // Linux 上这个接口可能直接抛，统一按「未知」回报，别让插件拿到异常。
+      return 'unknown'
+    }
+  })
+  /**
+   * 写入二进制内容到磁盘（插件侧由 file:write 权限拦截）。
+   *
+   * 与 rename 同一层护栏：只肯写「本次会话里用户确实交出来过的路径」——
+   * showSaveDialog 选中的、剪贴板里的文件、拖放登记过的、或插件事先 grant 过的。
+   */
+  ipcMain.handle('file:write-content', async (_event, payload: unknown) => {
+    const body = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>
+    const target = String(body.path || '').trim()
+    // 目标绝对路径。
+    if (!target || !isAbsolute(target)) return { ok: false, code: 'invalid', message: '需要一个绝对路径' }
+    if (!isPluginPathGranted(target)) {
+      return { ok: false, code: 'not-granted', message: '该路径不在本次会话的授权范围内，请先用 showSaveDialog 选择或 file.grant 登记' }
+    }
+    const raw = body.data
+    // 插件交来的二进制内容。
+    let buffer: Buffer
+    if (Buffer.isBuffer(raw)) buffer = raw
+    else if (raw instanceof ArrayBuffer) buffer = Buffer.from(raw)
+    else if (ArrayBuffer.isView(raw)) buffer = Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength)
+    else return { ok: false, code: 'invalid', message: 'data 必须是二进制内容（ArrayBuffer / TypedArray）' }
+    if (buffer.byteLength > PLUGIN_FILE_WRITE_MAX_BYTES) {
+      return { ok: false, code: 'EFBIG', message: `内容 ${Math.round(buffer.byteLength / 1048576)}MB 超过上限 ${PLUGIN_FILE_WRITE_MAX_BYTES / 1048576}MB` }
+    }
+    try {
+      // 父目录不存在时补上：授权可能给的是一个目录，插件自己拼了子路径。
+      mkdirSync(dirname(target), { recursive: true })
+      await writeFile(target, buffer)
+      return { ok: true, path: target }
+    } catch (error) {
+      return { ok: false, code: 'failed', message: error instanceof Error ? error.message : '写入失败' }
+    }
+  })
+  /** 插件在录制期间要求「别做会话重置」，避免插件页被卸载导致录制中断。 */
+  ipcMain.handle('window:hold-session-reset', (event, held: unknown) => {
+    const senderId = event.sender.id
+    // 发起要求的窗口标识。
+    if (held) sessionResetHolds.add(senderId)
+    else sessionResetHolds.delete(senderId)
+    if (!sessionResetHoldCleanupHooked.has(senderId)) {
+      sessionResetHoldCleanupHooked.add(senderId)
+      event.sender.once('destroyed', () => {
+        sessionResetHolds.delete(senderId)
+        sessionResetHoldCleanupHooked.delete(senderId)
+      })
+    }
+    return sessionResetHolds.size > 0
+  })
+  /** 桌面级区域选区：开一层覆盖层让用户框选，回屏幕坐标（DIP）。 */
+  ipcMain.handle('overlay:select-region', () => selectScreenRegion())
+  ipcMain.handle('overlay:region-done', (_event, payload: unknown) => {
+    const active = regionSelectSession
+    // 当前这一轮选区。
+    if (!active) return false
+    try {
+      const rect = normalizePluginScreenRect(payload)
+      // 覆盖层内的坐标 + 覆盖层原点 = 屏幕坐标。
+      finishRegionSelect({
+        x: Math.round(active.origin.x + rect.x),
+        y: Math.round(active.origin.y + rect.y),
+        width: Math.round(rect.width),
+        height: Math.round(rect.height)
+      })
+      return true
+    } catch {
+      finishRegionSelect(null)
+      return false
+    }
+  })
+  ipcMain.handle('overlay:region-cancel', () => {
+    finishRegionSelect(null)
+    return true
+  })
   /** 打开受控文件选择对话框；插件侧由 file:dialog 权限拦截。 */
   ipcMain.handle('network:fetch-start', async (event, payload: unknown): Promise<PluginFetchStartResult> => {
     const request = normalizePluginFetchRequest(payload)
@@ -11655,6 +11966,12 @@ app.whenReady().then(async () => {
   createWindow()
   createTray()
   registerIpc()
+  // 屏幕采集请求处理器：必须在 app ready 之后装，否则拿不到 defaultSession。
+  installDisplayMediaRequestHandler()
+  // 之后新建的会话（目前没有，将来给插件分区分 session 时）也要装上，否则那条分区里
+  // getDisplayMedia 又会退回 NotSupportedError。
+  app.on('session-created', (createdSession) => installDisplayMediaRequestHandler(createdSession))
+
   // 悬浮球放在 registerIpc 之后：它的页面一上来就要 float-ball:state 取图标，通道得先在。
   initializeFloatBall()
   scheduleStartupWarmups()

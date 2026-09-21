@@ -73,6 +73,23 @@ const PLUGIN_SUBTITLE_MAX_LENGTH = 40
 /** 插件本地存储 key 前缀（按插件 code 隔离）。 */
 const PLUGIN_DB_PREFIX = 'toolzen-plugin-db:'
 
+/** 屏幕采集权限：枚举采集源、按源取流、区域选区、录制期保持会话都归它管。 */
+const SCREEN_CAPTURE_PERMISSION = 'screen:capture'
+
+/** 插件请求的采集流参数。 */
+export type PluginCaptureStreamOptions = {
+  /** 要采集的源 id，来自 desktopCapturer.getSources。 */
+  sourceId?: string
+  /** 源类型，仅作参考（真实类型由主进程按 sourceId 解析）。 */
+  kind?: 'screen' | 'window'
+  /** 要混入的音轨。 */
+  audio?: { speaker?: boolean; microphone?: boolean }
+  /** 目标帧率。 */
+  fps?: number
+  width?: number
+  height?: number
+}
+
 /** 传给远程插件组件的宿主 API 形态。 */
 export type ToolZenPluginApi = {
   /** 当前插件 code。 */
@@ -158,7 +175,70 @@ export type ToolZenPluginApi = {
     grant: (paths: string[]) => Promise<PluginFileGrantResult>
     /** 在资源管理器 / 访达里定位一个路径；路径已被删掉时退回打开它所在的目录。 */
     reveal: (path: string) => Promise<boolean>
+    /**
+     * 把二进制内容写入磁盘，返回真实落盘路径。需要 file:write。
+     *
+     * 只受理**本次会话里用户确实交出来过的路径**——`showSaveDialog` 选中的、剪贴板里的
+     * 文件、拖放/粘贴登记过的、或本插件事先 `grant` 过的。插件自己拼的路径一律回
+     * `not-granted`，这是与 `rename` 同一层的护栏（防误操作，不是防恶意插件）。
+     */
+    write: (request: PluginFileWriteRequest) => Promise<PluginFileWriteResult>
   }
+  /**
+   * 屏幕采集能力。需要 screen:capture。
+   *
+   * 插件跑在宿主渲染进程里，但**采集源无法在渲染层枚举**（W3C 规范明确禁止
+   * `enumerateDevices` 暴露它们），所以枚举走主进程；而按源取流只能靠
+   * `navigator.mediaDevices.getDisplayMedia()`——它由宿主安装的 request handler 授权。
+   */
+  desktopCapturer: {
+    /**
+     * 枚举可录制的屏幕与窗口（标题、缩略图、应用图标）。
+     *
+     * 屏幕源与窗口源一起回；`thumbnailSize` 给 0 表示不要缩略图，枚举更快。
+     * 窗口录制必须先枚举再选源，这是唯一的通路。
+     */
+    getSources: (options?: PluginDesktopSourcesOptions) => Promise<PluginDesktopSource[]>
+  }
+  /**
+   * 按源取流。需要 screen:capture。
+   *
+   * 内部先把「这次要录哪个源」告诉主进程，再调 `getDisplayMedia` —— 因为
+   * `getDisplayMedia` 按规范不接受 deviceId，插件没法在调用时直接指定源。
+   *
+   * **必须在用户手势里调用**（规范要求 transient user activation，且文档要处于聚焦状态）。
+   * `audio.speaker` 请求系统回环音频：Windows 可靠；macOS 需要 14.2+ 且宿主 Info.plist 带
+   * `NSAudioCaptureUsageDescription`；Linux 不支持，会被静默忽略。
+   */
+  capture: {
+    getStream: (options?: PluginCaptureStreamOptions) => Promise<MediaStream>
+  }
+  /**
+   * 系统级媒体权限状态。需要 screen:capture。
+   *
+   * 被系统拒绝（macOS 的 TCC、Windows 的隐私总开关）时渲染层只会看到一个
+   * `NotAllowedError`，拿这个才能给出「去系统设置里授权」这种可操作提示。
+   */
+  systemPreferences: {
+    getMediaAccessStatus: (type: PluginMediaAccessType) => Promise<PluginMediaAccessStatus>
+  }
+  /**
+   * 桌面级区域选区。需要 screen:capture。
+   *
+   * 宿主在所有显示器之上开一层透明置顶覆盖层，用户在**真实桌面**上框选；
+   * 返回屏幕坐标（DIP）矩形，取消时返回 null。拿到后配合 `screen.getDisplayMatching`
+   * 即可换算到采集流内的位置。
+   */
+  overlay: {
+    selectRegion: () => Promise<PluginScreenRect | null>
+  }
+  /**
+   * 录制期间阻止会话重置。需要 screen:capture。
+   *
+   * 主窗口收起后，插件页默认会在会话重置（默认 30s）时被卸载，录制随之中断。
+   * 开始录制时 hold、结束时 release；窗口关闭时宿主自动释放，插件不必在 `onPluginOut` 里收尾。
+   */
+  holdSessionReset: (held: boolean) => Promise<boolean>
   /**
    * 网络能力。需要 network:fetch。
    *
@@ -521,7 +601,89 @@ export function createPluginApiContext(options: {
         const target = String(path || '').trim()
         if (!target || !hasPermission('file:read') || !window.toolzen?.fileReveal) return false
         return Boolean(await window.toolzen.fileReveal(target))
+      },
+      write: async (request) => {
+        const target = String(request?.path || '').trim()
+        // 收窄后的目标路径。
+        if (!target || !window.toolzen?.writeFileContent) return { ok: false, code: 'invalid', message: '需要一个绝对路径' }
+        // 权限门在渲染层：没声明 file:write 的插件直接拒，口径与 grant / rename 一致。
+        if (!hasPermission('file:write')) return { ok: false, code: 'not-granted', message: '需要声明 file:write 权限' }
+        const data = request?.data
+        // 插件交来的二进制内容。
+        if (!(data instanceof ArrayBuffer) && !ArrayBuffer.isView(data)) {
+          return { ok: false, code: 'invalid', message: 'data 必须是 ArrayBuffer 或 TypedArray' }
+        }
+        const result = await window.toolzen.writeFileContent({
+          path: target,
+          name: request?.name != null ? String(request.name) : undefined,
+          data,
+          mimeType: request?.mimeType != null ? String(request.mimeType) : undefined
+        })
+        return result && typeof result === 'object' ? result : { ok: false, code: 'failed', message: '写入失败' }
       }
+    },
+    desktopCapturer: {
+      getSources: async (options = {}) => {
+        if (!hasPermission(SCREEN_CAPTURE_PERMISSION) || !window.toolzen?.getDesktopSources) return []
+        const result = await window.toolzen.getDesktopSources(options)
+        // 主进程回的一定是数组；拿不到就回空，让插件走「无法枚举」的降级分支。
+        return Array.isArray(result) ? result : []
+      }
+    },
+    capture: {
+      getStream: async (options = {}) => {
+        if (!hasPermission(SCREEN_CAPTURE_PERMISSION)) throw new Error('需要声明 screen:capture 权限才能采集屏幕')
+        if (!window.toolzen?.selectCaptureSource) throw new Error('当前宿主版本不支持屏幕采集')
+        if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getDisplayMedia) {
+          throw new Error('当前环境不支持 getDisplayMedia')
+        }
+        const wantSpeaker = Boolean(options.audio?.speaker)
+        // 先把「这次要录哪个源」告诉主进程：getDisplayMedia 按规范不接受 deviceId，
+        // 插件没法在调用时指定源，只能由宿主那边的 request handler 据此授权。
+        await window.toolzen.selectCaptureSource({ sourceId: String(options.sourceId || ''), speaker: wantSpeaker })
+        const video: MediaTrackConstraints = {}
+        if (Number.isFinite(options.fps) && Number(options.fps) > 0) video.frameRate = Number(options.fps)
+        if (Number.isFinite(options.width) && Number(options.width) > 0) video.width = { ideal: Number(options.width) }
+        if (Number.isFinite(options.height) && Number(options.height) > 0) video.height = { ideal: Number(options.height) }
+        // audio 只表达「要不要音轨」，具体给麦克风还是系统回环由主进程的 handler 决定。
+        const stream = await navigator.mediaDevices.getDisplayMedia({ video, audio: wantSpeaker })
+        // 请求了系统声音但主进程没给（Linux 一律不给、macOS 缺 plist 时会静默失败），
+        // 这里如实告诉插件，别让它以为「勾了扬声器就一定录到了」。
+        if (wantSpeaker && stream.getAudioTracks().length === 0) {
+          console.warn('[plugin:' + pluginCode + '] 请求了系统声音，但宿主没有给出音轨（Linux 不支持 loopback；macOS 需要 14.2+ 且 Info.plist 带 NSAudioCaptureUsageDescription）')
+        }
+        return stream
+      }
+    },
+    systemPreferences: {
+      getMediaAccessStatus: async (type) => {
+        if (!hasPermission(SCREEN_CAPTURE_PERMISSION) || !window.toolzen?.getMediaAccessStatus) return 'unknown'
+        const status = String(await window.toolzen.getMediaAccessStatus(type) || '')
+        // 只认契约里的五个取值，别把意外字符串透给插件。
+        return (['not-determined', 'granted', 'denied', 'restricted', 'unknown'].includes(status) ? status : 'unknown') as PluginMediaAccessStatus
+      }
+    },
+    overlay: {
+      selectRegion: async () => {
+        if (!hasPermission(SCREEN_CAPTURE_PERMISSION) || !window.toolzen?.selectScreenRegion) return null
+        const rect = await window.toolzen.selectScreenRegion()
+        // 取消或宿主不支持时回 null；矩形必须四项都是有限数字才算数。
+        if (!rect || typeof rect !== 'object') return null
+        const x = Number(rect.x)
+        // 选区左上角横坐标。
+        const y = Number(rect.y)
+        // 选区左上角纵坐标。
+        const width = Number(rect.width)
+        // 选区宽度。
+        const height = Number(rect.height)
+        // 选区高度。
+        if (![x, y, width, height].every((value) => Number.isFinite(value)) || width <= 0 || height <= 0) return null
+        return { x, y, width, height }
+      }
+    },
+    holdSessionReset: async (held) => {
+      if (!hasPermission(SCREEN_CAPTURE_PERMISSION) || !window.toolzen?.holdSessionReset) return false
+      return Boolean(await window.toolzen.holdSessionReset(Boolean(held)))
     },
     network: {
       // 权限门在这里：声明过 network:fetch 才放行，具体实现与内置插件共用一份。
