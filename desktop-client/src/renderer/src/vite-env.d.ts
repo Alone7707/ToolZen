@@ -973,7 +973,7 @@ type ToolZenApi = {
   getMediaAccessStatus: (type: PluginMediaAccessType) => Promise<PluginMediaAccessStatus>
   /** 把二进制内容写入磁盘；只受理本次会话授权过的路径（showSaveDialog / file.grant）。 */
   writeFileContent: (payload: PluginFileWriteRequest) => Promise<PluginFileWriteResult>
-  /** 要求宿主在录制期间不要做会话重置，避免插件页被卸载导致录制中断。 */
+  /** 要求宿主在录制等长任务期间不要做会话重置，避免插件页被卸载导致任务中断。 */
   holdSessionReset: (held: boolean) => Promise<boolean>
   /** 打开桌面级区域选区覆盖层；返回屏幕坐标（DIP）矩形，取消时为 null。 */
   selectScreenRegion: () => Promise<PluginScreenRect | null>

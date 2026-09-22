@@ -114,11 +114,9 @@ async function run(): Promise<void> {
     const sources = await bare.api.desktopCapturer.getSources({ types: ['screen'] })
     const status = await bare.api.systemPreferences.getMediaAccessStatus('screen')
     const region = await bare.api.overlay.selectRegion()
-    const held = await bare.api.holdSessionReset(true)
     assert(Array.isArray(sources) && sources.length === 0, `没权限时枚举应当回空数组：${JSON.stringify(sources)}`)
     assert(status === 'unknown', `没权限时权限状态应当回 unknown：${status}`)
     assert(region === null, `没权限时选区应当回 null：${JSON.stringify(region)}`)
-    assert(held === false, `没权限时 hold 应当回 false：${held}`)
     // 取流是唯一「抛错」的一条：静默给一条空流会让插件以为录上了。
     let threw = ''
     try {
@@ -128,7 +126,18 @@ async function run(): Promise<void> {
     }
     assert(threw.includes('screen:capture'), `没权限时取流应当抛错并点明缺哪个权限：${threw}`)
     assert(calls.length === 0, `没权限时不该有任何一次宿主调用：${JSON.stringify(calls)}`)
-    checks.push('未声明 screen:capture 时枚举回空、状态 unknown、选区 null、hold false、取流抛错，宿主零调用')
+    checks.push('未声明 screen:capture 时枚举回空、状态 unknown、选区 null、取流抛错，宿主零调用')
+  }
+
+  // ---- 1.1 会话持有不属于 screen:capture：没有声明也应当能用 ----
+  // 它只是「别把我卸载掉」，不读也不改用户数据，不该被录屏权限绑住。
+  {
+    const { api: bareApi } = makeApi(createPluginApiContext, [])
+    const held = await bareApi.holdSessionReset(true)
+    assert(held === true, `没声明 screen:capture 时 holdSessionReset 仍应生效：${held}`)
+    const released = await bareApi.holdSessionReset(false)
+    assert(released === false, `释放应回 false：${released}`)
+    checks.push('holdSessionReset 不需要 screen:capture（它不读也不改用户数据）')
   }
 
   // ---- 2. 声明 screen:capture：枚举与权限状态如实转发 ----
@@ -199,16 +208,9 @@ async function run(): Promise<void> {
     checks.push('区域选区把宿主结果收窄成有限正数矩形，零尺寸与脏数据一律回 null')
   }
 
-  // ---- 6. holdSessionReset 如实转发 ----
-  {
-    calls.length = 0
-    const api = makeApi(createPluginApiContext, ['screen:capture'])
-    const on = await api.api.holdSessionReset(true)
-    const off = await api.api.holdSessionReset(false)
-    assert(on === true && off === false, `hold 应当如实交回宿主结果：${on}/${off}`)
-    assert(calls[0] === 'holdSessionReset:true' && calls[1] === 'holdSessionReset:false', `hold 应当原样转发：${JSON.stringify(calls)}`)
-    checks.push('holdSessionReset 原样转发开关状态')
-  }
+  // ---- 6. holdSessionReset 的完整语义在 smoke:plugin-session-hold 里验 ----
+  // 它不需要 screen:capture，所以不在这份「屏幕采集权限门」烟测里重复覆盖，
+  // 只在上面 1.1 保留一条「无权限也能用」的边界断言。
 
   // ---- 7. 宿主不支持（老客户端 / 浏览器预览）：降级不抛 ----
   {
@@ -218,12 +220,14 @@ async function run(): Promise<void> {
     for (const key of Object.keys(bridge)) delete bridge[key]
     const sources = await api.api.desktopCapturer.getSources()
     const region = await api.api.overlay.selectRegion()
-    const held = await api.api.holdSessionReset(true)
     assert(sources.length === 0, '老宿主上枚举应当回空数组')
     assert(region === null, '老宿主上选区应当回 null')
-    assert(held === false, '老宿主上 hold 应当回 false')
+    // 会话持有走渲染层登记表，不依赖宿主桥接，所以老宿主上照样能用。
+    const held = await api.api.holdSessionReset(true)
+    assert(held === true, '老宿主上 hold 仍应生效（它不经过宿主桥接）')
+    await api.api.holdSessionReset(false)
     Object.assign(bridge, saved)
-    checks.push('宿主缺少桥接方法时降级回空值，不抛插件接不住的错')
+    checks.push('宿主缺少桥接方法时降级回空值；会话持有不依赖桥接，老宿主上照常可用')
   }
 }
 

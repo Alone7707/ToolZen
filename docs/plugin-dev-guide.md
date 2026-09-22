@@ -283,7 +283,8 @@ setup(props) {
 | `api.capture.getStream({ sourceId, audio?, fps? })` | — | 按源取流，返回 `MediaStream`；需 `screen:capture`。**必须在用户手势里调用**（规范要求 transient user activation，且文档要处于聚焦状态）。`audio.speaker` 请求系统声音 |
 | `api.systemPreferences.getMediaAccessStatus(type)` | — | 查 `'screen'` / `'microphone'` / `'camera'` 的系统级权限状态，用于给出「去系统设置授权」这种可操作提示；需 `screen:capture` |
 | `api.overlay.selectRegion()` | — | 在**真实桌面**上开一层透明置顶覆盖层让用户框选，返回 DIP 屏幕坐标矩形（取消为 `null`）；需 `screen:capture` |
-| `api.holdSessionReset(held)` | — | 录制期间阻止会话重置：主窗口收起 30 秒后插件页默认会被卸载，录制会断。开始录制 hold、结束 release；窗口关闭时宿主自动释放；需 `screen:capture` |
+| `api.holdSessionReset(held)` | — | 阻止主窗口隐藏后的会话重置：主窗口收起 30 秒后插件页默认会被卸载，后台任务会断。开始任务 hold、结束 release；窗口关闭时宿主自动释放；**不需要权限** |
+| `api.hideMainWindowKeepAlive(hold?)` | — | 「收起窗口但别卸载我」一次搞定（等价 `holdSessionReset(true)` + `hideMainWindow()`）；**不需要权限** |
 
 ### 7.1.1 屏幕采集（`screen:capture`）
 
@@ -309,6 +310,9 @@ button.onclick = async () => {
 await api.holdSessionReset(true)
 // ... 录制结束 ...
 await api.holdSessionReset(false)
+
+// 或者一次搞定「收起窗口 + 别卸载我」：
+api.hideMainWindowKeepAlive()
 ```
 
 几个容易踩的点：

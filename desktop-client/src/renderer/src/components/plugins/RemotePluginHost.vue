@@ -28,6 +28,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   status: [message: string, durationMs?: number]
   subtitle: [text: string]
+  /** 插件的会话重置持有发生了变化（申请或释放）。 */
+  'session-hold-change': []
   ready: []
 }>()
 // 远程插件状态提示、顶栏副标题，以及「模块已出结果」事件。
@@ -67,7 +69,9 @@ const apiContext = computed<PluginApiContext | null>(() => {
     // 插件写的副标题要落到主窗体那条顶栏上；独立窗口里没人接这个事件，自然是空操作。
     onSubtitleChange: (text) => emit('subtitle', text),
     // 插件 Toast 复用宿主当前窗口的全局状态提示。
-    onToast: (message, durationMs) => emit('status', message, durationMs)
+    onToast: (message, durationMs) => emit('status', message, durationMs),
+    // 插件申请 / 释放会话持有：宿主据此取消或重排隐藏后的重置计时。
+    onSessionHoldChange: () => emit('session-hold-change')
   })
 })
 

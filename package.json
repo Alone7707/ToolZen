@@ -51,6 +51,7 @@
     "smoke:plugin-file-main": "pnpm --filter desktop-client build && node scripts/smoke-plugin-file-main.mjs",
     "smoke:plugin-network": "tsx scripts/smoke-plugin-network-api.ts",
     "smoke:plugin-screen-capture": "tsx scripts/smoke-plugin-screen-capture.ts",
+    "smoke:plugin-session-hold": "tsx scripts/smoke-plugin-session-hold.ts",
     "smoke:app-live-watch": "pnpm --filter desktop-client build && electron scripts/smoke-app-live-watch.mjs",
     "smoke:search-history": "node scripts/smoke-search-history.mjs",
     "smoke:url-params": "node scripts/smoke-url-params.mjs",

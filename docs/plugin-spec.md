@@ -221,7 +221,8 @@ const text = ref(props.initialText)
 | `capture.getStream` | `(options?) => Promise<MediaStream>` | — | 按 `sourceId` 取流，可请求系统声音；需声明 `screen:capture`，**必须在用户手势里调用**，详见 §5.1 |
 | `systemPreferences.getMediaAccessStatus` | `(type) => Promise<string>` | — | 查询 `'screen' \| 'microphone' \| 'camera'` 的系统级权限状态；需声明 `screen:capture` |
 | `overlay.selectRegion` | `() => Promise<PluginScreenRect \| null>` | — | 桌面级区域选区，返回 DIP 屏幕坐标矩形；需声明 `screen:capture` |
-| `holdSessionReset` | `(held) => Promise<boolean>` | — | 录制期间阻止会话重置（避免插件页被卸载导致录制中断）；需声明 `screen:capture` |
+| `holdSessionReset` | `(held) => Promise<boolean>` | — | 阻止主窗口隐藏后的会话重置，让插件页留在内存里；**不需要权限** |
+| `hideMainWindowKeepAlive` | `(hold?) => void` | — | 收起主窗口并保持插件页不被会话重置卸载（等价 `holdSessionReset(true)` + `hideMainWindow()`）；**不需要权限** |
 
 `api` 由 `RemotePluginHost` 创建（实现见 `desktop-client/src/renderer/src/utils/pluginApi.ts`），存储命名空间为 `toolzen-plugin-db:<code>:`。
 
@@ -412,11 +413,13 @@ manifest 中声明、商店详情页向用户展示；未声明的能力后续�
 | `file:dialog` | 打开系统文件选择或保存对话框 |
 | `file:read` | 读取文件信息（`file.scan` / `file.exists` / `file.reveal`） |
 | `file:write` | 登记授权路径、重命名与写入文件（`file.grant` / `file.rename` / `file.write`，只限用户交给插件的路径） |
-| `screen:capture` | 屏幕采集：枚举屏幕与窗口、按源取流、系统声音、区域选区、录制期保持会话（`desktopCapturer` / `capture` / `systemPreferences` / `overlay` / `holdSessionReset`） |
+| `screen:capture` | 屏幕采集：枚举屏幕与窗口、按源取流、系统声音、区域选区（`desktopCapturer` / `capture` / `systemPreferences` / `overlay`） |
 
 声明白名单外的权限会被 400 拒绝。
 
 权限门在渲染层（`pluginApi.ts`）执行，与 `file:dialog` 同一套口径；`network:fetch` 已经是硬拦截——未声明时 `api.network.fetch` 直接抛 `TypeError`，请求不会发出。`file.rename` 与 `file.write` 另有一层宿主侧护栏——只肯动 / 只肯写本次会话里用户确实交出来过的路径（见 §3「文件能力」）。`screen:capture` 未声明时，枚举回空数组、取流直接抛错，区域选区回 `null`。
+
+`holdSessionReset` / `hideMainWindowKeepAlive` **不需要权限**：它们只表达「别把本插件页卸载掉」，不读也不改用户数据。
 
 ## 5.1 屏幕采集能力
 
@@ -428,7 +431,12 @@ manifest 中声明、商店详情页向用户展示；未声明的能力后续�
 | `api.capture.getStream` | `(options?) => Promise<MediaStream>` | 按 `sourceId` 取流；**必须在用户手势里调用**（规范要求 transient user activation，且文档要处于聚焦状态） |
 | `api.systemPreferences.getMediaAccessStatus` | `(type) => Promise<'not-determined' \| 'granted' \| 'denied' \| 'restricted' \| 'unknown'>` | 系统级媒体权限状态（macOS 的 TCC、Windows 的隐私总开关） |
 | `api.overlay.selectRegion` | `() => Promise<PluginScreenRect \| null>` | 在真实桌面上开一层透明置顶覆盖层让用户框选，返回屏幕坐标（DIP）矩形；取消为 `null` |
-| `api.holdSessionReset` | `(held: boolean) => Promise<boolean>` | 录制期间阻止会话重置，避免插件页被卸载导致录制中断 |
+| `api.holdSessionReset` | `(held: boolean) => Promise<boolean>` | 阻止主窗口隐藏后的会话重置，避免插件页被卸载导致后台任务中断 |
+
+**会话持有不需要权限**：它只表达「别把本页卸载掉」，不读也不改用户数据，不需要用户知情同意。
+宿主会做三件兜底：同一插件重复 hold 不叠加、插件页卸载时自动释放、主窗口重新显示后下一次隐藏
+会重新计时。建议在 `onPluginOut` 里也释放一次，避免插件被切走时把持有留在那里（宿主已兜底，
+但显式释放语义更清楚）。
 
 **按源取流为什么要先告诉宿主**：`getDisplayMedia` 按规范不接受 `deviceId`（W3C 禁止枚举采集源），插件没法在调用时指定「我要第三个窗口」。所以 `api.capture.getStream` 内部先把选择通过 IPC 交给主进程，宿主安装的 `setDisplayMediaRequestHandler` 再据此授权。
 

@@ -37,6 +37,8 @@
 
 // 网络能力的具体实现单独成模块：内置插件拿不到 api.network，也要用同一份。
 import { createHostNetworkFetch } from './hostNetworkFetch'
+// 会话重置持有的登记表：渲染层的隐藏定时器要认它，否则持有挡不住插件页被卸载。
+import { acquireSessionHold, releaseSessionHold } from './sessionHold'
 
 /** 插件进入动作（见 vite-env.d.ts 的 PluginEnterAction）。 */
 export type PluginApiEnterAction = PluginEnterAction
@@ -233,10 +235,17 @@ export type ToolZenPluginApi = {
     selectRegion: () => Promise<PluginScreenRect | null>
   }
   /**
-   * 录制期间阻止会话重置。需要 screen:capture。
+   * 阻止主窗口隐藏后的会话重置，让插件页留在内存里。**不需要任何权限。**
    *
-   * 主窗口收起后，插件页默认会在会话重置（默认 30s）时被卸载，录制随之中断。
-   * 开始录制时 hold、结束时 release；窗口关闭时宿主自动释放，插件不必在 `onPluginOut` 里收尾。
+   * 主窗口收起后，宿主默认会在「设置 - 会话重置」的等待时间（默认 30 秒）后把界面重置回
+   * 搜索首页——插件页随之被卸载。后台任务型插件（录制、导出、长轮询、批量处理）会因此中断。
+   *
+   * 用法：开始长任务时 `holdSessionReset(true)`，结束时 `holdSessionReset(false)`。
+   * 建议配合 `onPluginOut` 兜底释放，避免插件被切走时把持有留在那里。
+   *
+   * 与权限无关是刻意的：它只是「别把我卸载掉」，不读也不改用户的任何数据，不需要用户知情同意。
+   * 宿主会做三件事兜底：同一插件重复 hold 不会叠加、插件页卸载时自动释放、主窗口重新显示后
+   * 持有不再影响下一次隐藏（下次隐藏会重新计时）。
    */
   holdSessionReset: (held: boolean) => Promise<boolean>
   /**
@@ -259,6 +268,18 @@ export type ToolZenPluginApi = {
   shellBeep: () => Promise<boolean>
   /** 最小化主窗口。 */
   hideMainWindow: () => void
+  /**
+   * 收起主窗口，并让本插件页**不被会话重置卸载**。**不需要任何权限。**
+   *
+   * 「隐藏窗口 + 别重置我」是后台任务型插件最常见的组合（录制、导出、长轮询、批量处理），
+   * 所以并成一次调用——分开调容易漏掉后一步，漏了的后果是任务在 30 秒后被静默中断。
+   *
+   * 语义上等价于 `holdSessionReset(true)` 之后 `hideMainWindow()`。释放用
+   * `holdSessionReset(false)`；插件页卸载时宿主也会自动释放。
+   *
+   * @param hold 默认 true；传 false 表示「收起窗口，但照常按会话重置时间卸载我」。
+   */
+  hideMainWindowKeepAlive: (hold?: boolean) => void
   /** 显示并聚焦主窗口。 */
   showMainWindow: () => Promise<boolean>
   /** 退出当前插件（返回搜索首页）。 */
@@ -418,9 +439,42 @@ export function createPluginApiContext(options: {
   closeCurrentPlugin?: () => void
   onSubtitleChange?: (text: string) => void
   onToast?: (message: string, durationMs?: number) => void
+  /**
+   * 本插件的会话重置持有发生变化时回调。
+   *
+   * 宿主据此取消 / 重排渲染层的隐藏重置计时——光记下持有是不够的，
+   * 真正卸载插件页的是那个定时器。
+   */
+  onSessionHoldChange?: () => void
 }): PluginApiContext {
   const { pluginCode } = options
   // 目标插件编码。
+  let sessionHoldToken: symbol | null = null
+  // 本插件实例的会话持有令牌；null 表示当前没持有。
+
+  /**
+   * 申请 / 释放本插件实例的会话持有。
+   *
+   * 每个插件实例一个令牌：重复 hold 不会叠加（同一个令牌 Set 去重），
+   * emitOut 时按令牌释放，也不会误伤同时持有会话的别的插件。
+   * 返回释放后的持有状态（true 表示当前仍持有）。
+   */
+  function setSessionHold(held: boolean): boolean {
+    if (held) {
+      if (!sessionHoldToken) {
+        sessionHoldToken = Symbol('plugin-session-hold:' + pluginCode)
+        acquireSessionHold(sessionHoldToken)
+        options.onSessionHoldChange?.()
+      }
+      return true
+    }
+    if (sessionHoldToken) {
+      releaseSessionHold(sessionHoldToken)
+      sessionHoldToken = null
+      options.onSessionHoldChange?.()
+    }
+    return false
+  }
   const enterCallbacks = new Set<(action: PluginApiEnterAction) => void>()
   // 进入回调集合。
   const outCallbacks = new Set<() => void>()
@@ -681,10 +735,7 @@ export function createPluginApiContext(options: {
         return { x, y, width, height }
       }
     },
-    holdSessionReset: async (held) => {
-      if (!hasPermission(SCREEN_CAPTURE_PERMISSION) || !window.toolzen?.holdSessionReset) return false
-      return Boolean(await window.toolzen.holdSessionReset(Boolean(held)))
-    },
+    holdSessionReset: async (held) => setSessionHold(Boolean(held)),
     network: {
       // 权限门在这里：声明过 network:fetch 才放行，具体实现与内置插件共用一份。
       fetch: createHostNetworkFetch(() => hasPermission('network:fetch'))
@@ -694,6 +745,11 @@ export function createPluginApiContext(options: {
       return Boolean(await window.toolzen.shellBeep())
     },
     hideMainWindow: () => {
+      void window.toolzen.minimizeWindow()
+    },
+    hideMainWindowKeepAlive: (hold = true) => {
+      // 先取持有再收窗口：反过来的话，收窗口那一下可能已经把隐藏定时器排上了。
+      setSessionHold(hold)
       void window.toolzen.minimizeWindow()
     },
     showMainWindow: async () => {
@@ -951,6 +1007,14 @@ export function createPluginApiContext(options: {
       for (const cleanup of bridgeCleanupCallbacks) cleanup()
       bridgeCleanupCallbacks.clear()
       detachPayloadProvider = null
+      // 插件退出了，它占着的会话持有要还回去。
+      // 不还的话：插件 A hold 之后用户切到插件 B，主窗口那个 webContents 是复用的，
+      // 持有会一直挂在上面，会话从此再也不重置——只能重启客户端。
+      if (sessionHoldToken) {
+        releaseSessionHold(sessionHoldToken)
+        sessionHoldToken = null
+        options.onSessionHoldChange?.()
+      }
     }
   }
 }

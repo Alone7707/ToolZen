@@ -27,6 +27,8 @@ import { useFeedbackShots } from './composables/useFeedbackShots'
 import { useStatusToast } from './composables/useStatusToast'
 import { useTitleBarStyle } from './composables/useTitleBarStyle'
 import { useWindowDragSurface } from './composables/useWindowDragSurface'
+// 插件会话持有：渲染层的隐藏重置计时必须认它，否则「隐藏但别卸载」挡不住。
+import { isSessionHoldActive } from './utils/sessionHold'
 import type {
   ContextMenuState,
   EncodingOperation,
@@ -2188,9 +2190,13 @@ function resetWindowSessionState(): void {
 
 /**
  * 主窗口隐藏后启动会话重置计时。
+ *
+ * 有插件持着会话（比如正在录制）时不启动计时：它要的是「窗口藏起来但别把我卸载掉」。
+ * 持有释放后不会补跑一次重置——那时窗口可能已经重新显示，补跑只会把用户正在看的界面清掉。
  */
 function handleWindowHidden(): void {
   clearWindowSessionResetTimer()
+  if (isSessionHoldActive()) return
   const resetDelayMs = getSessionResetDelayMs()
   // 当前设置对应的重置等待毫秒数。
   if (resetDelayMs <= 0) {
@@ -2201,6 +2207,29 @@ function handleWindowHidden(): void {
     windowSessionResetTimer = null
     resetSessionWhileHidden()
   }, resetDelayMs)
+}
+
+/**
+ * 插件在窗口隐藏期间申请 / 释放会话持有。
+ *
+ * 除了记下持有，还要处理两个时序：
+ *  - 申请时：把已经排上的重置计时取消掉，否则它到点照样会把插件页卸掉；
+ *  - 释放时：若窗口此刻仍是隐藏的，重新起一次计时——插件录完了、窗口还收着，
+ *    该重置还是要重置。
+ */
+function syncSessionHoldFromPlugin(): void {
+  if (isSessionHoldActive()) {
+    clearWindowSessionResetTimer()
+    // 主进程那侧也要知道：它决定「显示前要不要等渲染层重置」。
+    void window.toolzen?.holdSessionReset?.(true)
+    return
+  }
+  void window.toolzen?.holdSessionReset?.(false)
+  // 窗口此刻是否仍收着，问主进程：渲染层自己没跟踪可见性，另起一个标志会两边失真。
+  void window.toolzen?.isWindowActive?.().then((active) => {
+    // 仍是隐藏的：重新排一次重置，别让「插件释放了持有」变成「永远不重置」。
+    if (!active) handleWindowHidden()
+  }).catch(() => undefined)
 }
 
 /**
@@ -4843,6 +4872,7 @@ onUnmounted(() => {
           :dark='themeClass === "dark"'
           @status='setStatus'
           @subtitle='remotePluginSubtitle = $event'
+          @session-hold-change='syncSessionHoldFromPlugin'
           @ready='settlePluginFrameContent'
         />
         <template v-else>
