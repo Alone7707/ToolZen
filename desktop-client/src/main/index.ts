@@ -6551,7 +6551,20 @@ function sendToPluginHostWindow(pluginCode: string, payload: unknown): void {
 function openPluginFloatWindow(senderId: number, payload: unknown): boolean {
   const options = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>
   // 插件请求的窗口参数。
-  const request = resolvePluginWindowRequest(senderId, null)
+  /*
+   * 必须把 payload 传进去 —— 这里原先硬写的是 `null`，于是 `payload.pluginCode` 永远读不到。
+   *
+   * 为什么主窗体必须靠 payload 报身份：主窗体**没有**登记在 pluginWindowContexts 里
+   * （那张表只装独立窗口和悬浮窗），所以 senderContext 查不到，
+   * resolvePluginWindowRequest 只能退到 requestedPluginCode 这条路上来。
+   * 丢掉 payload 的后果是「插件在主窗口里点开始录制，什么都没有发生」——
+   * 主进程抛「无效的插件编码」，而插件侧只看到 open() 回 false 或异常，无从判断。
+   *
+   * 安全性不变：pluginCode 仍由 resolvePluginWindowRequest 校验
+   * （插件必须存在、已启用、且是可加载的远程/本地插件），
+   * 且这个值来自宿主自己的 createPluginApiContext，不是插件输入。
+   */
+  const request = resolvePluginWindowRequest(senderId, payload as PluginWindowOpenPayload | null | undefined)
   // 发起方的可信插件上下文（复用独立窗口那一套身份校验）。
   const pluginCode = request.context.pluginCode
   // 目标插件编码。
@@ -10761,7 +10774,7 @@ async function runPluginFloatWindowSmoke(): Promise<Record<string, unknown>> {
     }))()`)
     const bridgeChecks = { allMethodsPresent: Object.values(surface).every((value) => value === 'function') }
 
-    // ---- 2. 身份校验：没有插件上下文的窗口开不了悬浮窗 ----
+    // ---- 2. 身份校验 ----
     let rejectedWithoutIdentity = false
     try {
       await bridge('window.toolzen.openPluginFloatWindow({ width: 320, height: 64 })')
@@ -10769,7 +10782,25 @@ async function runPluginFloatWindowSmoke(): Promise<Record<string, unknown>> {
       // 探针窗口此刻还没登记插件上下文，应当被 resolvePluginWindowRequest 拒掉。
       rejectedWithoutIdentity = true
     }
-    const identityChecks = { rejectedWithoutIdentity }
+    /*
+     * **主窗体那条路必须单独验**：主窗体从来没有登记进 pluginWindowContexts
+     * （那张表只装独立窗口与悬浮窗），所以它开悬浮窗时主进程解析身份的唯一来源
+     * 就是 payload.pluginCode。
+     *
+     * 少了这条断言，本烟测会漏掉一个真缺陷：早先 openPluginFloatWindow 调的是
+     * `resolvePluginWindowRequest(senderId, null)` —— 把 payload 丢了，于是真实客户端里
+     * 插件点「开始录制」必然抛「无效的插件编码」，而这里因为手动塞了上下文而全绿。
+     */
+    let opensFromUnregisteredSender = false
+    try {
+      const probe = await bridge<boolean>(`window.toolzen.openPluginFloatWindow({ width: 320, height: 64, pluginCode: ${JSON.stringify(smokePluginCode)} })`)
+      opensFromUnregisteredSender = probe === true
+    } catch {
+      opensFromUnregisteredSender = false
+    }
+    // 探针这一下会真开出一个窗，先收掉，别影响后面「开窗」那一段的断言。
+    closePluginFloatWindow(smokePluginCode)
+    const identityChecks = { rejectedWithoutIdentity, opensFromUnregisteredSender }
 
     // ---- 3. 开窗：给探针登记可信插件上下文，再走真实 IPC ----
     // 这一步等价于「插件在主窗体里点开始录制」——主进程按 sender 反查插件身份。
@@ -12145,8 +12176,20 @@ function registerIpc(): void {
    */
   ipcMain.handle('plugin-float:open', (event, payload: unknown) => openPluginFloatWindow(event.sender.id, payload))
   /** 关闭当前插件的悬浮窗。 */
-  ipcMain.handle('plugin-float:close', (event) => {
-    const code = resolvePluginFloatWindowCode(event.sender.id) || pluginWindowContexts.get(event.sender.id)?.pluginCode || ''
+  ipcMain.handle('plugin-float:close', (event, payload: unknown) => {
+    /*
+     * 身份来源有两路，缺一不可：
+     *  ① 悬浮窗自己调 close：按 sender 反查得到（它就在 pluginFloatWindows 里）；
+     *  ② **主窗口替它关**（停止录制那条路）：主窗口既不在 pluginFloatWindows、
+     *     也不在 pluginWindowContexts 里，两处都查不到 —— 只能靠 payload.pluginCode。
+     *
+     * 少了 ② 的后果特别严重：close 静默回 false，控制器关不掉，
+     * 而它不在任务栏也没有别的入口，用户屏幕上会**永久留一条浮着的控制条**。
+     */
+    const fromPayload = String((payload && typeof payload === 'object' ? (payload as Record<string, unknown>).pluginCode : '') || '')
+    const code = resolvePluginFloatWindowCode(event.sender.id)
+      || pluginWindowContexts.get(event.sender.id)?.pluginCode
+      || fromPayload
     // 悬浮窗自己关、或主窗口替它关，都走这里。
     return closePluginFloatWindow(code)
   })
@@ -12223,7 +12266,12 @@ function registerIpc(): void {
     // 发送者标识。
     const floatCode = resolvePluginFloatWindowCode(senderId)
     // 发送者如果是悬浮窗，这里是它的插件编码。
-    const senderCode = floatCode || pluginWindowContexts.get(senderId)?.pluginCode || ''
+    /*
+     * 主窗口发状态时同样两处都查不到（它不在那两张表里），所以还要认 payload 里的编码。
+     * 少了这条，计时推不过去，悬浮窗会永远停在 00:00。
+     */
+    const payloadCode = String((payload && typeof payload === 'object' ? (payload as Record<string, unknown>).pluginCode : '') || '')
+    const senderCode = floatCode || pluginWindowContexts.get(senderId)?.pluginCode || payloadCode
     // 发送者的插件编码（悬浮窗或独立窗口）。
     if (!senderCode) return false
     if (floatCode) {

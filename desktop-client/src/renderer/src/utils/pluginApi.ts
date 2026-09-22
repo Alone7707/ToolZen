@@ -793,11 +793,24 @@ export function createPluginApiContext(options: {
     floatWindow: {
       open: async (windowOptions = {}) => {
         if (!hasPermission(SCREEN_CAPTURE_PERMISSION) || !window.toolzen?.openPluginFloatWindow) return false
-        return Boolean(await window.toolzen.openPluginFloatWindow(windowOptions))
+        /*
+         * 必须带上 pluginCode —— 与 detachWindow 同一个道理，但这里更容易漏：
+         * 主窗体**没有**登记在 pluginWindowContexts 里，主进程解析插件身份的唯一来源
+         * 就是 payload.pluginCode。不带的话会抛「无效的插件编码」，
+         * 表现是「插件在主窗口里点开始录制，什么都没有发生」。
+         *
+         * 这个值来自宿主的 createPluginApiContext，不是插件传进来的，插件伪造不了。
+         */
+        return Boolean(await window.toolzen.openPluginFloatWindow({ ...windowOptions, pluginCode }))
       },
       close: async () => {
         if (!hasPermission(SCREEN_CAPTURE_PERMISSION) || !window.toolzen?.closePluginFloatWindow) return false
-        return Boolean(await window.toolzen.closePluginFloatWindow())
+        /*
+         * 带上 pluginCode：**主窗口替悬浮窗关**时，主进程按 sender 查不到身份
+         * （主窗体既不在 pluginFloatWindows 也不在 pluginWindowContexts 里）。
+         * 漏了它，停止录制时控制器关不掉，会在桌面上永久留着。
+         */
+        return Boolean(await window.toolzen.closePluginFloatWindow({ pluginCode }))
       },
       resize: async (size) => {
         if (!hasPermission(SCREEN_CAPTURE_PERMISSION) || !window.toolzen?.resizePluginFloatWindow) return false
@@ -824,7 +837,15 @@ export function createPluginApiContext(options: {
     },
     postFloatMessage: async (payload) => {
       if (!hasPermission(SCREEN_CAPTURE_PERMISSION) || !window.toolzen?.postPluginFloatMessage) return false
-      return Boolean(await window.toolzen.postPluginFloatMessage(payload))
+      /*
+       * 主窗口推状态时也要报身份：主进程按 sender 反查不到它（见 close 那段）。
+       * 漏了它，计时推不过去，悬浮窗永远停在 00:00。
+       *
+       * 合并时让 payload 里已有的 pluginCode 不覆盖我们注入的那个 —— 那个值来自
+       * 宿主自己的 createPluginApiContext，插件伪造不了。
+       */
+      const body = payload && typeof payload === 'object' ? { pluginCode, ...payload } : { pluginCode, payload }
+      return Boolean(await window.toolzen.postPluginFloatMessage(body))
     },
     onFloatMessage: (callback) => {
       // 没权限 / 宿主不支持时回一个空的取消函数，插件照样能安全调用与清理。

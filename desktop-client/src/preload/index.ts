@@ -403,7 +403,7 @@ const api = {
   /** 打开插件的置顶悬浮窗（加载插件自己的产物，进入 float 模式）。 */
   openPluginFloatWindow: (options?: unknown) => invoke('plugin-float:open', options || {}),
   /** 关闭当前插件的悬浮窗。 */
-  closePluginFloatWindow: () => invoke('plugin-float:close'),
+  closePluginFloatWindow: (payload?: unknown) => invoke('plugin-float:close', payload || {}),
   /** 按内容重新量一次悬浮窗尺寸。 */
   resizePluginFloatWindow: (size: unknown) => invoke('plugin-float:resize', size),
   /** 悬浮窗拖动：按下 / 拖动中 / 抬手；位移由主进程按屏幕坐标算。 */

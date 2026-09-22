@@ -416,6 +416,14 @@ type PluginMediaAccessStatus = 'not-determined' | 'granted' | 'denied' | 'restri
 
 /** 插件置顶悬浮窗的打开参数。 */
 type PluginFloatWindowOptions = {
+  /**
+   * 发起方插件编码。
+   *
+   * **必须由宿主渲染层填**（`createPluginApiContext` 的 `pluginCode`），插件不该也不传它。
+   * 主窗体没有登记在 `pluginWindowContexts` 里，主进程解析插件身份的唯一来源就是这里；
+   * 缺了会被 `resolvePluginWindowRequest` 以「无效的插件编码」拒掉。
+   */
+  pluginCode?: string
   /** 窗口宽高（DIP）。 */
   width?: number
   height?: number
@@ -996,8 +1004,13 @@ type ToolZenApi = {
   regionSelectCancel: () => Promise<boolean>
   /** 打开插件的置顶悬浮窗；加载插件自己的产物并进入 float 模式。 */
   openPluginFloatWindow: (options?: PluginFloatWindowOptions) => Promise<boolean>
-  /** 关闭当前插件的悬浮窗。 */
-  closePluginFloatWindow: () => Promise<boolean>
+  /**
+   * 关闭当前插件的悬浮窗。
+   *
+   * `payload.pluginCode` 由宿主渲染层填：主窗口替悬浮窗关时，主进程按 sender
+   * 反查不到身份（主窗体不在那两张窗口表里），只能靠它。
+   */
+  closePluginFloatWindow: (payload?: { pluginCode?: string }) => Promise<boolean>
   /** 按内容重新量一次悬浮窗尺寸。 */
   resizePluginFloatWindow: (size: { width: number; height: number }) => Promise<boolean>
   /** 悬浮窗拖动：按下 / 拖动中 / 抬手；位移由主进程按屏幕坐标算。 */
