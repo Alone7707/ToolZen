@@ -414,6 +414,19 @@ type PluginMediaAccessType = 'screen' | 'microphone' | 'camera'
 /** 系统媒体权限状态。 */
 type PluginMediaAccessStatus = 'not-determined' | 'granted' | 'denied' | 'restricted' | 'unknown'
 
+/** 插件置顶悬浮窗的打开参数。 */
+type PluginFloatWindowOptions = {
+  /** 窗口宽高（DIP）。 */
+  width?: number
+  height?: number
+  /** 排除自身采集：不允许这个窗口出现在屏幕录制里。默认 true。 */
+  excludeFromCapture?: boolean
+  /** 无焦点显示：弹出时不抢走用户正在操作的窗口焦点。默认 true。 */
+  showInactive?: boolean
+  /** 记住上次落点，下次在同一个位置打开。默认 true。 */
+  persistPosition?: boolean
+}
+
 /** 交给主进程代发的一次请求。 */
 type PluginNetworkFetchPayload = {
   /** 目标地址，只接受 http / https。 */
@@ -981,6 +994,20 @@ type ToolZenApi = {
   regionSelectDone: (rect: PluginScreenRect) => Promise<boolean>
   /** 区域选区覆盖层取消框选（覆盖层内部用）。 */
   regionSelectCancel: () => Promise<boolean>
+  /** 打开插件的置顶悬浮窗；加载插件自己的产物并进入 float 模式。 */
+  openPluginFloatWindow: (options?: PluginFloatWindowOptions) => Promise<boolean>
+  /** 关闭当前插件的悬浮窗。 */
+  closePluginFloatWindow: () => Promise<boolean>
+  /** 按内容重新量一次悬浮窗尺寸。 */
+  resizePluginFloatWindow: (size: { width: number; height: number }) => Promise<boolean>
+  /** 悬浮窗拖动：按下 / 拖动中 / 抬手；位移由主进程按屏幕坐标算。 */
+  beginPluginFloatDrag: () => void
+  updatePluginFloatDrag: () => void
+  endPluginFloatDrag: () => void
+  /** 在插件的两个窗口之间转发一条消息。 */
+  postPluginFloatMessage: (payload: unknown) => Promise<boolean>
+  /** 接收另一个插件窗口发来的消息；返回取消订阅函数。 */
+  onPluginFloatMessage: (callback: (payload: unknown) => void) => () => void
   /** 读取系统剪贴板里的文件绝对路径；没有文件时返回空数组。 */
   readClipboardFiles: () => Promise<string[]>
   /** 读取一批路径的元数据（名称 / 大小 / 修改时间 / 是否目录）。 */

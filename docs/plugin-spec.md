@@ -221,6 +221,10 @@ const text = ref(props.initialText)
 | `capture.getStream` | `(options?) => Promise<MediaStream>` | — | 按 `sourceId` 取流，可请求系统声音；需声明 `screen:capture`，**必须在用户手势里调用**，详见 §5.1 |
 | `systemPreferences.getMediaAccessStatus` | `(type) => Promise<string>` | — | 查询 `'screen' \| 'microphone' \| 'camera'` 的系统级权限状态；需声明 `screen:capture` |
 | `overlay.selectRegion` | `() => Promise<PluginScreenRect \| null>` | — | 桌面级区域选区，返回 DIP 屏幕坐标矩形；需声明 `screen:capture` |
+| `floatWindow.open/close/resize` | 见 §5.1「置顶悬浮窗」 | — | 在所有应用之上开一个小窗加载插件自己的产物；需声明 `screen:capture` |
+| `floatWindow.beginDrag/updateDrag/endDrag` | `() => void` | — | 拖动悬浮窗；位移由宿主按屏幕坐标算；需声明 `screen:capture` |
+| `postFloatMessage` / `onFloatMessage` | `(payload) => Promise<boolean>` / `(cb) => () => void` | — | 插件两个窗口之间的消息通道，方向由宿主判定；需声明 `screen:capture` |
+| `getWindowType` | `() => 'main' \| 'detach' \| 'float'` | — | 当前实例所在窗口形态；**不需要权限** |
 | `holdSessionReset` | `(held) => Promise<boolean>` | — | 阻止主窗口隐藏后的会话重置，让插件页留在内存里；**不需要权限** |
 | `hideMainWindowKeepAlive` | `(hold?) => void` | — | 收起主窗口并保持插件页不被会话重置卸载（等价 `holdSessionReset(true)` + `hideMainWindow()`）；**不需要权限** |
 
@@ -413,7 +417,7 @@ manifest 中声明、商店详情页向用户展示；未声明的能力后续�
 | `file:dialog` | 打开系统文件选择或保存对话框 |
 | `file:read` | 读取文件信息（`file.scan` / `file.exists` / `file.reveal`） |
 | `file:write` | 登记授权路径、重命名与写入文件（`file.grant` / `file.rename` / `file.write`，只限用户交给插件的路径） |
-| `screen:capture` | 屏幕采集：枚举屏幕与窗口、按源取流、系统声音、区域选区（`desktopCapturer` / `capture` / `systemPreferences` / `overlay`） |
+| `screen:capture` | 屏幕采集：枚举屏幕与窗口、按源取流、系统声音、区域选区、置顶悬浮窗（`desktopCapturer` / `capture` / `systemPreferences` / `overlay` / `floatWindow`） |
 
 声明白名单外的权限会被 400 拒绝。
 
@@ -443,6 +447,51 @@ manifest 中声明、商店详情页向用户展示；未声明的能力后续�
 **系统声音**：`options.audio.speaker` 请求系统回环音频。Windows 可靠；macOS 需要 14.2+ 且宿主 `Info.plist` 带 `NSAudioCaptureUsageDescription`（缺了会**静默**给一条永远没有数据的音轨）；Linux（PulseAudio / PipeWire）不支持，会被忽略。宿主没给出音轨时会在控制台留一条警告，插件应结合 `getMediaAccessStatus` 给用户可操作提示。
 
 **平台差异**：`getMediaAccessStatus` 在 Linux 上可能直接抛，宿主统一回 `'unknown'`。区域选区返回的是 **DIP 屏幕坐标**，可直接喂给 `screen.getDisplayMatching` 换算到采集流内的位置。
+
+### 置顶悬浮窗
+
+在所有应用之上开一个小窗，加载**插件自己的产物**。用途是录屏期间的控制条这类
+「要浮在桌面最上层、不在任务栏、还要盖得住别的应用」的界面。
+
+分工是**窗口能力归宿主、样式归插件**：宿主负责置顶 / 透明无边框 / 不进任务栏 / 拖动跟手 /
+排除自身采集，插件在自己的产物里渲染那条控制条。
+
+```ts
+type PluginFloatWindowOptions = {
+  width?: number               // DIP，默认 392
+  height?: number              // DIP，默认 60
+  excludeFromCapture?: boolean // 排除自身采集，默认 true
+  showInactive?: boolean       // 无焦点显示，默认 true
+  persistPosition?: boolean    // 记住上次落点，默认 true
+}
+
+api.floatWindow.open(options?): Promise<boolean>
+api.floatWindow.close(): Promise<boolean>
+api.floatWindow.resize(size: { width, height }): Promise<boolean>
+api.floatWindow.beginDrag() / updateDrag() / endDrag(): void
+```
+
+悬浮窗里跑的是**同一份插件代码**，靠 `api.getWindowType() === 'float'` 认出自己那一侧，
+只渲染控制条而不是完整界面。两个窗口之间用消息通道通信：
+
+```ts
+api.postFloatMessage(payload): Promise<boolean>   // 发给「另一个」插件窗口
+api.onFloatMessage(cb): () => void                // 收另一个窗口发来的消息
+```
+
+消息**方向由宿主按发送者身份判定**：主窗口发出去 → 悬浮窗收到；悬浮窗发出去 → 主窗口收到。
+两个窗口调的是同一个方法，插件不用自己判断方向。
+
+几条必须知道的约束：
+
+- **`excludeFromCapture` 默认开着，别关**。不排除自身采集的话，用户录完会发现录像里有一条
+  控制条在飘，而且永久留在成品里。
+- **同一插件同时只有一个悬浮窗**：重复 `open()` 会把它拎到前面，不叠第二个。
+- **`close()` 必须真的调到**。这个窗口不在任务栏、也没有别的关闭入口，漏关的话用户屏幕上会
+  永久留一条浮着的窗口，只能重启客户端。宿主在插件页卸载 / 停用 / 删除时会兜底关一次。
+- **拖动位移由宿主按屏幕坐标算**（多屏 + 混合 DPI 下渲染层拿不到准确的全局坐标）。
+  插件只给「按下 / 拖动中 / 抬手」三个信令。
+- `resize` 只改尺寸不动位置，越界值收窄到 200–900 × 40–320。
 
 ## 6. 上传与发布 API
 

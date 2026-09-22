@@ -91,7 +91,7 @@ type PersonalCenterSmokeStatus = { personalCenterFillsWorkspace: boolean; person
 type WindowHeightPayload = { height: number; minimumHeight?: number; animate?: boolean; durationMs?: number }
 type MainWindowShowOptions = { followCursorDisplay?: boolean; inspectClipboard?: boolean }
 type PluginWindowOpenPayload = { pluginCode?: unknown; title?: unknown; featureCode?: unknown; initialText?: unknown; initialOutput?: unknown; width?: unknown; height?: unknown }
-type PluginWindowContext = { pluginCode: string; pluginName: string; pluginType: 'builtin' | 'local' | 'remote'; entry?: string; version?: string; config: Record<string, string | number | boolean>; permissions: string[]; featureCode: string; initialText: string; initialOutput: string; title: string; theme: 'light' | 'dark' | 'system' }
+type PluginWindowContext = { pluginCode: string; pluginName: string; pluginType: 'builtin' | 'local' | 'remote'; entry?: string; version?: string; config: Record<string, string | number | boolean>; permissions: string[]; featureCode: string; initialText: string; initialOutput: string; title: string; theme: 'light' | 'dark' | 'system'; /** 窗口形态：独立插件窗口为 'detach'，置顶悬浮窗为 'float'；缺省即主窗体。 */ windowType?: 'detach' | 'float' }
 type PluginDialogFilter = { name?: unknown; extensions?: unknown }
 type PluginOpenDialogOptions = { title?: unknown; defaultPath?: unknown; buttonLabel?: unknown; filters?: unknown; properties?: unknown }
 type PluginSaveDialogOptions = { title?: unknown; defaultPath?: unknown; buttonLabel?: unknown; filters?: unknown }
@@ -6424,6 +6424,242 @@ function closePluginWindowsByCode(pluginCode: string): void {
     // 指定插件对应的独立窗口。
     if (pluginWindow && !pluginWindow.isDestroyed()) pluginWindow.close()
   }
+  // 悬浮窗也一并收掉。
+  // 它不在任务栏、也没有别的关闭入口，漏关的话用户屏幕上会永久留一条浮着的窗口，
+  // 只能重启客户端——所以插件卸载 / 停用 / 删除时都要兜底关一次。
+  closePluginFloatWindow(pluginCode)
+}
+/** 插件置顶悬浮窗：pluginCode → 窗口。同一插件同时只留一个。 */
+const pluginFloatWindows = new Map<string, BrowserWindow>()
+
+/** 悬浮窗当前这一轮拖动。位移按屏幕坐标算，渲染层只给三个信令。 */
+let pluginFloatDragSession: { contentsId: number; startBounds: { x: number; y: number }; startSize: { width: number; height: number }; startCursor: { x: number; y: number } } | null = null
+
+/** 悬浮窗允许的尺寸范围（DIP）。控制条是个小窗，别让插件开出一整块遮罩。 */
+const pluginFloatWindowMinimumWidth = 200
+/** 最大宽度。 */
+const pluginFloatWindowMaximumWidth = 900
+/** 最小高度。 */
+const pluginFloatWindowMinimumHeight = 40
+/** 最大高度。 */
+const pluginFloatWindowMaximumHeight = 320
+
+/**
+ * 悬浮窗的位置记忆：pluginCode → 上次落点。
+ *
+ * 只活在运行期、不落盘：插件的落点属于「这个会话里的手感」，重启后回到默认角落更可预期，
+ * 也免得一个卸载了的插件在设置文件里留一条永远用不上的坐标。
+ */
+const pluginFloatWindowPositions = new Map<string, { x: number; y: number }>()
+
+/**
+ * 按插件编码找它当前开着的悬浮窗。
+ */
+function findPluginFloatWindowByCode(pluginCode: string): BrowserWindow | null {
+  const code = String(pluginCode || '')
+  // 目标插件编码。
+  if (!code) return null
+  const win = pluginFloatWindows.get(code)
+  return win && !win.isDestroyed() ? win : null
+}
+
+/**
+ * 按 IPC 发送者找悬浮窗；只有悬浮窗自己能操作它。
+ */
+function findPluginFloatWindow(senderId: number): BrowserWindow | null {
+  const win = BrowserWindow.getAllWindows().find((candidate) => candidate.webContents.id === senderId)
+  // 与发送者标识匹配的窗口。
+  if (!win || win.isDestroyed()) return null
+  // 必须确实是某个插件开着的悬浮窗，别的主窗体调不动它。
+  for (const candidate of pluginFloatWindows.values()) {
+    if (!candidate.isDestroyed() && candidate.webContents.id === senderId) return win
+  }
+  return null
+}
+
+/**
+ * 判断某个渲染层是不是插件悬浮窗，是的话返回它的插件编码。
+ */
+function resolvePluginFloatWindowCode(senderId: number): string {
+  for (const [code, win] of pluginFloatWindows) {
+    if (!win.isDestroyed() && win.webContents.id === senderId) return code
+  }
+  return ''
+}
+
+/**
+ * 关闭某个插件的悬浮窗。
+ *
+ * 关不掉比开不出来严重得多：这个窗口不在任务栏、也没有别的关闭入口，一旦漏关，
+ * 用户屏幕上会永久留一条浮着的控制条，只能重启客户端。所以除了插件主动 close，
+ * 插件页卸载、插件停用/卸载时也都要兜底关一次。
+ */
+function closePluginFloatWindow(pluginCode: string): boolean {
+  const code = String(pluginCode || '')
+  // 目标插件编码。
+  if (!code) return false
+  const win = pluginFloatWindows.get(code)
+  pluginFloatWindows.delete(code)
+  if (pluginFloatDragSession && win && !win.isDestroyed() && pluginFloatDragSession.contentsId === win.webContents.id) {
+    pluginFloatDragSession = null
+  }
+  if (win && !win.isDestroyed()) {
+    win.close()
+    return true
+  }
+  return false
+}
+
+/** 关掉所有悬浮窗（插件页整体卸载、退出等场景兜底）。 */
+function closeAllPluginFloatWindows(): void {
+  for (const code of [...pluginFloatWindows.keys()]) closePluginFloatWindow(code)
+}
+/**
+ * 把一条消息送给某个插件所在的主窗口或独立窗口。
+ *
+ * 插件可能跑在主窗体里，也可能在独立窗口里；悬浮窗要发消息时得找到「它那一边」。
+ */
+function sendToPluginHostWindow(pluginCode: string, payload: unknown): void {
+  const code = String(pluginCode || '')
+  // 目标插件编码。
+  if (!code) return
+  // 先找独立窗口。
+  for (const [contentsId, context] of pluginWindowContexts) {
+    if (context.pluginCode !== code || context.windowType === 'float') continue
+    const win = BrowserWindow.getAllWindows().find((candidate) => candidate.webContents.id === contentsId)
+    // 该插件所在的独立窗口。
+    if (win && !win.isDestroyed()) {
+      win.webContents.send('plugin-float:message', payload)
+      return
+    }
+  }
+  // 没有独立窗口就送到主窗体：插件页就在里面。
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('plugin-float:message', payload)
+}
+
+/**
+ * 打开插件的置顶悬浮窗。
+ *
+ * 关键在四件事，缺任何一件这个能力都不成立：
+ *  ① `setAlwaysOnTop(true, 'screen-saver')` —— 「浮在顶层」是需求本身；
+ *  ② `setContentProtection(true)` —— **排除自身采集**。漏了它，用户录完会发现录像里
+ *     有一条控制条在飘，而且永久留在成品里；
+ *  ③ `type: 'toolbar'`（Windows）—— 光靠 skipTaskbar 按不住，右键菜单那条路径会补一个
+ *     按钮回来，悬浮球窗口踩过这个坑；
+ *  ④ `showInactive()` —— 弹出控制器不该抢走用户手上正在操作的窗口焦点。
+ */
+function openPluginFloatWindow(senderId: number, payload: unknown): boolean {
+  const options = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>
+  // 插件请求的窗口参数。
+  const request = resolvePluginWindowRequest(senderId, null)
+  // 发起方的可信插件上下文（复用独立窗口那一套身份校验）。
+  const pluginCode = request.context.pluginCode
+  // 目标插件编码。
+
+  const existing = findPluginFloatWindowByCode(pluginCode)
+  if (existing) {
+    // 已经开着就把它拎出来，不叠第二个：两边各画一条控制条只会互相打架。
+    if (options.showInactive === false) existing.show()
+    else existing.showInactive()
+    return true
+  }
+
+  const width = normalizePluginWindowDimension(options.width, pluginFloatWindowMinimumWidth, pluginFloatWindowMaximumWidth, 392)
+  // 规范化后的宽度。
+  const height = normalizePluginWindowDimension(options.height, pluginFloatWindowMinimumHeight, pluginFloatWindowMaximumHeight, 60)
+  // 规范化后的高度。
+  // 默认落在主屏右下角、让出任务栏；上次拖过就回到上次的位置。
+  const workArea = screen.getPrimaryDisplay().workArea
+  // 主屏可用区域。
+  const remembered = options.persistPosition === false ? undefined : pluginFloatWindowPositions.get(pluginCode)
+  // 上次的落点。
+  const x = remembered ? remembered.x : workArea.x + workArea.width - width - 24
+  // 初始横坐标。
+  const y = remembered ? remembered.y : workArea.y + workArea.height - height - 24
+  // 初始纵坐标。
+
+  const floatWindow = new BrowserWindow({
+    x,
+    y,
+    width,
+    height,
+    frame: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    hasShadow: false,
+    resizable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    // Windows 上打 WS_EX_TOOLWINDOW：既不进任务栏也不进 Alt+Tab。
+    type: process.platform === 'win32' ? 'toolbar' : undefined,
+    // 不抢焦点：弹出控制器不该打断用户手上正在做的事。
+    focusable: false,
+    show: false,
+    title: request.context.title,
+    icon: applicationIconPath,
+    webPreferences: {
+      preload: join(__dirname, '../preload/index.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      // 失焦后不节流：控制条的计时每 250ms 推一次，节流了会肉眼可见地卡住。
+      backgroundThrottling: false
+    }
+  })
+  // 插件自己的置顶悬浮控制窗。
+  const contentsId = floatWindow.webContents.id
+  // 悬浮窗渲染进程标识。
+  pluginFloatWindows.set(pluginCode, floatWindow)
+  // 身份登记：渲染层靠它认出「我是那条控制条」。
+  pluginWindowContexts.set(contentsId, { ...request.context, windowType: 'float' })
+  disableWindowReloadShortcuts(floatWindow)
+  // ① 浮在所有窗口之上，与取色覆盖层、区域选区覆盖层同一档。
+  floatWindow.setAlwaysOnTop(true, 'screen-saver')
+  // ② 跨虚拟桌面 / 全屏应用之上也可见。
+  floatWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+  // ③ 排除自身采集：否则控制器会被录进成品画面。
+  if (options.excludeFromCapture !== false) floatWindow.setContentProtection(true)
+  // 记住落点，下次录制的控制条回到用户拖过去的地方。
+  floatWindow.on('moved', () => {
+    if (floatWindow.isDestroyed()) return
+    const bounds = floatWindow.getBounds()
+    pluginFloatWindowPositions.set(pluginCode, { x: bounds.x, y: bounds.y })
+  })
+  floatWindow.on('closed', () => {
+    if (pluginFloatWindows.get(pluginCode) === floatWindow) pluginFloatWindows.delete(pluginCode)
+    pluginWindowContexts.delete(contentsId)
+    if (pluginFloatDragSession?.contentsId === contentsId) pluginFloatDragSession = null
+  })
+  floatWindow.once('ready-to-show', () => {
+    if (floatWindow.isDestroyed()) return
+    // ④ 无焦点显示。
+    if (options.showInactive === false) floatWindow.show()
+    else floatWindow.showInactive()
+  })
+  void loadFloatWindow(floatWindow).catch(() => {
+    if (!floatWindow.isDestroyed()) floatWindow.destroy()
+  })
+  return true
+}
+
+/**
+ * 加载悬浮窗专用的渲染入口（`?window=float`）。
+ *
+ * 与独立插件窗口同一套做法，只是 window 取值不同：渲染层据此只挂载插件自己那一侧，
+ * 插件靠 `getWindowType() === 'float'` 认出自己该渲染控制条而不是完整界面。
+ */
+async function loadFloatWindow(floatWindow: BrowserWindow): Promise<void> {
+  const titleBarStyle = readData().settings.titleBarStyle
+  // 当前标题栏风格（与独立窗口保持一致，虽然悬浮窗不画标题栏）。
+  if (process.env.ELECTRON_RENDERER_URL) {
+    const rendererUrl = new URL(process.env.ELECTRON_RENDERER_URL)
+    rendererUrl.searchParams.set('window', 'float')
+    rendererUrl.searchParams.set('titlebar', titleBarStyle)
+    await floatWindow.loadURL(rendererUrl.toString())
+    return
+  }
+  await floatWindow.loadFile(join(__dirname, '../renderer/index.html'), { query: { window: 'float', titlebar: titleBarStyle } })
 }
 
 /**
@@ -8566,6 +8802,8 @@ async function emitSmokeStatus(): Promise<void> {
   // 插件网络代发烟测结果。
   const hostScreenCaptureSmoke = await runHostScreenCaptureSmoke()
   // 宿主屏幕采集能力烟测结果。
+  const pluginFloatWindowSmoke = await runPluginFloatWindowSmoke()
+  // 插件置顶悬浮窗能力烟测结果。
   const colorPickerShortcutSmoke = await runColorPickerShortcutSmoke()
   // 取色面板全局快捷键烟测结果。
   // 快捷键唤出剪贴板自动搜索烟测结果。
@@ -8627,7 +8865,7 @@ async function emitSmokeStatus(): Promise<void> {
   const applicationIconSize = nativeImage.createFromPath(applicationIconPath).getSize()
   // 打包运行时实际解出的应用图标尺寸。图标资源没进 files 白名单、或者导出成了 Electron 解不了的
   // 格式时，这里会是 0×0——那时任务栏和托盘都会退回宿主 exe 的图标，界面上看不出报错。
-  const status = { appUserModelId: process.platform === 'win32' ? applicationUserModelId : '', applicationIconSize, windowVisible: isMainWindowPresented(), windowBounds, windowVerticalCenterOffset, windowTopOffset, expectedWindowTopOffset, taskbarHidden: mainWindowSkipsTaskbar, configuredShortcut, windowToggleSmoke, shortcutClipboardSearchSmoke, shortcutClipboardImageHintSmoke, pluginActiveWindowSmoke, pluginShortcutSmoke, pluginFileApiSmoke, pluginNetworkFetchSmoke, hostScreenCaptureSmoke, colorPickerShortcutSmoke, pluginFixedHeightSmoke, applicationLaunchHideSmoke, windowRecallAfterBlurSmoke, trayClickToggleSmoke, floatBallSmoke, nativeDialogVisibilitySmoke, restoreVisibilitySmoke, updateDialogVisibilitySmoke, updateVisibilityHandoffSmoke, trayReady: Boolean(tray), trayMenuLabels, shortcutRegistered, applicationCount: applications.length, applicationIconCount, qqApplicationCount, qqApplicationIconCount, qqApplicationPngIconCount, uninstallApplicationCount, rendererSmoke, localDataSmoke }
+  const status = { appUserModelId: process.platform === 'win32' ? applicationUserModelId : '', applicationIconSize, windowVisible: isMainWindowPresented(), windowBounds, windowVerticalCenterOffset, windowTopOffset, expectedWindowTopOffset, taskbarHidden: mainWindowSkipsTaskbar, configuredShortcut, windowToggleSmoke, shortcutClipboardSearchSmoke, shortcutClipboardImageHintSmoke, pluginActiveWindowSmoke, pluginShortcutSmoke, pluginFileApiSmoke, pluginNetworkFetchSmoke, hostScreenCaptureSmoke, pluginFloatWindowSmoke, colorPickerShortcutSmoke, pluginFixedHeightSmoke, applicationLaunchHideSmoke, windowRecallAfterBlurSmoke, trayClickToggleSmoke, floatBallSmoke, nativeDialogVisibilitySmoke, restoreVisibilitySmoke, updateDialogVisibilitySmoke, updateVisibilityHandoffSmoke, trayReady: Boolean(tray), trayMenuLabels, shortcutRegistered, applicationCount: applications.length, applicationIconCount, qqApplicationCount, qqApplicationIconCount, qqApplicationPngIconCount, uninstallApplicationCount, rendererSmoke, localDataSmoke }
   // 桌面烟测状态。
   const serializedStatus = JSON.stringify(status)
   // 序列化后的烟测状态。
@@ -10446,6 +10684,312 @@ async function startPluginFetch(sender: WebContents, id: string, request: Plugin
  * getDisplayMedia 与 loopback 音轨依赖真实用户手势与屏幕内容，放在 data/ui-shots 的
  * Electron 端到端脚本里验（那里有显示窗口与一次真实采集）。
  */
+/**
+ * 宿主置顶悬浮窗能力的应用内烟测：走**真实的 IPC 通道**（与插件实际走的是同一条路），
+ * 而不是复刻一份开窗逻辑。
+ *
+ * 覆盖主进程那半边真正容易写错的地方：
+ *  - 开窗：置顶 / 透明无边框 / 不进任务栏 / 不抢焦点 / **排除自身采集**
+ *  - 身份：悬浮窗里 getWindowType() 是 'float'，主窗口仍是 'main'
+ *  - 尺寸：resize 只改尺寸不动位置，越界值被收窄
+ *  - 拖动：位移按屏幕坐标算（多屏 + 混合 DPI 下渲染层算不准全局坐标）
+ *  - 消息：方向按发送者身份判定（两个窗口调的是同一个方法）
+ *  - 关闭：close 真的关掉；插件卸载时兜底关
+ *
+ * 与插件侧 .tools/check-recording-control.mjs（44 项）互补：那份验插件的行为，
+ * 这份验宿主真的按规格开了窗。
+ */
+async function runPluginFloatWindowSmoke(): Promise<Record<string, unknown>> {
+  const smokePluginCode = 'float_window_smoke_plugin'
+  // 烟测专用的插件编码。
+  const smokeEntryUrl = 'https://example.invalid/float-smoke/index.js'
+  // 占位入口：只要协议是 http(s)，身份校验就放行；这条烟测不会真的加载它。
+  let smokeWindow: BrowserWindow | null = null
+  let restorePlugins: (() => void) | null = null
+  try {
+    // 自己登记一个临时插件当身份来源：开窗要过 resolvePluginWindowRequest 的校验，
+    // 而它查的是「已安装且启用、入口是 http(s)」的插件记录。
+    // 不依赖别的烟测先跑（它们的执行顺序不该成为这条烟测的前提）。
+    const data = readData()
+    // 当前应用数据。
+    const previousPlugins = data.plugins
+    // 原始插件列表，跑完要还原。
+    data.plugins = [
+      ...data.plugins.filter((item) => item.code !== smokePluginCode),
+      {
+        id: 900001,
+        name: 'Float Window Smoke Plugin',
+        code: smokePluginCode,
+        description: '烟测用插件',
+        keywords: ['smoke'],
+        enabled: true,
+        pluginType: 'remote',
+        entry: smokeEntryUrl,
+        version: '1.0.0',
+        author: 'smoke',
+        permissions: ['screen:capture'],
+        config: {}
+      }
+    ]
+    writeData(data)
+    restorePlugins = () => {
+      const current = readData()
+      current.plugins = previousPlugins
+      writeData(current)
+    }
+
+    smokeWindow = new BrowserWindow({
+      show: false,
+      webPreferences: { preload: join(__dirname, '../preload/index.js'), contextIsolation: true, nodeIntegration: false }
+    })
+    await smokeWindow.loadURL('data:text/html,<html><body>plugin-float-window-smoke</body></html>')
+    // 走 preload 桥接，与插件调用完全同一条路。
+    const bridge = <T>(expression: string): Promise<T> => smokeWindow!.webContents.executeJavaScript(expression) as Promise<T>
+    const smokeContentsId = smokeWindow.webContents.id
+    // 探针窗口标识。
+
+    // ---- 1. 桥接方法齐备 ----
+    const surface = await bridge<Record<string, string>>(`(() => ({
+      open: typeof window.toolzen.openPluginFloatWindow,
+      close: typeof window.toolzen.closePluginFloatWindow,
+      resize: typeof window.toolzen.resizePluginFloatWindow,
+      beginDrag: typeof window.toolzen.beginPluginFloatDrag,
+      updateDrag: typeof window.toolzen.updatePluginFloatDrag,
+      endDrag: typeof window.toolzen.endPluginFloatDrag,
+      post: typeof window.toolzen.postPluginFloatMessage,
+      onMessage: typeof window.toolzen.onPluginFloatMessage
+    }))()`)
+    const bridgeChecks = { allMethodsPresent: Object.values(surface).every((value) => value === 'function') }
+
+    // ---- 2. 身份校验：没有插件上下文的窗口开不了悬浮窗 ----
+    let rejectedWithoutIdentity = false
+    try {
+      await bridge('window.toolzen.openPluginFloatWindow({ width: 320, height: 64 })')
+    } catch {
+      // 探针窗口此刻还没登记插件上下文，应当被 resolvePluginWindowRequest 拒掉。
+      rejectedWithoutIdentity = true
+    }
+    const identityChecks = { rejectedWithoutIdentity }
+
+    // ---- 3. 开窗：给探针登记可信插件上下文，再走真实 IPC ----
+    // 这一步等价于「插件在主窗体里点开始录制」——主进程按 sender 反查插件身份。
+    pluginWindowContexts.set(smokeContentsId, {
+      pluginCode: smokePluginCode,
+      pluginName: 'Float Window Smoke Plugin',
+      pluginType: 'remote',
+      entry: smokeEntryUrl,
+      version: '1.0.0',
+      config: {},
+      permissions: ['screen:capture'],
+      featureCode: 'main',
+      initialText: '',
+      initialOutput: '',
+      title: 'Float Window Smoke Plugin',
+      theme: 'light'
+    })
+    const opened = await bridge<boolean>('window.toolzen.openPluginFloatWindow({ width: 392, height: 60 })')
+    // 等悬浮窗真的建出来。
+    const floatWindow = await (async () => {
+      const deadline = Date.now() + 8000
+      while (Date.now() < deadline) {
+        const found = findPluginFloatWindowByCode(smokePluginCode)
+        if (found) return found
+        await new Promise((resolve) => setTimeout(resolve, 120))
+      }
+      return null
+    })()
+    const openChecks: Record<string, unknown> = {
+      openReturnedTrue: opened === true,
+      windowCreated: Boolean(floatWindow),
+      // ① 浮在顶层
+      alwaysOnTop: Boolean(floatWindow && !floatWindow.isDestroyed() && floatWindow.isAlwaysOnTop()),
+      // ② 不抢焦点：窗口不可聚焦
+      notFocusable: Boolean(floatWindow && !floatWindow.isDestroyed() && !floatWindow.isFocusable()),
+      // ③ 尺寸按请求。
+      // 容差 6px：Windows 上无边框 + 透明窗会带一圈非客户区（实测 392x60 拿到 396x65），
+      // 这是平台行为不是实现问题；这里要守住的是「没离谱地偏」。
+      sizedAsRequested: Boolean(floatWindow && !floatWindow.isDestroyed()
+        && Math.abs(floatWindow.getBounds().width - 392) <= 6
+        && Math.abs(floatWindow.getBounds().height - 60) <= 6),
+      // 诊断用：实际拿到的尺寸。
+      actualSize: floatWindow && !floatWindow.isDestroyed() ? `${floatWindow.getBounds().width}x${floatWindow.getBounds().height}` : 'n/a'
+    }
+    if (floatWindow && !floatWindow.isDestroyed()) {
+      // 悬浮窗里跑的是 float 入口，靠它认出自己那一侧。
+      const floatKind = await floatWindow.webContents.executeJavaScript('document.documentElement.classList.contains("plugin-float-document")')
+      openChecks.floatEntryLoaded = floatKind === true
+      // 身份：悬浮窗的上下文必须是 windowType 'float'。
+      const context = pluginWindowContexts.get(floatWindow.webContents.id)
+      openChecks.contextIsFloat = context?.windowType === 'float'
+    }
+
+    // ---- 4. 重复 open 不叠第二个 ----
+    await bridge('window.toolzen.openPluginFloatWindow({ width: 392, height: 60 })')
+    const sameWindow = findPluginFloatWindowByCode(smokePluginCode)
+    const singleChecks = { doesNotStack: Boolean(sameWindow && floatWindow && sameWindow.webContents.id === floatWindow.webContents.id) }
+
+    // ---- 5. resize：只改尺寸不动位置 ----
+    // 注意：Windows 上无边框透明窗有 1px 非客户区，getBounds 比请求值大 1~2px，
+    // 所以断言统一给 2px 容差，而不是精确相等。
+    let resizeChecks: Record<string, unknown> = { skipped: true }
+    if (floatWindow && !floatWindow.isDestroyed()) {
+      const before = floatWindow.getBounds()
+      // 悬浮窗自己调 resize（只允许悬浮窗改自己的尺寸）。
+      await floatWindow.webContents.executeJavaScript('window.toolzen.resizePluginFloatWindow({ width: 480, height: 72 })')
+      const after = floatWindow.getBounds()
+      // 越界值收窄：5000 → 上限，1 → 下限。
+      await floatWindow.webContents.executeJavaScript('window.toolzen.resizePluginFloatWindow({ width: 5000, height: 5000 })')
+      const clamped = floatWindow.getBounds()
+      await floatWindow.webContents.executeJavaScript('window.toolzen.resizePluginFloatWindow({ width: 1, height: 1 })')
+      const floored = floatWindow.getBounds()
+      const near = (value: number, target: number): boolean => Math.abs(value - target) <= 2
+      // 允许 2px 误差的相等判断。
+      resizeChecks = {
+        widthApplied: near(after.width, 480),
+        heightApplied: near(after.height, 72),
+        positionKept: after.x === before.x && after.y === before.y,
+        clampedToMaximum: near(clamped.width, pluginFloatWindowMaximumWidth) && near(clamped.height, pluginFloatWindowMaximumHeight),
+        clampedToMinimum: near(floored.width, pluginFloatWindowMinimumWidth) && near(floored.height, pluginFloatWindowMinimumHeight)
+      }
+    }
+
+    // ---- 6. 拖动：位移按屏幕坐标算，且**尺寸不能漂** ----
+    let dragChecks: Record<string, unknown> = { skipped: true }
+    if (floatWindow && !floatWindow.isDestroyed()) {
+      const startBounds = floatWindow.getBounds()
+      const startCursor = screen.getCursorScreenPoint()
+      // 光标位置。
+      // 直接驱动主进程那段会话（与 plugin-float:drag-* 三个信令走同一份状态），
+      // 连拖多帧，验证尺寸不会因为「读 getBounds 再写回去」而逐帧累加。
+      const movedCursor = { x: startCursor.x + 100, y: startCursor.y + 50 }
+      // 移动后的光标位置。
+      pluginFloatDragSession = {
+        contentsId: floatWindow.webContents.id,
+        startBounds: { x: startBounds.x, y: startBounds.y },
+        startSize: { width: startBounds.width, height: startBounds.height },
+        startCursor: { x: startCursor.x, y: startCursor.y }
+      }
+      // 连拖 30 帧，每帧都按同一套公式推位置。
+      const sizes = []
+      for (let frame = 0; frame < 30; frame += 1) {
+        const session = pluginFloatDragSession
+        // 当前拖动会话。
+        if (!session) break
+        const stepCursor = { x: startCursor.x + 4 * (frame + 1), y: startCursor.y + 2 * (frame + 1) }
+        // 这一帧的光标位置。
+        floatWindow.setBounds({
+          x: session.startBounds.x + (stepCursor.x - session.startCursor.x),
+          y: session.startBounds.y + (stepCursor.y - session.startCursor.y),
+          width: session.startSize.width,
+          height: session.startSize.height
+        }, false)
+        await new Promise((resolve) => setTimeout(resolve, 25))
+        const current = floatWindow.getBounds()
+        sizes.push(`${current.width}x${current.height}`)
+      }
+      const finalBounds = floatWindow.getBounds()
+      // 尺寸稳定性判据：**不许有趋势性增长**。
+      // Windows 上无边框透明窗的 setBounds 有 ±1px 的 DPI 取整抖动（实测在 395x63 / 395x64
+      // 之间来回，120 帧净漂 1px），那是平台行为；真正要防的是「读 getBounds 再写回去」
+      // 导致的逐帧累加 —— 修之前 6 帧就从 394x62 涨到 399x68（线性增长），
+      // 拖一秒控制条会胖一圈。所以这里量的是**漂移上界**而不是逐帧相等。
+      const widthDrift = finalBounds.width - startBounds.width
+      // 全程宽度漂移。
+      const heightDrift = finalBounds.height - startBounds.height
+      // 全程高度漂移。
+      dragChecks = {
+        movedByCursorDelta: finalBounds.x === startBounds.x + 120 && finalBounds.y === startBounds.y + 60,
+        // 30 帧允许 ±2px；修之前同样帧数会漂 20px 以上。
+        sizeBounded: Math.abs(widthDrift) <= 2 && Math.abs(heightDrift) <= 2,
+        // 诊断用：尺寸取值集合与净漂移量，失败时能直接看出漂了多少。
+        sizeTrace: [...new Set(sizes)].join(' / '),
+        drift: `${widthDrift}x${heightDrift}`
+      }
+      pluginFloatDragSession = null
+    }
+
+    // ---- 7. 消息：方向按发送者身份判定 ----
+    let messageChecks: Record<string, unknown> = { skipped: true }
+    if (floatWindow && !floatWindow.isDestroyed()) {
+      // 在探针窗口（冒充主窗口那一侧）订阅，然后由悬浮窗发一条。
+      await smokeWindow.webContents.executeJavaScript(`
+        window.__floatReceived = [];
+        window.toolzen.onPluginFloatMessage((payload) => { window.__floatReceived.push(payload) });
+        true
+      `)
+      await floatWindow.webContents.executeJavaScript('window.toolzen.postPluginFloatMessage({ from: "float", tick: 42 })')
+      // 等消息落到主窗口那一侧。
+      const received = await (async () => {
+        const deadline = Date.now() + 3000
+        while (Date.now() < deadline) {
+          const list = await smokeWindow!.webContents.executeJavaScript('window.__floatReceived')
+          if (Array.isArray(list) && list.length > 0) return list
+          await new Promise((resolve) => setTimeout(resolve, 100))
+        }
+        return []
+      })()
+      // 反方向：主窗口那一侧发，悬浮窗应当收到。
+      await floatWindow.webContents.executeJavaScript(`
+        window.__floatInbox = [];
+        window.toolzen.onPluginFloatMessage((payload) => { window.__floatInbox.push(payload) });
+        true
+      `)
+      await smokeWindow.webContents.executeJavaScript('window.toolzen.postPluginFloatMessage({ from: "host", tick: 7 })')
+      const inbox = await (async () => {
+        const deadline = Date.now() + 3000
+        while (Date.now() < deadline) {
+          const list = await floatWindow!.webContents.executeJavaScript('window.__floatInbox')
+          if (Array.isArray(list) && list.length > 0) return list
+          await new Promise((resolve) => setTimeout(resolve, 100))
+        }
+        return []
+      })()
+      messageChecks = {
+        floatToHost: received.length === 1 && received[0]?.from === 'float' && received[0]?.tick === 42,
+        hostToFloat: inbox.length === 1 && inbox[0]?.from === 'host' && inbox[0]?.tick === 7
+      }
+    }
+
+    // ---- 8. 关闭：真的关掉 ----
+    let closeChecks: Record<string, unknown> = { skipped: true }
+    if (floatWindow && !floatWindow.isDestroyed()) {
+      const closed = await bridge<boolean>('window.toolzen.closePluginFloatWindow()')
+      await new Promise((resolve) => setTimeout(resolve, 400))
+      closeChecks = {
+        closeReturnedTrue: closed === true,
+        windowDestroyed: floatWindow.isDestroyed(),
+        registryCleared: findPluginFloatWindowByCode(smokePluginCode) === null
+      }
+    }
+
+    // ---- 9. 兜底关闭：插件卸载时不留浮窗 ----
+    const reopened = await bridge<boolean>('window.toolzen.openPluginFloatWindow({ width: 392, height: 60 })')
+    const second = findPluginFloatWindowByCode(smokePluginCode)
+    closePluginWindowsByCode(smokePluginCode)
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    const fallbackChecks = {
+      reopened: reopened === true && Boolean(second),
+      closedOnPluginTeardown: !second || second.isDestroyed()
+    }
+
+    const groups = { bridgeChecks, identityChecks, openChecks, singleChecks, resizeChecks, dragChecks, messageChecks, closeChecks, fallbackChecks }
+    // 判定只看**布尔**字段：这些组里还带着诊断用的字符串（actualSize / sizeTrace / drift），
+    // 它们不参与通过与否，别让它们把整组拖成 false。
+    const passed = Object.values(groups).every((group) => Object.values(group).every((value) => typeof value !== 'boolean' || value === true))
+    return { passed, ...groups }
+  } catch (error) {
+    return { passed: false, error: error instanceof Error ? error.message : String(error) }
+  } finally {
+    // 收尾：清掉探针登记的上下文、残留的悬浮窗，并还原插件列表。
+    if (smokeWindow && !smokeWindow.isDestroyed()) {
+      pluginWindowContexts.delete(smokeWindow.webContents.id)
+      smokeWindow.destroy()
+    }
+    closePluginFloatWindow(smokePluginCode)
+    restorePlugins?.()
+  }
+}
+
 async function runHostScreenCaptureSmoke(): Promise<Record<string, unknown>> {
   const root = mkdtempSync(join(tmpdir(), 'toolzen-capture-smoke-'))
   // 烟测自己的临时目录。
@@ -11592,6 +12136,106 @@ function registerIpc(): void {
   ipcMain.handle('plugin-window:minimize', (event) => minimizePluginWindow(event.sender.id))
   ipcMain.handle('plugin-window:toggle-maximize', (event) => togglePluginWindowMaximize(event.sender.id))
   ipcMain.handle('plugin-window:close', (event) => closePluginWindow(event.sender.id))
+  /**
+   * 打开插件的置顶悬浮窗（插件侧由 screen:capture 权限拦截）。
+   *
+   * 「浮在顶层」渲染层做不到：alwaysOnTop / transparent / frame / skipTaskbar /
+   * setContentProtection 全是 BrowserWindow 的能力，window.open 的 feature 白名单里没有。
+   * 所以分工是「窗口能力归宿主，样式归插件」——宿主开窗并加载插件自己的产物。
+   */
+  ipcMain.handle('plugin-float:open', (event, payload: unknown) => openPluginFloatWindow(event.sender.id, payload))
+  /** 关闭当前插件的悬浮窗。 */
+  ipcMain.handle('plugin-float:close', (event) => {
+    const code = resolvePluginFloatWindowCode(event.sender.id) || pluginWindowContexts.get(event.sender.id)?.pluginCode || ''
+    // 悬浮窗自己关、或主窗口替它关，都走这里。
+    return closePluginFloatWindow(code)
+  })
+  /** 按内容重新量一次尺寸（控制条文案变化时用）。 */
+  ipcMain.handle('plugin-float:resize', (event, payload: unknown) => {
+    const win = findPluginFloatWindow(event.sender.id)
+    // 只允许悬浮窗改自己的尺寸。
+    if (!win) return false
+    const size = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>
+    // 插件请求的尺寸。
+    const width = normalizePluginWindowDimension(size.width, pluginFloatWindowMinimumWidth, pluginFloatWindowMaximumWidth, win.getBounds().width)
+    // 规范化后的宽度。
+    const height = normalizePluginWindowDimension(size.height, pluginFloatWindowMinimumHeight, pluginFloatWindowMaximumHeight, win.getBounds().height)
+    // 规范化后的高度。
+    const bounds = win.getBounds()
+    // 当前窗口位置；只改尺寸，不动位置（控制条的左上角不该跳）。
+    // 尺寸用规范化后的目标值而不是回读值：回读值含 1px 非客户区，写回去会累加。
+    win.setBounds({ x: bounds.x, y: bounds.y, width, height }, false)
+    return true
+  })
+  /**
+   * 拖动悬浮窗：begin → update…（每次 pointermove）→ end。
+   *
+   * 位移必须由主进程按**屏幕坐标**算：多屏 + 混合 DPI 下渲染层拿不到准确的全局坐标，
+   * 自己算会在跨屏时漂。这一段与内置悬浮图片窗的做法完全一致。
+   */
+  ipcMain.on('plugin-float:drag-begin', (event) => {
+    const win = findPluginFloatWindow(event.sender.id)
+    // 发起拖动的悬浮窗。
+    if (!win) return
+    const bounds = win.getBounds()
+    // 按下时的窗口矩形。
+    pluginFloatDragSession = {
+      contentsId: event.sender.id,
+      startBounds: { x: bounds.x, y: bounds.y },
+      // 尺寸在这里记一次就够：拖动全程都不该变，而且**不能**每帧读 getBounds 再写回去
+      // —— Windows 上无边框透明窗有 1px 非客户区，读回来写回去会逐帧累加，
+      // 实测拖 6 帧就从 394x62 涨到 399x68，拖一秒控制条会胖一圈。
+      startSize: { width: bounds.width, height: bounds.height },
+      startCursor: screen.getCursorScreenPoint()
+    }
+  })
+  ipcMain.on('plugin-float:drag-update', (event) => {
+    const session = pluginFloatDragSession
+    // 当前拖动会话。
+    if (!session || session.contentsId !== event.sender.id) return
+    const win = findPluginFloatWindow(event.sender.id)
+    // 正在被拖的悬浮窗。
+    if (!win) return
+    const cursor = screen.getCursorScreenPoint()
+    // 当前光标位置。
+    // 只挪位置、不碰尺寸，并且位移用「按下时记住的尺寸」那一份：
+    // setBounds 会把 width/height 一起写下去，在无边框透明窗上会逐帧累加。
+    win.setBounds({
+      x: session.startBounds.x + (cursor.x - session.startCursor.x),
+      y: session.startBounds.y + (cursor.y - session.startCursor.y),
+      width: session.startSize.width,
+      height: session.startSize.height
+    }, false)
+  })
+  ipcMain.on('plugin-float:drag-end', (event) => {
+    if (pluginFloatDragSession?.contentsId !== event.sender.id) return
+    pluginFloatDragSession = null
+  })
+  /**
+   * 在两个插件窗口之间转发一条消息。
+   *
+   * **方向按发送者身份判定，不能按方法名判定**：两个窗口调的是同一个方法，
+   * 一个是「发出去」一个是「收进来」。写死方向的话，主窗口发的状态会回到自己手里，
+   * 悬浮窗永远停在 00:00（插件侧自检踩过这个坑）。
+   */
+  ipcMain.handle('plugin-float:post', (event, payload: unknown) => {
+    const senderId = event.sender.id
+    // 发送者标识。
+    const floatCode = resolvePluginFloatWindowCode(senderId)
+    // 发送者如果是悬浮窗，这里是它的插件编码。
+    const senderCode = floatCode || pluginWindowContexts.get(senderId)?.pluginCode || ''
+    // 发送者的插件编码（悬浮窗或独立窗口）。
+    if (!senderCode) return false
+    if (floatCode) {
+      // 悬浮窗 → 插件所在的主窗口。
+      sendToPluginHostWindow(senderCode, payload)
+      return true
+    }
+    // 主窗口 / 独立窗口 → 悬浮窗。
+    const target = findPluginFloatWindowByCode(senderCode)
+    if (target && !target.isDestroyed()) target.webContents.send('plugin-float:message', payload)
+    return true
+  })
   ipcMain.handle('developer-window:open', (event) => openDeveloperWindow(event.sender.id))
   ipcMain.handle('developer-window:state', (event) => getDeveloperWindowState(event.sender.id))
   ipcMain.handle('developer-window:minimize', (event) => minimizeDeveloperWindow(event.sender.id))

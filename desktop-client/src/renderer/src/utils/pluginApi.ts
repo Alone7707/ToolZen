@@ -249,6 +249,47 @@ export type ToolZenPluginApi = {
    */
   holdSessionReset: (held: boolean) => Promise<boolean>
   /**
+   * 置顶悬浮窗：在所有应用之上开一个小窗，加载**本插件自己的产物**。需要 `screen:capture`。
+   *
+   * 用途是录屏期间的控制条这类「要浮在桌面最上层、不在任务栏、还要盖得住别的应用」的界面。
+   * 分工是**窗口能力归宿主、样式归插件**：宿主负责置顶 / 透明无边框 / 不进任务栏 /
+   * 拖动跟手 / 排除自身采集，插件在自己的产物里渲染那条控制条。
+   *
+   * 悬浮窗里跑的是同一份插件代码，靠 `api.getWindowType() === 'float'` 认出自己那一侧，
+   * 只渲染控制条而不是完整界面；两个窗口之间用 `api.postFloatMessage` / `api.onFloatMessage` 通信。
+   */
+  floatWindow: {
+    /**
+     * 打开悬浮窗（同一插件同时只留一个，重复调用会把它拎到前面）。
+     *
+     * 默认 `excludeFromCapture: true` —— **不允许这个窗口出现在屏幕录制里**。
+     * 不做这件事的话，用户录完会发现录像里有一条控制条在飘，而且永久留在成品里。
+     */
+    open: (options?: PluginFloatWindowOptions) => Promise<boolean>
+    /** 关闭悬浮窗。停止任务时必须真的关掉，否则屏幕上会永久留一条浮着的窗口。 */
+    close: () => Promise<boolean>
+    /** 按内容重新量一次尺寸；只改尺寸不动位置。 */
+    resize: (size: { width: number; height: number }) => Promise<boolean>
+    /**
+     * 拖动三个信令：按下 → 拖动中（每次 pointermove）→ 抬手。
+     *
+     * 位移由宿主按**屏幕坐标**算：多屏 + 混合 DPI 下渲染层拿不到准确的全局坐标，
+     * 自己算会在跨屏时漂。
+     */
+    beginDrag: () => void
+    updateDrag: () => void
+    endDrag: () => void
+  }
+  /**
+   * 发一条消息给「另一个」插件窗口。需要 `screen:capture`。
+   *
+   * 方向由宿主按发送者身份判定：主窗口发出去 → 悬浮窗收到；悬浮窗发出去 → 主窗口收到。
+   * 两个窗口调的是同一个方法，插件不用自己判断方向。
+   */
+  postFloatMessage: (payload: unknown) => Promise<boolean>
+  /** 接收另一个插件窗口发来的消息；返回取消函数。需要 `screen:capture`。 */
+  onFloatMessage: (callback: (payload: unknown) => void) => () => void
+  /**
    * 网络能力。需要 network:fetch。
    *
    * 与浏览器 fetch 同名同形，区别是请求由宿主主进程发出，因此不受同源策略约束——
@@ -351,7 +392,13 @@ export type ToolZenPluginApi = {
   /** 读取安装时保存的插件配置副本。 */
   getPluginConfig: <T extends Record<string, unknown> = Record<string, unknown>>() => T
   /** 读取当前插件窗口类型。 */
-  getWindowType: () => 'main' | 'detach'
+  /**
+   * 当前插件实例跑在哪种窗口里：主窗体 `'main'`、独立窗口 `'detach'`、置顶悬浮窗 `'float'`。
+   *
+   * 悬浮窗里跑的是同一份插件代码，靠它认出自己那一侧只渲染控制条。
+   * 不需要权限：它只是读自己的窗口类型。
+   */
+  getWindowType: () => 'main' | 'detach' | 'float'
   /** 读取应用名称。 */
   getAppName: () => Promise<string>
   /** 读取应用版本。 */
@@ -437,6 +484,13 @@ export function createPluginApiContext(options: {
   getPlatform?: () => string
   isDev?: boolean
   closeCurrentPlugin?: () => void
+  /**
+   * 本插件实例所在的窗口形态。
+   *
+   * 主窗体与独立窗口靠 `closeCurrentPlugin` 推断，悬浮窗必须显式给 'float'——
+   * 插件靠 `getWindowType()` 区分「我该渲染完整界面还是那条控制条」。
+   */
+  windowType?: 'main' | 'detach' | 'float'
   onSubtitleChange?: (text: string) => void
   onToast?: (message: string, durationMs?: number) => void
   /**
@@ -736,6 +790,61 @@ export function createPluginApiContext(options: {
       }
     },
     holdSessionReset: async (held) => setSessionHold(Boolean(held)),
+    floatWindow: {
+      open: async (windowOptions = {}) => {
+        if (!hasPermission(SCREEN_CAPTURE_PERMISSION) || !window.toolzen?.openPluginFloatWindow) return false
+        return Boolean(await window.toolzen.openPluginFloatWindow(windowOptions))
+      },
+      close: async () => {
+        if (!hasPermission(SCREEN_CAPTURE_PERMISSION) || !window.toolzen?.closePluginFloatWindow) return false
+        return Boolean(await window.toolzen.closePluginFloatWindow())
+      },
+      resize: async (size) => {
+        if (!hasPermission(SCREEN_CAPTURE_PERMISSION) || !window.toolzen?.resizePluginFloatWindow) return false
+        const width = Number(size?.width)
+        // 请求的宽度。
+        const height = Number(size?.height)
+        // 请求的高度。
+        // 非有限值直接回绝：宿主那边虽然也会收窄，但没必要为一次无意义的调用走一趟 IPC。
+        if (!Number.isFinite(width) || !Number.isFinite(height)) return false
+        return Boolean(await window.toolzen.resizePluginFloatWindow({ width, height }))
+      },
+      beginDrag: () => {
+        if (!hasPermission(SCREEN_CAPTURE_PERMISSION)) return
+        window.toolzen?.beginPluginFloatDrag?.()
+      },
+      updateDrag: () => {
+        if (!hasPermission(SCREEN_CAPTURE_PERMISSION)) return
+        window.toolzen?.updatePluginFloatDrag?.()
+      },
+      endDrag: () => {
+        if (!hasPermission(SCREEN_CAPTURE_PERMISSION)) return
+        window.toolzen?.endPluginFloatDrag?.()
+      }
+    },
+    postFloatMessage: async (payload) => {
+      if (!hasPermission(SCREEN_CAPTURE_PERMISSION) || !window.toolzen?.postPluginFloatMessage) return false
+      return Boolean(await window.toolzen.postPluginFloatMessage(payload))
+    },
+    onFloatMessage: (callback) => {
+      // 没权限 / 宿主不支持时回一个空的取消函数，插件照样能安全调用与清理。
+      if (!hasPermission(SCREEN_CAPTURE_PERMISSION) || typeof callback !== 'function' || !window.toolzen?.onPluginFloatMessage) {
+        return () => undefined
+      }
+      const remove = window.toolzen.onPluginFloatMessage((payload) => {
+        try {
+          callback(payload)
+        } catch (error) {
+          console.error('[plugin:' + pluginCode + '] onFloatMessage 回调异常', error)
+        }
+      })
+      // 跟着插件实例走：插件退出时自动退订，插件不必在 onPluginOut 里收尾。
+      bridgeCleanupCallbacks.add(remove)
+      return () => {
+        bridgeCleanupCallbacks.delete(remove)
+        remove()
+      }
+    },
     network: {
       // 权限门在这里：声明过 network:fetch 才放行，具体实现与内置插件共用一份。
       fetch: createHostNetworkFetch(() => hasPermission('network:fetch'))
@@ -898,7 +1007,7 @@ export function createPluginApiContext(options: {
       type: options.pluginType || 'remote'
     }),
     getPluginConfig: <T extends Record<string, unknown> = Record<string, unknown>>() => ({ ...(options.pluginConfig || {}) } as T),
-    getWindowType: () => options.closeCurrentPlugin ? 'detach' : 'main',
+    getWindowType: () => options.windowType || (options.closeCurrentPlugin ? 'detach' : 'main'),
     getAppName: async () => String(await window.toolzen?.getAppName?.() || 'ToolZen'),
     getAppVersion: async () => String(await window.toolzen?.getAppVersion?.() || ''),
     getPlatform: () => options.getPlatform?.() || window.toolzen?.getPlatform?.() || navigator.platform,

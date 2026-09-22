@@ -409,7 +409,7 @@ const permissionDescriptions: Record<string, string> = {
   'file:dialog': '打开系统文件选择或保存对话框',
   'file:read': '读取文件信息（名称、大小、修改时间）',
   'file:write': '重命名与写入文件（仅限用户交给插件的文件）',
-  'screen:capture': '录屏与窗口采集（枚举屏幕窗口、采集画面与系统声音）'
+  'screen:capture': '录屏与窗口采集（枚举屏幕窗口、采集画面与系统声音、录制期置顶悬浮控制窗）'
 }
 
 /**

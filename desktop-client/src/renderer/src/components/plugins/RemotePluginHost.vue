@@ -23,6 +23,13 @@ const props = defineProps<{
   dark?: boolean
   /** 是否运行在已分离的独立插件窗口中。 */
   detached?: boolean
+  /**
+   * 本实例所在的窗口形态；缺省时按 detached 推断。
+   *
+   * 置顶悬浮窗必须显式传 'float'：插件靠 `getWindowType()` 认出自己那一侧，
+   * 只渲染控制条而不是完整界面。
+   */
+  windowType?: 'main' | 'detach' | 'float'
 }>()
 
 const emit = defineEmits<{
@@ -59,6 +66,8 @@ const apiContext = computed<PluginApiContext | null>(() => {
     pluginName: props.pluginName,
     pluginVersion: props.version,
     pluginType: props.pluginType,
+    // 窗口形态：悬浮窗显式给 'float'，独立窗口按 detached 推断，其余是主窗体。
+    windowType: props.windowType || (props.detached ? 'detach' : 'main'),
     pluginConfig: props.config,
     permissions: props.permissions,
     getEnterAction: () => resolvedEnterAction.value,

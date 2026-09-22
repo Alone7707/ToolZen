@@ -914,6 +914,20 @@ function createBrowserApi(): ToolZenApi {
     selectScreenRegion: async () => null,
     regionSelectDone: async () => false,
     regionSelectCancel: async () => false,
+    /**
+     * 浏览器预览里没有主进程窗口能力，置顶悬浮窗如实回「不支持」。
+     *
+     * 不假装成功：插件据此退回「插件窗口内的控制条」，而不是以为开出了悬浮窗、
+     * 结果用户屏幕上什么都没有。
+     */
+    openPluginFloatWindow: async () => false,
+    closePluginFloatWindow: async () => false,
+    resizePluginFloatWindow: async () => false,
+    beginPluginFloatDrag: () => undefined,
+    updatePluginFloatDrag: () => undefined,
+    endPluginFloatDrag: () => undefined,
+    postPluginFloatMessage: async () => false,
+    onPluginFloatMessage: () => () => undefined,
     /** Browser preview has no native system beep. */
     shellBeep: async () => false,
     /** Browser preview opens external HTTP(S) links in a new tab. */

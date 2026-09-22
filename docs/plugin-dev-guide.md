@@ -283,6 +283,12 @@ setup(props) {
 | `api.capture.getStream({ sourceId, audio?, fps? })` | — | 按源取流，返回 `MediaStream`；需 `screen:capture`。**必须在用户手势里调用**（规范要求 transient user activation，且文档要处于聚焦状态）。`audio.speaker` 请求系统声音 |
 | `api.systemPreferences.getMediaAccessStatus(type)` | — | 查 `'screen'` / `'microphone'` / `'camera'` 的系统级权限状态，用于给出「去系统设置授权」这种可操作提示；需 `screen:capture` |
 | `api.overlay.selectRegion()` | — | 在**真实桌面**上开一层透明置顶覆盖层让用户框选，返回 DIP 屏幕坐标矩形（取消为 `null`）；需 `screen:capture` |
+| `api.floatWindow.open({ width, height, excludeFromCapture?, showInactive?, persistPosition? })` | — | 在**所有应用之上**开一个小窗并加载插件自己的产物；需 `screen:capture`。同一插件只留一个，重复调用会把它拎到前面 |
+| `api.floatWindow.close()` | — | 关闭悬浮窗；需 `screen:capture`。**停止任务时必须真的调到**，否则屏幕上会永久留一条浮着的窗口 |
+| `api.floatWindow.resize({ width, height })` | — | 按内容重新量一次尺寸，只改尺寸不动位置；需 `screen:capture` |
+| `api.floatWindow.beginDrag/updateDrag/endDrag()` | — | 拖动悬浮窗的三个信令；位移由宿主按屏幕坐标算（多屏混合 DPI 下渲染层算不准）；需 `screen:capture` |
+| `api.postFloatMessage(payload)` / `api.onFloatMessage(cb)` | — | 插件两个窗口之间的消息通道；方向由宿主按发送者身份判定；需 `screen:capture` |
+| `api.getWindowType()` | — | `'main'` / `'detach'` / `'float'`；悬浮窗里靠它认出自己那一侧；**不需要权限** |
 | `api.holdSessionReset(held)` | — | 阻止主窗口隐藏后的会话重置：主窗口收起 30 秒后插件页默认会被卸载，后台任务会断。开始任务 hold、结束 release；窗口关闭时宿主自动释放；**不需要权限** |
 | `api.hideMainWindowKeepAlive(hold?)` | — | 「收起窗口但别卸载我」一次搞定（等价 `holdSessionReset(true)` + `hideMainWindow()`）；**不需要权限** |
 
