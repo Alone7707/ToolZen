@@ -66,9 +66,12 @@ ADMIN_USERNAME=admin
 ADMIN_PASSWORD=
 ADMIN_EMAIL=admin@example.com
 
-# 浏览器跨域来源白名单；官网和后台部署在 https://www.toolzen.top，API 部署在 https://api.toolzen.top
+# 浏览器跨域来源白名单；官网和后台部署在 https://toolzen.top 与 https://www.toolzen.top，
+# API 部署在 https://api.toolzen.top
 # 这里填写前端来源，不填写 API 地址本身；桌面客户端不带 Origin，不受影响
-CORS_ORIGINS=https://www.toolzen.top
+# 裸域与 www 都要列：白名单是精确字符串比较，只写 www 的话用户从裸域进来时浏览器发的
+# Origin 是 https://toolzen.top，命不中就直接不回任何 CORS 头，页面上的接口全挂
+CORS_ORIGINS=https://toolzen.top,https://www.toolzen.top
 
 # Nginx 等反代后面填 1，否则限流只能看到代理 IP，形同虚设
 TRUST_PROXY_HOPS=1
@@ -283,7 +286,7 @@ sudo journalctl -u toolzen -f
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `JWT_SECRET` | `personal_tools_secret` | **生产环境为空或等于 `change_me` / `personal_tools_secret` 时进程直接抛错退出**。后台不可改 |
-| `CORS_ORIGINS` | `https://www.toolzen.top` | 浏览器跨域白名单，填写前端来源，含协议与端口，逗号分隔。当前官网和后台来源为 `https://www.toolzen.top`，API 地址为 `https://api.toolzen.top`；不要把 API 地址作为来源填写 |
+| `CORS_ORIGINS` | `https://toolzen.top,https://www.toolzen.top` | 浏览器跨域白名单，填写前端来源，含协议与端口，逗号分隔。当前官网和后台来源为 `https://toolzen.top` 与 `https://www.toolzen.top`，API 地址为 `https://api.toolzen.top`；不要把 API 地址作为来源填写。**裸域与 www 都要列**：白名单是精确字符串比较，漏掉一个，从那个域名进来的用户就会因为响应里没有 `Access-Control-Allow-Origin` 而所有接口全挂 |
 | `TRUST_PROXY_HOPS` | `0` | 前置反代层数。反代后面不设为 ≥1，限流只会看到代理 IP |
 
 ### 5.3 限流（整节可在后台改）
@@ -603,6 +606,26 @@ Compose 默认的 `pull_policy: missing` 意思是「本地已有这个镜像就
 
 - Compose 需 v2.6+，更老的版本会忽略这一行，那就得手动 `--build`；
 - 确认镜像是否真的更新了，看 `docker compose images` 的 `IMAGE ID` 有没有变，或 `docker compose logs server | head` 里的启动时间。
+
+### 8.4 跨域白名单漏一个域名，那个域名下的接口会全挂（看起来像部署坏了）
+
+`CORS_ORIGINS` 是**精确字符串比较**（`server/src/main.ts` 里 `allowlist.includes(normalized)`），不做任何等价归并。所以 `https://toolzen.top` 与 `https://www.toolzen.top` 是**两条独立条目**，少写哪一条，从那个域名进来的用户就会：
+
+- 所有接口返回的响应里**没有 `Access-Control-Allow-Origin` 头**（服务端仍回 200，只是浏览器拒绝把响应交给页面）；
+- 控制台只报 `blocked by CORS policy: No 'Access-Control-Allow-Origin' header is present`，
+  以及 `net::ERR_FAILED`——**完全看不出是配置问题**，很容易误判成「部署坏了」「API 挂了」；
+- 带 `Origin` 的预检（`OPTIONS`）同样被拒，登录页这类先发预检的接口连真实请求都发不出去。
+
+排查手法（直接问服务端要头，别猜）：
+
+```bash
+# 该来源应当回一行 access-control-allow-origin: https://toolzen.top
+curl -sI -H 'Origin: https://toolzen.top' https://api.toolzen.top/api/app/site | grep -i access-control
+```
+
+修法：在后台「系统设置 → 网络 → 允许的跨域来源」里把两个域都列上（逗号分隔，改完立刻生效、不用重建容器），
+或改根 `.env` 的 `CORS_ORIGINS` 后重启。仓库里的 compose 默认值与两份 `.env.example` 已同时列全，
+`pnpm smoke:server`（逐条验白名单 + 预检）与 `pnpm smoke:docker-config`（验配置模板）都有对应断言。
 
 ---
 

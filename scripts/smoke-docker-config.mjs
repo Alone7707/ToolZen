@@ -1,4 +1,4 @@
-﻿import { readFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 
 function assert(condition, message) {
   if (!condition) throw new Error(message)
@@ -27,6 +27,23 @@ for (const key of ['ADMIN_USERNAME', 'ADMIN_PASSWORD', 'ADMIN_SEED_ENABLED']) {
 // 带外管理员机制已拆除，权限来源只有库内 role 一处。这行回来就意味着又多了一条不写库的提权旁路。
 assert(!composeFile.includes('STORE_ADMIN_USER_IDS'), 'the out-of-band admin list was removed; admin rights now come from the users table only')
 assert(composeFile.includes('CORS_ORIGINS:'), 'compose must pass CORS_ORIGINS')
+// 回归护栏：跨域白名单是精确字符串比较，官网的裸域与 www 是**两条**条目。
+// 线上出过事故：只配了 https://www.toolzen.top，用户从 https://toolzen.top 进来时
+// 浏览器发的 Origin 命不中，服务端一个 CORS 头都不回，页面接口全挂，控制台只报
+// 「Access-Control-Allow-Origin 头缺失」，看起来像部署坏了。少一个域不会有任何提示，
+// 所以在这里把两个都钉住。注意比对的是**默认值**（${CORS_ORIGINS:-…} 里那一份）。
+// 值带逗号，建议写成带引号的字符串；这里两种写法都收，只要求解析出的条目齐全。
+const composeCorsDefault = /CORS_ORIGINS: "?\$\{CORS_ORIGINS:-([^}"]*)\}"?/.exec(composeFile)
+// compose 里 CORS_ORIGINS 的默认值。
+assert(composeCorsDefault, 'compose must give CORS_ORIGINS a default value')
+const composeCorsOrigins = composeCorsDefault[1].split(',').map((item) => item.trim())
+// 默认值拆出来的来源列表。
+for (const origin of ['https://toolzen.top', 'https://www.toolzen.top']) {
+  assert(
+    composeCorsOrigins.includes(origin),
+    `compose CORS_ORIGINS default must list ${origin} (bare domain and www are separate entries; dropping one silently breaks that domain in the browser)`
+  )
+}
 assert(composeFile.includes('AUTH_RATE_LIMIT_MAX:'), 'compose must pass AUTH_RATE_LIMIT_MAX')
 // 回归护栏：镜像里没有 server/.env，SMTP 只能靠 compose 透传，漏一行等于生产环境注册不可用。
 for (const key of ['SMTP_HOST', 'SMTP_PORT', 'SMTP_USERNAME', 'SMTP_PASSWORD', 'SMTP_FROM']) {
@@ -41,6 +58,22 @@ for (const key of ['DB_SQLITE_FILE', 'DATA_DIR', 'CORS_ORIGINS', 'TRUST_PROXY_HO
 }
 // 回归护栏：SQLite 只认库文件路径，不该再出现主机 / 端口 / 账号密码这类连接参数。
 assert(!/^DB_(HOST|PORT|USERNAME|PASSWORD|DATABASE|CLIENT)=/m.test(envExample), '.env.example must not carry remote database connection settings')
+
+// 回归护栏：两份模板（根目录给 compose、server 下给裸机跑源码）都要把官网的裸域与 www 列全。
+// 模板是部署时照抄的那一份，漏一个域等于下一个新部署照样带着这个坑上线。
+for (const [label, text] of [['.env.example', readFileSync('.env.example', 'utf8')], ['server/.env.example', envExample]]) {
+  const match = /^CORS_ORIGINS=(.*)$/m.exec(text)
+  // 该模板里 CORS_ORIGINS 的示例值。
+  assert(match, label + ' must show a CORS_ORIGINS example value')
+  const origins = match[1].split(',').map((item) => item.trim()).filter(Boolean)
+  // 示例值拆出来的来源列表。
+  for (const origin of ['https://toolzen.top', 'https://www.toolzen.top']) {
+    assert(
+      origins.includes(origin),
+      `${label} 的 CORS_ORIGINS 示例必须包含 ${origin}（裸域与 www 是两条独立条目，漏一个那个域名在浏览器里就全挂）`
+    )
+  }
+}
 
 const storeSource = readFileSync('server/src/store.ts', 'utf8')
 // 商店服务源码文本。

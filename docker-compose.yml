@@ -36,7 +36,12 @@ services:
       ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@toolzen.local}
       ADMIN_SEED_ENABLED: ${ADMIN_SEED_ENABLED:-true}
       # 浏览器跨域来源白名单；桌面客户端不带 Origin，留空不影响它。
-      CORS_ORIGINS: ${CORS_ORIGINS:-https://www.toolzen.top}
+      # 裸域与 www 都要列：白名单是**精确字符串比较**，只写 www 的话用户从 https://toolzen.top
+      # 进来时浏览器发的 Origin 是裸域，命不中就直接不回任何 CORS 头，页面上的接口全挂
+      #（表现为「Access-Control-Allow-Origin 头缺失」）。
+      # 值带逗号，显式加引号：不加引号时 YAML 与 Compose 的 ${VAR:-默认值} 插值都要靠推断，
+      # 引号把这个字符串钉死，免得哪天被当成列表拆开。
+      CORS_ORIGINS: "${CORS_ORIGINS:-https://toolzen.top,https://www.toolzen.top}"
       TRUST_PROXY_HOPS: ${TRUST_PROXY_HOPS:-1}
       RATE_LIMIT_WINDOW_MS: ${RATE_LIMIT_WINDOW_MS:-60000}
       AUTH_RATE_LIMIT_MAX: ${AUTH_RATE_LIMIT_MAX:-30}

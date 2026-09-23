@@ -27,7 +27,13 @@ let baseUrl = 'http://127.0.0.1:' + port
 const timeoutMs = 30000
 // Server startup timeout.
 const allowedOrigin = 'http://localhost:5173'
-// 冒烟测试中配置的唯一跨域白名单来源。
+// 冒烟测试中配置的跨域白名单来源之一（多条来源里的第一条）。
+const allowedOriginSecond = 'https://toolzen.top'
+// 白名单里的第二条来源。**必须有第二条**：白名单是精确字符串比较，只配一条时
+// 「解析逗号分隔列表」这段代码等于没验，线上就出过「白名单只写了 www、用户从裸域进来
+// 所有接口全挂」的事故。这里刻意用「裸域 + 带 www」这组真实形状。
+const allowedOriginSecondWww = 'https://www.toolzen.top'
+// 白名单里的第三条来源，与上一条同域不同前缀，专门钉住「裸域与 www 是两条独立条目」。
 const authRateLimitMax = 40
 // 冒烟测试中认证接口的单 IP 配额：要高于主流程用掉的认证请求数，又低到能快速打满。
 // 用户生命周期那一组会反复登录（停用前后、删除前后、恢复之后各一次），把用量推到 20 以上，
@@ -135,15 +141,45 @@ async function verifySecurityHeaders() {
 /**
  * 跨域白名单：白名单内来源放行，白名单外来源不回 Access-Control-Allow-Origin，
  * 无 Origin 的桌面客户端请求不受影响。
+ *
+ * 覆盖多条来源与预检两条线，是因为线上真出过事：白名单只写了 `https://www.toolzen.top`，
+ * 用户从 `https://toolzen.top`（裸域）进来时浏览器发的 Origin 命不中，服务端一个 CORS 头
+ * 都不回，页面上的接口全挂，而控制台只报「Access-Control-Allow-Origin 头缺失」——
+ * 看起来像部署坏了，实际是配置漏写了一个域。所以这里逐条验：**列表里每一条**都要能过，
+ * 且裸域与 www 必须被当成两条独立条目（只配其中一条时另一条必须被拒）。
  */
 async function verifyCorsAllowlist() {
-  const allowed = await fetch(baseUrl + '/api/health/db', { headers: { Origin: allowedOrigin } })
-  // 白名单来源的响应。
-  assert(allowed.headers.get('access-control-allow-origin') === allowedOrigin, 'allowed origin was not echoed back')
+  // 白名单里的每一条都要放行：只验第一条的话，「解析逗号分隔列表」这段代码等于没验。
+  for (const origin of [allowedOrigin, allowedOriginSecond, allowedOriginSecondWww]) {
+    const response = await fetch(baseUrl + '/api/health/db', { headers: { Origin: origin } })
+    // 该来源的响应。
+    assert(
+      response.headers.get('access-control-allow-origin') === origin,
+      `allowlisted origin was not echoed back: ${origin} -> ${response.headers.get('access-control-allow-origin')}`
+    )
+  }
 
   const blocked = await fetch(baseUrl + '/api/health/db', { headers: { Origin: 'https://evil.example' } })
   // 白名单外来源的响应。
   assert(!blocked.headers.get('access-control-allow-origin'), 'unlisted origin must not receive CORS approval')
+
+  // 同域不同前缀是两条独立条目：只配 www 时裸域必须被拒，反之亦然。
+  // 这一条正是线上事故的形状——两个域名在前端代码里都被当成自家来源，
+  // 少配一个不会有任何提示，只会在用户那边静默失效。
+  const sibling = await fetch(baseUrl + '/api/health/db', { headers: { Origin: 'https://api.toolzen.top' } })
+  // 未列入白名单的同域兄弟来源。
+  assert(!sibling.headers.get('access-control-allow-origin'), 'a sibling subdomain must not inherit CORS approval from the allowlist')
+
+  // 预检（OPTIONS）：后台登录接口那条路走的就是它，浏览器先发预检，预检不过连请求都不发。
+  const preflight = await fetch(baseUrl + '/api/health/db', {
+    method: 'OPTIONS',
+    headers: { Origin: allowedOriginSecond, 'Access-Control-Request-Method': 'GET' }
+  })
+  // 白名单来源的预检响应。
+  assert(
+    preflight.headers.get('access-control-allow-origin') === allowedOriginSecond,
+    'preflight from an allowlisted origin must be approved (the browser sends no real request otherwise)'
+  )
 
   const native = await fetch(baseUrl + '/api/health/db')
   // 无 Origin（桌面客户端）请求的响应。
@@ -1276,7 +1312,7 @@ const serverEnv = {
   ADMIN_PASSWORD: '',
   ADMIN_EMAIL: '',
   ADMIN_SEED_ENABLED: 'true',
-  CORS_ORIGINS: allowedOrigin,
+  CORS_ORIGINS: [allowedOrigin, allowedOriginSecond, allowedOriginSecondWww].join(','),
   // 限流总开关必须确保是关着的（即不禁用限流）：本机的 server/.env.development 常年开着
   // RATE_LIMIT_DISABLED=true 方便压测，而下面的用例要的就是撞到 429，
   // 不显式钉死这一项，限流断言会在开发者机器上静默失效、只在 CI 上红。
