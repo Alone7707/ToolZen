@@ -2,6 +2,7 @@
 import { computed, defineAsyncComponent, onMounted, onUnmounted, shallowRef, watch } from 'vue'
 import { clearRemotePluginCache, exposeVueRuntimeForPlugins, loadRemotePluginComponent } from '../../utils/remotePlugins'
 import { createPluginApiContext, type PluginApiContext } from '../../utils/pluginApi'
+import { armPendingHandoff } from '../../utils/streamHandoff'
 
 const props = defineProps<{
   entryUrl: string
@@ -30,6 +31,13 @@ const props = defineProps<{
    * 只渲染控制条而不是完整界面。
    */
   windowType?: 'main' | 'detach' | 'float'
+  /**
+   * 分离时交接过来的那条流（只有独立窗口的窗口上下文里才有）。
+   *
+   * 武装之后，插件在挂载时若重新发起同一条请求，宿主会把它挂回主进程那条流（从头重放 + 继续推），
+   * 而不是再向服务商发一次；插件侧不必改任何代码就能接着出内容。
+   */
+  handoff?: PluginStreamHandoff | null
 }>()
 
 const emit = defineEmits<{
@@ -46,6 +54,9 @@ const emit = defineEmits<{
 /** 将 Vue 运行时挂到 window，供远程 ESM 插件使用。 */
 onMounted(() => {
   exposeVueRuntimeForPlugins()
+  // 分离过来的窗口：把交接描述武装起来。插件挂载时若重新发起同一条请求，
+  // hostNetworkFetch 会认领它、挂回主进程那条流，而不是再向服务商发第二次。
+  if (props.handoff) armPendingHandoff(props.handoff)
 })
 
 /** 当前进入动作（缺省按纯打开处理）。 */

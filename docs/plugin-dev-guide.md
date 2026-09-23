@@ -346,6 +346,7 @@ api.hideMainWindowKeepAlive()
 - **Toast 与通知**：`api.toast()` 显示 ToolZen 主应用的站内全局提示，不需要权限；`api.showNotification()` 发送 Electron 系统通知，浏览器预览环境降级为 Web Notification（需用户授权）。
 - **独立窗口**：`await api.detachWindow({ title, featureCode, initialText, width, height })`；插件身份和入口由宿主从安装记录绑定，同一功能重复调用只聚焦已有窗口。独立窗口内调用 `api.outPlugin()` 会关闭当前窗口。一般不用自己调——用户双击宿主标题栏就能分离，只要用 `api.setDetachPayload(() => ({ initialText: 当前内容 }))` 告诉宿主要带走什么。
 - **标题栏**：插件在主窗体里运行时，顶部 48px 的标题栏由宿主渲染（图标 / 插件名 / 功能副标题 / 返回启动器 / 按住拖窗口 / 双击分离），和主窗体同底色。插件**不要**自绘标题栏、不要摆「返回启动器」/「分离为独立窗口」按钮，也**不要**声明 `-webkit-app-region: drag`（该区域在 Windows 上被系统当成原生标题栏，按下后鼠标消息不再进 DOM，里面的按钮、划选、双击全部失效）。插件能定制的只有 `api.setSubtitle(功能名)` 与 `api.setDetachPayload(fn)` 两项，示例见 `plugin-api-example/src/App.vue` 的 `onMounted`。
+- **分离时正在进行的请求**：独立窗口是全新的渲染进程，插件里的模块状态与 `AbortController` 都带不过去；但请求本身由宿主主进程持有，分离时会把「正在读哪条流」一并交给新窗口（宿主自己处理，插件无需调用任何 API）。插件要做的只有一件事：**在新窗口挂载后照常重新发起同一条请求**——宿主认得出这是接续，不会再向服务商发第二次，`Response` 会把整条流从头重放，解析逻辑不必为接续做特殊处理（但也别把已解析出的内容再拼一次）。不重新发起也不会坏，只是独立窗口里停在分离那一刻。
 
 ### 7.3 网络请求（`api.network.fetch`，宿主主进程代发）
 

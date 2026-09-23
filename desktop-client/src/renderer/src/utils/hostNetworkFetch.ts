@@ -11,6 +11,8 @@
  * - 内置插件只拿到 `window.toolzen` 这层原始桥接，没有 api.network，于是自己建一个。
  */
 
+import { consumePendingHandoff, registerActiveStream, releaseActiveStream } from './streamHandoff'
+
 /** 桥接能力的可选形态：浏览器预览里这些方法不存在。 */
 type HostNetworkBridge = {
   networkFetchStart?: (payload: PluginNetworkFetchPayload) => Promise<PluginNetworkFetchStart>
@@ -18,6 +20,8 @@ type HostNetworkBridge = {
   onNetworkFetchChunk?: (callback: (payload: { id: string; chunk: Uint8Array }) => void) => () => void
   onNetworkFetchEnd?: (callback: (payload: { id: string }) => void) => () => void
   onNetworkFetchError?: (callback: (payload: { id: string; code: string; message: string }) => void) => () => void
+  /** 挂回一条正在跑的流（分离独立窗口时用）。 */
+  attachPluginStream?: (payload: { id: string }) => Promise<{ ok: boolean; reason?: string; meta?: { status: number; statusText: string; headers: [string, string][] } | null }>
 }
 
 /** 取当前窗口上的桥接对象。 */
@@ -66,15 +70,23 @@ export function createHostNetworkFetch(isAllowed: () => boolean): (input: string
     }
     // 请求体：宿主只代发字符串，怎么序列化由插件决定（不猜 FormData / Blob 的意图）。
     if (init.body != null && typeof init.body !== 'string') throw new TypeError('api.network.fetch 的 body 只支持字符串，请先自行序列化')
-    const started = await startFetch({ url, method, headers, body: typeof init.body === 'string' ? init.body : '' })
-    if (!started || started.ok !== true) {
-      const failure = new TypeError(started?.message || '网络请求失败')
-      // 主进程给的错误码，插件按需判断（例如 ENOTFOUND / ETIMEDOUT）。
-      ;(failure as { code?: string }).code = started?.code || 'EIO'
-      throw failure
-    }
-    // 本次请求 id，用来把推来的分块认回这条流。
-    const id = started.id
+
+    /*
+     * 订阅必须早于「起流」那一步，而且要在知道 id 之前就挂上。
+     *
+     * 分离过来的窗口是**挂回**一条已经在跑的流：主进程在 attach 返回之前就把这条流已经推过的
+     * 分块整段重放回来了，等拿到 id 再去挂监听，重放的那一段早就过去了——新窗口会只看到后半句。
+     * 所以这里用 activeId 做「先挂监听、后认领」：分块先到就落进 backlog，流建好之后再倒进去。
+     */
+    let activeId = ''
+    // 本窗口正在消费的流 id；挂回时在 attach 之前就填好，普通请求等 startFetch 回来再填。
+    const backlog: Uint8Array[] = []
+    // 流还没建好之前先到的分块。
+    let settledState: 'open' | 'ended' | 'failed' = 'open'
+    // 流自身的终态；建流之前就到了也要记下来，建好之后立刻收尾。
+    let failure: { code: string; message: string } | null = null
+    let sink: { chunk: (data: Uint8Array) => void; end: () => void; fail: (code: string, message: string) => void } | null = null
+    // 流建好之后的写入端。
     const disposers: Array<() => void> = []
     let closed = false
     /** 退订三个事件，别让流结束后还挂着监听。 */
@@ -88,6 +100,55 @@ export function createHostNetworkFetch(isAllowed: () => boolean): (input: string
         }
       }
     }
+    disposers.push(onChunk((payload) => {
+      if (!activeId || payload.id !== activeId || settledState !== 'open') return
+      const data = payload.chunk instanceof Uint8Array ? payload.chunk : new Uint8Array(payload.chunk)
+      if (sink) sink.chunk(data)
+      else backlog.push(data)
+    }))
+    disposers.push(onEnd((payload) => {
+      if (!activeId || payload.id !== activeId || settledState !== 'open') return
+      settledState = 'ended'
+      if (sink) sink.end()
+    }))
+    disposers.push(onError((payload) => {
+      if (!activeId || payload.id !== activeId || settledState !== 'open') return
+      settledState = 'failed'
+      failure = { code: payload.code, message: payload.message }
+      if (sink) sink.fail(payload.code, payload.message)
+    }))
+
+    // 分离过来的窗口：这条请求其实是「接着原来那条流往下读」，不再向服务商发第二次。
+    const handoff = consumePendingHandoff('fetch')
+    let meta: { status: number; statusText: string; headers: [string, string][] } | null = null
+    if (handoff && typeof host.attachPluginStream === 'function') {
+      activeId = handoff.id
+      try {
+        const attached = await host.attachPluginStream({ id: handoff.id })
+        if (attached?.ok === true) meta = attached.meta || null
+        else activeId = ''
+      } catch {
+        activeId = ''
+      }
+      // 挂不上（流已经结束 / 缓冲超限）就退回普通请求：宁可多发一次，也不能让用户对着半句话。
+    }
+    if (!activeId) {
+      const started = await startFetch({ url, method, headers, body: typeof init.body === 'string' ? init.body : '' })
+      if (!started || started.ok !== true) {
+        dispose()
+        const startFailure = new TypeError(started?.message || '网络请求失败')
+        // 主进程给的错误码，插件按需判断（例如 ENOTFOUND / ETIMEDOUT）。
+        ;(startFailure as { code?: string }).code = started?.code || 'EIO'
+        throw startFailure
+      }
+      // 本次请求 id，用来把推来的分块认回这条流。
+      activeId = started.id
+      meta = { status: started.status, statusText: started.statusText, headers: started.headers }
+    }
+    // 认领之后 id 不再变，收成局部常量给下面用。
+    const id = activeId
+    const resolved = meta || { status: 200, statusText: '', headers: [] as [string, string][] }
+
     const stream = new ReadableStream<Uint8Array>({
       start: (controller) => {
         /** 正常收尾。 */
@@ -95,6 +156,7 @@ export function createHostNetworkFetch(isAllowed: () => boolean): (input: string
           if (closed) return
           closed = true
           dispose()
+          releaseActiveStream(id)
           try {
             controller.close()
           } catch {
@@ -106,6 +168,7 @@ export function createHostNetworkFetch(isAllowed: () => boolean): (input: string
           if (closed) return
           closed = true
           dispose()
+          releaseActiveStream(id)
           try {
             if (code === 'ABORT_ERR') controller.error(new DOMException(message || '请求已中断', 'AbortError'))
             else controller.error(Object.assign(new TypeError(message || '读取响应失败'), { code }))
@@ -113,16 +176,33 @@ export function createHostNetworkFetch(isAllowed: () => boolean): (input: string
             /* 已经关掉了 */
           }
         }
-        disposers.push(onChunk((payload) => {
-          if (payload.id !== id || closed) return
-          controller.enqueue(payload.chunk instanceof Uint8Array ? payload.chunk : new Uint8Array(payload.chunk))
-        }))
-        disposers.push(onEnd((payload) => {
-          if (payload.id === id) finish()
-        }))
-        disposers.push(onError((payload) => {
-          if (payload.id === id) failStream(payload.code, payload.message)
-        }))
+        sink = {
+          chunk: (data) => {
+            try {
+              controller.enqueue(data)
+            } catch {
+              /* 已经关掉了 */
+            }
+          },
+          end: finish,
+          fail: failStream
+        }
+        // 建流之前先到的分块（挂回时的重放）现在补进去。
+        while (backlog.length) {
+          const item = backlog.shift()
+          if (item) sink.chunk(item)
+        }
+        if (settledState === 'ended') finish()
+        else if (settledState === 'failed' && failure) failStream(failure.code, failure.message)
+        // 登记给交接用：分离时老窗口靠它把「正在读哪条流」交出去，并就地收手而不中止上游。
+        registerActiveStream({
+          kind: 'fetch',
+          id,
+          detach: () => {
+            // 只关本窗口这一侧：主进程那条流要继续跑给新窗口。
+            if (sink) sink.end()
+          }
+        })
         // 调用方的 signal：中断时通知主进程掐掉上游，同时让这条流以 AbortError 结束。
         const signal = init.signal
         if (signal) {
@@ -139,14 +219,15 @@ export function createHostNetworkFetch(isAllowed: () => boolean): (input: string
       },
       cancel: () => {
         dispose()
+        releaseActiveStream(id)
         void abortFetch(id)
       }
     })
-    const status = Number(started.status) || 200
+    const status = Number(resolved.status) || 200
     // statusText 只允许 ISO-8859-1：上游给了别的字符就丢掉，否则 Response 构造会抛。
-    const statusText = String(started.statusText || '').replace(/[^\t\x20-\x7e\x80-\xff]/g, '')
+    const statusText = String(resolved.statusText || '').replace(/[^\t\x20-\x7e\x80-\xff]/g, '')
     // 响应头与状态立刻可用，body 随后由主进程推来。
-    const responseInit: ResponseInit = { status, statusText, headers: new Headers(started.headers) }
+    const responseInit: ResponseInit = { status, statusText, headers: new Headers(resolved.headers) }
     // 204 / 205 / 304 不允许有响应体，Response 构造会直接抛。
     if (status === 204 || status === 205 || status === 304) return new Response(null, responseInit)
     return new Response(stream, responseInit)

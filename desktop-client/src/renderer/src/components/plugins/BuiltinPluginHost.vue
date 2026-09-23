@@ -15,12 +15,18 @@ const props = withDefaults(defineProps<{
   featureShortcutLabel?: string
   /** 这个插件是不是正在录全局快捷键。 */
   isRecordingFeatureShortcut?: boolean
-}>(), { initialText: '', detached: false, featureCode: 'main', featureShortcutLabel: '', isRecordingFeatureShortcut: false })
-// 当前内置插件、初始文本及窗口形态。
+  /**
+   * 分离时交接过来的那条流（只有独立窗口的窗口上下文里才有）。
+   *
+   * 独立窗口是全新的渲染进程，正在跑的那一轮要接着出，只能靠把主进程那条流挂回来。
+   */
+  handoff?: PluginStreamHandoff | null
+}>(), { initialText: '', detached: false, featureCode: 'main', featureShortcutLabel: '', isRecordingFeatureShortcut: false, handoff: null })
+// 当前内置插件、初始文本、窗口形态与流交接描述。
 
 const emit = defineEmits<{
   status: [message: string]
-  detach: [options: { featureCode: string; initialText: string }]
+  detach: [options: { featureCode: string; initialText: string; handoff?: PluginStreamHandoff | null }]
   'start-feature-shortcut-recording': []
   'clear-feature-shortcut': []
 }>()
@@ -83,6 +89,7 @@ defineExpose({
       ref="activePlugin"
       :initial-text="initialText"
       :detached="detached"
+      :handoff="handoff"
       @status="emit('status', $event)"
       @detach="emit('detach', $event)"
     />

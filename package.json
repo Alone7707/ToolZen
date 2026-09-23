@@ -23,6 +23,7 @@
     "smoke:developer-window": "pnpm --filter desktop-client build && node scripts/smoke-developer-window.mjs",
     "smoke:account-window": "pnpm --filter desktop-client build && node scripts/smoke-account-window.mjs",
     "smoke:plugin-titlebar-drag": "pnpm --filter desktop-client build && node scripts/smoke-plugin-titlebar-drag.mjs",
+    "smoke:detach-handoff": "pnpm --filter desktop-client build && node scripts/smoke-plugin-detach-handoff.mjs",
     "verify:native-drag": "pnpm --filter desktop-client build && node scripts/verify-native-drag.mjs",
     "smoke:plugin-api-example": "tsx scripts/verify-plugin-api-example.ts",
     "smoke:profile-refresh": "pnpm --filter desktop-client build && electron scripts/smoke-profile-refresh.mjs",

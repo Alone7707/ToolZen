@@ -90,8 +90,8 @@ type RendererSmokeStatus = { prefersReducedMotion: boolean; applicationImageCoun
 type PersonalCenterSmokeStatus = { personalCenterFillsWorkspace: boolean; personalCenterHasNoModalOverlay: boolean; personalCenterScrollable: boolean; personalCenterHeightTransitionSmooth: boolean; personalCenterOffsetLeft: number; personalCenterOffsetTop: number; personalCenterWidthDelta: number; personalCenterHeightDelta: number; settingsAccountDefaultVisible: boolean; accountPanelSingleColumn: boolean; accountSectionCount: number; accountSectionsDoNotOverlap: boolean; settingsSidebarNavigationWorks: boolean; settingsControlTypesGrouped: boolean; settingsToggleHeightsUniform: boolean; settingsSystemThemeFollowsOs: boolean; settingsUpdateEntryDotVisible: boolean; settingsUpdateCheckDotVisible: boolean; manualUpdateConfirmVisible: boolean; manualUpdateConfirmHasDetails: boolean; updateConfirmOpenBeforeLeaving: boolean; updateConfirmClosedAfterLeaving: boolean; updateConfirmAbsentOnReopen: boolean; availableWindowHeight: number; settingsWindowHeight: number; adaptiveWindowHeight: number }
 type WindowHeightPayload = { height: number; minimumHeight?: number; animate?: boolean; durationMs?: number }
 type MainWindowShowOptions = { followCursorDisplay?: boolean; inspectClipboard?: boolean }
-type PluginWindowOpenPayload = { pluginCode?: unknown; title?: unknown; featureCode?: unknown; initialText?: unknown; initialOutput?: unknown; width?: unknown; height?: unknown }
-type PluginWindowContext = { pluginCode: string; pluginName: string; pluginType: 'builtin' | 'local' | 'remote'; entry?: string; version?: string; config: Record<string, string | number | boolean>; permissions: string[]; featureCode: string; initialText: string; initialOutput: string; title: string; theme: 'light' | 'dark' | 'system'; /** 窗口形态：独立插件窗口为 'detach'，置顶悬浮窗为 'float'；缺省即主窗体。 */ windowType?: 'detach' | 'float' }
+type PluginWindowOpenPayload = { pluginCode?: unknown; title?: unknown; featureCode?: unknown; initialText?: unknown; initialOutput?: unknown; width?: unknown; height?: unknown; /** 分离时要不要把正在跑的那条流一起交过去。 */ handoff?: unknown }
+type PluginWindowContext = { pluginCode: string; pluginName: string; pluginType: 'builtin' | 'local' | 'remote'; entry?: string; version?: string; config: Record<string, string | number | boolean>; permissions: string[]; featureCode: string; initialText: string; initialOutput: string; title: string; theme: 'light' | 'dark' | 'system'; /** 窗口形态：独立插件窗口为 'detach'，置顶悬浮窗为 'float'；缺省即主窗体。 */ windowType?: 'detach' | 'float'; /** 要接续的那条流；用掉之后置空，窗口重载不该再挂一次。 */ handoff?: PluginStreamHandoff | null }
 type PluginDialogFilter = { name?: unknown; extensions?: unknown }
 type PluginOpenDialogOptions = { title?: unknown; defaultPath?: unknown; buttonLabel?: unknown; filters?: unknown; properties?: unknown }
 type PluginSaveDialogOptions = { title?: unknown; defaultPath?: unknown; buttonLabel?: unknown; filters?: unknown }
@@ -2783,7 +2783,9 @@ function getApplicationStableId(application: ScannedApplication): string {
     (application.launchCommand || '').toLowerCase(),
     (application.launchArgs || []).join(' ').toLowerCase(),
     (application.shortcutArgs || '').toLowerCase()
-  ].join(' ')
+    // 分隔符写成转义而不是字面 NUL 字符：运行时完全等价，但字面 NUL 会让整个文件被当成
+    // 二进制（编辑器、grep、各类工具一律失效），这个文件一万三千行，代价太大。
+  ].join('\u0000')
   // 参与 id 计算的应用身份信息。
   return 'app-' + createHash('sha1').update(identity).digest('hex').slice(0, 16)
 }
@@ -6134,6 +6136,29 @@ function normalizePluginWindowTitle(value: unknown, fallback: string): string {
 }
 
 /**
+ * 收窄渲染层带来的流交接描述。
+ *
+ * 只放行「挂哪条流」这件事本身：id 必须真的存在于主进程的流表里，否则一律丢掉——
+ * 插件不能借这条路去挂别人的流，也免得把一份永远挂不上的描述塞进窗口上下文。
+ * 队列只做浅层形状收窄（元素是对象就留下），内容由插件自己认。
+ */
+function sanitizePluginStreamHandoff(value: unknown): PluginStreamHandoff | null {
+  if (!value || typeof value !== 'object') return null
+  const input = value as { kind?: unknown; id?: unknown; sessionId?: unknown; queue?: unknown }
+  const kind = input.kind === 'ai' || input.kind === 'fetch' ? input.kind : null
+  // 收窄后的流的种类。
+  const id = String(input.id || '').trim()
+  // 要挂回的流 id。
+  if (!kind || !id || id.length > 128 || !pluginStreams.has(id)) return null
+  const sessionId = String(input.sessionId || '').trim().slice(0, 128)
+  // 生成所在的会话编码。
+  const handoff: PluginStreamHandoff = { kind, id }
+  if (sessionId) handoff.sessionId = sessionId
+  if (Array.isArray(input.queue)) handoff.queue = input.queue.filter((item) => item && typeof item === 'object').slice(0, 64)
+  return handoff
+}
+
+/**
  * 从已安装插件记录构建独立窗口可信上下文。
  */
 function resolvePluginWindowRequest(senderId: number, payload: PluginWindowOpenPayload | null | undefined): ResolvedPluginWindowRequest {
@@ -6184,6 +6209,8 @@ function resolvePluginWindowRequest(senderId: number, payload: PluginWindowOpenP
     theme: data.settings.theme
   }
   // 由主进程从安装记录生成、供目标窗口读取的上下文。
+  // 分离时正在跑的那条流：新窗口起来后会拿它挂回同一条流，回答不会停在分离那一刻。
+  context.handoff = sanitizePluginStreamHandoff(payload?.handoff)
   const width = normalizePluginWindowDimension(payload?.width, pluginWindowMinimumWidth, pluginWindowMaximumWidth, 920)
   // 规范化后的初始宽度。
   const height = normalizePluginWindowDimension(payload?.height, pluginWindowMinimumHeight, pluginWindowMaximumHeight, 720)
@@ -6283,7 +6310,7 @@ async function openPluginWindow(senderId: number, payload: PluginWindowOpenPaylo
   const request = resolvePluginWindowRequest(senderId, payload)
   // 校验并规范化后的独立窗口请求。
   // 这个插件已经开着独立窗口了就把它调到前面，不再叠一个：同一插件只该有一个窗口。
-  if (focusPluginWindow(request.context.pluginCode, request.context.initialText)) return true
+  if (focusPluginWindow(request.context.pluginCode, request.context.initialText, request.context.handoff || null)) return true
   const initialBounds = resolveIndependentWindowInitialBounds(senderId, request.width, request.height)
   // 跟随发起窗口所在显示器的独立窗口初始位置与尺寸。
   const pluginWindow = new BrowserWindow({
@@ -6374,8 +6401,11 @@ function findPluginWindowByCode(pluginCode: string): BrowserWindow | null {
  *
  * 返回是否命中。没命中说明这个插件眼下没有独立窗口，调用方该走「在主窗体里打开」那条路。
  * 文本为空就不推：免得把窗口里正在写的内容无谓地覆盖掉。
+ *
+ * 带交接描述时额外推一条事件：那个窗口已经在跑了，它的插件要自己决定接不接（正在生成就接不了）。
+ * 这里**不**替它挂流——挂了却没人消费，两边就都收不到增量了。
  */
-function focusPluginWindow(pluginCode: string, initialText = ''): boolean {
+function focusPluginWindow(pluginCode: string, initialText = '', handoff: PluginStreamHandoff | null = null): boolean {
   const pluginWindow = findPluginWindowByCode(pluginCode)
   if (!pluginWindow) return false
   if (pluginWindow.isMinimized()) pluginWindow.restore()
@@ -6383,6 +6413,7 @@ function focusPluginWindow(pluginCode: string, initialText = ''): boolean {
   pluginWindow.focus()
   const text = String(initialText || '')
   if (text) pluginWindow.webContents.send('plugin-window:enter-text', text)
+  if (handoff) pluginWindow.webContents.send('plugin-window:handoff', handoff)
   return true
 }
 
@@ -10420,11 +10451,147 @@ function describeAiChatError(status: number, raw: string): string {
   return `AI 服务返回异常（HTTP ${status}）`
 }
 
-/** 把一次平台对话跑到结束，边收边推给发起它的窗口。 */
+/**
+ * 可交接的流：主进程是所有者，窗口只是订阅方。
+ *
+ * 独立插件窗口是一个全新的渲染进程（openPluginWindow 每次都 new BrowserWindow 再加载渲染入口），
+ * 插件里那份模块级单例、AbortController、解析到一半的 SSE 缓冲全都带不过去。所以「分离」不能
+ * 只是把窗口换一个：正在跑的那条流也得跟着走，否则新窗口只能读到上一次落盘的快照，表现就是
+ * 「回答停在分离那一刻，再也不往下出」。
+ *
+ * 做法是每条流在主进程留一份分块缓冲，并允许新窗口「挂回」同一条流：挂回时把已推过的分块
+ * **从头重放**一遍，之后的增量改推给新窗口。新窗口因此把整条流自己重新解析一次，不必交接
+ * 解析器状态（SSE 的半帧残留、TextDecoder 的半字符状态都不用管），顺序也天然正确。
+ * 内容不会重复：接续侧会先清掉这轮已经落盘的占位再重放（见 ai-chat/core/store.js 的
+ * resumeGeneration）。
+ */
+type PluginStreamKind = 'ai' | 'fetch'
+
+/** 分离请求里带过来的流交接描述；由发起窗口填，主进程收窄后放进目标窗口的上下文。 */
+type PluginStreamHandoff = {
+  kind: PluginStreamKind
+  /** 要挂回去的那条流的 id。 */
+  id: string
+  /** 生成所在的会话：AI 对话的接续侧靠它认领这条回答。 */
+  sessionId?: string
+  /** 还没发出去的排队消息；不带走等于把用户已经提交的内容丢掉。 */
+  queue?: unknown[]
+}
+
+/** 一条流在主进程这边的归属记录。 */
+type PluginStreamRecord = {
+  id: string
+  kind: PluginStreamKind
+  /** 当前归属窗口：分块只推给它，挂回时换成新窗口。 */
+  sender: WebContents
+  controller: AbortController
+  /** 响应头那一步的结果（fetch 侧靠它重建 Response 的状态与响应头）。 */
+  meta: { status: number; statusText: string; headers: [string, string][] } | null
+  /** 已推给渲染层的分块，按序保留，供挂回时从头重放。 */
+  chunks: Array<{ channel: string; data: unknown }>
+  bytes: number
+  /** 缓冲超限：这条流不再支持交接。 */
+  overflow: boolean
+  /** 终止事件；终止后仍短暂保留，供掐着结束时刻分离的场景挂回来。 */
+  terminal: { channel: string; data: unknown } | null
+  /** 解绑当前归属窗口的销毁监听（换绑前先调它）。 */
+  unbindOwner: () => void
+  /** 终止后回收缓冲的定时器。 */
+  purgeTimer: ReturnType<typeof setTimeout> | null
+}
+
+/** 进行中（以及刚结束、还在保留期内）的流，键是流 id。 */
+const pluginStreams = new Map<string, PluginStreamRecord>()
+
+/** 重放缓冲上限：模型回答远小于此，超了说明这条流不适合交接。 */
+const pluginStreamReplayMaxBytes = 8 * 1024 * 1024
+
+/** 终止后保留多久：够新窗口挂回来即可，之后连缓冲一起回收。 */
+const pluginStreamPurgeDelayMs = 60 * 1000
+
+/** 把「归属窗口被销毁就中止上游」这条约束换绑到新窗口上。 */
+function bindPluginStreamOwner(record: PluginStreamRecord, sender: WebContents): void {
+  record.unbindOwner()
+  record.sender = sender
+  const onDestroyed = (): void => record.controller.abort()
+  // 当前归属窗口关掉时顺手掐掉上游请求，别让它在后台白跑。
+  sender.once('destroyed', onDestroyed)
+  record.unbindOwner = () => { sender.removeListener('destroyed', onDestroyed) }
+}
+
+/** 登记一条新流。 */
+function registerPluginStream(id: string, kind: PluginStreamKind, sender: WebContents, controller: AbortController): PluginStreamRecord {
+  const record: PluginStreamRecord = {
+    id,
+    kind,
+    sender,
+    controller,
+    meta: null,
+    chunks: [],
+    bytes: 0,
+    overflow: false,
+    terminal: null,
+    unbindOwner: () => {},
+    purgeTimer: null
+  }
+  bindPluginStreamOwner(record, sender)
+  pluginStreams.set(id, record)
+  return record
+}
+
+/** 推一块增量给当前归属窗口，同时留进重放缓冲。 */
+function pushPluginStreamChunk(record: PluginStreamRecord, channel: string, data: unknown, bytes: number): void {
+  if (!record.overflow) {
+    record.bytes += Math.max(0, Number(bytes) || 0)
+    if (record.bytes > pluginStreamReplayMaxBytes) {
+      // 超限就把缓冲整段丢掉：留半截只会在挂回时重放出一段残缺内容，比不交接更糟。
+      record.overflow = true
+      record.chunks = []
+    } else {
+      record.chunks.push({ channel, data })
+    }
+  }
+  if (!record.sender.isDestroyed()) record.sender.send(channel, data)
+}
+
+/** 结束一条流：推终止事件，并安排缓冲的回收。 */
+function finishPluginStream(record: PluginStreamRecord, channel: string, data: unknown): void {
+  record.terminal = { channel, data }
+  record.unbindOwner()
+  if (!record.sender.isDestroyed()) record.sender.send(channel, data)
+  record.purgeTimer = setTimeout(() => { pluginStreams.delete(record.id) }, pluginStreamPurgeDelayMs)
+}
+
+/**
+ * 把一条流挂到新窗口上：换绑归属，再把已推过的分块从头重放，最后补上终止事件。
+ *
+ * 换绑之后老窗口不再收到这条流的任何分块——分离是「搬走」语义，不能两处各收一份。
+ * 重放与换绑写在同一段同步代码里，中间插不进新的分块，所以两边拼出来的顺序一致。
+ * 挂成功后要通知老窗口收手：它那一轮已经交出去了，继续跑下去两个窗口会抢着写同一份存储。
+ */
+function attachPluginStream(id: string, sender: WebContents): { ok: true; meta: PluginStreamRecord['meta'] } | { ok: false; reason: string } {
+  const record = pluginStreams.get(id)
+  if (!record) return { ok: false, reason: 'missing' }
+  if (record.overflow) return { ok: false, reason: 'overflow' }
+  const previous = record.sender
+  bindPluginStreamOwner(record, sender)
+  for (const item of record.chunks) sender.send(item.channel, item.data)
+  if (record.terminal) sender.send(record.terminal.channel, record.terminal.data)
+  if (previous.id !== sender.id && !previous.isDestroyed()) previous.send('plugin-stream:handoff-committed', { id: record.id })
+  // 目标窗口上下文里那份交接描述已经用掉了，重载这个窗口时不该再挂一次。
+  const context = pluginWindowContexts.get(sender.id)
+  if (context) context.handoff = null
+  return { ok: true, meta: record.meta }
+}
+
+/** 把一次平台对话跑到结束，边收边推给当前归属窗口。 */
 async function runAiChatStream(sender: WebContents, requestId: string, payload: unknown, controller: AbortController): Promise<void> {
+  const record = registerPluginStream(requestId, 'ai', sender, controller)
+  // 这条流的归属记录：分块留一份缓冲，独立窗口挂回来时靠它重放。
   const send = (channel: string, data: unknown): void => {
-    if (sender.isDestroyed()) return
-    sender.send(channel, data)
+    const bytes = channel === 'ai:chat-chunk' ? String((data as { chunk?: unknown } | null)?.chunk || '').length : 0
+    // 推给渲染层的分块长度，用来卡住重放缓冲的上限。
+    pushPluginStreamChunk(record, channel, data, bytes)
   }
   try {
     let response = await postSignedAiChat('/api/user/ai-chat/stream', payload, controller.signal)
@@ -10436,7 +10603,7 @@ async function runAiChatStream(sender: WebContents, requestId: string, payload: 
     if (!response.ok || !response.body) {
       const detail = await response.text().catch(() => '')
       // 服务端返回的错误正文。
-      send('ai:chat-error', { requestId, message: describeAiChatError(response.status, detail) })
+      finishPluginStream(record, 'ai:chat-error', { requestId, message: describeAiChatError(response.status, detail) })
       return
     }
     const decoder = new TextDecoder('utf-8')
@@ -10449,13 +10616,13 @@ async function runAiChatStream(sender: WebContents, requestId: string, payload: 
       if (done) break
       send('ai:chat-chunk', { requestId, chunk: decoder.decode(value, { stream: true }) })
     }
-    send('ai:chat-done', { requestId, aborted: false })
+    finishPluginStream(record, 'ai:chat-done', { requestId, aborted: false })
   } catch (error) {
     if (controller.signal.aborted) {
-      send('ai:chat-done', { requestId, aborted: true })
+      finishPluginStream(record, 'ai:chat-done', { requestId, aborted: true })
       return
     }
-    send('ai:chat-error', { requestId, message: error instanceof Error ? error.message : 'AI 请求失败' })
+    finishPluginStream(record, 'ai:chat-error', { requestId, message: error instanceof Error ? error.message : 'AI 请求失败' })
   } finally {
     aiChatStreams.delete(requestId)
   }
@@ -10578,6 +10745,8 @@ function normalizePluginFetchRequest(payload: unknown): PluginFetchRequest | { e
  * net.request 的 response 事件就是响应头到齐，其后的 data 事件是真正的增量分块。
  */
 async function startPluginFetch(sender: WebContents, id: string, request: PluginFetchRequest, controller: AbortController): Promise<PluginFetchStartResult> {
+  const record = registerPluginStream(id, 'fetch', sender, controller)
+  // 这条流的归属记录：响应头留在 meta 里，分块留一份缓冲，独立窗口挂回来时靠它们重建 Response。
   return await new Promise<PluginFetchStartResult>((resolve) => {
     let settled = false
     // 头部结果只给一次。
@@ -10586,10 +10755,11 @@ async function startPluginFetch(sender: WebContents, id: string, request: Plugin
       settled = true
       resolve(result)
     }
-    /** 往渲染层推事件（窗口没了就不推）。 */
+    /** 往当前归属窗口推事件（窗口没了就不推）。 */
     const send = (channel: string, data: unknown): void => {
-      if (sender.isDestroyed()) return
-      sender.send(channel, data)
+      const bytes = channel === 'network:fetch-chunk' ? ((data as { chunk?: Uint8Array } | null)?.chunk?.byteLength || 0) : 0
+      // 本块字节数，用来卡住重放缓冲的上限。
+      pushPluginStreamChunk(record, channel, data, bytes)
     }
     pluginFetchT0 = Date.now()
     tracePluginFetch('pre-create:' + request.method + ' ' + request.url)
@@ -10611,7 +10781,7 @@ async function startPluginFetch(sender: WebContents, id: string, request: Plugin
       closed = true
       clearTimeout(timeout)
       pluginFetchStreams.delete(id)
-      send(channel, data)
+      finishPluginStream(record, channel, data)
     }
     controller.signal.addEventListener('abort', () => {
       try {
@@ -10643,6 +10813,8 @@ async function startPluginFetch(sender: WebContents, id: string, request: Plugin
         headers.push([name, Array.isArray(value) ? value.join(', ') : String(value)])
       }
       settleStart({ ok: true, id, status: response.statusCode, statusText: response.statusMessage || '', headers })
+      // 挂回时新窗口要用同一份状态与响应头重建 Response，这里记下来。
+      record.meta = { status: response.statusCode, statusText: response.statusMessage || '', headers }
       let total = 0
       // 已经推下去的字节数。
       response.on('data', (chunk: Buffer) => {
@@ -12188,6 +12360,18 @@ function registerIpc(): void {
     if (!controller) return false
     controller.abort()
     return true
+  })
+  /**
+   * 把一条正在跑的流挂到调用窗口上（分离独立窗口时用）。
+   *
+   * 只有发起窗口知道该挂哪条流（它在交接描述里带来 id），所以这里不额外校验身份：
+   * 拿得到 id 就意味着它本来就在那条流的上下文里。挂上之后老窗口会收到收手通知。
+   */
+  ipcMain.handle('plugin-stream:attach', (event, payload: unknown) => {
+    const id = String((payload && typeof payload === 'object' ? (payload as { id?: unknown }).id : '') || '').trim()
+    // 要挂回的流 id。
+    if (!id) return { ok: false, reason: 'invalid' }
+    return attachPluginStream(id, event.sender)
   })
   ipcMain.handle('plugin:show-open-dialog', async (event, payload: unknown) => runWithNativeDialogOwner(event.sender.id, async (ownerWindow) => {
     const options = normalizePluginOpenDialogOptions(payload)

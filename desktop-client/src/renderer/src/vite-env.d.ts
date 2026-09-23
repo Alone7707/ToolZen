@@ -472,6 +472,23 @@ type PluginWindowOpenPayload = {
   initialOutput?: string
   width?: number
   height?: number
+  /** 分离时把正在跑的那条流一起交过去；没有在跑的流就不传。 */
+  handoff?: PluginStreamHandoff | null
+}
+
+/**
+ * 分离时交接给独立窗口的那条流。
+ *
+ * 独立窗口是全新的渲染进程，插件里那份模块级单例、AbortController、解析到一半的缓冲都带不过去；
+ * 而真正在跑的流归主进程所有，所以交的是「挂哪条流」，由新窗口挂回去接着收。
+ */
+type PluginStreamHandoff = {
+  kind: 'ai' | 'fetch'
+  id: string
+  /** 生成所在的会话编码（AI 对话用）。 */
+  sessionId?: string
+  /** 还没发出去的排队消息（AI 对话用）。 */
+  queue?: unknown[]
 }
 
 /** 主进程为独立插件窗口绑定的可信上下文。 */
@@ -489,6 +506,8 @@ type PluginWindowContext = {
   initialOutput: string
   title: string
   theme: 'light' | 'dark' | 'system'
+  /** 要接续的那条流；用掉之后主进程会置空。 */
+  handoff?: PluginStreamHandoff | null
 }
 
 type PluginRecord = {
@@ -902,6 +921,17 @@ type ToolZenApi = {
   enterPluginWindow: (payload: { pluginCode: string; initialText?: string }) => Promise<boolean>
   /** 监听主窗体推给本窗口的进入文本（插件已开着时再点「进入」）。 */
   onPluginWindowEnterText: (callback: (text: string) => void) => () => void
+  /** 监听「把一条正在跑的流交给本窗口接续」（插件已开着独立窗口时才会来）。 */
+  onPluginWindowHandoff: (callback: (payload: PluginStreamHandoff) => void) => () => void
+  /**
+   * 把一条正在跑的流挂到本窗口上（分离独立窗口时用）。
+   *
+   * 主进程会把这条流已推过的分块从头重放一遍，再把后续增量改推给本窗口，
+   * 所以调用方必须先把监听挂好再调它。
+   */
+  attachPluginStream: (payload: { id: string }) => Promise<{ ok: boolean; reason?: string; meta?: { status: number; statusText: string; headers: [string, string][] } | null }>
+  /** 监听「本窗口那条流已经交给别的窗口了，请收手」。 */
+  onPluginStreamHandoffCommitted: (callback: (payload: { id: string }) => void) => () => void
   /** 获取主进程绑定到当前独立窗口的插件上下文。 */
   getPluginWindowContext: () => Promise<PluginWindowContext | null>
   /** 获取当前独立插件窗口的最大化状态。 */

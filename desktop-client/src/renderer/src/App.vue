@@ -3519,8 +3519,11 @@ async function detachEncodingAssistant(options: { featureCode: string; initialTe
 
 /**
  * 将当前内置插件分离为独立窗口。
+ *
+ * options.handoff 是插件交出来的流交接描述（正在生成时才有）：独立窗口是全新的渲染进程，
+ * 这一轮跑到哪儿只有主进程那条流知道，所以要把流一起交过去，否则回答会停在分离那一刻。
  */
-async function detachBuiltinPlugin(options: { featureCode: string; initialText: string }): Promise<void> {
+async function detachBuiltinPlugin(options: { featureCode: string; initialText: string; handoff?: PluginStreamHandoff | null }): Promise<void> {
   const plugin = selectedPlugin.value
   // 当前准备分离的内置插件。
   if (!plugin) return
@@ -3531,7 +3534,8 @@ async function detachBuiltinPlugin(options: { featureCode: string; initialText: 
       initialText: options.initialText,
       title: plugin.name,
       width: 960,
-      height: 720
+      height: 720,
+      handoff: options.handoff || null
     })
     // 独立窗口是否已创建或聚焦。
     if (opened) switchView('search')

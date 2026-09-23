@@ -4,7 +4,7 @@ import { onBeforeUnmount, onMounted, watch } from 'vue'
 // 插件的实现（store / providers / 三个协议解析等）整体放在 ./core 下。
 // 那个目录刻意不叫 lib：实测在 src 下名为 lib 的目录会让 vue-tsc 解析不出同级 .vue 的类型声明，
 // 引用它的组件一律报「找不到模块」，换个名字即恢复正常。
-import { state, init, flush, pushDraftText, syncPlatform } from './core/store'
+import { state, init, flush, pushDraftText, syncPlatform, detachHandoff, resumeGeneration } from './core/store'
 // 网络请求交给宿主主进程代发：插件在渲染层直连会被同源策略挡住（自建网关普遍不给 CORS 头）。
 import { setHostFetch } from './core/providers'
 import { createHostNetworkFetch } from '../../../../utils/hostNetworkFetch'
@@ -19,7 +19,14 @@ const props = defineProps({
   /** 宿主带入的初始文本。 */
   initialText: { type: String, default: '' },
   /** 当前是否已经跑在独立窗口里。 */
-  detached: { type: Boolean, default: false }
+  detached: { type: Boolean, default: false },
+  /**
+   * 分离时交接过来的那条流（窗口上下文里带过来的）。
+   *
+   * 独立窗口是一个全新的渲染进程，插件这份单例、AbortController、解析到一半的缓冲都带不过来；
+   * 真正在跑的流归主进程所有，所以只要把它挂回来，这一轮就能接着往下出。
+   */
+  handoff: { type: Object, default: null }
 })
 
 const emit = defineEmits(['status', 'detach'])
@@ -27,6 +34,23 @@ const emit = defineEmits(['status', 'detach'])
 
 /** 取消订阅宿主的数据变更；未订阅时为空。 */
 let removeAppDataListener = null
+/** 取消订阅宿主的流交接事件；未订阅时为空。 */
+let removeHandoffListener = null
+
+/**
+ * 接续一条交接过来的流。
+ *
+ * 必须先等平台配置同步回来：会话指的正是平台服务商，而 init 只从本地存储读，
+ * 平台服务商要等 syncPlatform 拉回来才会出现在列表里（见 applyPlatformProvider），
+ * 早一步去解析服务商只会得到「没有可用的服务商」。
+ */
+async function takeHandoff(handoff) {
+  if (!handoff || !handoff.id) return
+  await syncPlatform()
+  const resumed = await resumeGeneration(handoff)
+  // 接不上（流已经结束 / 会话对不上）就说一句：否则用户看到的是一个永远停在那儿的半句话。
+  if (!resumed) emit('status', '原来的回答已经结束，未能接续')
+}
 
 onMounted(() => {
   // 内置插件直接用 window.toolzen：与远程插件拿到的是同一套能力，只是不必再经 props 转发一层。
@@ -48,7 +72,16 @@ onMounted(() => {
   pushDraftText(props.initialText || '')
   // 每次进入都重新拉一次平台配置：后台改了模型清单、默认模型或额度，或者起了停某家服务商，
   // 用户退出再进来就能看到，不必重启整个应用。init 只做一次性初始化，不负责这件事。
-  void syncPlatform()
+  if (props.handoff) {
+    // 分离过来的：配置要等回来才能接续，所以这里不能只是 void 一下。
+    void takeHandoff(props.handoff)
+  } else {
+    void syncPlatform()
+  }
+  // 插件已经开着独立窗口时再分离，交接只能作为一条事件推给这个已经跑着的实例。
+  removeHandoffListener = host && typeof host.onPluginWindowHandoff === 'function'
+    ? host.onPluginWindowHandoff((payload) => { void takeHandoff(payload) })
+    : null
   // 登录、登出、换账号都会广播到这里：重新同步一次，否则用户点「去登录」登完回来，
   // 界面还停在登录引导上，得关掉插件重开才认。
   removeAppDataListener = host && typeof host.onAppDataChanged === 'function'
@@ -71,10 +104,17 @@ watch(() => props.detached, (value) => {
  *
  * 顶栏双击落在 BuiltinPluginHost 身上，但「带走什么」只有插件自己知道，
  * 所以载荷在这里组装，由宿主顺着 ref 调下来。
+ *
+ * 正在生成时额外带一份流交接描述：独立窗口是全新的渲染进程，这一轮跑到哪儿、后面还要出什么，
+ * 只有主进程那条流知道；不把流交过去，新窗口只能显示到分离那一刻为止（见 utils/streamHandoff.ts）。
  */
 function requestDetach() {
   if (props.detached) return
-  emit('detach', { featureCode: 'main', initialText: state.draftText || '' })
+  emit('detach', {
+    featureCode: 'main',
+    initialText: state.draftText || '',
+    handoff: detachHandoff()
+  })
 }
 
 defineExpose({ requestDetach })
@@ -84,6 +124,8 @@ onBeforeUnmount(() => {
   state.mounted = false
   removeAppDataListener?.()
   removeAppDataListener = null
+  removeHandoffListener?.()
+  removeHandoffListener = null
   flush()
 })
 </script>

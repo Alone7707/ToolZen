@@ -8,6 +8,14 @@ import { initStorage, loadValue, saveValue, KEYS } from './storage'
 import { setToastApi, toast } from './toast'
 import { streamChat, AIError, isAbortError } from './providers'
 import { genId, ts, autoTitle, estimateTokens, estimateContextLimit } from './util'
+import {
+  armPendingHandoff,
+  clearPendingHandoff,
+  isHandoffError,
+  onStreamHandoffCommitted,
+  peekHandoff
+} from '../../../../../utils/streamHandoff'
+// 跨窗口的流交接：分离独立窗口时，正在跑的那一轮要跟着走，不能停在分离那一刻。
 
 const DEFAULTS = { systemPrompt: '', temperature: 0.7, maxTokens: null }
 const CONTEXT_WINDOW = 24 // 每次请求携带的最近消息数
@@ -54,6 +62,9 @@ export const state = reactive({
   },
   // 是否已经跑在独立窗口里（由宿主传入的 props 决定）
   detached: false,
+  // 这一轮是否已经交给独立窗口了（主进程挂流成功后会通知过来）。收尾逻辑据此收手，
+  // 不再落盘、不提醒、也不接着发排队——那条会话的后续内容归独立窗口写。
+  handedOff: false,
   // 这个插件的界面此刻是不是挂在窗口上。生成跑在组件之外（store 是模块级的），
   // 组件卸载之后这一轮还会继续跑完，所以「用户还在不在看对话」得靠它来判断。
   mounted: false
@@ -67,6 +78,9 @@ let streamTimer = null
 
 function persistNow() {
   if (!state.ready) return
+  // 这一轮已经交给独立窗口了：本窗口再落一次盘，只会把对方写下的新进度盖回分离那一刻的快照。
+  // 排队的落盘定时器可能正好在交接通知之后才到点，所以这里也必须挡住，不能只在收尾处挡。
+  if (state.handedOff) return
   saveValue(KEYS.settings, {
     ...state.settings,
     // 平台服务商不进本地存储：它的可用性由「登录态 + 后台配置」决定，
@@ -717,8 +731,20 @@ async function generate(session) {
     }
   }
 
-  const history = contextMessages(session)
   const assistant = pushAssistantMessage(session, { from: fromLabel })
+  await runGeneration(session, assistant, resolved)
+}
+
+/**
+ * 跑一轮流式生成：增量写进 assistant，并负责收尾（落盘 / 提醒 / 接着发排队）。
+ *
+ * 首次发送（generate）与分离交接后的接续（resumeGeneration）共用这一段——两者的差别只在
+ * 「占位的助手消息是新建的还是沿用老窗口落盘的那条」，流本身的跑法完全一样。
+ */
+async function runGeneration(session, assistant, resolved) {
+  const { provider, model } = resolved
+  const modelId = session.modelId
+  const history = contextMessages(session)
 
   const controller = new AbortController()
   state.generating = true
@@ -727,10 +753,8 @@ async function generate(session) {
   session.updatedAt = ts()
   persistNow()
 
-  let hasContent = false
   const append = (delta) => {
     assistant.content += delta
-    hasContent = true
     persistStreamSoon()
   }
   // 推理模型的思考过程(DeepSeek/SiliconFlow 的 reasoning_content、Anthropic thinking、Gemini thought)
@@ -781,6 +805,9 @@ async function generate(session) {
   } catch (error) {
     if (isAbortError(error)) {
       assistant.stopped = true
+    } else if (isHandoffError(error)) {
+      // 这一轮已经交给独立窗口了（见 resumeGeneration 那一侧），这里什么都不做：
+      // 不是失败、也不是用户按的停止，标任何一个都会被独立窗口重放的内容盖成矛盾状态。
     } else {
       assistant.error = error instanceof AIError ? error.message : String(error && error.message ? error.message : error)
     }
@@ -788,6 +815,13 @@ async function generate(session) {
     state.generating = false
     state.generatingSessionId = null
     state.abortController = null
+    if (state.handedOff) {
+      // 这一轮连同整个插件状态都已经交给独立窗口：本窗口不再落盘、不提醒、也不接着发排队。
+      // 否则两个窗口会同时往同一份 localStorage 上写，把对方的内容盖掉。
+      state.handedOff = false
+      resetForHandoff()
+      return
+    }
     session.updatedAt = ts()
     // 既没有回答、也没有思考过程且无错误时才不留占位
     const tail = session.messages[session.messages.length - 1]
@@ -803,6 +837,65 @@ async function generate(session) {
     // 本轮结束，接着发排队的下一条（没排队就什么都不做）。
     void drainQueuedMessages()
   }
+}
+
+/**
+ * 分离交接：本窗口正在跑的这一轮已经交给独立窗口，本窗口就此收手。
+ *
+ * 只清内存、不落盘：这条会话的后续内容归独立窗口写，这里再写一次只会把对方的内容盖回旧快照。
+ * 把 ready 置回 false，下次进入插件时 init 会重新从存储里读一遍，看到的正是独立窗口写下的进度。
+ */
+function resetForHandoff() {
+  state.ready = false
+  state.sessions = []
+  state.activeId = null
+  state.queue = []
+  state.draftText = ''
+  state.pendingAttachments = []
+  state.mounted = false
+}
+
+/**
+ * 接着独立窗口那边已经在跑的那条流继续（分离交接的接收侧）。
+ *
+ * 主进程那条流并没有断，只是换了个窗口推：它会把这条流已经推过的分块**从头重放**一遍，
+ * 再把后续增量推过来。所以这里要把占位的那条助手消息清空重来，而不是往后追加——
+ * 否则分离前的那半句会出现两遍。
+ */
+export async function resumeGeneration(handoff) {
+  if (state.generating) return false
+  if (!handoff || !handoff.id) return false
+  // 武装待接续的流：下面 streamChat 起流时会消费它，改成挂回那条流而不是重发一次请求。
+  if (!armPendingHandoff(handoff)) return false
+  // 老窗口还没发出去的排队消息一起接过来，等这一轮结束由收尾逻辑接着发。
+  if (Array.isArray(handoff.queue)) state.queue = handoff.queue.map((item) => ({ ...item }))
+
+  const session = getSession(handoff.sessionId) || getSession(state.activeId)
+  if (!session) {
+    clearPendingHandoff()
+    return false
+  }
+  const assistant = session.messages[session.messages.length - 1]
+  if (!assistant || assistant.role !== 'assistant') {
+    clearPendingHandoff()
+    return false
+  }
+  const resolved = activeModelOf(session)
+  if (!resolved) {
+    clearPendingHandoff()
+    return false
+  }
+  const { provider, model } = resolved
+  // 清空占位：重放会把这轮已经输出过的内容重新吐一遍，留着就是双份。
+  assistant.content = ''
+  assistant.reasoning = ''
+  assistant.error = ''
+  assistant.stopped = false
+  assistant.truncated = false
+  assistant.from = `${provider.name} · ${model ? model.label || model.id : session.modelId || '模型'}`
+  state.activeId = session.id
+  await runGeneration(session, assistant, resolved)
+  return true
 }
 
 /**
@@ -890,6 +983,38 @@ export async function sendIn(sessionId, rawText, attachments) {
 /** 停止当前生成。 */
 export function stopGenerating() {
   if (state.abortController) state.abortController.abort()
+}
+
+// 主进程挂流成功后会通知过来：那一刻本窗口这条流已经归独立窗口了，这一轮就此收手。
+onStreamHandoffCommitted(() => {
+  state.handedOff = true
+  // 这一轮要是已经跑完了（收尾早于交接通知），就不会再走收尾那段，这里直接把状态交出去；
+  // 否则 handedOff 会一直挂着，本窗口从此再也不落盘。
+  if (!state.generating) {
+    state.handedOff = false
+    resetForHandoff()
+  }
+})
+
+/**
+ * 组一份「分离时要带走什么」。
+ *
+ * 除了输入框草稿，还要把两样东西交给独立窗口：
+ *  - 正在跑的那条流的 id —— 主进程据此把流改推到新窗口，回答不会停在分离那一刻；
+ *  - 还没发出去的排队消息 —— 不带走等于把用户已经提交的内容跟着这个窗口一起丢掉。
+ *
+ * 没有在跑的流就返回 null（没生成时分离走的是老路子，只带草稿）。
+ */
+export function detachHandoff() {
+  const stream = peekHandoff()
+  // 本窗口正在消费的那条流。
+  if (!stream) return null
+  return {
+    kind: stream.kind,
+    id: stream.id,
+    sessionId: state.activeId || '',
+    queue: state.queue.map((item) => ({ ...item }))
+  }
 }
 
 /**

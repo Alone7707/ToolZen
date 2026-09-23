@@ -242,6 +242,32 @@ const api = {
     ipcRenderer.on('plugin-window:enter-text', listener)
     return () => ipcRenderer.removeListener('plugin-window:enter-text', listener)
   },
+  /**
+   * 监听「把一条正在跑的流交给本窗口接续」。
+   *
+   * 只在插件已经开着独立窗口时才会来：那种情况下新窗口是现成的，交接只能作为一条事件推给
+   * 已经跑着的插件。刚开出来的窗口走的是窗口上下文（getPluginWindowContext 里的 handoff）。
+   */
+  onPluginWindowHandoff: (callback: (payload: unknown) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: unknown) => callback(payload)
+    // 流交接监听器。
+    ipcRenderer.on('plugin-window:handoff', listener)
+    return () => ipcRenderer.removeListener('plugin-window:handoff', listener)
+  },
+  /**
+   * 把一条正在跑的流挂到本窗口上（分离独立窗口时用）。
+   *
+   * 主进程会把这条流已经推过的分块**从头重放**一遍，再把后续增量改推给本窗口，
+   * 所以调用方必须先把监听挂好再调它，否则重放的那段整段收不到。
+   */
+  attachPluginStream: (payload: { id: string }) => invoke('plugin-stream:attach', payload),
+  /** 监听「本窗口那条流已经交给别的窗口了，请收手」。 */
+  onPluginStreamHandoffCommitted: (callback: (payload: { id: string }) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: { id: string }) => callback(payload)
+    // 流交接完成监听器。
+    ipcRenderer.on('plugin-stream:handoff-committed', listener)
+    return () => ipcRenderer.removeListener('plugin-stream:handoff-committed', listener)
+  },
   /** 获取当前独立插件窗口的可信上下文。 */
   getPluginWindowContext: () => invoke('plugin-window:context'),
   /** 获取当前独立插件窗口的原生状态。 */

@@ -39,6 +39,7 @@
 import { createHostNetworkFetch } from './hostNetworkFetch'
 // 会话重置持有的登记表：渲染层的隐藏定时器要认它，否则持有挡不住插件页被卸载。
 import { acquireSessionHold, releaseSessionHold } from './sessionHold'
+import { peekHandoff } from './streamHandoff'
 
 /** 插件进入动作（见 vite-env.d.ts 的 PluginEnterAction）。 */
 export type PluginApiEnterAction = PluginEnterAction
@@ -923,7 +924,10 @@ export function createPluginApiContext(options: {
         featureCode: windowOptions.featureCode || action.code,
         initialText: windowOptions.initialText ?? action.payload,
         width: windowOptions.width,
-        height: windowOptions.height
+        height: windowOptions.height,
+        // 正在跑的流一起交过去：独立窗口是全新的渲染进程，插件那边解析到一半的响应带不过去，
+        // 但主进程那条流还在，挂回来就能接着出。插件不写一行代码也有这条保障。
+        handoff: peekHandoff()
       }
       // 仅包含当前插件身份与受控窗口参数的分离请求。
       const opened = await window.toolzen.openPluginWindow(request)

@@ -756,6 +756,10 @@ function createBrowserApi(): ToolZenApi {
     onAccountWindowViewRequest: (_callback) => () => undefined,
     onPersonalCenterOpenRequest: (_callback) => () => undefined,
     onAppDataChanged: (_callback) => () => undefined,
+    // 流交接只在多窗口下才有意义：浏览器预览里没有第二个窗口，挂回一律失败。
+    onPluginWindowHandoff: (_callback) => () => undefined,
+    attachPluginStream: async () => ({ ok: false, reason: 'unsupported' }),
+    onPluginStreamHandoffCommitted: (_callback) => () => undefined,
     /** Browser preview keeps the native Chromium EyeDropper. */
     pickScreenColor: async () => {
       if (typeof window.EyeDropper !== 'function') return null

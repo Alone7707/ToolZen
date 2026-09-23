@@ -171,6 +171,7 @@ onUnmounted(() => {
         :plugin-code="context.pluginCode"
         :feature-code="context.featureCode || 'main'"
         :initial-text="enterText"
+        :handoff="context.handoff || null"
         detached
         @status="setStatus"
       />
@@ -186,6 +187,7 @@ onUnmounted(() => {
         :permissions="context.permissions"
         :initial-text="enterText"
         :enter-action="enterAction"
+        :handoff="context.handoff || null"
         :dark="themeClass === 'dark'"
         detached
         @status="setStatus"

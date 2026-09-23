@@ -47,6 +47,8 @@ export const setDefaultProvider: any
 export const updateDefaults: any
 export const sendIn: any
 export const stopGenerating: any
+export const detachHandoff: any
+export const resumeGeneration: any
 export const regenerateFromAssistant: any
 export const sendDraft: any
 export const removeQueuedDraft: any

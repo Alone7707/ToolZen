@@ -7,6 +7,9 @@
 //   OpenAI / Gemini 原生支持浏览器跨域;
 //   Anthropic 需附带 anthropic-dangerous-direct-browser-access: true 请求头。
 
+import { consumePendingHandoff, registerActiveStream, releaseActiveStream, createHandoffError } from '../../../../../utils/streamHandoff'
+// 跨窗口的流交接：分离独立窗口时，正在跑的那条流要跟着走，不能停在分离那一刻。
+
 /**
  * 宿主代发的网络请求。
  *
@@ -789,8 +792,11 @@ async function streamViaPlatform(options) {
     onFinish: options.onFinish
   })
 
-  const requestId = await api.startAiChat(payload)
-  // 本次请求 id，主进程按它把分块认回这条流。
+  // 分离过来的窗口带的是「原来那条流的 id」：不重新发一次请求，改成挂回那条流。
+  const handoff = consumePendingHandoff('ai')
+  let requestId = handoff ? handoff.id : ''
+  // 本次请求 id，主进程按它把分块认回这条流；挂回时提前就有，普通情况等 startAiChat 回来。
+
   await new Promise((resolve, reject) => {
     let settled = false
     // 是否已结算，防止 done 与 error 同时到达时重复结算。
@@ -815,8 +821,16 @@ async function streamViaPlatform(options) {
       return error
     }
 
+    /*
+     * 监听必须在「起流」之前挂上，而且要在知道 requestId 之前就挂上。
+     *
+     * 挂回一条已经在跑的流时，主进程在 attach 返回之前就把这条流已经推过的分块整段重放回来了；
+     * 等拿到 id 再去挂监听，重放的那一段早就过去了——独立窗口会只看到后半句。
+     * 所以这里靠 requestId 做「先挂监听、后认领」：requestId 还是空串时到的分块会被丢掉，
+     * 而挂回这条路 requestId 在挂监听之前就已经填好了。
+     */
     cleanups.push(api.onAiChatChunk((message) => {
-      if (!message || message.requestId !== requestId) return
+      if (!message || !requestId || message.requestId !== requestId) return
       try {
         consumer.push(message.chunk)
       } catch (error) {
@@ -824,7 +838,7 @@ async function streamViaPlatform(options) {
       }
     }))
     cleanups.push(api.onAiChatDone((message) => {
-      if (!message || message.requestId !== requestId) return
+      if (!message || !requestId || message.requestId !== requestId) return
       if (message.aborted) {
         settle(() => reject(abortError()))
         return
@@ -832,7 +846,7 @@ async function streamViaPlatform(options) {
       settle(() => resolve())
     }))
     cleanups.push(api.onAiChatError((message) => {
-      if (!message || message.requestId !== requestId) return
+      if (!message || !requestId || message.requestId !== requestId) return
       const error = new AIError(message.message || '平台 AI 服务调用失败')
       // 已经吐过内容就不能重试，否则用户会看到重复的半句话。
       if (emitted) error.__noRetry = true
@@ -842,7 +856,7 @@ async function streamViaPlatform(options) {
     const signal = options.signal
     if (signal) {
       const onAbort = () => {
-        api.abortAiChat(requestId)
+        if (requestId) api.abortAiChat(requestId)
         settle(() => reject(abortError()))
       }
       if (signal.aborted) {
@@ -852,6 +866,31 @@ async function streamViaPlatform(options) {
       signal.addEventListener('abort', onAbort, { once: true })
       cleanups.push(() => signal.removeEventListener('abort', onAbort))
     }
+
+    // 到这里才真正起流：挂回走 attach（不重新请求），否则按老路子起一条新的。
+    const start = handoff
+      ? Promise.resolve(api.attachPluginStream({ id: handoff.id })).then((result) => {
+          if (!result || result.ok !== true) throw new AIError('原来那条回答已经结束，无法接续')
+          return handoff.id
+        })
+      : Promise.resolve(api.startAiChat(payload)).then((id) => String(id || ''))
+    start.then((id) => {
+      requestId = id
+      // 本次流的 id；普通请求到这一步才认领，之后的增量才算数。
+      if (!id) {
+        settle(() => reject(new AIError('宿主没有返回请求 id')))
+        return
+      }
+      // 登记给交接用：分离时老窗口靠它把「正在读哪条流」交出去，并就地收手而不中止上游。
+      registerActiveStream({
+        kind: 'ai',
+        id,
+        detach: () => settle(() => reject(createHandoffError()))
+      })
+      cleanups.push(() => releaseActiveStream(id))
+    }, (error) => {
+      settle(() => reject(error instanceof AIError ? error : new AIError(error && error.message ? error.message : '平台 AI 服务调用失败')))
+    })
   })
 }
 
