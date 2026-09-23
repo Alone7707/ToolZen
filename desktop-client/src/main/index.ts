@@ -5414,8 +5414,13 @@ function installDisplayMediaRequestHandler(target?: PluginSession): void {
 
 /** 区域选区覆盖层当前这一轮的会话。 */
 let regionSelectSession: {
-  window: BrowserWindow
-  origin: { x: number; y: number }
+  /**
+   * webContents.id → 这块屏上的覆盖层窗与它的屏幕原点。
+   *
+   * 用 Map 而不是单个 window：覆盖层是**一块屏一个窗**（见 selectScreenRegion），
+   * 而用户在哪块屏上画的框，就得加那块屏的原点。
+   */
+  overlays: Map<number, { window: BrowserWindow; origin: { x: number; y: number } }>
   finish: (rect: PluginScreenRect | null) => void
 } | null = null
 
@@ -5433,15 +5438,30 @@ function buildRegionSelectOverlayHtml(): string {
     '<script>',
     'var sel=document.getElementById("sel"),size=document.getElementById("size");',
     'var startX=0,startY=0,dragging=false,current=null;',
+    /*
+     * 覆盖层正好盖住**一块屏**，所以选框必须夹在这块屏内：
+     * 用户拖出窗口后 clientX/Y 会越界或变负，不夹就会算出负宽高。
+     */
+    'function clamp(v,min,max){return v<min?min:(v>max?max:v);}',
     'function paint(x,y){',
+    'x=clamp(x,0,document.documentElement.clientWidth);',
+    'y=clamp(y,0,document.documentElement.clientHeight);',
     'var left=Math.min(startX,x),top=Math.min(startY,y),w=Math.abs(x-startX),h=Math.abs(y-startY);',
     'sel.style.display="block";sel.style.left=left+"px";sel.style.top=top+"px";sel.style.width=w+"px";sel.style.height=h+"px";',
     'size.style.display="block";size.textContent=w+" x "+h;',
     'size.style.left=left+"px";size.style.top=(top>26?top-24:top+4)+"px";',
     'current={x:left,y:top,width:w,height:h};}',
-    'document.addEventListener("mousedown",function(e){dragging=true;startX=e.clientX;startY=e.clientY;paint(e.clientX,e.clientY);});',
-    'document.addEventListener("mousemove",function(e){if(dragging)paint(e.clientX,e.clientY);});',
-    'document.addEventListener("mouseup",function(){if(!dragging)return;dragging=false;',
+    /*
+     * 用 pointer 事件 + setPointerCapture：鼠标按住后拖出窗口边界时，
+     * 事件仍然回到这个元素上，抬手一定能收到 —— 否则会卡在「画着画着没反应」。
+     */
+    'document.addEventListener("pointerdown",function(e){dragging=true;',
+    'startX=clamp(e.clientX,0,document.documentElement.clientWidth);',
+    'startY=clamp(e.clientY,0,document.documentElement.clientHeight);',
+    'try{e.target.setPointerCapture(e.pointerId);}catch(err){}',
+    'paint(e.clientX,e.clientY);});',
+    'document.addEventListener("pointermove",function(e){if(dragging)paint(e.clientX,e.clientY);});',
+    'document.addEventListener("pointerup",function(){if(!dragging)return;dragging=false;',
     'if(!current||current.width<8||current.height<8){window.toolzen.regionSelectCancel();return;}',
     'window.toolzen.regionSelectDone(current);});',
     'document.addEventListener("keydown",function(e){if(e.key==="Escape")window.toolzen.regionSelectCancel();});',
@@ -5454,61 +5474,71 @@ function finishRegionSelect(rect: PluginScreenRect | null): void {
   const active = regionSelectSession
   // 已经结束过就直接返回，避免重复 resolve。
   if (!active) return
+  // 先置空再销毁：销毁会触发各窗的 closed → 又回到这里，靠这行拦住重入。
   regionSelectSession = null
-  if (!active.window.isDestroyed()) active.window.destroy()
+  for (const entry of active.overlays.values()) {
+    if (!entry.window.isDestroyed()) entry.window.destroy()
+  }
   active.finish(rect)
 }
 
 /**
  * 在真实桌面上开一层透明置顶覆盖层，让用户框选区域，返回屏幕坐标（DIP）。
  *
- * 覆盖层横跨所有显示器的并集，所以跨屏框选也能一次画完。返回的是 Electron 一贯的
+ * **一块屏一个窗**，每个窗正好落在该屏的 bounds 上。返回的是 Electron 一贯的
  * DIP 屏幕坐标，可直接喂给 screen.getDisplayMatching 换算到采集流内的位置。
+ *
+ * 为什么不是一个横跨所有屏的大窗：Windows 会把超出单块屏的窗口夹回**主屏工作区**。
+ * 实测（双屏 1646x1029 + 1281x801，并集 2927x1029）：请求并集只能拿到 1649x974，
+ * 副屏完全没被覆盖 —— 用户在那里框选不到，表现就是「只能框选主屏」。
+ * 逐屏建窗每个都落在自己屏内，不受这条夹取规则影响。
  */
 async function selectScreenRegion(): Promise<PluginScreenRect | null> {
   // 同一时刻只允许一轮选区。
   if (regionSelectSession) return null
   const displays = screen.getAllDisplays()
   if (!displays.length) return null
-  const minX = Math.min(...displays.map((item) => item.bounds.x))
-  // 并集左上角横坐标。
-  const minY = Math.min(...displays.map((item) => item.bounds.y))
-  // 并集左上角纵坐标。
-  const maxX = Math.max(...displays.map((item) => item.bounds.x + item.bounds.width))
-  // 并集右下角横坐标。
-  const maxY = Math.max(...displays.map((item) => item.bounds.y + item.bounds.height))
-  // 并集右下角纵坐标。
-  const overlay = new BrowserWindow({
-    x: minX,
-    y: minY,
-    width: maxX - minX,
-    height: maxY - minY,
-    frame: false,
-    show: false,
-    transparent: true,
-    backgroundColor: '#00000000',
-    skipTaskbar: true,
-    resizable: false,
-    movable: false,
-    minimizable: false,
-    fullscreenable: false,
-    hasShadow: false,
-    roundedCorners: false,
-    enableLargerThanScreen: true,
-    webPreferences: { preload: join(__dirname, '../preload/index.js'), contextIsolation: true, nodeIntegration: false, backgroundThrottling: false }
-  })
-  // 覆盖层要压在所有窗口之上，包括全屏应用。
-  overlay.setAlwaysOnTop(true, 'screen-saver')
-  overlay.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
   return await new Promise<PluginScreenRect | null>((resolve) => {
-    regionSelectSession = { window: overlay, origin: { x: minX, y: minY }, finish: resolve }
-    overlay.on('closed', () => finishRegionSelect(null))
-    overlay.once('ready-to-show', () => {
-      if (overlay.isDestroyed()) return
-      overlay.show()
-      overlay.focus()
-    })
-    overlay.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(buildRegionSelectOverlayHtml())).catch(() => finishRegionSelect(null))
+    // webContents.id → 这块屏上的覆盖层与其屏幕原点。
+    const overlays = new Map<number, { window: BrowserWindow; origin: { x: number; y: number } }>()
+    regionSelectSession = { overlays, finish: resolve }
+    // 鼠标当前在哪块屏：只有那块屏上的覆盖层拿焦点，Esc 才落在用户正看着的地方。
+    const cursorDisplay = screen.getDisplayNearestPoint(screen.getCursorScreenPoint())
+    for (const display of displays) {
+      const overlay = new BrowserWindow({
+        x: display.bounds.x,
+        y: display.bounds.y,
+        width: display.bounds.width,
+        height: display.bounds.height,
+        frame: false,
+        show: false,
+        transparent: true,
+        backgroundColor: '#00000000',
+        skipTaskbar: true,
+        resizable: false,
+        movable: false,
+        minimizable: false,
+        fullscreenable: false,
+        hasShadow: false,
+        roundedCorners: false,
+        enableLargerThanScreen: true,
+        webPreferences: { preload: join(__dirname, '../preload/index.js'), contextIsolation: true, nodeIntegration: false, backgroundThrottling: false }
+      })
+      // 覆盖层要压在所有窗口之上，包括全屏应用。
+      overlay.setAlwaysOnTop(true, 'screen-saver')
+      overlay.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+      overlays.set(overlay.webContents.id, {
+        window: overlay,
+        origin: { x: display.bounds.x, y: display.bounds.y }
+      })
+      overlay.on('closed', () => finishRegionSelect(null))
+      overlay.once('ready-to-show', () => {
+        if (overlay.isDestroyed()) return
+        overlay.show()
+        if (display.id === cursorDisplay.id) overlay.focus()
+      })
+      overlay.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(buildRegionSelectOverlayHtml())).catch(() => finishRegionSelect(null))
+    }
   })
 }
 
@@ -8817,6 +8847,8 @@ async function emitSmokeStatus(): Promise<void> {
   // 宿主屏幕采集能力烟测结果。
   const pluginFloatWindowSmoke = await runPluginFloatWindowSmoke()
   // 插件置顶悬浮窗能力烟测结果。
+  const regionOverlaySmoke = await runRegionOverlaySmoke()
+  // 区域选区覆盖层烟测结果（每块屏都要被盖住）。
   const colorPickerShortcutSmoke = await runColorPickerShortcutSmoke()
   // 取色面板全局快捷键烟测结果。
   // 快捷键唤出剪贴板自动搜索烟测结果。
@@ -8878,7 +8910,7 @@ async function emitSmokeStatus(): Promise<void> {
   const applicationIconSize = nativeImage.createFromPath(applicationIconPath).getSize()
   // 打包运行时实际解出的应用图标尺寸。图标资源没进 files 白名单、或者导出成了 Electron 解不了的
   // 格式时，这里会是 0×0——那时任务栏和托盘都会退回宿主 exe 的图标，界面上看不出报错。
-  const status = { appUserModelId: process.platform === 'win32' ? applicationUserModelId : '', applicationIconSize, windowVisible: isMainWindowPresented(), windowBounds, windowVerticalCenterOffset, windowTopOffset, expectedWindowTopOffset, taskbarHidden: mainWindowSkipsTaskbar, configuredShortcut, windowToggleSmoke, shortcutClipboardSearchSmoke, shortcutClipboardImageHintSmoke, pluginActiveWindowSmoke, pluginShortcutSmoke, pluginFileApiSmoke, pluginNetworkFetchSmoke, hostScreenCaptureSmoke, pluginFloatWindowSmoke, colorPickerShortcutSmoke, pluginFixedHeightSmoke, applicationLaunchHideSmoke, windowRecallAfterBlurSmoke, trayClickToggleSmoke, floatBallSmoke, nativeDialogVisibilitySmoke, restoreVisibilitySmoke, updateDialogVisibilitySmoke, updateVisibilityHandoffSmoke, trayReady: Boolean(tray), trayMenuLabels, shortcutRegistered, applicationCount: applications.length, applicationIconCount, qqApplicationCount, qqApplicationIconCount, qqApplicationPngIconCount, uninstallApplicationCount, rendererSmoke, localDataSmoke }
+  const status = { appUserModelId: process.platform === 'win32' ? applicationUserModelId : '', applicationIconSize, windowVisible: isMainWindowPresented(), windowBounds, windowVerticalCenterOffset, windowTopOffset, expectedWindowTopOffset, taskbarHidden: mainWindowSkipsTaskbar, configuredShortcut, windowToggleSmoke, shortcutClipboardSearchSmoke, shortcutClipboardImageHintSmoke, pluginActiveWindowSmoke, pluginShortcutSmoke, pluginFileApiSmoke, pluginNetworkFetchSmoke, hostScreenCaptureSmoke, pluginFloatWindowSmoke, regionOverlaySmoke, colorPickerShortcutSmoke, pluginFixedHeightSmoke, applicationLaunchHideSmoke, windowRecallAfterBlurSmoke, trayClickToggleSmoke, floatBallSmoke, nativeDialogVisibilitySmoke, restoreVisibilitySmoke, updateDialogVisibilitySmoke, updateVisibilityHandoffSmoke, trayReady: Boolean(tray), trayMenuLabels, shortcutRegistered, applicationCount: applications.length, applicationIconCount, qqApplicationCount, qqApplicationIconCount, qqApplicationPngIconCount, uninstallApplicationCount, rendererSmoke, localDataSmoke }
   // 桌面烟测状态。
   const serializedStatus = JSON.stringify(status)
   // 序列化后的烟测状态。
@@ -10712,6 +10744,64 @@ async function startPluginFetch(sender: WebContents, id: string, request: Plugin
  * 与插件侧 .tools/check-recording-control.mjs（44 项）互补：那份验插件的行为，
  * 这份验宿主真的按规格开了窗。
  */
+/**
+ * 区域选区覆盖层烟测：**每块显示器都必须被覆盖层盖住**。
+ *
+ * 背景：原实现按「所有显示器并集」建一个窗，而 Windows 会把超出单块屏的窗口
+ * 夹回主屏工作区（实测双屏：请求并集 2927x1029 只拿到 1649x974），副屏上因此
+ * 没有覆盖层、框选不了。这条缺陷在单屏机器上完全不可见，所以必须真去量。
+ *
+ * 调的是**真的 selectScreenRegion()**：它会开窗并等用户框选，所以这里开完
+ * 立刻取消（regionSelectSession 的取消路径就是用户按 Esc 走的那条）。
+ */
+async function runRegionOverlaySmoke(): Promise<Record<string, unknown>> {
+  const displays = screen.getAllDisplays()
+  // 单屏机器验不出这个缺陷，如实标注而不是假装通过。
+  if (displays.length < 2) {
+    return { skipped: true, reason: '单显示器环境，跨屏覆盖无法验证', displayCount: displays.length }
+  }
+  // 选区会话在开窗后立即被取消，所以这里只关心「窗口开了、盖住了哪块屏」。
+  const pending = selectScreenRegion()
+  // 等覆盖层真的建出来。
+  await new Promise((resolve) => setTimeout(resolve, 900))
+  const session = regionSelectSession
+  // 这一轮选区会话（含每块屏的覆盖层）。
+  const overlayChecks = displays.map((display) => {
+    const entry = session ? [...session.overlays.values()].find((item) => item.origin.x === display.bounds.x && item.origin.y === display.bounds.y) : undefined
+    const bounds = entry && !entry.window.isDestroyed() ? entry.window.getBounds() : null
+    const area = display.workArea
+    return {
+      displayId: display.id,
+      displayBounds: display.bounds,
+      workArea: area,
+      hasOverlay: Boolean(entry),
+      actualBounds: bounds,
+      // 判据用工作区：任务栏那条永远盖不到（它压在覆盖层之上），盖不到它是对的。
+      coversWorkArea: Boolean(bounds)
+        && bounds!.x <= area.x && bounds!.y <= area.y
+        && bounds!.x + bounds!.width >= area.x + area.width
+        && bounds!.y + bounds!.height >= area.y + area.height,
+      // 原点登记：副屏必须是副屏自己的坐标，不能是 0,0。
+      originMatchesDisplay: Boolean(entry) && entry!.origin.x === display.bounds.x && entry!.origin.y === display.bounds.y
+    }
+  })
+  const overlayCount = session ? session.overlays.size : 0
+  // 收尾：走用户取消那条路径。
+  finishRegionSelect(null)
+  await pending
+  return {
+    displayCount: displays.length,
+    overlayCount,
+    oneOverlayPerDisplay: overlayCount === displays.length,
+    allCoverWorkArea: overlayChecks.every((item) => item.coversWorkArea),
+    allOriginsMatch: overlayChecks.every((item) => item.originMatchesDisplay),
+    overlays: overlayChecks,
+    // 全部通过才算通过。
+    passed: overlayCount === displays.length
+      && overlayChecks.every((item) => item.coversWorkArea && item.originMatchesDisplay)
+  }
+}
+
 async function runPluginFloatWindowSmoke(): Promise<Record<string, unknown>> {
   const smokePluginCode = 'float_window_smoke_plugin'
   // 烟测专用的插件编码。
@@ -12050,16 +12140,22 @@ function registerIpc(): void {
   })
   /** 桌面级区域选区：开一层覆盖层让用户框选，回屏幕坐标（DIP）。 */
   ipcMain.handle('overlay:select-region', () => selectScreenRegion())
-  ipcMain.handle('overlay:region-done', (_event, payload: unknown) => {
+  ipcMain.handle('overlay:region-done', (event, payload: unknown) => {
     const active = regionSelectSession
     // 当前这一轮选区。
     if (!active) return false
+    /*
+     * 是哪块屏上的覆盖层报上来的 —— 坐标要加**那一块**的原点。
+     * 覆盖层一块屏一个窗，不能再假设全局只有一个原点。
+     */
+    const entry = active.overlays.get(event.sender.id)
+    if (!entry) return false
     try {
       const rect = normalizePluginScreenRect(payload)
-      // 覆盖层内的坐标 + 覆盖层原点 = 屏幕坐标。
+      // 覆盖层内的坐标 + 该覆盖层所在屏的原点 = 屏幕坐标。
       finishRegionSelect({
-        x: Math.round(active.origin.x + rect.x),
-        y: Math.round(active.origin.y + rect.y),
+        x: Math.round(entry.origin.x + rect.x),
+        y: Math.round(entry.origin.y + rect.y),
         width: Math.round(rect.width),
         height: Math.round(rect.height)
       })
