@@ -542,6 +542,8 @@ const api = {
   getAppVersion: () => invoke('app:version'),
   /** 读取当前运行平台。 */
   getPlatform: () => process.platform,
+  /** 读取系统标准目录（视频 / 下载 / 桌面…），插件做自动保存时要用。 */
+  getStandardPaths: () => invoke('system:standard-paths'),
   listRecentLaunchers: () => invoke('recent-launcher:list'),
   addRecentLauncher: (payload: unknown) => invoke('recent-launcher:add', payload),
   deleteRecentLauncher: (id: number) => invoke('recent-launcher:delete', id),

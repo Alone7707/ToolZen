@@ -1135,6 +1135,15 @@ type ToolZenApi = {
   getAppVersion: () => Promise<string>
   /** 读取运行平台。 */
   getPlatform: () => string
+  /** 读取系统标准目录（视频 / 下载 / 桌面…）。 */
+  getStandardPaths: () => Promise<{
+    videos: string
+    downloads: string
+    desktop: string
+    documents: string
+    pictures: string
+    home: string
+  }>
   listRecentLaunchers: () => Promise<RecentLauncher[]>
   addRecentLauncher: (payload: RecentLauncherPayload) => Promise<RecentLauncher[]>
   deleteRecentLauncher: (id: number) => Promise<RecentLauncher[]>

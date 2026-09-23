@@ -950,6 +950,18 @@ function createBrowserApi(): ToolZenApi {
     getAppVersion: async () => '1.0.0',
     /** Browser preview platform identifier. */
     getPlatform: () => navigator.platform,
+    /*
+     * 浏览器预览里没有真实的系统目录，一律回空串。
+     * 插件据此走降级链（提示用户自己选目录），不会拿到假路径去写盘。
+     */
+    getStandardPaths: async () => ({
+      videos: '',
+      downloads: '',
+      desktop: '',
+      documents: '',
+      pictures: '',
+      home: ''
+    }),
     listRecentLaunchers: async () => readBrowserData().recentLaunchers,
     addRecentLauncher: async (payload) => {
       const data = readBrowserData()

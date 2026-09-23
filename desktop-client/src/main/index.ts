@@ -12835,6 +12835,35 @@ function registerIpc(): void {
   ipcMain.handle('window:show', () => { showMainWindow(); return true })
   ipcMain.handle('app:name', () => app.getName())
   ipcMain.handle('app:version', () => app.getVersion())
+  /**
+   * 系统标准目录（视频 / 下载 / 桌面…），供插件做「自动保存到视频目录」这类功能。
+   *
+   * 插件跑在渲染进程里拿不到 app.getPath，也算不出用户主目录，所以只能由宿主转出去。
+   * 只回系统约定的公开目录，不含用户数据，因此不加权限门（与 app:name 同档）。
+   *
+   * 三平台的视频目录并不同名（Windows Videos / macOS Movies / Linux XDG_VIDEOS_DIR），
+   * 这里统一交给 Electron 解析 —— 它已经处理好了各平台差异。
+   * 个别目录在某些系统上可能取不到（Linux 未配 XDG、无桌面环境），
+   * 取不到就回空串，让插件走自己的降级链，而不是抛错。
+   */
+  ipcMain.handle('system:standard-paths', () => {
+    const pick = (name: Parameters<typeof app.getPath>[0]): string => {
+      try {
+        return app.getPath(name) || ''
+      } catch {
+        // 该目录在当前系统上不存在（Linux 未配 XDG 等）：回空串，由插件降级。
+        return ''
+      }
+    }
+    return {
+      videos: pick('videos'),
+      downloads: pick('downloads'),
+      desktop: pick('desktop'),
+      documents: pick('documents'),
+      pictures: pick('pictures'),
+      home: pick('home')
+    }
+  })
   ipcMain.handle('recent-launcher:list', () => readData().recentLaunchers)
   ipcMain.handle('recent-launcher:add', (_event, payload: RecentLauncherPayload) => {
     const data = readData()

@@ -405,6 +405,25 @@ export type ToolZenPluginApi = {
   getAppVersion: () => Promise<string>
   /** 读取运行平台。 */
   getPlatform: () => string
+  /**
+   * 读取系统标准目录（视频 / 下载 / 桌面 / 文档 / 图片 / 主目录）。
+   *
+   * 用途：插件需要在「系统约定的位置」读写文件时（例如录屏结束后自动保存到
+   * 系统视频目录）。插件跑在渲染进程里，拿不到 Electron 的 app.getPath，
+   * 也算不出用户主目录，所以这些路径只能由宿主提供。
+   *
+   * 个别目录在部分系统上可能为空串（Linux 未配 XDG_VIDEOS_DIR、无桌面环境等），
+   * 调用方应当有降级方案。**不需要任何权限**：这些是系统公开目录，不含用户数据；
+   * 真正要写文件仍然要过 file:write 权限门与 file.grant 授权护栏。
+   */
+  getStandardPaths: () => Promise<{
+    videos: string
+    downloads: string
+    desktop: string
+    documents: string
+    pictures: string
+    home: string
+  }>
   /** 是否在本地调试插件环境中运行。 */
   isDev: () => boolean
   /** 当前系统是否为 macOS。 */
@@ -1032,6 +1051,26 @@ export function createPluginApiContext(options: {
     getAppName: async () => String(await window.toolzen?.getAppName?.() || 'ToolZen'),
     getAppVersion: async () => String(await window.toolzen?.getAppVersion?.() || ''),
     getPlatform: () => options.getPlatform?.() || window.toolzen?.getPlatform?.() || navigator.platform,
+    getStandardPaths: async () => {
+      // 老宿主没有这条接口时回一份全空对象，插件据此走降级链，不会炸。
+      const empty = { videos: '', downloads: '', desktop: '', documents: '', pictures: '', home: '' }
+      if (!window.toolzen?.getStandardPaths) return empty
+      try {
+        const result = await window.toolzen.getStandardPaths()
+        if (!result || typeof result !== 'object') return empty
+        const read = (value: unknown) => (typeof value === 'string' ? value : '')
+        return {
+          videos: read(result.videos),
+          downloads: read(result.downloads),
+          desktop: read(result.desktop),
+          documents: read(result.documents),
+          pictures: read(result.pictures),
+          home: read(result.home)
+        }
+      } catch {
+        return empty
+      }
+    },
     isDev: () => Boolean(options.isDev),
     isMacOS: () => /mac/i.test(options.getPlatform?.() || window.toolzen?.getPlatform?.() || navigator.platform),
     isWindows: () => /win/i.test(options.getPlatform?.() || window.toolzen?.getPlatform?.() || navigator.platform),
