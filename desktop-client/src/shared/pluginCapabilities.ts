@@ -1,0 +1,179 @@
+/**
+ * 宿主能力清单与插件兼容性判定（**唯一事实来源**）。
+ *
+ * 放在 shared/ 而不是 renderer/utils/：主进程发商店请求时要带上自己的 apiLevel
+ * （见 index.ts 的 store:list-plugins），渲染层加载插件前要用同一套规则判定能否打开。
+ * 两边各写一份的下场是有一天它们会不一致，而那种不一致极难发现——商店说能用、客户端说不能用。
+ *
+ * 本模块**必须是纯的**：不读 window、不碰 Electron、不做 IO，这样主进程、渲染层、
+ * 以及在 Node 里直接跑的烟测都能用同一份实现。
+ */
+
+/**
+ * 宿主 API 级别（apiLevel）。
+ *
+ * **只在新增能力时 +1，只增不减。** 它跟客户端版本号是两回事：客户端修个 bug 发一版，
+ * 这个数不动；只有「宿主多会了一样东西」才动它。分开的理由是插件真正关心的从来不是
+ * 0.0.28 还是 0.0.29，而是「这台机器会不会我要的那件事」。
+ *
+ * 老客户端上跑新插件时，这个数是旧的——`evaluatePluginCompatibility` 据此在加载前
+ * 拦下插件并给出可解释的提示，而不是让它加载到一半炸出 TypeError。
+ */
+export const HOST_API_LEVEL = 2
+
+/**
+ * 宿主能力清单：能力名 → 首次出现的 apiLevel。
+ *
+ * 命名与 manifest 的 permissions 完全对齐——能力名就是权限名，不再另起一套词汇
+ * （同一件事有两个名字是这类系统最容易烂的地方）。
+ *
+ * **只增不删**：删掉一个能力名会让已发布插件瞬间变成非法 manifest。
+ * 新增能力往这里加一行、并把 HOST_API_LEVEL 提到它的级别即可。
+ */
+export const HOST_CAPABILITY_LEVELS: Readonly<Record<string, number>> = {
+  // level 1：首批能力（剪贴板 / 网络代发 / 文件对话框与读写）。
+  'clipboard:read': 1,
+  'clipboard:write': 1,
+  'network:fetch': 1,
+  'file:dialog': 1,
+  'file:read': 1,
+  'file:write': 1,
+  // level 2：屏幕采集（枚举采集源、按源取流、区域选区、置顶悬浮窗、系统媒体权限状态）。
+  'screen:capture': 2
+}
+
+/** 能力的中文名：只用于给用户看的提示页与商店标注，不参与任何判定。 */
+export const HOST_CAPABILITY_LABELS: Readonly<Record<string, string>> = {
+  'clipboard:read': '读取剪贴板',
+  'clipboard:write': '写入剪贴板',
+  'network:fetch': '宿主代发网络请求',
+  'file:dialog': '系统文件对话框',
+  'file:read': '读取文件信息',
+  'file:write': '写入文件',
+  'screen:capture': '屏幕采集'
+}
+
+/**
+ * 本客户端是否具备某个能力。
+ *
+ * 注意它回答的是「**这台客户端会不会**」，不是「**这个插件有没有被授权**」——
+ * 后者看 manifest 的 permissions，由各自的权限门管。两者都要满足才能真的用：
+ * 能力缺失是版本问题（要升级客户端），权限缺失是插件自身声明问题（改 manifest 重发即可）。
+ */
+export function hostSupportsCapability(name: string): boolean {
+  return Object.prototype.hasOwnProperty.call(HOST_CAPABILITY_LEVELS, String(name || ''))
+}
+
+/** 某个能力对应的 apiLevel；未登记的能力返回 0。 */
+export function capabilityApiLevel(name: string): number {
+  const level = HOST_CAPABILITY_LEVELS[String(name || '')]
+  // 登记在册的级别。
+  return typeof level === 'number' ? level : 0
+}
+
+/** 全部宿主能力名（稳定顺序，按首次出现的 apiLevel 排序）。 */
+export function listHostCapabilities(): string[] {
+  return Object.keys(HOST_CAPABILITY_LEVELS).sort((left, right) => capabilityApiLevel(left) - capabilityApiLevel(right))
+}
+
+/** 把能力名翻译成中文名；没登记过就原样回能力名。 */
+export function describeCapability(name: string): string {
+  return HOST_CAPABILITY_LABELS[String(name || '')] || String(name || '')
+}
+
+/** 插件在 manifest 里声明的兼容性要求（对应 spec §5.1 的 minApiLevel / requires / optional）。 */
+export type PluginCompatibilityRequirement = {
+  /**
+   * 宿主 API 级别下限。
+   *
+   * 类型上写 `unknown` 而不是 `number`：这个值来自插件的 manifest.json，手写时很容易写成
+   * 字符串 `"2"`，而运行期就要如实处理这种输入——收窄交给下面的解析，不能靠类型断言假装它一定合法。
+   */
+  minApiLevel?: unknown
+  /** 硬依赖：缺任一项就不该打开这个插件。 */
+  requires?: unknown
+  /** 可选增强：缺了插件应自己走降级分支，不影响加载。 */
+  optional?: unknown
+}
+
+/** 兼容性判定结果。 */
+export type PluginCompatibility = {
+  /** 能否打开。 */
+  ok: boolean
+  /** 本客户端当前的 apiLevel。 */
+  apiLevel: number
+  /** 插件实际要求的最低级别（minApiLevel 与 requires 隐含级别的较大者）。 */
+  requiredApiLevel: number
+  /** 缺失的硬依赖能力。 */
+  missingRequired: string[]
+  /** 缺失的可选能力：不影响加载，供宿主提示插件「这项降级了」。 */
+  missingOptional: string[]
+  /** 不兼容时给用户看的一句话；兼容时为空串。 */
+  reason: string
+}
+
+/** 收窄一个能力数组：去空、去重、只留字符串。 */
+export function normalizeCapabilityList(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  const seen = new Set<string>()
+  // 已收下的能力名。
+  for (const item of value) {
+    const name = String(item ?? '').trim()
+    if (name) seen.add(name)
+  }
+  return [...seen]
+}
+
+/**
+ * 收窄 manifest 里的 minApiLevel。
+ *
+ * 只认数字与纯数字字符串：直接 `Number()` 会把 `true` 当成 1、把 `[]` 当成 0，
+ * 让一个写错的 manifest 静默变成「要求 1 级」而不是被忽略。非法值一律当「没声明」（回 0）。
+ */
+export function normalizeMinApiLevel(value: unknown): number {
+  const declared = typeof value === 'number'
+    ? value
+    : (typeof value === 'string' && /^\d+$/.test(value.trim()) ? Number(value) : Number.NaN)
+  return Number.isFinite(declared) && declared > 0 ? Math.floor(declared) : 0
+}
+
+/**
+ * 判定一个插件在当前宿主上能不能跑。
+ *
+ * 纯函数：不读 window、不建 API 上下文，宿主加载前的闸门、商店标注与烟测走的都是它，
+ * 这样「拦不拦」这件事只有一处实现，不会出现提示页和实际加载两套口径。
+ *
+ * 判定顺序上先看 apiLevel 再看能力：minApiLevel 是插件作者的粗粒度声明，
+ * requires 是精确清单，两者取严——任一条不满足就拦。
+ */
+export function evaluatePluginCompatibility(
+  requirement: PluginCompatibilityRequirement | null | undefined,
+  apiLevel: number = HOST_API_LEVEL,
+  supports: (name: string) => boolean = hostSupportsCapability
+): PluginCompatibility {
+  const minApiLevel = normalizeMinApiLevel(requirement?.minApiLevel)
+  const requires = normalizeCapabilityList(requirement?.requires)
+  const optional = normalizeCapabilityList(requirement?.optional)
+
+  const missingRequired = requires.filter((name) => !supports(name))
+  const missingOptional = optional.filter((name) => !supports(name))
+  // requires 里那些宿主认识、但级别比本机高的能力，也要把要求的级别顶上去。
+  const requiredApiLevel = requires.reduce((highest, name) => Math.max(highest, capabilityApiLevel(name)), minApiLevel)
+
+  let reason = ''
+  // 不兼容的原因。
+  if (missingRequired.length) {
+    reason = `此插件需要${missingRequired.map((name) => `「${describeCapability(name)}」`).join('、')}能力，当前客户端不支持`
+  } else if (apiLevel < requiredApiLevel) {
+    reason = `此插件需要 ${requiredApiLevel} 级宿主能力，当前客户端为 ${apiLevel} 级`
+  }
+
+  return {
+    ok: !reason,
+    apiLevel,
+    requiredApiLevel,
+    missingRequired,
+    missingOptional,
+    reason
+  }
+}

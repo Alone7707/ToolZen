@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onMounted, onUnmounted, shallowRef, watch } from 'vue'
 import { clearRemotePluginCache, exposeVueRuntimeForPlugins, loadRemotePluginComponent } from '../../utils/remotePlugins'
-import { createPluginApiContext, type PluginApiContext } from '../../utils/pluginApi'
+import { createPluginApiContext, evaluatePluginCompatibility, HOST_API_LEVEL, type PluginApiContext } from '../../utils/pluginApi'
 import { armPendingHandoff } from '../../utils/streamHandoff'
 
 const props = defineProps<{
@@ -16,6 +16,12 @@ const props = defineProps<{
   config?: Record<string, string | number | boolean>
   /** 插件声明的宿主权限。 */
   permissions?: string[]
+  /** 插件要求的宿主 API 级别下限；不传表示不挑宿主。 */
+  minApiLevel?: number
+  /** 插件硬依赖的宿主能力；当前客户端缺任一项就拒绝加载并提示升级。 */
+  requires?: string[]
+  /** 插件声明的可选能力；缺失不拦截，仅供宿主提示。 */
+  optional?: string[]
   /** 打开插件时带入的初始文本（剪贴板识别 / 搜索）。 */
   initialText?: string
   /** 打开插件时的进入动作（feature cmds 命中信息）。 */
@@ -66,6 +72,32 @@ const resolvedEnterAction = computed<PluginEnterAction>(() => {
   // 兜底载荷。
   return { code: 'main', type: payload ? 'text' : 'open', payload }
 })
+
+/**
+ * 兼容性判定：这台客户端够不够跑这个插件。
+ *
+ * 这是唯一能救「停留在旧版本的用户」的闸门——服务端的商店过滤管不到已装插件的打开动作，
+ * 只有加载前在这里拦一道，旧用户看到的才是「请升级客户端」而不是加载到一半的 TypeError。
+ *
+ * 判定走 pluginApi 里的纯函数，与烟测同一份实现，避免提示页和实际加载两套口径。
+ */
+const compatibility = computed(() => evaluatePluginCompatibility(
+  { minApiLevel: props.minApiLevel, requires: props.requires, optional: props.optional },
+  HOST_API_LEVEL
+))
+
+/** 缺失的可选能力：不拦加载，但值得让插件作者和用户知道「这项降级了」。 */
+const missingOptionalHint = computed(() => {
+  const missing = compatibility.value.missingOptional
+  // 本机缺的可选能力。
+  if (!missing.length) return ''
+  return `此插件有 ${missing.length} 项可选功能在当前客户端不可用`
+})
+
+/** 唤出客户端更新入口。 */
+function openClientUpdate(): void {
+  void window.toolzen?.openAccountWindow?.('settings')
+}
 
 /** 每个插件 code 一个宿主 API 上下文。 */
 const apiContext = computed<PluginApiContext | null>(() => {
@@ -147,6 +179,9 @@ const AsyncRemotePlugin = computed(() => {
   const entryUrl = props.entryUrl?.trim()
   // 当前入口。
   if (!entryUrl) return null
+  // 不兼容就不去碰网络：加载一个注定跑不动的模块只会把它炸在插件代码里，
+  // 报出来的错还跟真正原因（客户端太旧）毫无关系。占位页负责解释，这里直接短路。
+  if (!compatibility.value.ok) return null
   void reloadToken.value
   // 依赖重试计数，点击重试后重建异步组件。
   return defineAsyncComponent({
@@ -182,13 +217,20 @@ function retryLoad(): void {
 }
 
 watch(
-  () => [props.entryUrl, props.version],
+  () => [props.entryUrl, props.version, compatibility.value.ok],
   () => {
     loadError.value = ''
     emit('subtitle', '')
     // 没有入口就没有要等的东西，直接告诉宿主别再盖着了。
     if (!props.entryUrl?.trim()) {
       emit('status', '未配置远程插件入口')
+      emit('ready')
+      return
+    }
+    // 不兼容时不会有模块去发 ready（上面根本没加载），遮罩得由这里撤掉——
+    // 否则旧版本用户看到的是一片盖着屏幕的过场，连提示页都点不到。
+    if (!compatibility.value.ok) {
+      emit('status', compatibility.value.reason)
       emit('ready')
     }
   },
@@ -199,6 +241,20 @@ watch(
 <template>
   <div class="remote-plugin-host">
     <div v-if="!entryUrl" class="remote-plugin-host-empty" aria-hidden="true"></div>
+    <!--
+      版本闸占位页：老客户端打开「要求更高宿主能力」的插件时看到的就是它。
+      用可解释的文案 + 一个更新入口替代白屏，用户知道发生了什么、下一步该做什么。
+    -->
+    <div v-else-if="!compatibility.ok" class="remote-plugin-host-incompatible">
+      <p class="remote-plugin-host-incompatible-title">
+        需要更新客户端才能使用{{ pluginName ? `「${pluginName}」` : '此插件' }}
+      </p>
+      <p class="remote-plugin-host-incompatible-reason">{{ compatibility.reason }}</p>
+      <p class="remote-plugin-host-incompatible-hint">
+        更新 ToolZen 后即可使用；插件本身无需重新安装。
+      </p>
+      <button type="button" class="remote-plugin-host-update" @click="openClientUpdate">前往更新</button>
+    </div>
     <template v-else>
       <div v-if="loadError" class="remote-plugin-host-error">
         <button type="button" class="remote-plugin-host-retry" @click="retryLoad">重新加载插件</button>

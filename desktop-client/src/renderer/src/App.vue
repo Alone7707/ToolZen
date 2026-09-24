@@ -2849,6 +2849,13 @@ async function downloadOfficialPluginFromStore(item: StoreCatalogItem): Promise<
       tone: item.tone ? String(item.tone) : undefined,
       keywords: [...(item.keywords || item.tags || [])].map(String),
       permissions: [...(item.permissions || [])].map(String),
+      // 兼容性声明随安装写入本地元数据：老客户端装到「要求新能力」的插件时，
+      // 打开前就能给出可解释的提示，而不是加载到一半炸掉。
+      minApiLevel: Number.isFinite(Number(item.minApiLevel)) && Number(item.minApiLevel) > 0
+        ? Math.floor(Number(item.minApiLevel))
+        : undefined,
+      requires: [...(item.requires || [])].map(String),
+      optional: [...(item.optional || [])].map(String),
       clipboardRules: Array.isArray(item.clipboardRules)
         ? item.clipboardRules.map((rule) => ({
             name: String(rule.name || '规则'),
@@ -4871,6 +4878,9 @@ onUnmounted(() => {
           :plugin-type='selectedPlugin.pluginType || "remote"'
           :config='selectedPlugin.config || {}'
           :permissions='selectedPlugin.permissions || []'
+          :min-api-level='selectedPlugin.minApiLevel || 0'
+          :requires='selectedPlugin.requires || []'
+          :optional='selectedPlugin.optional || []'
           :initial-text='remotePluginSeedText'
           :enter-action='remotePluginEnterAction'
           :dark='themeClass === "dark"'

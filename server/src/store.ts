@@ -68,6 +68,12 @@ export type StoreCatalogItem = {
   entryUrl?: string
   keywords?: string[]
   permissions?: string[]
+  /** 宿主 API 级别下限；0 / 缺省表示插件不挑宿主。 */
+  minApiLevel?: number
+  /** 硬依赖的宿主能力：老客户端缺任一项时应当拒绝打开这个插件。 */
+  requires?: string[]
+  /** 可选能力：老客户端缺了就降级，不影响插件加载。 */
+  optional?: string[]
   config?: Record<string, string | number | boolean>
   /** 插件主页 / 仓库地址（http(s)）。 */
   homepage?: string
@@ -85,6 +91,19 @@ export type StoreCatalogItem = {
   updatedAt?: string
   /** 首次发布时间（ISO）。 */
   publishedAt?: string
+  /**
+   * 兼容性标注：**当前请求的这个客户端**能不能跑这个插件。
+   *
+   * 只在请求带了 `X-ToolZen-Api-Level` 时才出现（老客户端不带，这两种字段就都不存在，
+   * 客户端会按「未知 = 不拦」处理）。见 annotateCatalogCompatibility。
+   */
+  compatible?: boolean
+  /** 跑得动它所需的最低宿主 API 级别（供客户端提示「需要 X 级」）。 */
+  requiredApiLevel?: number
+  /** 缺哪些硬依赖能力（供客户端在详情页说明「缺屏幕采集」）。 */
+  missingCapabilities?: string[]
+  /** 客户端自报的级别低于要求时为 true：提示「升级客户端即可」。 */
+  upgradeRecommended?: boolean
 }
 
 /** 开发者提交的商店插件记录（服务端内部形态）。 */
@@ -222,6 +241,48 @@ export async function seedStoreCategories(db: DbClient): Promise<void> {
 /** 允许声明的权限。 */
 export const STORE_PERMISSIONS = ['clipboard:read', 'clipboard:write', 'network:fetch', 'file:dialog', 'file:read', 'file:write', 'screen:capture'] as const
 
+/**
+ * 宿主能力清单（与客户端 `pluginApi.ts` 的 `HOST_CAPABILITY_LEVELS` 对齐）。
+ *
+ * 能力与权限是两条轴，别混：
+ * - `permissions` 管的是**安全**——插件声明「我要读你的剪贴板」，服务端审核、用户知情；
+ * - `requires` / `optional` 管的是**兼容**——插件声明「宿主得会屏幕采集」，老客户端据此被拦下或降级。
+ *
+ * 今天两者名字恰好一一对应，但关系是能力 ⊇ 权限：像 `getStandardPaths` 这种
+ * 「不需要授权、但老宿主确实没有」的能力，只登记在能力清单里，不进权限白名单。
+ *
+ * **只增不删**：删掉一个能力名会让已发布插件瞬间变成非法 manifest。
+ */
+export const STORE_CAPABILITIES = ['clipboard:read', 'clipboard:write', 'network:fetch', 'file:dialog', 'file:read', 'file:write', 'screen:capture'] as const
+
+/**
+ * 宿主能力 → 首次出现的 apiLevel（与客户端 `HOST_CAPABILITY_LEVELS` 逐条对齐）。
+ *
+ * 服务端留一份是为了两件事：上传时校验 `minApiLevel` 与 `requires` 自洽，
+ * 以及在后台/商店详情里告诉用户「这个插件要求 X 级客户端」。客户端那一份才是运行时判据。
+ */
+export const STORE_CAPABILITY_LEVELS: Readonly<Record<string, number>> = {
+  'clipboard:read': 1,
+  'clipboard:write': 1,
+  'network:fetch': 1,
+  'file:dialog': 1,
+  'file:read': 1,
+  'file:write': 1,
+  'screen:capture': 2
+}
+
+/**
+ * 服务端已知的最高宿主 API 级别。
+ *
+ * 只是个上界哨兵，用来挡住明显写错的数字（比如填了 1000）。真正的「够不够」由客户端判定，
+ * 服务端不替客户端做决定——因为服务端先于客户端部署，把上限卡死会让「先发插件、后发客户端」
+ * 的窗口期无法操作。
+ */
+export const STORE_MAX_API_LEVEL = 1000
+
+/** requires / optional 数组的项数上限。 */
+const REQUIRES_MAX_ITEMS = 12
+
 /** permissions 数组的项数上限。跟权限白名单长度是两回事，别再拿 STORE_PERMISSIONS.length 当上限。 */
 const PERMISSIONS_MAX_ITEMS = 12
 
@@ -285,6 +346,9 @@ async function readDevStorePlugins(): Promise<DevStorePluginRecord[]> {
       entryUrl: row.entry_url || undefined,
       keywords: parseJsonValue<string[]>(row.keywords, []),
       permissions: parseJsonValue<string[]>(row.permissions, []),
+      minApiLevel: row.min_api_level ? Number(row.min_api_level) : undefined,
+      requires: parseJsonValue<string[]>(row.requires_caps, []),
+      optional: parseJsonValue<string[]>(row.optional_caps, []),
       config: parseJsonValue<Record<string, string | number | boolean>>(row.config, {}),
       homepage: row.homepage || undefined,
       screenshots: parseJsonValue<string[]>(row.screenshots, []),
@@ -341,6 +405,9 @@ async function writeDevStorePlugin(plugin: DevStorePluginRecord): Promise<void> 
     features: JSON.stringify(plugin.features),
     clipboard_rules: JSON.stringify(plugin.clipboardRules),
     permissions: JSON.stringify(plugin.permissions || []),
+    min_api_level: plugin.minApiLevel || 0,
+    requires_caps: JSON.stringify(plugin.requires || []),
+    optional_caps: JSON.stringify(plugin.optional || []),
     config: JSON.stringify(plugin.config || {}),
     changelog: JSON.stringify(plugin.changelog || []),
     rating: plugin.rating || null,
@@ -379,6 +446,9 @@ async function writeDevStorePlugin(plugin: DevStorePluginRecord): Promise<void> 
       'features',
       'clipboard_rules',
       'permissions',
+      'min_api_level',
+      'requires_caps',
+      'optional_caps',
       'config',
       'changelog',
       'rating',
@@ -594,6 +664,12 @@ export function validateStoreManifest(raw: unknown): {
   tags: string[]
   icon: string
   permissions: string[]
+  /** 宿主 API 级别下限；0 表示插件没声明（按「不挑宿主」处理）。 */
+  minApiLevel: number
+  /** 硬依赖能力：缺任一项，客户端就不该打开这个插件。 */
+  requires: string[]
+  /** 可选能力：缺了插件自己降级，不影响加载。 */
+  optional: string[]
   features: StoreFeatureItem[]
   clipboardRules: StoreClipboardRule[]
   config: Record<string, string | number | boolean>
@@ -661,6 +737,56 @@ export function validateStoreManifest(raw: unknown): {
     if (!(STORE_PERMISSIONS as readonly string[]).includes(permission)) {
       issues.push(`未知权限 "${permission}"，可选：${STORE_PERMISSIONS.join(' / ')}`)
     }
+  }
+
+  // ---- 兼容性声明（minApiLevel / requires / optional）----
+  // 这三项是可选的：老插件一个字不改照样通过校验，等价于「不挑宿主」。
+  const rawMinApiLevel = manifest.minApiLevel
+  // 未收窄的级别声明。
+  let minApiLevel = 0
+  if (rawMinApiLevel != null && rawMinApiLevel !== '') {
+    // 只认数字与纯数字字符串。不能直接 Number() 了事：Number(true) === 1、Number([]) === 0，
+    // 布尔或数组会被悄悄当成合法级别收下。
+    const isNumeric = typeof rawMinApiLevel === 'number'
+      || (typeof rawMinApiLevel === 'string' && /^\d+$/.test(rawMinApiLevel.trim()))
+    // 形态上是不是数字。
+    const parsed = isNumeric ? Number(rawMinApiLevel) : Number.NaN
+    // 解析出的数字。
+    if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed < 0) {
+      issues.push('minApiLevel 须为不小于 1 的整数（不声明表示不挑宿主）')
+    } else if (parsed > STORE_MAX_API_LEVEL) {
+      issues.push(`minApiLevel 不得超过 ${STORE_MAX_API_LEVEL}`)
+    } else {
+      // 0 是「不挑宿主」的内部表示，必须收下：上传流程会把本函数的产物再喂回来一次
+      // （见上传处理器里的 normalizeDevStorePayload 调用），校验器对自己的输出不幂等的话，
+      // 第一次合法上传就会在第二次校验时被自己拒掉。
+      minApiLevel = parsed
+    }
+  }
+
+  const readCapabilityList = (value: unknown, field: string): string[] => {
+    const list = readStringList(value, field, REQUIRES_MAX_ITEMS, 40)
+    for (const name of list) {
+      if (!(STORE_CAPABILITIES as readonly string[]).includes(name)) {
+        issues.push(`${field} 里的未知能力 "${name}"，可选：${STORE_CAPABILITIES.join(' / ')}`)
+      }
+    }
+    return list
+  }
+  const requires = readCapabilityList(manifest.requires, 'requires')
+  const optional = readCapabilityList(manifest.optional, 'optional')
+
+  // 同一个能力不能既硬依赖又可选——那是自相矛盾的声明。与其让运行期去猜作者意图，不如上传时就打回。
+  for (const name of requires) {
+    if (optional.includes(name)) issues.push(`能力 "${name}" 不能同时出现在 requires 和 optional 里`)
+  }
+
+  // requires 隐含的级别：取各能力首次出现级别的最大值。
+  const impliedApiLevel = requires.reduce((highest, name) => Math.max(highest, STORE_CAPABILITY_LEVELS[name] || 0), 0)
+  // 声明了 minApiLevel 却又低于 requires 隐含级别，说明作者算错了。运行期两者取严，
+  // 这里提前打回是为了避免「商店按 1 级展示、客户端按 2 级拦截」这种前后不一致。
+  if (minApiLevel > 0 && impliedApiLevel > minApiLevel) {
+    issues.push(`minApiLevel=${minApiLevel} 低于 requires 隐含的级别 ${impliedApiLevel}，请改为 ${impliedApiLevel} 或更高（或删掉 minApiLevel 由宿主推导）`)
   }
 
   const featuresRaw = manifest.features
@@ -864,7 +990,7 @@ export function validateStoreManifest(raw: unknown): {
   }
 
   if (issues.length) throw new StoreValidationError(issues)
-  return { code, name, version, description, author, entry, runtime: 'vue', category, keywords, tags, icon, permissions, features, clipboardRules, config, homepage, screenshots, changelog }
+  return { code, name, version, description, author, entry, runtime: 'vue', category, keywords, tags, icon, permissions, minApiLevel, requires, optional, features, clipboardRules, config, homepage, screenshots, changelog }
 }
 
 /**
@@ -1305,6 +1431,10 @@ function isOfficialSeedChanged(item: StoreCatalogItem, row: Record<string, unkno
     sameList(item.tags, row.tags) &&
     sameList(item.keywords || [], row.keywords) &&
     sameList(item.permissions || [], row.permissions) &&
+    // 兼容性声明也算目录内容：改了 requires 而不同步，商店详情会与实际拦截口径不一致。
+    Number(item.minApiLevel || 0) === Number(row.min_api_level || 0) &&
+    sameList(item.requires || [], row.requires_caps) &&
+    sameList(item.optional || [], row.optional_caps) &&
     sameList(item.features, row.features) &&
     sameList(item.clipboardRules, row.clipboard_rules) &&
     sameList(item.screenshots || [], row.screenshots) &&
@@ -1354,6 +1484,66 @@ async function getMergedStoreCatalog(request: Request, port: number): Promise<St
 }
 
 /**
+ * 读取请求方客户端自报的 apiLevel。
+ *
+ * 返回 null 表示「客户端没说」——这涵盖两种情况：老客户端（这套头还不存在），
+ * 以及非客户端调用（官网、后台、curl）。
+ *
+ * **null 必须按「不拦」处理**：老客户端不发这个头，若当成「什么都不支持」，
+ * 那么所有没升级的用户会看到整个商店都标着「需升级客户端」——比不加这个机制糟得多。
+ * 宁可漏标（用户点进去、打开时才被客户端的运行时闸门拦住并给出提示），不可误标。
+ */
+function readClientApiLevel(request: Request): number | null {
+  const raw = String(request.headers['x-toolzen-api-level'] || '').trim()
+  // 客户端自报的级别头。
+  if (!raw) return null
+  const parsed = Number(raw)
+  // 解析结果。
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null
+}
+
+/**
+ * 给目录项补上「这个客户端能不能跑」的标注。
+ *
+ * 判定口径与客户端 `evaluatePluginCompatibility` 完全一致（minApiLevel 与 requires 隐含级别取严），
+ * 所以商店卡片上的结论与真正打开插件时的结论不会打架。
+ *
+ * 客户端没报级别时**不做任何标注**（字段全部缺席），客户端按「未知 = 不拦」处理。
+ */
+function annotateCatalogCompatibility(item: StoreCatalogItem, clientApiLevel: number | null): StoreCatalogItem {
+  if (clientApiLevel == null) return item
+  const minApiLevel = Number(item.minApiLevel) > 0 ? Math.floor(Number(item.minApiLevel)) : 0
+  // 插件声明的级别下限。
+  const requires = Array.isArray(item.requires) ? item.requires : []
+  // 硬依赖能力清单。
+  // requires 隐含的级别：取各能力首次出现级别的最大值。
+  const implied = requires.reduce((highest, name) => Math.max(highest, STORE_CAPABILITY_LEVELS[name] || 0), 0)
+  const requiredApiLevel = Math.max(minApiLevel, implied)
+  // 本客户端缺哪些硬依赖能力。级别表里没有的能力（未来新增）一律算缺——
+  // 与客户端判定一致：宁可说「你缺」也不要放行一个注定跑不动的插件。
+  const missingCapabilities = requires.filter((name) => {
+    const level = STORE_CAPABILITY_LEVELS[name]
+    // 该能力的首次出现级别。
+    return typeof level !== 'number' || clientApiLevel < level
+  })
+  const compatible = clientApiLevel >= requiredApiLevel && missingCapabilities.length === 0
+  return {
+    ...item,
+    compatible,
+    requiredApiLevel,
+    missingCapabilities,
+    // 「升级客户端就能用」与「这插件本身有问题」是两种提示，这里给出前者的判据。
+    upgradeRecommended: !compatible && clientApiLevel < requiredApiLevel
+  }
+}
+
+/** 给整份目录补兼容标注（客户端没报级别时原样返回）。 */
+function annotateCatalog(catalog: StoreCatalogItem[], clientApiLevel: number | null): StoreCatalogItem[] {
+  if (clientApiLevel == null) return catalog
+  return catalog.map((item) => annotateCatalogCompatibility(item, clientApiLevel))
+}
+
+/**
  * 商店目录排序：recommended（平台推荐 → 官方 → 评分/下载量）/ newest（更新时间）/ hottest（下载量）。
  *
  * 官方权重认的是 `official` / `builtin` 两个真列，**不看作者名**。
@@ -1399,6 +1589,9 @@ function normalizeDevStorePayload(body: Record<string, unknown>, existing?: DevS
     tags: body.tags ?? existing?.tags,
     icon: body.icon ?? existing?.icon,
     permissions: body.permissions ?? existing?.permissions,
+    minApiLevel: body.minApiLevel ?? existing?.minApiLevel,
+    requires: body.requires ?? existing?.requires,
+    optional: body.optional ?? existing?.optional,
     features: body.features ?? existing?.features,
     clipboardRules: body.clipboardRules ?? existing?.clipboardRules,
     config: body.config ?? existing?.config,
@@ -1431,6 +1624,12 @@ function normalizeDevStorePayload(body: Record<string, unknown>, existing?: DevS
     entryUrl: entryUrl || undefined,
     keywords: manifest.keywords.length ? manifest.keywords : [manifest.code],
     permissions: manifest.permissions,
+    // 兼容性声明直接取 manifest 的值（与 permissions 同一口径）：进本函数之前，
+    // 调用方已经做过「body 有就用 body、没有才继承 existing」的合并，这里再回落一次不但多余，
+    // 还会让「manifest 里删掉 requires」无法生效——旧值会被悄悄捡回来。
+    minApiLevel: manifest.minApiLevel > 0 ? manifest.minApiLevel : undefined,
+    requires: manifest.requires.length ? manifest.requires : undefined,
+    optional: manifest.optional.length ? manifest.optional : undefined,
     config: Object.keys(manifest.config).length ? manifest.config : existing?.config,
     homepage: manifest.homepage || existing?.homepage,
     screenshots: manifest.screenshots.length ? manifest.screenshots : existing?.screenshots,
@@ -1540,7 +1739,8 @@ export function registerStoreRoutes(app: Express, options: StoreModuleOptions): 
       if (keyword) {
         items = items.filter((item) => [item.name, item.description, item.author, item.code, item.packageHint, ...(item.tags || []), ...(item.keywords || [])].join(' ').toLowerCase().includes(keyword))
       }
-      response.json(ok(sortStoreCatalog(items, sort)))
+      // 先过滤再标注：标注是逐项做的，放在过滤之后可以少算一些。
+      response.json(ok(annotateCatalog(sortStoreCatalog(items, sort), readClientApiLevel(request))))
     } catch (error) {
       sendStoreError(response, error, '获取商店目录失败')
     }
@@ -1558,7 +1758,8 @@ export function registerStoreRoutes(app: Express, options: StoreModuleOptions): 
         response.status(404).json({ code: 404, message: 'Store plugin not found', data: null })
         return
       }
-      response.json(ok(item))
+      // 详情页与列表页用同一套标注，避免卡片说能用、详情页说不能用。
+      response.json(ok(annotateCatalogCompatibility(item, readClientApiLevel(request))))
     } catch (error) {
       sendStoreError(response, error, '获取插件详情失败')
     }

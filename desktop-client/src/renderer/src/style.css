@@ -6252,6 +6252,17 @@ button.search-profile-button {
   background: var(--ps-primary-container);
 }
 
+/* 「需更新客户端」：用警示色，与「官方」「已安装」这类中性标区分开。 */
+.plugin-store-badge.incompatible {
+  color: #8a5300;
+  background: rgba(255, 159, 10, 0.16);
+}
+
+.plugin-store-page.dark .plugin-store-badge.incompatible {
+  color: #ffb340;
+  background: rgba(255, 159, 10, 0.18);
+}
+
 .plugin-store-empty {
   display: flex;
   flex-direction: column;
@@ -6546,6 +6557,19 @@ button.search-profile-button {
   flex: 1 1 auto;
   margin-right: auto;
   font-size: 12px;
+}
+
+/* 不兼容说明：占住 footer 左侧，按钮保持右对齐。 */
+.plugin-store-incompatible-hint {
+  flex: 1 1 auto;
+  margin: 0 auto 0 0;
+  color: var(--ps-on-surface-variant);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.plugin-store-page.dark .plugin-store-incompatible-hint {
+  color: #ffb340;
 }
 
 /* 官方插件卡片：用静态标记替代安装/卸载按钮，卡片本身仍可点开详情。 */
@@ -10797,6 +10821,53 @@ body,
   font-weight: 600;
   background: var(--plugin-control);
   border: 1px solid color-mix(in srgb, var(--plugin-primary) 35%, var(--plugin-line));
+  border-radius: 999px;
+  box-shadow: var(--plugin-inner-shadow);
+}
+
+/* 版本闸占位页：老客户端打开「要求更高宿主能力」的插件时的说明页。 */
+.remote-plugin-host-incompatible {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 8px;
+  min-height: 220px;
+  padding: 28px 24px;
+  text-align: center;
+  background: var(--plugin-editor);
+  border: 1px solid var(--plugin-line);
+  border-radius: 22px;
+  box-shadow: var(--plugin-shadow), var(--plugin-inner-shadow);
+  backdrop-filter: saturate(145%) blur(20px);
+  -webkit-backdrop-filter: saturate(145%) blur(20px);
+}
+
+.remote-plugin-host-incompatible-title {
+  margin: 0;
+  color: var(--plugin-text);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.remote-plugin-host-incompatible-reason,
+.remote-plugin-host-incompatible-hint {
+  margin: 0;
+  max-width: 32em;
+  color: var(--plugin-muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.remote-plugin-host-update {
+  height: 34px;
+  margin-top: 6px;
+  padding: 0 18px;
+  color: #fff;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  background: var(--plugin-primary);
+  border: 1px solid color-mix(in srgb, var(--plugin-primary) 70%, var(--plugin-line));
   border-radius: 999px;
   box-shadow: var(--plugin-inner-shadow);
 }
