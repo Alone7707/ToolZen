@@ -144,11 +144,17 @@ entryUrl: /store-packages/<code>/<version>/<entry>
   "icon": "🔢",
   // 权限声明制，白名单：clipboard:read / clipboard:write / network:fetch / file:dialog / file:read / file:write / screen:capture
   "permissions": ["clipboard:write"],
-  // 商店详情页功能点列表，≤12 项；cmds 让功能可被主搜索直接触发（见 §8）
+  // 【可选】兼容性声明：老客户端靠它决定「拦下」还是「降级」，见 §8。
+  // 不写 = 不挑宿主（存量插件都属此类，改动前发的插件不受影响）。
+  // 能用降级解决的一律写 optional，只有「旧客户端上整个插件都没意义」才写 requires。
+  "minApiLevel": 1,
+  "requires": [],
+  "optional": [],
+  // 商店详情页功能点列表，≤12 项；cmds 让功能可被主搜索直接触发（见 §9）
   "features": [
     { "name": "字数统计", "description": "字符 / 词 / 行三维统计", "code": "count", "cmds": ["count", "字数"] }
   ],
-  // 剪贴板快捷识别规则（见 §8），没有就写 []
+  // 剪贴板快捷识别规则（见 §9），没有就写 []
   "clipboardRules": [],
   // 用户可覆盖的默认配置，≤20 键，值仅 string/number/boolean
   "config": { "trimWhitespace": true },
@@ -168,6 +174,8 @@ entryUrl: /store-packages/<code>/<version>/<entry>
 - `code` 决定安装、更新、卸载的身份识别，发布后**不可更改**；
 - `version` 是客户端缓存指纹（`entryUrl?v=<version>`），改了代码不改版本 → 已安装用户永远拿到旧代码；
 - `permissions` 声明会展示给用户，声明白名单外的权限会被 400 拒绝；未声明的能力后续版本会在运行时逐步强制拦截；
+- `minApiLevel` / `requires` / `optional` 是可选的**兼容性声明**，与权限是两条独立的轴（权限管安全、能力管兼容），详见 §8。不声明等价于「不挑宿主」；
+- `requires` 里写了 `screen:capture` 这类能力时，`minApiLevel` 要么不写（宿主按能力推导），要么写 ≥ 它隐含的级别，否则上传会被打回；
 - 评分、下载量、更新时间等商店统计由服务端维护，不在 manifest 声明；
 - `screenshots` 建议 480×300 以上、8:5 比例；包内相对路径的图片必须真实存在于上传包中，否则会被丢弃。
 
@@ -385,9 +393,145 @@ const reader = resp.body.getReader()      // 与直连一样，可以边收边�
 
 ---
 
-## 8. 触发方式：features[].cmds 与 clipboardRules
+## 8. 兼容性：怎么处理"用户还在旧版本客户端"
 
-### 8.1 features[].cmds：主搜索指令（对齐 uTools）
+这是三方插件最容易踩的坑：**你的插件代码可以随时更新（远程 ESM，改完发布即生效），但插件能调用的宿主能力长在客户端里，加一样新能力就必须发一版客户端。** 而总有一部分用户停在旧版本没更新。
+
+你写的插件在他们机器上跑不动那部分功能，是必然的；但**白屏、或者一句跟真正原因无关的 `TypeError`，是可以避免的**——那是插件作者的责任。
+
+### 8.1 先判断：这件事真的需要新客户端吗
+
+写代码之前先问自己一句：**这个能力能不能走服务端？**
+
+| 需求 | 做法 | 要发客户端吗 |
+|------|------|--------------|
+| AI 调用、格式转换、第三方 API 代理、云端存储 | 自己的服务端做接口，插件用 `api.network.fetch` 调 | **不用**，老客户端天然支持 |
+| 用户资料、同步、配额 | 同上 | **不用** |
+| 屏幕采集、原生剪贴板格式、文件系统、窗口控制、全局快捷键 | 只能宿主提供 | **要** |
+
+能走服务端就走服务端——这是唯一能让老用户也正常用上功能的办法。**只有当能力确实必须由 Electron 提供时，才进入下面的兼容处理。**
+
+### 8.2 探测 + 降级（推荐做法）
+
+宿主暴露了能力探测接口，**都不需要权限**：
+
+```js
+/**
+ * 探测宿主能力。
+ *
+ * 注意两点：
+ * 1. 老客户端上 `hasCapability` 这个方法根本不存在，所以必须判 typeof，
+ *    直接调用会抛 TypeError——那正是我们要避免的；
+ * 2. 它回答的是「宿主会不会」，不代表你的插件被授权。真实调用仍要过权限门
+ *    （manifest 里声明的 permissions）。
+ */
+function supports(api, name) {
+  try {
+    return typeof api.hasCapability === 'function' && api.hasCapability(name) === true
+  } catch {
+    return false
+  }
+}
+
+// 用它包住所有「新能力」路径
+if (supports(api, 'screen:capture')) {
+  const stream = await api.capture.getStream({ sourceId })
+  // ...
+} else {
+  api.toast('屏幕采集需要升级 ToolZen 客户端')
+  // 更好的做法：退回旧实现，而不是只弹个提示
+}
+```
+
+也可以读 `api.getApiLevel()`（返回整数），但**不要拿 `getAppVersion()` 去比较版本号**——版本号里既有修 bug 也有加能力，拿它当能力判据迟早误判。
+
+当前的能力级别对照见 [Spec §5.1](./plugin-spec.md)。
+
+### 8.3 声明式兼容（更省事）
+
+比手写探测更省事的做法：在 `manifest.json` 里声明，**宿主会在加载你的插件之前就判定**——不兼容时直接显示「请升级客户端」的提示页，而不是把你的插件加载起来再炸。
+
+```jsonc
+{
+  "minApiLevel": 2,                   // 粗粒度：至少 2 级宿主
+  "requires": ["screen:capture"],      // 硬依赖：缺了拒绝打开
+  "optional": ["clipboard:read"]       // 可选：缺了只降级，不影响加载
+}
+```
+
+**怎么选 `requires` 还是 `optional`——这条最重要：**
+
+- **能用降级解决的，一律写 `optional`。** 缺了只是少个功能，插件照常可用；
+- **只有「整个插件在旧客户端上毫无意义」时才写 `requires`。** 它会导致旧用户完全打不开你的插件——对他们是硬伤害。
+
+不写任何兼容字段是合法的（等价于「不挑宿主」），但插件里就该用 §8.2 的探测兜住新能力。
+
+### 8.4 商店会替你提前提示用户
+
+声明了 `requires` 之后，你不必自己做任何商店侧的事——**商店页会自动展示兼容状态**：
+
+- 卡片上出现「需更新客户端」徽标；
+- 未安装的用户点「安装」会被拦下（避免白装一次再卸载）；
+- 已经装过的用户仍然能打开，看到的是客户端的升级提示页。
+
+也就是说，用户在你插件还没被打开之前就知道「需要更新客户端」，而不是打开后被拦住。你唯一要做对的事就是把 `requires` / `optional` 写准。
+
+### 8.5 一个完整的兼容写法
+
+「宿主有没有这个能力」和「插件有没有被授权」是两个独立条件，**都要满足才能调用**。下面是一个录屏插件按这两条轴选择模式的例子：
+
+```js
+// 宿主会不会（版本问题：老客户端没有这个能力）
+function supports(api, name) {
+  try {
+    return typeof api.hasCapability === 'function' && api.hasCapability(name) === true
+  } catch {
+    return false
+  }
+}
+
+export default {
+  props: ['api'],
+  data() {
+    return { mode: 'fallback', reason: '' }
+  },
+  mounted() {
+    // 插件有没有被授权（声明问题：manifest 里没写 permissions 就用不了）。
+    // 由宿主传入的 permissions 决定，插件自己拿不到，只能直接试——失败按权限不足处理。
+    if (!supports(this.api, 'screen:capture')) {
+      // 版本问题：老客户端压根没有屏幕采集，提示用户升级。
+      this.mode = 'fallback'
+      this.reason = '当前客户端版本不支持屏幕采集，请升级 ToolZen'
+      return
+    }
+    this.mode = 'capture'
+  },
+  methods: {
+    async start() {
+      if (this.mode !== 'capture') return
+      try {
+        const stream = await this.api.capture.getStream({ sourceId: this.sourceId })
+        // ... 正常录制
+      } catch (error) {
+        // 走到这里通常是两类原因，分开提示比笼统报错有用得多：
+        // - 提示里点名缺权限：manifest 少写了 screen:capture，改 manifest 重发即可；
+        // - NotAllowedError：用户在系统级授权里拒绝了，引导去系统设置。
+        this.reason = error?.name === 'NotAllowedError'
+          ? '系统未授权屏幕录制，请到系统设置里开启'
+          : String(error?.message || '屏幕采集失败')
+      }
+    }
+  }
+}
+```
+
+> 注意 `mode` 的判断只看「宿主会不会」——插件自己读不到「我有没有被授权」（`permissions` 是宿主侧的），所以权限那一半靠**调用时捕获错误**来处理。这也是为什么 manifest 里的 `permissions` 必须和代码里实际调用的能力对得上。
+
+---
+
+## 9. 触发方式：features[].cmds 与 clipboardRules
+
+### 9.1 features[].cmds：主搜索指令（对齐 uTools）
 
 在 manifest 的功能点上声明 `cmds`，用户在主搜索框输入即可直接触发该功能，命中信息通过 `enterAction` prop 与 `api.onPluginEnter` 传入：
 
@@ -414,7 +558,7 @@ const reader = resp.body.getReader()      // 与直连一样，可以边收边�
 - 关键字指令是"输入命令打开功能"，regex/over 是"输入内容被识别"，img 走图片候选栏，file 走剪贴板文件候选栏；
 - 与剪贴板识别互补：cmds 作用于**主搜索输入**，clipboardRules 作用于**快捷键唤出时的剪贴板**。
 
-### 8.2 clipboardRules：剪贴板快捷识别
+### 9.2 clipboardRules：剪贴板快捷识别
 
 用户按全局快捷键唤出 ToolZen 时，宿主会检查剪贴板文本；命中你声明的规则时，自动填入搜索框并提示"打开你的插件"，命中文本会作为 `initialText` 传入（`enterAction.code` 为 `clipboard`）。
 
@@ -447,7 +591,7 @@ const reader = resp.body.getReader()      // 与直连一样，可以边收边�
 - 正则须可编译且无灾难性回溯（审核项），匹配范围尽量克制，避免抢占其他插件的识别。
 - 不需要就写 `[]`（如取色器）。
 
-### 8.3 剪贴板文件与文件能力
+### 9.3 剪贴板文件与文件能力
 
 「复制文件 → 按快捷键 → 处理这批文件」这条路的完整写法：
 
@@ -491,9 +635,9 @@ async function renameWithPrefix(prefix) {
 
 ---
 
-## 9. 本地调试
+## 10. 本地调试
 
-### 9.1 推荐调试环
+### 10.1 推荐调试环
 
 ```bash
 # 插件工程内执行 pnpm dev，持续构建 dist
@@ -505,7 +649,7 @@ async function renameWithPrefix(prefix) {
 - 加载失败时插件工作区会显示错误与"重试"按钮（重试会清除该入口的模块缓存）。
 - 用桌面端 DevTools（dev 模式）看控制台报错；插件与宿主同进程，`console.log` 直接可见。
 
-### 9.2 常见加载错误
+### 10.2 常见加载错误
 
 | 报错 | 原因 |
 |------|------|
@@ -516,9 +660,9 @@ async function renameWithPrefix(prefix) {
 
 ---
 
-## 10. 上架发布
+## 11. 上架发布
 
-### 10.1 流程与状态机
+### 11.1 流程与状态机
 
 ```text
 draft ──submit──→ submitted ──publish(管理员)──→ published（商店可见）
@@ -531,7 +675,7 @@ draft ──submit──→ submitted ──publish(管理员)──→ publishe
 - 已发布过的版本号不可覆盖上传，必须递增 `version`；
 - 管理员是库里 `users.role` 为 `admin` / `founder` 的账号，由创始人在后台授予；普通用户与开发者在任何环境下调用发布、审核或运营接口都会返回 403。
 
-### 10.2 一键上传脚本
+### 11.2 一键上传脚本
 
 脚本会把目录内容打成一个 zip（包根放 `manifest.json`）再上传：
 
@@ -543,7 +687,7 @@ node scripts/publish-plugin.mjs <插件目录>/dist \
   --submit
 ```
 
-### 10.3 手动调 API
+### 11.3 手动调 API
 
 所有开发者接口需 JWT（`POST /api/auth/register` / `login` 换取，带 `Authorization: Bearer <token>`）：
 
@@ -564,13 +708,13 @@ node scripts/publish-plugin.mjs <插件目录>/dist \
 
 也可以不上传包，用 `POST /api/dev/plugins` 登记**自托管** `entryUrl`（http(s) 或以 `/` 开头的站内路径）；自托管需保证 CORS 允许桌面端加载（这里说的是加载**插件入口自身**，与插件发起的接口请求无关——后者走 `network:fetch` 由主进程代发，不需要目标服务支持 CORS），生产环境要求 https。
 
-### 10.4 审核会看什么
+### 11.4 审核会看什么
 
 管理员发布前至少检查（完整基线见 Spec §8）：manifest 描述与实际功能一致；permissions 声明与代码行为匹配；无混淆代码、无入口之外动态拉取执行脚本；clipboardRules 正则安全克制；不暗中采集用户数据。
 
 ---
 
-## 11. FAQ
+## 12. FAQ
 
 **Q：能用 npm 依赖吗？**
 可以，模板的 Vite 配置会把普通依赖打进 `dist/index.js`，同时让 Vue 继续使用宿主运行时；产物仍须遵守包体限制。
@@ -595,7 +739,7 @@ manifest 里配 `screenshots`（包内相对图片路径或外链）与 `changel
 
 ---
 
-## 12. 参考实现
+## 13. 参考实现
 
 | 插件 | code | 路径 | 特点 |
 |------|------|------|------|
