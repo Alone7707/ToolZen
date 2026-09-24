@@ -768,6 +768,20 @@ docker compose up -d
 每次启动重新按当前环境解析；只有用户手填的第三方地址才原样保留。这样同一份 userData 在开发版和打包版之间来回切，
 各连各的，不用手动改文件。
 
+> **注意：开发态默认不再与安装版共用 userData。** `pnpm dev` 会把用户数据目录指到仓库内的
+> `data/dev-userdata`（由 `scripts/dev-desktop.mjs` 设置 `TOOLZEN_USER_DATA_PATH`），
+> 因此上面这条「来回切」的便利在默认情况下用不到——开发态是一份干净的、不含登录态与已装插件的配置。
+>
+> 这么做是为了避开 Chromium 磁盘缓存的独占冲突：同一 userData 下 `Cache` / `GPUCache` 同时只允许一个进程占用，
+> 已安装的正式版常驻后台时再起 `pnpm dev`，开发进程会刷一屏 `Unable to move the cache: 拒绝访问` 并可能盖住真正的报错。
+>
+> 确实需要验证「开发态读正式版那份配置」时，显式指回去即可：
+>
+> ```bash
+> # PowerShell
+> $env:TOOLZEN_USER_DATA_PATH="$env:APPDATA\ToolZen"; pnpm dev
+> ```
+
 现有三种改法：
 
 **① 改本地数据文件**
