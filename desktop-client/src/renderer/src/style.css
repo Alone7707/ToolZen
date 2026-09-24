@@ -3392,6 +3392,50 @@ body {
   line-height: 18px;
 }
 
+/*
+ * 「必须升级」提示条。
+ *
+ * 造型与上面的中性提示卡一致，但用警示色调——它与「保存提示」不同：
+ * 这是一件用户需要处理的事，不是提醒。刻意不做成弹窗：旧版本仍然能用，
+ * 只是生态里的新插件用不了，强更会得罪人，把选择权留给用户。
+ */
+.settings-update-required {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+  margin-top: 12px;
+  padding: 14px 16px;
+  color: #8a5300;
+  background: rgba(255, 159, 10, 0.1);
+  border: 1px solid rgba(255, 159, 10, 0.32);
+  border-radius: 12px;
+}
+
+.settings-update-required-body strong {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.settings-update-required-body p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.settings-update-required-hint {
+  margin-top: 4px !important;
+  opacity: 0.82;
+}
+
+.personal-center-page.dark .settings-update-required {
+  color: #ffb340;
+  background: rgba(255, 159, 10, 0.14);
+  border-color: rgba(255, 159, 10, 0.38);
+}
+
 .settings-modal .settings-save-primary {
   min-height: 34px;
   padding: 0 20px;

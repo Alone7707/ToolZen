@@ -11,7 +11,8 @@ import {
   CircleAlert,
   Settings2,
   HardDrive,
-  RotateCcw
+  RotateCcw,
+  TriangleAlert
 } from 'lucide-vue-next'
 
 defineProps<{
@@ -21,6 +22,10 @@ defineProps<{
   /** 本机平台默认的标题栏风格，用来在选项上标注哪个是当前系统的风格。 */
   defaultTitleBarStyle: 'mac' | 'win'
   updateAvailable: boolean
+  /** 当前版本已低于服务端最低支持线：此时不是「可以升」，而是「必须升」。 */
+  updateRequired: boolean
+  /** 必须升级的原因（服务端给的说明）。 */
+  updateRequiredReason: string
   updateBusy: boolean
   updateProgress: number
   isWebDavBusy: boolean
@@ -363,8 +368,21 @@ function cancelOpacity(): void {
           >
             <RefreshCw :size="15" :class="{ 'action-spinner': updateBusy }" />
             <span>{{ updateBusy ? (updateProgress > 0 ? `下载 ${updateProgress}%` : '处理中...') : '检查更新' }}</span>
-            <i v-if="updateAvailable" class="application-update-dot" aria-label="有新版本"></i>
+            <i v-if="updateAvailable || updateRequired" class="application-update-dot" aria-label="有新版本"></i>
           </button>
+        </div>
+
+        <!--
+          必须升级：说清楚「为什么」和「不升会怎样」，而不是只亮个红点。
+          这里刻意不做成不可关闭的弹窗——强更会得罪人，且旧版本仍能用，只是生态里的新插件用不了。
+        -->
+        <div v-if="updateRequired" class="settings-update-required">
+          <TriangleAlert :size="16" />
+          <div class="settings-update-required-body">
+            <strong>当前客户端需要升级</strong>
+            <p>{{ updateRequiredReason || '当前版本已低于最低支持版本，部分插件将无法使用。' }}</p>
+            <p class="settings-update-required-hint">旧版本仍可正常使用，升级后即可安装与打开新插件。</p>
+          </div>
         </div>
       </section>
 

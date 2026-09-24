@@ -756,6 +756,18 @@ type UpdateCheckResult = {
   publishedAt: string | null
   message: string
   checkedAt: string
+  /**
+   * 当前版本已低于服务端要求的最低支持线（服务端按后台配置的 MIN_SUPPORTED_* 判定）。
+   *
+   * 与 `updateAvailable` 是两件事，都要看：
+   * - `updateAvailable`：「有更新的版本」，用户可以不升；
+   * - `upgradeRequired`：「你必须升」，可能在没有更高版本时也成立（门槛按 apiLevel 卡）。
+   *
+   * 老服务端不回这个字段 → undefined → 按 false 处理，绝不会凭空弹升级提示。
+   */
+  upgradeRequired: boolean
+  /** 需要升级时给用户看的原因（如「当前客户端能力级别为 1，已低于最低要求的 2」）。 */
+  upgradeReason: string
 }
 
 type AppUpdateState = UpdateCheckResult & {

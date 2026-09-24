@@ -233,6 +233,8 @@ const applicationUpdateState = ref<AppUpdateState>({
   publishedAt: null,
   message: '',
   checkedAt: '',
+  upgradeRequired: false,
+  upgradeReason: '',
   phase: 'idle',
   progress: 0,
   downloadedBytes: 0
@@ -411,6 +413,10 @@ const hasSearchKeyword = computed(() => keyword.value.trim().length > 0)
 // 是否正在搜索。
 const hasApplicationUpdate = computed(() => applicationUpdateState.value.updateAvailable)
 // 是否存在高于当前版本的新版本，用于两处红点。
+const isApplicationUpdateRequired = computed(() => Boolean(applicationUpdateState.value.upgradeRequired))
+// 当前版本是否已低于服务端要求的最低支持线：这时红点必须在，哪怕没有更高版本可装。
+const hasPendingApplicationUpdate = computed(() => hasApplicationUpdate.value || isApplicationUpdateRequired.value)
+// 「有需要用户处理的更新事项」：红点、菜单入口都用它，避免「必须升级」时反而不提示。
 const isApplicationUpdateBusy = computed(() => applicationUpdateState.value.phase === 'checking' || applicationUpdateState.value.phase === 'downloading' || applicationUpdateState.value.phase === 'ready')
 // 更新检查、下载或启动安装器是否正在进行。
 const applicationUpdateDescription = computed(() => {
@@ -4974,7 +4980,7 @@ onUnmounted(() => {
               <button type='button' class='settings-sidebar-button settings-sidebar-settings'
                 :class='{ active: personalCenterView === "settings" }' @click='requestSelectPersonalCenterView("settings")'>
                 <SettingsIcon :size='18' /><span>设置</span>
-                <i v-if='hasApplicationUpdate' class='application-update-dot' aria-label='有新版本'></i>
+                <i v-if='hasPendingApplicationUpdate' class='application-update-dot' aria-label='有新版本'></i>
               </button>
               <!-- 打赏排在最后一项，并且由后台开关决定有没有：作者不想收打赏的时候，客户端连入口都不该出现。 -->
               <button v-if='isDonationNavVisible' type='button' class='settings-sidebar-button'
@@ -5132,6 +5138,8 @@ onUnmounted(() => {
                 :shortcut-label='formatShortcutLabel(settings.shortcut)'
                 :default-title-bar-style='defaultTitleBarStyle'
                 :update-available='hasApplicationUpdate'
+                :update-required='isApplicationUpdateRequired'
+                :update-required-reason='applicationUpdateState.upgradeReason'
                 :update-busy='isApplicationUpdateBusy'
                 :update-progress='applicationUpdateState.progress'
                 :is-web-dav-busy='isWebDavBusy'

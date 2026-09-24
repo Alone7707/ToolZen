@@ -108,10 +108,22 @@ type AccountWindowState = { open: boolean; maximized: boolean }
 type DonationConfig = { enabled: boolean; alipayQr: string; wechatQr: string }
 type AppDataChangeReason = 'settings' | 'auth' | 'profile' | 'import' | 'restore'
 type AppReleaseInfo = { id: number; version: string; notes: string; platform: string; arch: string; fileName: string; sizeBytes: number; sha256: string; status: 'draft' | 'published'; downloadUrl: string | null; publishedAt: string | null }
-type UpdateCheckResult = { currentVersion: string; latestVersion: string | null; updateAvailable: boolean; notes: string; sizeBytes: number; sha256: string; downloadUrl: string | null; publishedAt: string | null; message: string; checkedAt: string }
+/**
+ * 服务端在版本信息上追加的最低支持门槛（可选）。
+ *
+ * 老服务端不回这几个字段 → 全部 undefined → 一律判为「不需要升级」。
+ * 这与服务端那边「客户端没报身份就不判」是同一个方向：把「没说」当「没事」，绝不误伤。
+ */
+type AppSupportThresholds = {
+  minSupportedApiLevel?: number
+  minSupportedVersion?: string
+  upgradeRequired?: boolean
+  upgradeReason?: string
+}
+type AppReleaseWithThresholds = AppReleaseInfo & AppSupportThresholds
+type UpdateCheckResult = { currentVersion: string; latestVersion: string | null; updateAvailable: boolean; notes: string; sizeBytes: number; sha256: string; downloadUrl: string | null; publishedAt: string | null; message: string; checkedAt: string; /** 当前版本已低于服务端要求的最低支持线。 */ upgradeRequired: boolean; /** 需要升级时给用户看的原因。 */ upgradeReason: string }
 type AppUpdatePhase = 'idle' | 'checking' | 'available' | 'downloading' | 'ready' | 'error'
 type AppUpdateState = UpdateCheckResult & { phase: AppUpdatePhase; progress: number; downloadedBytes: number }
-
 let mainWindow: BrowserWindow | null = null
 // 主窗口实例。
 const pluginWindows = new Map<number, BrowserWindow>()
@@ -384,6 +396,8 @@ const initialApplicationUpdateState: AppUpdateState = {
   publishedAt: null,
   message: '',
   checkedAt: '',
+  upgradeRequired: false,
+  upgradeReason: '',
   phase: 'idle',
   progress: 0,
   downloadedBytes: 0
@@ -391,6 +405,16 @@ const initialApplicationUpdateState: AppUpdateState = {
 // 主进程启动时的更新状态。
 let applicationUpdateState: AppUpdateState = initialApplicationUpdateState
 // 当前应用更新状态，通过 IPC 向渲染层广播。
+
+/**
+ * 是否有需要用户处理的更新事项（有新版本，或已低于最低支持线）。
+ *
+ * 悬浮球红点、托盘菜单、账户页入口都该用这个而不是单看 updateAvailable：
+ * 「必须升级」也可能在没有更高版本时成立（门槛按 apiLevel 卡），漏了它用户就完全没有提示。
+ */
+function hasPendingApplicationUpdate(state: AppUpdateState = applicationUpdateState): boolean {
+  return state.updateAvailable || state.upgradeRequired
+}
 
 /** 在桌面冒烟环境注入一个可用版本，覆盖红点与手动确认框。 */
 function seedSmokeApplicationUpdate(): void {
@@ -421,6 +445,10 @@ function seedSmokeApplicationUpdate(): void {
     publishedAt: release.publishedAt,
     message: `发现新版本 ${release.version}`,
     checkedAt: new Date().toISOString(),
+    // 冒烟注入的是「有新版本」，不是「必须升级」——强制升级那条路径由专门的烟测覆盖，
+    // 默认置 false 才不会让所有桌面冒烟都意外看到升级拦截。
+    upgradeRequired: false,
+    upgradeReason: '',
     phase: 'available',
     progress: 0,
     downloadedBytes: 0
@@ -4742,7 +4770,7 @@ function activateMainWindowFromFloatBall(): void {
 /** 把「有没有新版本」推给悬浮球，用来点亮右上角那颗红点。 */
 function sendFloatBallUpdateState(): void {
   if (!floatBallWindow || floatBallWindow.isDestroyed()) return
-  floatBallWindow.webContents.send('float-ball:update-state', Boolean(applicationUpdateState.updateAvailable))
+  floatBallWindow.webContents.send('float-ball:update-state', hasPendingApplicationUpdate())
 }
 
 /** 记录一次悬浮球拖动的起点（窗口边界 + 光标位置）。 */
@@ -4810,9 +4838,15 @@ function endFloatBallDrag(contentsId: number): void {
 function buildFloatBallMenuTemplate(): Electron.MenuItemConstructorOptions[] {
   const menuTemplate: Electron.MenuItemConstructorOptions[] = []
   // 悬浮球右键菜单项。
-  if (applicationUpdateState.updateAvailable) {
+  if (hasPendingApplicationUpdate()) {
     menuTemplate.push(
-      { label: '发现新版本 ' + (applicationUpdateState.latestVersion || ''), click: () => void openAccountWindow(null, 'settings') },
+      {
+        label: applicationUpdateState.updateAvailable
+          ? '发现新版本 ' + (applicationUpdateState.latestVersion || '')
+          // 没有更高版本但低于最低支持线：这里说清是「必须升级」而不是「有新版本」。
+          : '需要升级客户端',
+        click: () => void openAccountWindow(null, 'settings')
+      },
       { type: 'separator' }
     )
   }
@@ -9764,7 +9798,10 @@ function toUpdateCheckResult(state: AppUpdateState): UpdateCheckResult {
     downloadUrl: state.downloadUrl,
     publishedAt: state.publishedAt,
     message: state.message,
-    checkedAt: state.checkedAt
+    checkedAt: state.checkedAt,
+    // 最低支持门槛：渲染层据此把「必须升级」做成常驻提示，而不是一次性的红点。
+    upgradeRequired: state.upgradeRequired,
+    upgradeReason: state.upgradeReason
   }
 }
 
@@ -9797,10 +9834,14 @@ async function checkApplicationUpdate(settings: Settings): Promise<UpdateCheckRe
   try {
     const query = new URLSearchParams({ platform: process.platform, arch: process.arch })
     // 当前运行目标查询参数。
-    const release = await requestServer<AppReleaseInfo | null>(settings, `/api/app/releases/latest?${query.toString()}`)
-    // 服务端返回的最高已发布版本。
+    const release = await requestServer<AppReleaseWithThresholds | null>(settings, `/api/app/releases/latest?${query.toString()}`)
+    // 服务端返回的最高已发布版本（含可选的升级门槛字段）。
     const updateAvailable = Boolean(release && compareApplicationVersions(release.version, currentVersion) > 0)
     // 最高发布版本是否高于当前版本。
+    // 服务端说必须升级吗？老服务端不回这几个字段，此时一律当 false——把"没说"当"没事"。
+    const upgradeRequired = Boolean(release?.upgradeRequired)
+    // 需要升级的原因。
+    const upgradeReason = upgradeRequired ? String(release?.upgradeReason || '') : ''
     availableApplicationRelease = updateAvailable ? release : null
     applicationUpdateState = {
       currentVersion,
@@ -9813,7 +9854,11 @@ async function checkApplicationUpdate(settings: Settings): Promise<UpdateCheckRe
       publishedAt: updateAvailable ? release?.publishedAt || null : null,
       message: updateAvailable ? `发现新版本 ${release?.version}` : '当前已是最新版本',
       checkedAt,
-      phase: updateAvailable ? 'available' : 'idle',
+      upgradeRequired,
+      upgradeReason,
+      // 必须升级时把 phase 推到 available，让悬浮球红点与账户页提示能亮起来；
+      // 光靠 updateAvailable 是不够的——门槛可能由版本号以外的原因触发（apiLevel 偏低）。
+      phase: updateAvailable || upgradeRequired ? 'available' : 'idle',
       progress: 0,
       downloadedBytes: 0
     }
@@ -9826,7 +9871,9 @@ async function checkApplicationUpdate(settings: Settings): Promise<UpdateCheckRe
       ...applicationUpdateState,
       currentVersion,
       checkedAt,
-      phase: applicationUpdateState.updateAvailable ? 'available' : 'error',
+      // 检查失败时**保留**上一次的门槛结论：网络抖一下不该把「必须升级」的提示抹掉，
+      // 也不该反过来把提示凭空立起来。这里只改 message/phase。
+      phase: applicationUpdateState.updateAvailable || applicationUpdateState.upgradeRequired ? 'available' : 'error',
       message: `检查更新失败：${reason}`
     }
     emitApplicationUpdateState()
@@ -10115,7 +10162,7 @@ async function performApplicationUpdate(): Promise<boolean> {
     if (abortController.signal.aborted) {
       applicationUpdateState = {
         ...applicationUpdateState,
-        phase: applicationUpdateState.updateAvailable ? 'available' : 'idle',
+        phase: hasPendingApplicationUpdate() ? 'available' : 'idle',
         progress: 0,
         downloadedBytes: 0,
         message: `已取消下载 ${release.version}`
@@ -13160,7 +13207,7 @@ function registerIpc(): void {
   ipcMain.on('float-image:menu', (event) => showFloatImageMenu(event.sender.id))
   ipcMain.on('float-image:close', (event) => findFloatImageWindow(event.sender.id)?.close())
   ipcMain.handle('float-ball:state', (event) => (isFloatBallContents(event.sender.id)
-    ? { icon: getFloatBallIconDataUrl(), updateAvailable: Boolean(applicationUpdateState.updateAvailable) }
+    ? { icon: getFloatBallIconDataUrl(), updateAvailable: hasPendingApplicationUpdate() }
     : { icon: '', updateAvailable: false }))
   ipcMain.on('float-ball:drag-begin', (event) => beginFloatBallDrag(event.sender.id))
   ipcMain.on('float-ball:drag-update', (event) => updateFloatBallDrag(event.sender.id))
