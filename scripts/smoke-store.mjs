@@ -84,6 +84,27 @@ async function request(method, path, body, token, expectedStatuses = [200]) {
   return { status: response.status, payload }
 }
 
+/**
+ * 带客户端能力头的商店请求。
+ *
+ * 用来验证「服务端按客户端自报的 apiLevel 标注兼容性」这条链路：
+ * 同一份目录，不同级别的客户端应当拿到不同的 compatible 结论。
+ */
+async function requestAsClient(path, apiLevel, appVersion = '0.0.28') {
+  const headers = { 'Content-Type': 'application/json' }
+  // Request headers.
+  if (apiLevel != null) headers['X-ToolZen-Api-Level'] = String(apiLevel)
+  if (appVersion != null) headers['X-ToolZen-App-Version'] = String(appVersion)
+  const response = await fetch(baseUrl + path, { headers })
+  // HTTP response.
+  const text = await response.text()
+  // Response text.
+  const payload = text ? JSON.parse(text) : null
+  // Parsed payload.
+  assert(response.status === 200, 'GET ' + path + ' (apiLevel=' + apiLevel + ') expected 200 but got ' + response.status + ': ' + text)
+  return payload
+}
+
 /** 上传插件包 zip：请求体是原始字节，官方上传那两个开关走 query。 */
 async function uploadZip(code, zipBuffer, token, expectedStatuses = [200], query = '') {
   const headers = { 'Content-Type': 'application/zip' }
@@ -570,6 +591,69 @@ async function run() {
 
     // 权限闸门：开发者令牌不能改分类。
     await request('POST', '/api/admin/plugin-categories', { name: '不该建成' }, token, [403])
+
+    // ---- 兼容性标注：同一份目录，不同 apiLevel 的客户端拿到不同结论 ----
+    {
+      // 一个硬依赖屏幕采集（需要 2 级）的插件。
+      const captureCode = 'smoke_capture_plugin'
+      // 兼容性冒烟用的插件编码。
+      const captureManifest = buildPackageFiles(captureCode, '1.0.0')
+      // 这份包的原始文件清单。
+      const patched = captureManifest.map((file) => {
+        if (file.path !== 'manifest.json') return file
+        const manifest = JSON.parse(file.content)
+        // 包内 manifest。
+        manifest.permissions = ['screen:capture']
+        manifest.requires = ['screen:capture']
+        manifest.minApiLevel = 2
+        return { path: file.path, content: JSON.stringify(manifest, null, 2) }
+      })
+      const uploaded = await uploadZip(captureCode, await buildPackageZip(patched), token, [200])
+      // 上传结果。
+      await request('POST', '/api/dev/plugins/' + captureCode + '/submit', null, token)
+      await request('POST', '/api/dev/plugins/' + captureCode + '/publish', null, founderToken)
+
+      // 1 级客户端（旧版本）：应当被标注为不兼容，并列出缺的能力。
+      const legacy = await requestAsClient('/api/store/plugins', 1)
+      // 旧客户端看到的目录。
+      const legacyItem = legacy.data.find((item) => item.code === captureCode)
+      assert(legacyItem, '1 级客户端目录里找不到刚发布的插件')
+      assert(legacyItem.compatible === false, '1 级客户端应当被标注为跑不动这个插件：' + JSON.stringify(legacyItem.compatible))
+      assert(legacyItem.requiredApiLevel === 2, '要求级别应当报 2：' + legacyItem.requiredApiLevel)
+      assert(
+        Array.isArray(legacyItem.missingCapabilities) && legacyItem.missingCapabilities.includes('screen:capture'),
+        '应当报出缺 screen:capture：' + JSON.stringify(legacyItem.missingCapabilities)
+      )
+      assert(legacyItem.upgradeRecommended === true, '级别不够时应当建议升级客户端')
+
+      // 2 级客户端（当前版本）：同一插件应当被标注为兼容。
+      const current = await requestAsClient('/api/store/plugins', 2)
+      // 当前客户端看到的目录。
+      const currentItem = current.data.find((item) => item.code === captureCode)
+      assert(currentItem, '2 级客户端目录里找不到刚发布的插件')
+      assert(currentItem.compatible === true, '2 级客户端应当能跑这个插件：' + JSON.stringify(currentItem.compatible))
+      assert(
+        Array.isArray(currentItem.missingCapabilities) && currentItem.missingCapabilities.length === 0,
+        '2 级客户端不该缺任何能力：' + JSON.stringify(currentItem.missingCapabilities)
+      )
+      assert(currentItem.upgradeRecommended === false, '兼容时不该建议升级')
+
+      // 不带头的请求（老客户端 / 官网 / curl）：一个字都不标注，由客户端运行时闸门兜底。
+      const anonymous = await request('GET', '/api/store/plugins', null)
+      // 没带客户端身份的目录。
+      const anonymousItem = anonymous.payload.data.find((item) => item.code === captureCode)
+      assert(anonymousItem, '无头目录里找不到刚发布的插件')
+      assert(anonymousItem.compatible === undefined, '没带级别头时不该给兼容结论：' + JSON.stringify(anonymousItem.compatible))
+      assert(anonymousItem.requiredApiLevel === undefined, '没带级别头时不该出现 requiredApiLevel')
+
+      // 详情接口与列表同一口径，否则会出现「卡片说不能装、详情页说能装」。
+      const legacyDetail = await requestAsClient('/api/store/plugins/' + captureCode, 1)
+      // 旧客户端看到的详情。
+      assert(legacyDetail.data.compatible === false, '详情接口的结论必须与列表一致')
+
+      await request('DELETE', '/api/dev/plugins/' + captureCode, null, token)
+      console.log('  ✅ 兼容性标注：1 级客户端看到 compatible=false 并列出缺的能力，2 级看到 true，无头请求不做标注（列表与详情口径一致）')
+    }
 
     console.log('smoke-store: ok')
   } finally {
