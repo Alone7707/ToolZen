@@ -75,10 +75,12 @@ async function waitForServer() {
 }
 
 /** 发送 JSON API 请求并校验状态码。 */
-async function requestJson(method, path, body, token, expectedStatuses = [200]) {
+async function requestJson(method, path, body, token, expectedStatuses = [200], extraHeaders = null) {
   const headers = { 'Content-Type': 'application/json' }
   // JSON 请求头。
   if (token) headers.Authorization = 'Bearer ' + token
+  // 额外的请求头（用于模拟客户端自报版本与能力级别）。
+  if (extraHeaders) Object.assign(headers, extraHeaders)
   const response = await fetch(baseUrl + path, {
     method,
     headers,
@@ -209,6 +211,85 @@ async function run() {
     const latest = await requestJson('GET', '/api/app/releases/latest?platform=win32&arch=x64', null, null)
     // Windows x64 最新版本响应。
     assert(latest.payload.data.version === '1.10.0', `上传发布后推送版本应为 1.10.0，实际 ${latest.payload.data.version}`)
+
+    // ---- 最低支持门槛：更新通道自己不能坏（它正是把旧用户拉上来的那条路） ----
+    {
+      // 1. 不带门槛（默认）：不该判任何人需要升级。
+      assert(latest.payload.data.upgradeRequired === false, '未配置门槛时不该要求升级')
+      assert(latest.payload.data.minSupportedApiLevel === 0, `默认最低级别应为 0，实际 ${latest.payload.data.minSupportedApiLevel}`)
+
+      // 2. 老客户端最容易踩的地方：旧响应体读的是 data.version / data.downloadUrl，
+      //    门槛字段必须是"追加"而不是把响应包一层，否则所有已发布客户端的更新检查会当场失效——
+      //    而那条通道恰恰是我们修复问题的手段。
+      assert(typeof latest.payload.data.downloadUrl === 'string', '响应必须仍是一份扁平的版本信息（downloadUrl 在顶层）')
+      assert(typeof latest.payload.data.notes === 'string', '响应必须仍带 notes（老客户端读它展示更新说明）')
+      assert(latest.payload.data.release === undefined, '不该把版本信息包进 release 字段里：那会让老客户端读到 undefined')
+
+      // 3. 客户端自报能力级别：低于门槛时判为必须升级。
+      const legacyClient = await requestJson(
+        'GET',
+        '/api/app/releases/latest?platform=win32&arch=x64',
+        null,
+        null,
+        [200],
+        { 'X-ToolZen-Api-Level': '1', 'X-ToolZen-App-Version': '0.0.20' }
+      )
+      // 低级别客户端拿到的响应。
+      assert(legacyClient.payload.data.clientApiLevel === 1, `应当回显客户端自报的级别，实际 ${legacyClient.payload.data.clientApiLevel}`)
+      // 默认门槛为 0，所以此时仍不该要求升级——门槛没配就不拦人。
+      assert(legacyClient.payload.data.upgradeRequired === false, '门槛未配置时，即使客户端级别为 1 也不该要求升级')
+
+      // 4. 配置门槛后再看同一个客户端。设置走后台接口（PUT /api/admin/system/settings），
+      //    与我们刚测的版本接口无关，这里只是用它把门槛打开。
+      await requestJson('PUT', '/api/admin/system/settings', { settings: { MIN_SUPPORTED_API_LEVEL: '2' } }, token)
+      const afterThreshold = await requestJson(
+        'GET',
+        '/api/app/releases/latest?platform=win32&arch=x64',
+        null,
+        null,
+        [200],
+        { 'X-ToolZen-Api-Level': '1', 'X-ToolZen-App-Version': '0.0.20' }
+      )
+      // 门槛生效后低级别客户端的响应。
+      assert(afterThreshold.payload.data.upgradeRequired === true, '配置门槛后，级别不足的客户端应当被要求升级')
+      assert(String(afterThreshold.payload.data.upgradeReason).includes('1'), `升级原因里应当点明当前级别：${afterThreshold.payload.data.upgradeReason}`)
+
+      // 5. 级别达标的客户端不该被要求升级。
+      const capableClient = await requestJson(
+        'GET',
+        '/api/app/releases/latest?platform=win32&arch=x64',
+        null,
+        null,
+        [200],
+        { 'X-ToolZen-Api-Level': '2', 'X-ToolZen-App-Version': '0.0.20' }
+      )
+      // 达标客户端拿到的响应。
+      assert(capableClient.payload.data.upgradeRequired === false, '级别达标时不该要求升级')
+
+      // 6. 版本号门槛：与级别门槛取严，任一不满足就要求升级。
+      await requestJson('PUT', '/api/admin/system/settings', { settings: { MIN_SUPPORTED_API_LEVEL: '0', MIN_SUPPORTED_VERSION: '1.0.0' } }, token)
+      const tooOld = await requestJson(
+        'GET',
+        '/api/app/releases/latest?platform=win32&arch=x64',
+        null,
+        null,
+        [200],
+        { 'X-ToolZen-Api-Level': '2', 'X-ToolZen-App-Version': '0.0.20' }
+      )
+      // 版本号低于门槛的客户端响应。
+      assert(tooOld.payload.data.upgradeRequired === true, '版本号低于门槛时应当要求升级')
+      assert(String(tooOld.payload.data.upgradeReason).includes('0.0.20'), `升级原因里应当点明当前版本：${tooOld.payload.data.upgradeReason}`)
+
+      // 7. 不带身份头（老客户端、官网）：一律不判升级——把"没说"当"太旧"会误伤所有人。
+      const anonymous = await requestJson('GET', '/api/app/releases/latest?platform=win32&arch=x64', null, null)
+      // 匿名请求响应。
+      assert(anonymous.payload.data.upgradeRequired === false, '没报身份的请求不该被判为需要升级')
+
+      // 收尾：把门槛清掉，避免影响后面复用的断言。
+      await requestJson('PUT', '/api/admin/system/settings', { settings: { MIN_SUPPORTED_API_LEVEL: '0', MIN_SUPPORTED_VERSION: '' } }, token)
+      console.log('  ✅ 最低支持门槛：未配置时不拦人；配置后按客户端自报的级别与版本判定（取严），升级原因点明当前值')
+      console.log('  ✅ 响应体保持扁平（version / notes / downloadUrl 都在顶层），老客户端的更新通道不受影响')
+    }
     const otherArch = await requestJson('GET', '/api/app/releases/latest?platform=win32&arch=arm64', null, null)
     // 无发布记录的其他架构响应。
     assert(otherArch.payload.data === null, '不同架构不应复用 x64 发布记录')
