@@ -23,8 +23,11 @@ type IconCacheIndexFile = {
 }
 
 /** 缓存索引格式版本；提取策略变更时递增，旧图标会被整体判定为失效。
- *  v2 起改用 PrivateExtractIcons 取高清图标并裁掉透明边框，v1 的 32×32 图标不再复用。 */
-const iconCacheVersion = 2
+ *  v2 起改用 PrivateExtractIcons 取高清图标并裁掉透明边框，v1 的 32×32 图标不再复用。
+ *  v3 起 .ico 的 PNG 压缩帧不再交给 System.Drawing.Icon（它对这种帧返回噪点且不抛异常），
+ *  v2 期间缓存下来的那批「雪花」图标必须整体作废重取——源文件的指纹没变，
+ *  不升版本号它们会一直被判定为新鲜，用户永远看不到修复。 */
+const iconCacheVersion = 3
 
 /** 单张图标的目标边长。显示尺寸是 48px，128 足以覆盖 2x DPI，
  *  再大只是徒增 PNG 体积与 IPC 传输量。 */
@@ -200,8 +203,9 @@ export function cacheApplicationIcon(source: ApplicationIconSource, pngBuffer: B
 /**
  * 生成 Windows 图标提取脚本。
  *
- * 提取分层：.ico 直接按目标尺寸取帧 → PrivateExtractIcons（唯一尊重图标序号
- * 与资源 ID 的接口）→ SHDefExtractIcon → ExtractAssociatedIcon 兜底。
+ * 提取分层：.ico 自己按目录取帧（PNG 帧直接解 PNG，DIB 帧交给 Icon 构造函数）
+ * → PrivateExtractIcons（唯一尊重图标序号与资源 ID 的接口）→ SHDefExtractIcon
+ * → ExtractAssociatedIcon 兜底。
  * 每一层都用 try 包住，任何一层的失败都只是让位给下一层。
  *
  * 不再走 SHGetFileInfo + IImageList 的 JUMBO 图标：传入的是 exe/dll/ico
@@ -240,6 +244,60 @@ public static class ToolZenIconExtractor
         }
         catch { return null; }
         finally { DestroyIcon(handle); }
+    }
+
+    // 自己按 ICO 目录挑一帧解出来。
+    //
+    // 不能用 new Icon(path, size, size).ToBitmap() 取 .ico 的帧：帧是 PNG 压缩的时候，
+    // System.Drawing.Icon 会照着目录项里写的 planes/bitCount（应用宝写的是 1/32）把 PNG 字节
+    // 当成 32bpp 位图的像素来读，于是拿到一整片「雪花」噪点——而且不抛异常，catch 接不住，
+    // 后面那些本来正确的取法（PrivateExtractIcons / SHDefExtractIcon）永远轮不上，
+    // 噪点就被当成图标写进缓存了。帧的组合不同时它也可能抛 ArgumentOutOfRangeException，
+    // 那种情况反而会被 catch 兜住，所以这个坑只在特定帧布局下显形，更难发现。
+    // 应用宝（Androws）给每个安卓应用写的 ico 正是 16/32/48/64/128/256 六帧全 PNG + 1/32，
+    // 所以从应用宝装的应用必中这一条；经典 DIB 帧的 ico 一直是对的，这里保持它原来的取法。
+    private static Bitmap ExtractFromIco(string path, int requestSize)
+    {
+        byte[] all = System.IO.File.ReadAllBytes(path);
+        if (all.Length < 6) return null;
+        int frameCount = BitConverter.ToUInt16(all, 4);
+        int chosenIndex = -1;
+        int chosenSide = -1;
+        int largestIndex = -1;
+        int largestSide = -1;
+        for (int i = 0; i < frameCount; i++)
+        {
+            int entry = 6 + i * 16;
+            if (entry + 16 > all.Length) break;
+            // 目录里宽高为 0 表示 256，这是 ICO 格式的既定约定。
+            int width = all[entry] == 0 ? 256 : all[entry];
+            int height = all[entry + 1] == 0 ? 256 : all[entry + 1];
+            int side = Math.Max(width, height);
+            if (side > largestSide) { largestSide = side; largestIndex = i; }
+            if (side <= requestSize && side > chosenSide) { chosenSide = side; chosenIndex = i; }
+        }
+        // 一帧都不超过 requestSize 就取最大那帧：宁可让渲染层缩，也不要为了凑尺寸去放大。
+        if (chosenIndex < 0) { chosenIndex = largestIndex; chosenSide = largestSide; }
+        if (chosenIndex < 0) return null;
+        int directoryEntry = 6 + chosenIndex * 16;
+        int byteCount = (int)BitConverter.ToUInt32(all, directoryEntry + 8);
+        int byteOffset = (int)BitConverter.ToUInt32(all, directoryEntry + 12);
+        if (byteCount <= 0 || byteOffset < 0 || byteOffset + byteCount > all.Length) return null;
+        bool pngFrame = byteCount >= 8
+            && all[byteOffset] == 0x89 && all[byteOffset + 1] == 0x50
+            && all[byteOffset + 2] == 0x4E && all[byteOffset + 3] == 0x47;
+        if (pngFrame)
+        {
+            // PNG 帧的帧数据本身就是一张现成的 PNG，直接交给 Bitmap 解。
+            byte[] slice = new byte[byteCount];
+            Array.Copy(all, byteOffset, slice, 0, byteCount);
+            using (System.IO.MemoryStream stream = new System.IO.MemoryStream(slice))
+            {
+                try { return new Bitmap(stream); } catch { return null; }
+            }
+        }
+        // DIB 帧：Icon 构造函数走得通，按这一帧的边长请求，免得它自己去挑别的帧。
+        try { using (Icon icon = new Icon(path, chosenSide, chosenSide)) { return icon.ToBitmap(); } } catch { return null; }
     }
 
     private static Bitmap ExtractByIndex(string path, int index, int size)
@@ -325,7 +383,7 @@ public static class ToolZenIconExtractor
         Bitmap raw = null;
         if (path.EndsWith(".ico", StringComparison.OrdinalIgnoreCase))
         {
-            try { using (Icon icon = new Icon(path, requestSize, requestSize)) { raw = icon.ToBitmap(); } } catch { raw = null; }
+            try { raw = ExtractFromIco(path, requestSize); } catch { raw = null; }
         }
         if (raw == null) { try { raw = ExtractByIndex(path, index, requestSize); } catch { raw = null; } }
         // 序号取不到时退回第 0 个图标：图标序号失效好过整个应用没有图标。
