@@ -354,6 +354,7 @@ async function run() {
           assert(status.rendererSmoke.updateConfirmAbsentOnReopen, 'stale update confirm dialog popped up again when the personal center was reopened')
           assert(status.rendererSmoke.settingsWindowHeight >= Math.min(580, status.rendererSmoke.availableWindowHeight), 'settings modal did not use the largest available height: ' + JSON.stringify({ settingsWindowHeight: status.rendererSmoke.settingsWindowHeight, availableWindowHeight: status.rendererSmoke.availableWindowHeight }))
           assert(status.rendererSmoke.adaptiveWindowHeight >= windowHeightRange.minimum && status.rendererSmoke.adaptiveWindowHeight < status.rendererSmoke.settingsWindowHeight, 'main window height did not adapt after closing settings: ' + JSON.stringify({ adaptiveWindowHeight: status.rendererSmoke.adaptiveWindowHeight, settingsWindowHeight: status.rendererSmoke.settingsWindowHeight, minimum: windowHeightRange.minimum }))
+          assert(status.rendererSmoke.launcherSearchFocusRestored, 'closing the personal center did not hand focus back to the search box, so the user has to click it before typing again')
           assert(status.rendererSmoke.shortcutRerecordCtrlSpace, 'shortcut could not be recorded back to Ctrl+Space')
           assert(status.rendererSmoke.shortcutRecordingResetAfterViewChange, 'shortcut recording state was not reset after leaving settings')
           assert(status.rendererSmoke.webDavUrlInputPresent, 'WebDAV URL input is missing from settings')

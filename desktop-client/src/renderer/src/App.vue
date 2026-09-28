@@ -2239,21 +2239,52 @@ function syncSessionHoldFromPlugin(): void {
 }
 
 /**
+ * 把焦点落到主搜索输入框，并把光标移到文本末尾。
+ *
+ * 只在输入框可见（标题栏没被 display: none 盖掉、也没被卸载）时能落上去，
+ * 所以调用方要么确认已经停在主页，要么等撤层的那一帧过去后再调。
+ */
+function applySearchInputFocus(): void {
+  const searchInput = document.querySelector<HTMLInputElement>('.search-box input')
+  // 主搜索输入框。
+  if (!searchInput) return
+  // 已经聚焦就别再 focus()：会再触发一次 focus 事件，把「聚焦搜索框即回搜索页」那条链路白跑一遍。
+  if (document.activeElement !== searchInput) searchInput.focus()
+  const valueLength = searchInput.value.length
+  // 光标移动到文本末尾，避免全选覆盖已有内容。
+  searchInput.setSelectionRange(valueLength, valueLength)
+}
+
+/**
  * 聚焦主搜索输入框，便于快捷键唤出后立即输入。
  */
 function focusSearchInput(): void {
   void nextTick(() => {
     window.setTimeout(() => {
-  if (personalCenterOpen.value || pluginStoreOpen.value) return
-  if (activeView.value === 'plugins') return
-  const searchInput = document.querySelector<HTMLInputElement>('.search-box input')
-      // 主搜索输入框。
-      if (!searchInput) return
-      searchInput.focus()
-      const valueLength = searchInput.value.length
-      // 光标移动到文本末尾，避免全选覆盖已有内容。
-      searchInput.setSelectionRange(valueLength, valueLength)
+      if (personalCenterOpen.value || pluginStoreOpen.value) return
+      if (activeView.value === 'plugins') return
+      applySearchInputFocus()
     }, 0)
+  })
+}
+
+/**
+ * 从插件商店 / 插件页 / 个人中心返回启动器主页后，把焦点还给搜索框。
+ *
+ * 窗口唤出那条路径（focusSearchInput）只认「窗口被重新显示」，用户在同一个窗口里点返回时它不会被触发；
+ * 而这几个页面要么整页盖住输入框（display: none），要么把整条标题栏卸载，浏览器在元素不可见时
+ * 会把它身上的焦点一并丢掉——回到主页若不再落一次，用户得先手动点一下输入框才能接着打字。
+ *
+ * 等一帧再落焦点：撤掉的那层要等 Vue 打完补丁、样式重新算完，元素可见之前 focus() 是空操作。
+ * 落之前再确认一次「确实停在主页」——从商店里点开插件时商店先关、插件页随后才挂上，
+ * 中间这一帧不能把本该属于插件的焦点抢过来。
+ */
+function restoreLauncherSearchFocus(): void {
+  void nextTick(() => {
+    window.requestAnimationFrame(() => {
+      if (!isLauncherHome.value) return
+      applySearchInputFocus()
+    })
   })
 }
 
@@ -4533,6 +4564,13 @@ watch(isLauncherHome, (isHome) => {
   if (isAccountWindow) return
   void window.toolzen.setClipboardInspectEnabled(isHome)
 }, { immediate: true })
+// 回到启动器主页这一下把焦点还给搜索框：商店 / 个人中心 / 插件页都是从主页走过去的一层整页，
+// 撤掉时输入框要么被 display: none 盖住、要么随标题栏一起被卸载，焦点早就丢了。
+// 只认 isLauncherHome（搜索页且没有浮层）这条边沿：切到应用页、或从商店直接进插件页都不算「回到主页」，
+// 那两种情况下抢焦点会把用户正看的东西顶掉。
+watch(isLauncherHome, (isHome) => {
+  if (isHome) restoreLauncherSearchFocus()
+})
 // 登录注册页与待处理的更新期间，主窗体失焦不许自己收起来：用户是切去密码管理器 / 邮箱看验证码，
 // 或者正打算更新，回来窗口不能已经没了。immediate 同样是为了渲染层重载后补一次声明。
 watch(mainWindowBlurHold, (held) => {
