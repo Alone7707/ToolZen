@@ -9,6 +9,7 @@ import { useTitleBarStyle } from './composables/useTitleBarStyle'
 import { useWindowDragSurface } from './composables/useWindowDragSurface'
 import type { EncodingOperation } from './types/ui'
 import { encodingOperations } from './utils/encoding'
+import { resolvePluginIconWindowSource } from './utils/pluginIcon'
 
 const { statusMessage, setStatus } = useStatusToast()
 // 独立插件窗口状态提示。
@@ -83,6 +84,22 @@ async function togglePluginWindowMaximize(): Promise<void> {
 }
 
 /**
+ * 把插件自己的 logo 交给主进程当窗口（任务栏）图标。
+ *
+ * 只有独立插件窗口这么做：设置、个人中心、开发者专区是客户端框架的窗口，一律保持 ToolZen 图标。
+ * 插件没有图片型 logo（字符 / emoji 图标）时这里传空串，主进程那边什么也不做。
+ */
+async function applyPluginWindowIcon(value: PluginWindowContext): Promise<void> {
+  const source = resolvePluginIconWindowSource(value.icon, undefined, value.pluginName || value.title, value.pluginCode)
+  // 可以交给主进程取回的图标地址；空串表示这个插件没有图片 logo。
+  try {
+    await window.toolzen.setPluginWindowIcon(source)
+  } catch {
+    // 图标只是门面：取不到就继续用 ToolZen 图标，窗口该照常显示。
+  }
+}
+
+/**
  * 初始化主进程为当前窗口保存的插件上下文与主题。
  */
 async function initializePluginWindow(): Promise<void> {
@@ -90,6 +107,7 @@ async function initializePluginWindow(): Promise<void> {
     systemTheme.value = await window.toolzen.getSystemTheme()
     context.value = await window.toolzen.getPluginWindowContext()
     if (!context.value) throw new Error('未找到独立插件窗口上下文')
+    void applyPluginWindowIcon(context.value)
     const windowState = await window.toolzen.getPluginWindowState()
     // 当前独立插件窗口的原生状态。
     isMaximized.value = Boolean(windowState?.maximized)

@@ -285,6 +285,13 @@ const api = {
   },
   /** 关闭当前独立插件窗口。 */
   closePluginWindow: () => invoke('plugin-window:close'),
+  /**
+   * 把插件自己的 logo 交给主进程当窗口（任务栏）图标。
+   *
+   * 传图片的绝对地址（file:// 打包产物 / http(s) 远程 logo / PNG data URL）；
+   * 主进程取不到就继续用 ToolZen 图标，所以拿不准时传空串也可以。
+   */
+  setPluginWindowIcon: (source: string) => invoke('plugin-window:set-icon', source),
   /** 打开（或聚焦）开发者专区独立窗口；非开发者账号会被主进程拒绝。 */
   openDeveloperWindow: () => invoke('developer-window:open'),
   /** 获取开发者专区窗口的原生状态。 */

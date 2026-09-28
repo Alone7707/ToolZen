@@ -741,6 +741,7 @@ function createBrowserApi(): ToolZenApi {
     togglePluginWindowMaximize: async () => ({ maximized: false }),
     onPluginWindowMaximizedChanged: (_callback) => () => undefined,
     closePluginWindow: async () => false,
+    setPluginWindowIcon: async () => false,
     openDeveloperWindow: async () => false,
     getDeveloperWindowState: async () => ({ maximized: false }),
     minimizeDeveloperWindow: async () => false,
