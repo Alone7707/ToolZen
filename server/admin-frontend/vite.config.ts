@@ -49,10 +49,18 @@ export default defineConfig(({ command }) => ({
   server: {
     // 5174 与 vite 默认的 5173 都落在 Windows 的保留端口范围里（本机实测被圈进 5107-5206），
     // 表现是启动时报 EACCES: permission denied —— 那不是端口被占用，是系统拒绝绑定，换端口才行；
-    // 而且这份范围每次重启还会漂移。这里挪到低段一个当前连续安全的区间。
-    // 哪天又起不来，先复查保留范围再改这一行：
+    // 而且这份范围每次重启还会漂移：3300 原本在安全区，后来被 Hyper-V/winnat 的
+    // 3214-3313 动态预留吞掉，于是同一条报错又出现了一次（3300 上没有任何进程监听，报的却是
+    // 「拒绝访问」而不是「已被占用」，就是被预留而不是被占用的证据）。
+    //
+    // 现在选的 4700 落在当前最长的一段连续空闲区 4270-5356 中间：动态预留都是一百个端口一段
+    // 往上/往下贴，离两头的边界各有数百个端口，比紧贴着边界选号（3300 当年离 3313 只差 13 个）
+    // 更抗漂移。真要彻底钉住，可以用管理员身份把端口从动态预留里摘出来，一次即可长期有效：
+    //   netsh int ipv4 add excludedportrange protocol=tcp startport=4700 numberofports=1 store=persistent
+    // 哪天又起不来（报错只在 netsh 输出里能看到原因），先复查再改这一行；也可以用
+    // TOOLZEN_SITE_DEV_PORT 临时换一个，不必改代码：
     //   netsh interface ipv4 show excludedportrange protocol=tcp
-    port: 3300,
+    port: Number(process.env.TOOLZEN_SITE_DEV_PORT) || 4700,
     // 开发时把接口代理到本地 server，避免跨域；生产是同源，不走这段。
     proxy: {
       '/api': {
