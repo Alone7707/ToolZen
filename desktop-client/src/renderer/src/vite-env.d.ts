@@ -495,6 +495,8 @@ type PluginStreamHandoff = {
 type PluginWindowContext = {
   pluginCode: string
   pluginName: string
+  /** 插件记录的图标：字符图标、图片地址，或包内相对路径解析出来的地址。 */
+  icon?: string
   pluginType: 'builtin' | 'local' | 'remote'
   entry?: string
   version?: string
@@ -944,6 +946,13 @@ type ToolZenApi = {
   onPluginWindowMaximizedChanged: (callback: (maximized: boolean) => void) => () => void
   /** 关闭当前独立插件窗口；主窗体调用时不执行关闭。 */
   closePluginWindow: () => Promise<boolean>
+  /**
+   * 把插件自己的 logo 交给主进程当窗口（任务栏）图标。
+   *
+   * 参数是图片的绝对地址（file:// 打包产物 / http(s) 远程 logo / PNG data URL）；
+   * 主进程取不到就继续用 ToolZen 图标。
+   */
+  setPluginWindowIcon: (source: string) => Promise<boolean>
   /** 打开（或聚焦）开发者专区独立窗口；非开发者账号会被主进程拒绝。 */
   openDeveloperWindow: () => Promise<boolean>
   /** 获取开发者专区窗口的最大化状态。 */

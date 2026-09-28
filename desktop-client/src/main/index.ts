@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Menu, Notification, Tray, clipboard, desktopCapturer, dialog, globalShortcut, ipcMain, nativeImage, net, session, shell, systemPreferences, webContents, type DesktopCapturerSource, type Display, type Rectangle, type Session as PluginSession, type WebContents } from 'electron'
+import { app, BrowserWindow, Menu, Notification, Tray, clipboard, desktopCapturer, dialog, globalShortcut, ipcMain, nativeImage, net, session, shell, systemPreferences, webContents, type DesktopCapturerSource, type Display, type NativeImage, type Rectangle, type Session as PluginSession, type WebContents } from 'electron'
 import { createHash, createHmac, randomUUID } from 'node:crypto'
 import { screen } from 'electron'
 import { nativeTheme } from 'electron'
@@ -8,6 +8,7 @@ import { chmodSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, readd
 import { tmpdir } from 'node:os'
 import { readdir, writeFile } from 'node:fs/promises'
 import { basename, delimiter, dirname, extname, isAbsolute, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import {
@@ -91,7 +92,7 @@ type PersonalCenterSmokeStatus = { personalCenterFillsWorkspace: boolean; person
 type WindowHeightPayload = { height: number; minimumHeight?: number; animate?: boolean; durationMs?: number }
 type MainWindowShowOptions = { followCursorDisplay?: boolean; inspectClipboard?: boolean }
 type PluginWindowOpenPayload = { pluginCode?: unknown; title?: unknown; featureCode?: unknown; initialText?: unknown; initialOutput?: unknown; width?: unknown; height?: unknown; /** 分离时要不要把正在跑的那条流一起交过去。 */ handoff?: unknown }
-type PluginWindowContext = { pluginCode: string; pluginName: string; pluginType: 'builtin' | 'local' | 'remote'; entry?: string; version?: string; config: Record<string, string | number | boolean>; permissions: string[]; featureCode: string; initialText: string; initialOutput: string; title: string; theme: 'light' | 'dark' | 'system'; /** 窗口形态：独立插件窗口为 'detach'，置顶悬浮窗为 'float'；缺省即主窗体。 */ windowType?: 'detach' | 'float'; /** 要接续的那条流；用掉之后置空，窗口重载不该再挂一次。 */ handoff?: PluginStreamHandoff | null }
+type PluginWindowContext = { pluginCode: string; pluginName: string; /** 插件记录的图标：字符图标、http(s) 图片地址，或包内相对路径解析出来的地址。 */ icon?: string; pluginType: 'builtin' | 'local' | 'remote'; entry?: string; version?: string; config: Record<string, string | number | boolean>; permissions: string[]; featureCode: string; initialText: string; initialOutput: string; title: string; theme: 'light' | 'dark' | 'system'; /** 窗口形态：独立插件窗口为 'detach'，置顶悬浮窗为 'float'；缺省即主窗体。 */ windowType?: 'detach' | 'float'; /** 要接续的那条流；用掉之后置空，窗口重载不该再挂一次。 */ handoff?: PluginStreamHandoff | null }
 type PluginDialogFilter = { name?: unknown; extensions?: unknown }
 type PluginOpenDialogOptions = { title?: unknown; defaultPath?: unknown; buttonLabel?: unknown; filters?: unknown; properties?: unknown }
 type PluginSaveDialogOptions = { title?: unknown; defaultPath?: unknown; buttonLabel?: unknown; filters?: unknown }
@@ -115,6 +116,8 @@ const pluginWindows = new Map<number, BrowserWindow>()
 // 按 webContents 标识管理的独立窗口集合，每次分离请求对应一个窗口实例。
 const pluginWindowContexts = new Map<number, PluginWindowContext>()
 // 按 webContents 标识隔离的独立插件窗口可信上下文。
+const pluginWindowIconSettledCallbacks = new Map<number, () => void>()
+// 独立插件窗口「图标已定稿」的放行回调：窗口第一次显示前要等它一次，见 openPluginWindow 里的显示闸门。
 type IndependentWindowState = { maximized: boolean; restoredBounds: Rectangle | null; bounds: Rectangle }
 // 无边框独立窗口的最大化状态、还原前边界，以及应用侧记的当前边界。
 const independentWindowStates = new WeakMap<BrowserWindow, IndependentWindowState>()
@@ -485,6 +488,18 @@ const pluginWindowMaximumHeight = 1200
 // 插件可请求的最大初始高度。
 const pluginWindowMaximumInitialTextLength = 4 * 1024 * 1024
 // 独立窗口允许携带的最大初始文本长度。
+const pluginWindowIconMaximumDataUrlLength = 2 * 1024 * 1024
+// 独立窗口图标 data URL 的长度上限：超过这个长度按无效处理，继续用 ToolZen 图标。
+const pluginWindowIconMaximumSourceLength = 4096
+// 独立窗口图标来源（图片地址）的长度上限。
+const pluginWindowIconMaximumBytes = 4 * 1024 * 1024
+// 远程图标允许下载的最大字节数。
+const pluginWindowIconFetchTimeoutMs = 5000
+// 远程图标下载超时。
+const pluginWindowIconWaitMs = 1200
+// 等窗口自己上报插件 logo 的最长时限。任务栏按钮是窗口第一次显示时建出来的，
+// 图标要赶在那之前落到窗口上，否则 Explorer 可能一直用创建时的那个；
+// 但图标只是装饰，等不到就按这个时限照常显示，绝不能因为它把窗口扣住。
 const developerWindowMinimumWidth = 720
 // 开发者专区窗口最小宽度：再窄下去调试插件那一行的四个按钮就会换行叠成两排。
 const developerWindowMinimumHeight = 560
@@ -6197,6 +6212,7 @@ function resolvePluginWindowRequest(senderId: number, payload: PluginWindowOpenP
   const context: PluginWindowContext = {
     pluginCode,
     pluginName: plugin.name,
+    icon: plugin.icon,
     pluginType: plugin.pluginType || 'local',
     entry: plugin.entry,
     version: plugin.version,
@@ -6352,21 +6368,151 @@ async function openPluginWindow(senderId: number, payload: PluginWindowOpenPaylo
     event.preventDefault()
     pluginWindow.setTitle(request.context.title)
   })
+  // 显示闸门：首帧就绪 + 图标定稿两件事都齐了才显示。
+  //
+  // 为什么要等图标：窗口的任务栏按钮是它第一次显示时由 Explorer 建出来的，图标得在那之前
+  // 落到窗口上（Windows 只认 WM_SETICON 那一刻的 HICON），先显示再换有概率换不回来。
+  // 渲染层挂载后马上就会上报（图标就在它的打包产物里），正常情况下这个等待只有几毫秒；
+  // 等不到就按 pluginWindowIconWaitMs 超时放行，插件没 logo、渲染层出错都不会把窗口扣住。
+  let readyToShow = false
+  // 首帧已经可以显示。
+  let iconSettled = false
+  // 图标已经定稿（上报过了，或等到超时）。
+  const revealPluginWindow = (): void => {
+    if (!readyToShow || !iconSettled || pluginWindow.isDestroyed() || pluginWindow.isVisible()) return
+    pluginWindow.show()
+  }
+  const settlePluginWindowIcon = (): void => {
+    if (iconSettled) return
+    iconSettled = true
+    revealPluginWindow()
+  }
+  pluginWindowIconSettledCallbacks.set(contentsId, settlePluginWindowIcon)
+  const iconWaitTimer = setTimeout(settlePluginWindowIcon, pluginWindowIconWaitMs)
+  // 图标等待时限，避免渲染层异常时窗口一直不出现。
   pluginWindow.once('ready-to-show', () => {
-    if (!pluginWindow.isDestroyed()) pluginWindow.show()
+    readyToShow = true
+    revealPluginWindow()
   })
   pluginWindow.on('closed', () => {
+    clearTimeout(iconWaitTimer)
+    pluginWindowIconSettledCallbacks.delete(contentsId)
     pluginWindows.delete(contentsId)
     pluginWindowContexts.delete(contentsId)
   })
   try {
     await loadPluginWindow(pluginWindow)
-    if (!pluginWindow.isDestroyed() && !pluginWindow.isVisible()) pluginWindow.show()
+    // 加载完还没显示（有些形态等不到 ready-to-show）：把首帧这一半条件补上。
+    readyToShow = true
+    revealPluginWindow()
     return true
   } catch (error) {
     if (!pluginWindow.isDestroyed()) pluginWindow.destroy()
     throw error
   }
+}
+
+/**
+ * 把独立窗口自己上报的插件 logo 应用到窗口（任务栏）图标上。
+ *
+ * 身份只认发送者自己那个窗口：图标是这个窗口的门面，别的窗口没有理由替它改。
+ * 来源由渲染层解析（内置插件的图是渲染层打包产物，主进程手里没有），主进程只负责取字节：
+ * data URL 直接解、file:// 与 http(s) 各取各的。取不到就返回 false，窗口继续用 ToolZen 图标。
+ */
+async function applyPluginWindowIcon(senderId: number, source: unknown): Promise<boolean> {
+  const pluginWindow = pluginWindows.get(senderId)
+  // 上报图标的独立插件窗口。
+  if (!pluginWindow || pluginWindow.isDestroyed()) return false
+  const value = typeof source === 'string' ? source.trim() : ''
+  // 规范化后的图标来源。
+  if (!value || value.length > pluginWindowIconMaximumSourceLength) return false
+  if (/^data:image\/(?:png|jpe?g|webp|bmp|gif);base64,/i.test(value)) {
+    if (value.length > pluginWindowIconMaximumDataUrlLength) return false
+    return setPluginWindowIconImage(pluginWindow, nativeImage.createFromDataURL(value))
+  }
+  if (/^file:\/\//i.test(value)) {
+    try {
+      const filePath = fileURLToPath(value)
+      // 图标文件路径。
+      if (!existsSync(filePath)) return false
+      return setPluginWindowIconImage(pluginWindow, nativeImage.createFromPath(filePath))
+    } catch {
+      return false
+    }
+  }
+  if (/^https?:\/\//i.test(value)) {
+    // 远程图标（商店插件的 logo 就是这一种）：主进程取没有 CORS 这回事，渲染层 canvas 取会被拦。
+    const image = await fetchPluginWindowIcon(value)
+    // 下载并解码出来的图标。
+    if (!image) return false
+    return setPluginWindowIconImage(pluginWindow, image)
+  }
+  return false
+}
+
+/**
+ * 窗口还在、图标也解得出来时才落到窗口上。
+ */
+function setPluginWindowIconImage(pluginWindow: BrowserWindow, image: NativeImage): boolean {
+  if (pluginWindow.isDestroyed() || image.isEmpty()) return false
+  pluginWindow.setIcon(image)
+  return true
+}
+
+/**
+ * 取回远程图标：只收图片、只收有限字节，超时或非 200 都当没取到。
+ */
+async function fetchPluginWindowIcon(url: string): Promise<NativeImage | null> {
+  return await new Promise<NativeImage | null>((resolve) => {
+    let settled = false
+    // 结果只结算一次（超时、错误、成功三条路都可能抢）。
+    const finish = (image: NativeImage | null): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve(image)
+    }
+    const timer = setTimeout(() => {
+      try {
+        request.abort()
+      } catch {
+        /* 请求已经结束 */
+      }
+      finish(null)
+    }, pluginWindowIconFetchTimeoutMs)
+    const request = net.request({ method: 'GET', url, redirect: 'follow', credentials: 'omit', useSessionCookies: false })
+    request.on('response', (response) => {
+      if (response.statusCode !== 200) {
+        response.on('data', () => undefined)
+        response.on('end', () => finish(null))
+        return
+      }
+      const chunks: Buffer[] = []
+      // 已经收下的字节。
+      let received = 0
+      response.on('data', (chunk: Buffer) => {
+        received += chunk.length
+        if (received > pluginWindowIconMaximumBytes) {
+          try {
+            request.abort()
+          } catch {
+            /* 请求已经结束 */
+          }
+          finish(null)
+          return
+        }
+        chunks.push(chunk)
+      })
+      response.on('end', () => {
+        if (received > pluginWindowIconMaximumBytes) return finish(null)
+        const image = nativeImage.createFromBuffer(Buffer.concat(chunks))
+        finish(image.isEmpty() ? null : image)
+      })
+      response.on('error', () => finish(null))
+    })
+    request.on('error', () => finish(null))
+    request.end()
+  })
 }
 
 /**
@@ -9236,6 +9382,10 @@ async function getRendererSmokeStatus(applicationSearchTerm: string): Promise<Re
       // 重新打开个人中心时确认框是否没有自己冒出来。脏 ref 的直接症状就是它又弹了一次。
       document.querySelector('.settings-modal-close')?.click();
       await waitForPersonalCenterClosed(settingsWindowHeight);
+      // 关掉个人中心回到启动器主页后，焦点是否自动回到了搜索框。
+      // 窗口唤出那条路径只认「窗口被重新显示」，在同一扇窗里点返回时它不会跑；这几层页面要么把输入框
+      // display: none 盖住、要么把整条标题栏卸载，浏览器在元素不可见时会把焦点一并丢掉。
+      const launcherSearchFocusRestored = document.activeElement === input;
       const adaptiveWindowHeight = window.innerHeight;
       // 关闭设置模态窗口后的自适应窗口高度。
       input?.blur();
@@ -9382,10 +9532,6 @@ async function getRendererSmokeStatus(applicationSearchTerm: string): Promise<Re
         // 首行边界。
         if (!listDetailElement || !rowBounds) return -1;
         return rowBounds.right - listDetailElement.getBoundingClientRect().right;
-      // 关掉个人中心回到启动器主页后，焦点是否自动回到了搜索框。
-      // 窗口唤出那条路径只认「窗口被重新显示」，在同一扇窗里点返回时它不会跑；这几层页面要么把输入框
-      // display: none 盖住、要么把整条标题栏卸载，浏览器在元素不可见时会把焦点一并丢掉。
-      const launcherSearchFocusRestored = document.activeElement === input;
       })();
       // 右侧文本离行右边缘还差多少。加这段就是为了填掉右半边那片空白，
       // 只判「在标题右边」不够——它待在标题右边一点点、右侧照旧空着，也算通过。
@@ -12451,6 +12597,19 @@ function registerIpc(): void {
   ipcMain.handle('plugin-window:minimize', (event) => minimizePluginWindow(event.sender.id))
   ipcMain.handle('plugin-window:toggle-maximize', (event) => togglePluginWindowMaximize(event.sender.id))
   ipcMain.handle('plugin-window:close', (event) => closePluginWindow(event.sender.id))
+  /**
+   * 独立窗口把自己的 logo 交给主进程当窗口（任务栏）图标。
+   *
+   * 只能由该窗口自己上报：内置插件的 logo 是渲染层的打包产物（PNG，或按 tone 烘焙的 SVG），
+   * 主进程手里一份都没有，只有窗口里的渲染层能算出与界面完全一致的那张图。
+   * 上报一到就放行显示闸门，不等图片真的落下来——远程图标要联网，不能让它拖着窗口不出现。
+   */
+  ipcMain.handle('plugin-window:set-icon', (event, source: unknown) => {
+    const applied = applyPluginWindowIcon(event.sender.id, source)
+    // 图标已定稿（成功、失败都算），窗口可以显示了。
+    pluginWindowIconSettledCallbacks.get(event.sender.id)?.()
+    return applied
+  })
   /**
    * 打开插件的置顶悬浮窗（插件侧由 screen:capture 权限拦截）。
    *

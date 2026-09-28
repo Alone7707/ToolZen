@@ -127,3 +127,24 @@ export function resolvePluginIconSource(icon?: string, tone?: string, fallbackTi
   // 名称首字符回退。
   return buildBakedIconDataUrl(letter, tone)
 }
+
+/**
+ * 解析插件图标为「可以交给主进程当窗口（任务栏）图标」的绝对地址。
+ *
+ * 与界面那两处不同：
+ * - 主进程只认位图（nativeImage 解不了 SVG），字符图标与 emoji 烘焙出来的那张 SVG 在这里
+ *   直接判掉，返回空串让窗口继续用 ToolZen 图标——字符图标本来也谈不上是 logo；
+ * - 内置插件的图是渲染层的打包产物，这里拿到的是 `/assets/…` 这种根相对地址，主进程按它读不到
+ *   任何东西，必须先转成绝对地址：开发期是 Vite 的 http 地址、打包后是 asar 里的 file:// 地址，
+ *   主进程两条路都能自己取回来。
+ */
+export function resolvePluginIconWindowSource(icon?: string, tone?: string, fallbackTitle = '', code = ''): string {
+  const source = resolvePluginIconSource(icon, tone, fallbackTitle, code)
+  // 与界面完全一致的那张图。
+  if (!source || /^data:image\/svg\+xml/i.test(source)) return ''
+  try {
+    return new URL(source, document.baseURI).href
+  } catch {
+    return ''
+  }
+}
