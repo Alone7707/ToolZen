@@ -52,6 +52,14 @@ const emit = defineEmits<{
   /** 插件的会话重置持有发生了变化（申请或释放）。 */
   'session-hold-change': []
   ready: []
+  /**
+   * 远程模块加载失败，附上原始错误文案。
+   *
+   * 宿主用它做「旧版本入口被服务端清理掉」的兜底：本地记录的 entry 指向的版本文件
+   * 可能已经不在了（服务端只保留最近几版），这时报给用户一句 Failed to fetch 没有意义——
+   * 该做的是去商店问一下最新版入口，自动切过去重试。
+   */
+  'load-failed': [message: string]
 }>()
 // 远程插件状态提示、顶栏副标题，以及「模块已出结果」事件。
 // ready 是给宿主那层过场遮罩用的：成功、失败、压根没有入口都算出了结果，遮罩到这里该撤了，
@@ -197,6 +205,8 @@ const AsyncRemotePlugin = computed(() => {
       // 远程插件加载失败提示。
       loadError.value = message
       emit('status', `加载失败：${message}`)
+      // 通知宿主：宿主可能知道这个插件的更新入口，能自动切过去重试。
+      emit('load-failed', message)
       emit('ready')
       fail()
     }

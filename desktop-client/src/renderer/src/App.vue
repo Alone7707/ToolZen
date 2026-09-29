@@ -59,6 +59,8 @@ import { PLUGIN_REDIRECT_EVENT, type PluginRedirectDetail } from './utils/plugin
 import { resolvePluginIconSource } from './utils/pluginIcon'
 import { formatReleaseNotesForPlainText } from './utils/releaseNotes'
 import { detectEncodingOperation, encodingOperations, executeEncodingOperation } from './utils/encoding'
+import { clearRemotePluginCache } from './utils/remotePlugins'
+import { resolvePluginUpdate } from './utils/pluginUpdate'
 
 const windowQuery = new URLSearchParams(window.location.search)
 // 本窗口的启动参数。
@@ -202,6 +204,9 @@ const recentGridElement = ref<HTMLElement | null>(null)
 	// 当前账号固定启动项。
 const selectedPluginCode = ref('encoding_assistant')
 // 当前选中插件编码。
+const pluginUpdateFallbackTried = new Set<string>()
+// 已经做过「入口失效 → 切商店最新版」兜底的尝试键（code@entry）。
+// 没有它会出死循环：商店也拿不到时（离线），每次加载失败都再兜底一次，来回重试。
 const builtinWorkspacePluginCodes = new Set(['json_toolbox', 'color_picker', 'float_image', 'ai_chat'])
 // 使用独立内置组件工作区的官方插件编码。
 const encodingOperation = ref<EncodingOperation>('base64_decode')
@@ -377,6 +382,9 @@ const pluginFrameLoading = computed(() => pluginFrameHeightPending.value || plug
 // 进插件页时的过场遮罩。插件内容照旧立刻挂载、该拉的远程模块照旧在后台拉，只是先被这层
 // 不透底的幕布盖住：主窗体从启动器高度长到 640 要走一段过渡，不盖住的话用户会先看见插件
 // 按旧高度画一遍、再被窗口顶开，那一下很像界面坏了。
+const pluginFrameLoadingMessage = ref('插件加载中…')
+// 过场遮罩上的那行字。平时是「插件加载中…」，命中自动更新时改成「正在更新插件…」，
+// 让用户知道这次多等的几百毫秒花在哪，而不是以为卡住了。
 const filteredApplications = computed(() => filterByKeyword(applications.value, [keyword.value], (item) => [item.name, item.path, item.keywords]))
 // 过滤后的本机应用。
 const filteredLogs = computed(() => filterByKeyword(logs.value, [keyword.value], (item) => [item.type, item.target, item.detail]))
@@ -2425,6 +2433,7 @@ function getAdaptiveContentHeight(): number {
 function beginPluginFrameLoading(waitForRemoteContent: boolean): void {
   // 独立窗口没有这条框架：它自己有外壳标题栏，高度也不由主窗体那套过渡管。
   if (isAccountWindow) return
+  pluginFrameLoadingMessage.value = '插件加载中…'
   pluginFrameHeightPending.value = true
   pluginFrameContentPending.value = waitForRemoteContent
   if (pluginFrameLoadingTimer !== null) window.clearTimeout(pluginFrameLoadingTimer)
@@ -2866,6 +2875,62 @@ async function openInstalledPluginFromStore(code: string): Promise<void> {
 }
 
 /**
+ * 把商店目录项拼成 plugin:install-remote 的安装载荷。
+ *
+ * 抽出来是因为有两条路要用：用户在商店点「安装」，以及打开插件前的自动更新。
+ * 两边各写一份的话，字段迟早对不齐——自动更新漏了 permissions / clipboardRules 这类字段，
+ * 更新完插件就变成「权限全丢、剪贴板规则失效」，而用户只会觉得更新把它弄坏了。
+ *
+ * 必须返回可结构化克隆的纯对象：Vue 响应式 Proxy 经 IPC 会失败。
+ * 返回类型直接从 installRemotePlugin 的签名取，避免两处各写一份结构声明后走样。
+ */
+type StoreInstallPayload = Parameters<typeof window.toolzen.installRemotePlugin>[0]
+
+function buildStoreInstallPayload(item: StoreCatalogItem): StoreInstallPayload {
+  return {
+    code: String(item.code || '').trim(),
+    name: String(item.name || '').trim(),
+    description: String(item.description || ''),
+    entryUrl: String(item.entryUrl || '').trim(),
+    official: Boolean(item.official),
+    version: String(item.version || '1.0.0'),
+    author: String(item.author || 'ToolZen Official'),
+    icon: item.icon != null ? String(item.icon) : undefined,
+    tone: item.tone ? String(item.tone) : undefined,
+    keywords: [...(item.keywords || item.tags || [])].map(String),
+    permissions: [...(item.permissions || [])].map(String),
+    // 兼容性声明随安装写入本地元数据：老客户端装到「要求新能力」的插件时，
+    // 打开前就能给出可解释的提示，而不是加载到一半炸掉。
+    minApiLevel: Number.isFinite(Number(item.minApiLevel)) && Number(item.minApiLevel) > 0
+      ? Math.floor(Number(item.minApiLevel))
+      : undefined,
+    requires: [...(item.requires || [])].map(String),
+    optional: [...(item.optional || [])].map(String),
+    clipboardRules: Array.isArray(item.clipboardRules)
+      ? item.clipboardRules.map((rule) => ({
+          name: String(rule.name || '规则'),
+          pattern: String(rule.pattern || ''),
+          example: String(rule.example || ''),
+          action: String(rule.action || ''),
+          matchType: rule.matchType,
+          regex: rule.regex != null ? String(rule.regex) : undefined,
+          regexFlags: rule.regexFlags != null ? String(rule.regexFlags) : undefined
+        }))
+      : [],
+    features: Array.isArray(item.features)
+      ? item.features.map((feature) => ({
+          name: String(feature.name || '功能'),
+          description: String(feature.description || ''),
+          code: feature.code != null ? String(feature.code) : undefined,
+          cmds: Array.isArray(feature.cmds)
+            ? (JSON.parse(JSON.stringify(feature.cmds)) as PluginFeatureCmd[])
+            : undefined
+        }))
+      : []
+  }
+}
+
+/**
  * 从商店安装官方远程 Vue 插件。
  * 仅写入元数据 + entryUrl；打开时 defineAsyncComponent 加载。
  */
@@ -2891,52 +2956,11 @@ async function downloadOfficialPluginFromStore(item: StoreCatalogItem): Promise<
     return
   }
   try {
-    // 必须传可结构化克隆的纯对象；Vue 响应式 Proxy 经 IPC 会失败。
-    const payload = {
-      code: String(item.code || '').trim(),
-      name: String(item.name || '').trim(),
-      description: String(item.description || ''),
-      entryUrl,
-      official: Boolean(item.official),
-      version: String(item.version || '1.0.0'),
-      author: String(item.author || 'ToolZen Official'),
-      icon: item.icon != null ? String(item.icon) : undefined,
-      tone: item.tone ? String(item.tone) : undefined,
-      keywords: [...(item.keywords || item.tags || [])].map(String),
-      permissions: [...(item.permissions || [])].map(String),
-      // 兼容性声明随安装写入本地元数据：老客户端装到「要求新能力」的插件时，
-      // 打开前就能给出可解释的提示，而不是加载到一半炸掉。
-      minApiLevel: Number.isFinite(Number(item.minApiLevel)) && Number(item.minApiLevel) > 0
-        ? Math.floor(Number(item.minApiLevel))
-        : undefined,
-      requires: [...(item.requires || [])].map(String),
-      optional: [...(item.optional || [])].map(String),
-      clipboardRules: Array.isArray(item.clipboardRules)
-        ? item.clipboardRules.map((rule) => ({
-            name: String(rule.name || '规则'),
-            pattern: String(rule.pattern || ''),
-            example: String(rule.example || ''),
-            action: String(rule.action || ''),
-            matchType: rule.matchType,
-            regex: rule.regex != null ? String(rule.regex) : undefined,
-            regexFlags: rule.regexFlags != null ? String(rule.regexFlags) : undefined
-          }))
-        : [],
-      features: Array.isArray(item.features)
-        ? item.features.map((feature) => ({
-            name: String(feature.name || '功能'),
-            description: String(feature.description || ''),
-            code: feature.code != null ? String(feature.code) : undefined,
-            cmds: Array.isArray(feature.cmds)
-              ? (JSON.parse(JSON.stringify(feature.cmds)) as PluginFeatureCmd[])
-              : undefined
-          }))
-        : []
-    }
     // 安装载荷（纯数据）。
+    const payload = buildStoreInstallPayload(item)
     plugins.value = await window.toolzen.installRemotePlugin(payload)
     if (typeof window.toolzen.reportStoreDownload === 'function') {
-      void window.toolzen.reportStoreDownload(payload.code)
+      void window.toolzen.reportStoreDownload(String(payload.code || ''))
       // 上报下载计数（失败静默）。
     }
     setStatus('已安装插件「' + payload.name + '」')
@@ -3436,26 +3460,79 @@ async function openPlugin(code: string, seedText = '', enterAction?: PluginEnter
   activeView.value = 'plugins'
   // 遮罩要在插件内容第一次绘制之前就立起来，所以紧跟着切视图这一句，不等后面的 await。
   if (enteringPluginView) beginPluginFrameLoading(isSelectedRemoteVuePlugin())
+  // 打开前的自动更新：先查商店有没有新版本，有就装上再进。
+  // 必须在下面把 selectedPluginCode 定下来之后、插件真正挂载之前做——
+  // RemotePluginHost 是按 selectedPlugin 的 entry/version 加载模块的，先更新完再让它挂载，
+  // 就不会出现「加载旧版本 → 更新 → 再加载一次」的双份网络开销。
+  const updated = await ensurePluginUpToDate(plugin)
+  // 更新后的插件记录（entry/version 可能是新的）。
+  const effectivePlugin = updated || plugin
   const seed = seedText.trim()
   // 规范化后的初始输入。
   remotePluginSeedText.value = seed
   // 远程插件本次打开的初始文本（剪贴板识别 / 搜索）。
   remotePluginSubtitle.value = ''
   // 上一个插件写在标题栏上的副标题不能留给下一个插件，等它自己再调 setSubtitle。
-  remotePluginEnterAction.value = enterAction || buildDefaultEnterAction(plugin, seed)
+  remotePluginEnterAction.value = enterAction || buildDefaultEnterAction(effectivePlugin, seed)
   // 本次进入动作（供插件 onPluginEnter / getEnterAction）。
   if (seed) pluginInput.value = seed
   keyword.value = ''
   // 内容仅用于本次打开，离开搜索页后立即清除搜索框副本。
   recentLaunchers.value = await window.toolzen.addRecentLauncher({
-    itemKey: 'plugin:' + plugin.code,
+    itemKey: 'plugin:' + effectivePlugin.code,
     itemType: 'plugin',
-    title: plugin.name,
-    description: plugin.description,
-    icon: getPluginIconUrl(plugin),
-    pluginCode: plugin.code
+    title: effectivePlugin.name,
+    description: effectivePlugin.description,
+    icon: getPluginIconUrl(effectivePlugin),
+    pluginCode: effectivePlugin.code
   })
   scheduleAdaptiveWindowHeight()
+}
+
+/**
+ * 打开插件前的自动更新检查。
+ *
+ * 为什么放在打开这一侧、而不是后台定时轮询：插件是远程 ESM，用户点开时本来就有一小段
+ * 「加载中」的等待。把版本检查并进这段等待，用户感知不到额外成本；而后台轮询要一直发请求，
+ * 对一个「打开才用」的插件没有意义。
+ *
+ * 拿不到商店数据（没网、没登录、服务端 500）一律**放行**，按本地版本继续打开：
+ * 更新是锦上添花，不能因为它失败就让插件打不开。这条是硬约束——用户此刻的诉求是「用插件」，
+ * 不是「装新版」。
+ *
+ * @returns 更新成功时返回新的插件记录，未更新返回 null。
+ */
+async function ensurePluginUpToDate(plugin: PluginRecord): Promise<PluginRecord | null> {
+  // 只有商店托管的三方远程插件才谈得上更新：内置插件随客户端走，本地调试插件归开发者专区管。
+  if (plugin.pluginType !== 'remote' || plugin.official === true) return null
+  if (typeof window.toolzen.getStorePlugin !== 'function') return null
+  // 无网络时直接跳过，别让插件在离线状态下多等一次超时。
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return null
+  try {
+    const catalogItem = await window.toolzen.getStorePlugin(plugin.code) as StoreCatalogItem | null
+    const decision = resolvePluginUpdate(
+      { code: plugin.code, version: plugin.version, entry: plugin.entry },
+      catalogItem || undefined
+    )
+    if (!decision.needed || !decision.entryUrl) return null
+    // 命中更新：把遮罩文案换成「正在更新」，让用户知道这次多等的是什么。
+    pluginFrameLoadingMessage.value = `正在更新「${plugin.name}」…`
+    const item = catalogItem as StoreCatalogItem
+    const payload = buildStoreInstallPayload(item)
+    const nextPlugins = await window.toolzen.installRemotePlugin(payload)
+    plugins.value = nextPlugins
+    // 旧版本的模块缓存要清掉：不清的话下面按新 entry/version 加载时，
+    // 万一 entry 没变（只改了内容）会命中旧模块。
+    clearRemotePluginCache(String(plugin.entry || '').trim() || undefined)
+    const refreshed = nextPlugins.find((entry) => entry.code === plugin.code) || null
+    if (refreshed) setStatus(`已更新「${refreshed.name}」到 v${refreshed.version}`)
+    return refreshed
+  } catch (error) {
+    // 更新失败一律静默放行：用户要的是打开插件，不是看一条更新失败的红字。
+    // 真加载不了时，下面那条「入口取不到 → 回退到商店最新版」的兜底会接手。
+    console.warn('[plugin-update] 打开前自动更新未完成：' + (error instanceof Error ? error.message : String(error)))
+    return null
+  }
 }
 
 /**
@@ -3483,6 +3560,55 @@ async function handlePluginOpenRequest(payload: { pluginCode: string }): Promise
   if (personalCenterOpen.value) closePersonalCenter()
   if (pluginStoreOpen.value) closePluginStore()
   await openPlugin(code)
+}
+
+/**
+ * 远程插件模块加载失败时的兜底：本地入口取不到，就切到商店最新版入口重试一次。
+ *
+ * 为什么需要它：服务端只保留最近几个版本的文件，而用户本地记录的 entry 指向的是
+ * **他安装那一刻的版本**。装了 2.0.4 的人，在 2.0.4 被清理掉之后打开插件，拿到的就是
+ * 一句 `Failed to fetch dynamically imported module`——网络没问题、插件也没坏，
+ * 只是那个版本的文件已经不在了。用户对此无能为力，只能自己发现「商店里有新版、重装一下」。
+ *
+ * 这里替他做掉：问一次商店，把入口切到最新版并重装元数据，然后重挂组件。
+ *
+ * 三个必须守住的前提：
+ *   - 每个插件**每次打开只兜底一次**：否则商店也拿不到时（离线）会来回重试成死循环
+ *   - 只对商店托管的三方远程插件做：内置插件随客户端走、本地调试插件归开发者专区管
+ *   - 兜底失败就维持原来的错误提示：至少要让用户看到「加载失败」和重试按钮，而不是一片空白
+ */
+async function handleRemotePluginLoadFailed(message: string): Promise<void> {
+  const plugin = selectedPlugin.value
+  if (!plugin) return
+  if (plugin.pluginType !== 'remote' || plugin.official === true) return
+  if (typeof window.toolzen.getStorePlugin !== 'function') return
+  // 每次打开只兜底一次：用「插件 code + 当前 entry」做键，
+  // 换插件或换入口后允许再兜底一次，同一个入口不重复试。
+  const attemptKey = `${plugin.code}@${plugin.entry || ''}`
+  if (pluginUpdateFallbackTried.has(attemptKey)) return
+  pluginUpdateFallbackTried.add(attemptKey)
+  try {
+    const catalogItem = await window.toolzen.getStorePlugin(plugin.code) as StoreCatalogItem | null
+    const nextEntry = String(catalogItem?.entryUrl || '').trim()
+    const nextVersion = String(catalogItem?.version || '').trim()
+    // 商店也没给出不同的入口，就没有可切的东西，保留原错误。
+    if (!nextEntry || nextEntry === String(plugin.entry || '').trim()) return
+    pluginFrameLoadingMessage.value = `正在更新「${plugin.name}」…`
+    const payload = buildStoreInstallPayload(catalogItem as StoreCatalogItem)
+    const nextPlugins = await window.toolzen.installRemotePlugin(payload)
+    plugins.value = nextPlugins
+    clearRemotePluginCache(String(plugin.entry || '').trim() || undefined)
+    // 重挂 RemotePluginHost：entry/version 变了，watch 会清掉错误并重新加载。
+    selectedPluginCode.value = ''
+    await nextTick()
+    selectedPluginCode.value = plugin.code
+    setStatus(`「${plugin.name}」的本地版本已失效，已切换到 v${nextVersion || '最新版'}`)
+  } catch (error) {
+    // 兜底本身失败（离线、服务端异常）就维持原样：用户至少还能看到错误与「重新加载插件」。
+    console.warn('[plugin-update] 入口失效兜底未成功：' + (error instanceof Error ? error.message : String(error)))
+    // 让下次打开还能再试一次——这一次失败可能是瞬时的网络问题。
+    pluginUpdateFallbackTried.delete(attemptKey)
+  }
 }
 
 /**
@@ -4851,7 +4977,7 @@ onUnmounted(() => {
       <div v-if='!isAccountWindow && isPluginsView() && pluginFrameLoading' class='plugin-frame-loading' role='status'>
         <p class='plugin-frame-loading-body'>
           <LoaderCircle :size='18' :stroke-width='2.2' class='plugin-frame-loading-spinner' aria-hidden='true' />
-          插件加载中…
+          {{ pluginFrameLoadingMessage }}
         </p>
       </div>
 
@@ -4950,6 +5076,7 @@ onUnmounted(() => {
           @subtitle='remotePluginSubtitle = $event'
           @session-hold-change='syncSessionHoldFromPlugin'
           @ready='settlePluginFrameContent'
+          @load-failed='handleRemotePluginLoadFailed'
         />
         <template v-else>
           <div class='plugin-list'>

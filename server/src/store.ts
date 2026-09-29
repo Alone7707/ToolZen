@@ -1,5 +1,5 @@
 import express, { Express, NextFunction, Request, RequestHandler, Response } from 'express'
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, extname, join, normalize, sep } from 'node:path'
 import JSZip from 'jszip'
 import type { AdminPermission } from './admin-permissions'
@@ -317,6 +317,96 @@ const PACKAGE_ZIP_MAX_BYTES = 8 * 1024 * 1024
 const PACKAGE_ZIP_CONTENT_TYPES = ['application/zip', 'application/octet-stream']
 
 // 上传插件包落盘目录：<code>/<version>/**，位置见 db/index.ts 的 getStorePackagesDir。
+
+/**
+ * 每个插件保留的版本目录数（含当前发布版）。
+ *
+ * 留两个而不是一个，与 app-releases 的 RETAINED_RELEASE_PACKAGE_COUNT 同一个理由，
+ * 但这里的必要性更强：**客户端本地记录里存的是他安装那一刻的入口 URL**。
+ * 只留当前版的话，任何还没走到「打开时自动更新」那一步的用户，一点插件就是
+ * `Failed to fetch dynamically imported module`——网络没问题、插件也没坏，
+ * 只是那个版本的文件已经不在了。
+ *
+ * 留上一版能兜住：客户端自动更新失败（离线、服务端抖动）时，旧入口仍然可加载。
+ */
+const RETAINED_PLUGIN_PACKAGE_VERSIONS = 2
+
+/**
+ * 清理某个插件下过旧的版本目录，只保留最近几版。
+ *
+ * 为什么不按「库里记着的历史版本」删、而是扫目录：`store_plugins` 只有一行，
+ * 记的是当前版本，历史版本号根本没入库。盘上有什么就只能扫什么。
+ *
+ * 两个必须守住的前提：
+ *   - **绝不碰当前发布版**：它是商店对外给出的入口，删了等于把插件下架
+ *   - **保留窗口按版本号排序**，不是按目录的修改时间：重新上传同一个旧版本会刷新 mtime，
+ *     按时间排会把它当成「新的」而挤掉真正的新版
+ *
+ * 排序用 semver 比较（1.10.0 > 1.9.0）。这里的版本号已在入库时校验过三段式，
+ * 所以按数字段比就够了；遇到解析不出的目录名（手工放进来的杂物）排在最后，优先被清理。
+ */
+function prunePluginPackageVersions(code: string, keepVersions: string[]): string[] {
+  const codeDir = join(getStorePackagesDir(), code)
+  if (!existsSync(codeDir)) return []
+  let entries: string[] = []
+  try {
+    entries = readdirSync(codeDir, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name)
+  } catch (error) {
+    console.warn(`[store] 读取插件版本目录失败（${code}）：` + (error instanceof Error ? error.message : String(error)))
+    return []
+  }
+  // 保留集合：当前发布版无条件保留，再按版本号从新到旧补足盘上 N 个。
+  //
+  // 窗口只数**盘上真实存在**的版本，且已发布版若在盘上就占用一个名额
+  //（「保留当前版 + 上一版」= 盘上留两个）。这里有个曾经写错的地方：
+  // 若拿 keep.size 当计数，库里有而盘上没有的版本号会白占一个名额，
+  // 于是「盘上只剩 2.0.5 与 2.0.4」时会删掉 2.0.4——正好把用户打挂。
+  const keep = new Set(keepVersions.map((version) => String(version || '').trim()).filter(Boolean))
+  const ordered = [...entries].sort((left, right) => comparePluginVersionStrings(right, left))
+  // 从新到旧排列。
+  let retainedFromDisk = 0
+  for (const version of ordered) {
+    if (retainedFromDisk >= RETAINED_PLUGIN_PACKAGE_VERSIONS) break
+    keep.add(version)
+    retainedFromDisk += 1
+  }
+  // 窗口之外的删掉。
+  const pruned: string[] = []
+  for (const version of entries) {
+    if (keep.has(version)) continue
+    try {
+      rmSync(join(codeDir, version), { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
+      pruned.push(version)
+    } catch (error) {
+      // 删不掉只是漏点磁盘，不能因此让发布失败——包已经发出去了。
+      console.warn(`[store] 旧版本目录清理失败（${code}@${version}）：` + (error instanceof Error ? error.message : String(error)))
+    }
+  }
+  return pruned
+}
+
+/** 按数字段比较两个插件版本号，左侧较新返回正数。解析不出的排最后。 */
+function comparePluginVersionStrings(left: string, right: string): number {
+  const parse = (value: string): number[] | null => {
+    const parts = String(value || '').trim().replace(/^v/i, '').split(/[-+]/)[0].split('.')
+    const numbers = parts.map((part) => Number.parseInt(part, 10))
+    // 有一段解析不出就不是合法版本号，交给调用方排到最后。
+    return numbers.every((item) => Number.isFinite(item)) ? numbers : null
+  }
+  const a = parse(left)
+  const b = parse(right)
+  if (!a && !b) return 0
+  if (!a) return -1
+  if (!b) return 1
+  const length = Math.max(a.length, b.length)
+  for (let index = 0; index < length; index += 1) {
+    const difference = (a[index] || 0) - (b[index] || 0)
+    if (difference) return difference
+  }
+  return 0
+}
 
 /**
  * 从数据库读取开发者商店插件列表。
@@ -2087,7 +2177,12 @@ export function registerStoreRoutes(app: Express, options: StoreModuleOptions): 
       }
       // 发布后记录。
       await writeDevStorePlugin(next)
-      response.json(ok(next, `已发布 ${code}@${record.version} 到商店`))
+      // 发布成功之后再清旧版本目录，顺序不能反：
+      // 先删文件后写库的话，中途失败会留下「库里指向新版、盘上新版文件没写全」的状态，
+      // 而那时旧版本已经被删掉了，两边都不可用。现在这样最坏只是漏清一次磁盘。
+      const prunedVersions = prunePluginPackageVersions(code, [record.version])
+      const prunedHint = prunedVersions.length ? `，已清理旧版本 ${prunedVersions.join('、')}` : ''
+      response.json(ok(next, `已发布 ${code}@${record.version} 到商店${prunedHint}`))
     } catch (error) {
       sendStoreError(response, error, '发布失败')
     }
