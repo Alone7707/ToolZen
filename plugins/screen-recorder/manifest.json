@@ -1,0 +1,33 @@
+{
+  "code": "screen_recorder",
+  "name": "屏幕录制",
+  "version": "1.0.0",
+  "description": "录制屏幕或单个窗口，可选系统声音。录制期间用置顶控制条悬浮在桌面最上层，停止后自动保存为 WebM 文件。",
+  "author": "ToolZen",
+  "entry": "index.js",
+  "runtime": "vue",
+  "category": "媒体处理",
+  "icon": "⏺",
+  "keywords": ["record", "screen", "capture", "录屏", "录制", "屏幕"],
+  "tags": ["录屏", "媒体"],
+  "permissions": ["screen:capture", "file:dialog", "file:write"],
+  "minApiLevel": 2,
+  "requires": ["screen:capture"],
+  "optional": ["file:dialog", "file:write"],
+  "features": [
+    {
+      "name": "屏幕录制",
+      "description": "选择屏幕或窗口开始录制，支持系统声音",
+      "code": "record",
+      "cmds": ["录屏", "录制屏幕", "screen record", { "type": "regex", "match": "^(录屏|录制屏幕|screen ?record)$", "flags": "i" }]
+    }
+  ],
+  "clipboardRules": [],
+  "config": {
+    "withSystemAudio": true,
+    "frameRate": 30
+  },
+  "changelog": [
+    { "version": "1.0.0", "notes": "首个版本：屏幕 / 窗口录制、系统声音、置顶控制条、保存为 WebM" }
+  ]
+}
