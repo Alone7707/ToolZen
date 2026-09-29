@@ -1,4 +1,6 @@
 import { spawn } from 'node:child_process'
+// 子进程收尾：Windows 上必须杀进程树，child.kill() 会留下孤儿 PowerShell。
+import { killProcessTree } from './childProcess'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -459,7 +461,9 @@ async function runIconExtractionBatch(batch: Array<ApplicationIconSource & { key
     let settled = false
     // 本批是否已经结束。
     const timeoutTimer = setTimeout(() => {
-      child.kill()
+      // 杀进程树：PowerShell 会再拉起宿主进程，只 kill 外壳会留下孤儿
+      //（任务管理器里能看到父进程已死、自己还挂着的 powershell.exe）。
+      killProcessTree(child)
       if (!settled) { settled = true; resolve(false) }
     }, iconExtractionTimeoutMs)
 

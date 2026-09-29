@@ -32,6 +32,8 @@ import {
   readCachedApplicationIcon,
   type ApplicationIconSource
 } from './appIcons'
+// 子进程收尾：Windows 上必须杀进程树，child.kill() 会留下孤儿 PowerShell。
+import { killProcessTree } from './childProcess'
 
 const toolZenUserDataPath = process.env.TOOLZEN_USER_DATA_PATH || join(app.getPath('appData'), 'ToolZen')
 // ToolZen 当前用户数据目录；冒烟用环境变量指到隔离目录——下面这句 setPath 会盖掉 Chromium 的
@@ -2484,7 +2486,8 @@ async function convertMacIcnsToPng(iconPath: string, cacheKey: string): Promise<
     const timeoutTimer = setTimeout(() => {
       if (settled) return
       settled = true
-      child.kill()
+      // macOS 的 sips 一般不会留子进程，但统一走进程树收尾，免得两套写法各自长歪。
+      killProcessTree(child)
       resolve(false)
     }, macIconConversionTimeoutMs)
     // 转换超时定时器。
@@ -5255,6 +5258,14 @@ function clipboardHasImageFormat(): boolean {
 let clipboardFilePathsCache: { paths: string[]; readAt: number } | null = null
 // 剪贴板文件读取缓存的有效期：只挡「打开插件的瞬间又问一次」，不能让旧结果活太久。
 const clipboardFilePathsCacheMs = 1000
+/**
+ * 正在飞行中的剪贴板文件读取。
+ *
+ * 与上面的缓存是两件事，别混：缓存挡的是「**读完之后**又来一次」，
+ * 这个挡的是「**上一次还在读、这一次已经进来了**」。后者在缓存里查不到任何东西，
+ * 于是每次都新起一个 PowerShell——快捷键连按、或插件与剪贴板候选同时来问时就会叠起来。
+ */
+let inFlightClipboardFileRead: Promise<string[]> | null = null
 /** 上一次快捷键唤出时送出去的剪贴板文件指纹，避免同一批文件反复挂候选。 */
 let lastShortcutClipboardFileKey = ''
 
@@ -5316,9 +5327,16 @@ function parseMacClipboardFilePaths(): string[] {
  * readBuffer('FileNameW') 只回第一个文件（实测两个文件时只有 60 字节），availableFormats() 虽然列出
  * text/uri-list，读出来却是空串。PowerShell 的 FileDropList 走系统 DragQueryFile，能拿到全部路径
  * （含中文名），代价是一次进程启动（实测 500ms 上下），所以外面套了缓存。
+ *
+ * 这一层还要挡住**并发重复启动**（见下面的 inFlightClipboardFileRead）：
+ * 缓存只挡得住「读完之后又来一次」，挡不住「上一次还在读、这一次已经进来了」。
  */
 function readWindowsClipboardFilePaths(): Promise<string[]> {
-  return new Promise((resolvePaths) => {
+  // 已经有一次在飞就直接复用它的结果：快捷键连按、或剪贴板候选与插件同时来问时，
+  // 没有这一层就会有多个 PowerShell 同时启动——每次约 500ms 且各占一个核，
+  // 叠起来就是「CPU 高、进程列表里一排 powershell」。
+  if (inFlightClipboardFileRead) return inFlightClipboardFileRead
+  const pending = new Promise<string[]>((resolvePaths) => {
     const script = [
       '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
       'Add-Type -AssemblyName System.Windows.Forms',
@@ -5341,11 +5359,9 @@ function readWindowsClipboardFilePaths(): Promise<string[]> {
     }
     // 超时兜底：PowerShell 起不来或卡住时不能让候选永远悬着。
     const timer = setTimeout(() => {
-      try {
-        child.kill()
-      } catch {
-        // 进程已经退出，忽略。
-      }
+      // 必须杀进程树：PowerShell 会再拉起宿主进程，只 kill 外壳会留下孤儿
+      //（实测能在任务管理器里看到父进程已死的 powershell.exe 一直挂着）。
+      killProcessTree(child)
       finish([])
     }, 3000)
     child.stdout?.on('data', (chunk) => { stdout += chunk.toString('utf8') })
@@ -5359,6 +5375,12 @@ function readWindowsClipboardFilePaths(): Promise<string[]> {
       finish(stdout.split('\u0000').map((item) => item.trim()).filter(Boolean))
     })
   })
+  inFlightClipboardFileRead = pending
+  // 无论成功失败都要把「在飞」标记放掉，否则一次失败会把这扇门永久焊死。
+  void pending.finally(() => {
+    if (inFlightClipboardFileRead === pending) inFlightClipboardFileRead = null
+  })
+  return pending
 }
 
 /** 剪贴板里是否可能放着一组文件（不启进程的粗判，用来决定值不值得走昂贵的读取）。 */
@@ -9037,11 +9059,8 @@ async function runPluginFileApiSmoke(): Promise<Record<string, unknown>> {
           }
           else clipboardRead = matched && hasDrop ? true : 'read=' + JSON.stringify(readBack) + ' hasDrop=' + hasDrop
         } finally {
-          try {
-            holder.kill()
-          } catch {
-            // 进程已经退出，忽略。
-          }
+          // holder 是 PowerShell，同样要走进程树收尾：烟测里它就是被超时打断的那一类。
+          killProcessTree(holder)
           if (!previousImage.isEmpty()) clipboard.writeImage(previousImage)
           else if (previousText) clipboard.writeText(previousText)
           else clipboard.clear()

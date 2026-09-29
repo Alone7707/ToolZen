@@ -57,6 +57,7 @@
     "smoke:plugin-compat": "tsx scripts/smoke-plugin-compat.ts",
     "smoke:version-gate-adversarial": "tsx scripts/smoke-version-gate-adversarial.ts",
     "smoke:version-gate-server-edge": "tsx scripts/smoke-version-gate-server-edge.ts",
+    "smoke:clipboard-read-dedupe": "tsx scripts/smoke-clipboard-read-dedupe.ts",
     "smoke:plugin-compat-window": "pnpm --filter desktop-client build && node scripts/smoke-plugin-compat-window.mjs",
     "smoke:store-manifest-compat": "tsx scripts/smoke-store-manifest-compat.ts",
     "smoke:capability-parity": "tsx scripts/smoke-capability-parity.ts",
