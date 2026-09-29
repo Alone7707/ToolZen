@@ -100,6 +100,21 @@ function cancelOpacity(): void {
     </header>
 
     <div class="settings-content-scroll">
+      <!--
+        必须升级：说清楚「为什么」和「不升会怎样」，而不是只亮个红点。
+        放在滚动区最顶部而不是「应用更新」那一行旁边：侧栏红点会把用户带到这一页，
+        但提示条原先落在页面 1600px 开外，点进来还得自己翻很久才看到原因——那等于没提示。
+        刻意不做成不可关闭的弹窗：强更会得罪人，且旧版本仍能用，只是生态里的新插件用不了。
+      -->
+      <div v-if="updateRequired" class="settings-update-required">
+        <TriangleAlert :size="16" />
+        <div class="settings-update-required-body">
+          <strong>当前客户端需要升级</strong>
+          <p>{{ updateRequiredReason || '当前版本已低于最低支持版本，部分插件将无法使用。' }}</p>
+          <p class="settings-update-required-hint">旧版本仍可正常使用，升级后即可安装与打开新插件。</p>
+        </div>
+      </div>
+
       <section class="settings-card settings-section">
         <h2 class="settings-card-title">
           <Settings2 :size="18" /><span>偏好设置</span>
@@ -370,19 +385,6 @@ function cancelOpacity(): void {
             <span>{{ updateBusy ? (updateProgress > 0 ? `下载 ${updateProgress}%` : '处理中...') : '检查更新' }}</span>
             <i v-if="updateAvailable || updateRequired" class="application-update-dot" aria-label="有新版本"></i>
           </button>
-        </div>
-
-        <!--
-          必须升级：说清楚「为什么」和「不升会怎样」，而不是只亮个红点。
-          这里刻意不做成不可关闭的弹窗——强更会得罪人，且旧版本仍能用，只是生态里的新插件用不了。
-        -->
-        <div v-if="updateRequired" class="settings-update-required">
-          <TriangleAlert :size="16" />
-          <div class="settings-update-required-body">
-            <strong>当前客户端需要升级</strong>
-            <p>{{ updateRequiredReason || '当前版本已低于最低支持版本，部分插件将无法使用。' }}</p>
-            <p class="settings-update-required-hint">旧版本仍可正常使用，升级后即可安装与打开新插件。</p>
-          </div>
         </div>
       </section>
 

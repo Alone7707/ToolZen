@@ -3404,7 +3404,8 @@ body {
   grid-template-columns: 20px minmax(0, 1fr);
   gap: 10px;
   align-items: start;
-  margin-top: 12px;
+  /* 它现在挂在滚动区最顶部，与下方第一张卡片之间留出间距。 */
+  margin-bottom: 12px;
   padding: 14px 16px;
   color: #8a5300;
   background: rgba(255, 159, 10, 0.1);

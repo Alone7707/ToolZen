@@ -763,6 +763,9 @@ function featureCmdLabels(feature: PluginFeatureItem): string[] {
                       <em v-else-if="selectedPlugin.isOfficial" class="plugin-store-badge">官方</em>
                       <em v-else-if="selectedPlugin.installed" class="plugin-store-badge installed">已安装</em>
                       <em v-else class="plugin-store-badge">未安装</em>
+                      <!-- 与卡片同一口径：跑不动这件事比「装没装」更该被看见，
+                           所以单独占一个标，而不是把「未安装」换掉——两者信息不冲突。 -->
+                      <em v-if="isIncompatible(selectedPlugin)" class="plugin-store-badge incompatible">需更新客户端</em>
                     </div>
                     <p class="plugin-store-detail-author">
                       {{ selectedPlugin.author }} · v{{ selectedPlugin.version }} · {{ selectedPlugin.category }}
