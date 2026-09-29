@@ -30,3 +30,6 @@ backups/
 */dist/
 # CI 生成的 Release 更新说明（scripts/release-notes.mjs 的输出），不进版本库。
 release-notes.md
+# AI 编码工具（DeepSeek Harness）的临时工作目录：里面是它自己的包内容与排查脚本，
+# 与本项目无关。工具在仓库根目录跑时会把中间产物落在这里，别让它混进版本库。
+.dsh-work/
