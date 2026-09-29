@@ -53,8 +53,9 @@ async function selectPort(preferred) {
 
 /** 清理冒烟数据库与应用版本安装包目录。 */
 function resetSmokeData() {
-  for (const suffix of ['', '-wal', '-shm']) rmSync(smokeSqliteFile + suffix, { force: true })
-  rmSync(smokeDataDir, { recursive: true, force: true })
+  // 用带重试的删除：服务端刚被杀掉时 SQLite 的 -wal / -shm 句柄可能还没放开。
+  for (const suffix of ['', '-wal', '-shm']) removeWithRetry(smokeSqliteFile + suffix)
+  removeWithRetry(smokeDataDir, { recursive: true })
 }
 
 /** 等待服务端数据库探活成功。 */
@@ -119,14 +120,50 @@ async function publishRelease(token, metadata, packageBuffer) {
   return payload.data
 }
 
-/** 停止冒烟服务子进程。 */
-function stopServer(child) {
+/**
+ * 停止冒烟服务子进程，并等它真正退出。
+ *
+ * 「等它退出」这一步是必须的：Windows 上强杀之后文件句柄不是立刻释放的，
+ * 紧接着删库会撞上 `EBUSY: resource busy or locked`（SQLite 的 -wal / -shm 还开着）。
+ * 之前不留等待也能过，只是因为那时测试的最后一个动作恰好是纯读、服务端没有未落盘的写；
+ * 一旦最后一步是写库（例如恢复后台配置），这个竞态就必然输。
+ */
+async function stopServer(child) {
   if (!child?.pid) return
+  const exited = new Promise((done) => {
+    if (child.exitCode !== null || child.signalCode !== null) { done(); return }
+    child.once('exit', () => done())
+    // 兜底：进程若因故不触发 exit，也不能把烟测永久挂住。
+    setTimeout(done, 5000)
+  })
   if (process.platform === 'win32') {
     spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' })
   } else {
     child.kill('SIGKILL')
   }
+  await exited
+}
+
+/** 同步等一小会儿（这个清理函数在 finally 里被同步调用，没法用 await）。 */
+function sleepSync(ms) {
+  // Atomics.wait 是 Node 里做同步等待的标准做法，不需要额外进程或忙等。
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+}
+
+/** 删一个路径，遇到句柄未释放时重试。 */
+function removeWithRetry(target, options = {}) {
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    try {
+      rmSync(target, { force: true, ...options })
+      return
+    } catch (error) {
+      const code = error?.code
+      // 只对「句柄还没放开」这类瞬时错误重试；别的错误照旧抛出去。
+      if (code !== 'EBUSY' && code !== 'EPERM' && code !== 'ENOTEMPTY' && code !== 'EACCES') throw error
+      sleepSync(120)
+    }
+  }
+  rmSync(target, { force: true, ...options })
 }
 
 /** 执行应用版本发布与下载的端到端冒烟。 */
@@ -346,7 +383,8 @@ async function run() {
   } catch (error) {
     throw new Error((error instanceof Error ? error.message : String(error)) + '\n' + serverOutput)
   } finally {
-    stopServer(child)
+    // 先等进程真的退出，再删库：顺序反了就是那个 EBUSY 竞态。
+    await stopServer(child)
     resetSmokeData()
   }
 }
