@@ -129,6 +129,25 @@ function seedData() {
         minApiLevel: 0,
         requires: [],
         optional: []
+      },
+      {
+        // 只缺**可选**能力：插件必须照常加载，但界面上要给出降级提示。
+        // 这条路径此前是死代码——missingOptionalHint 定义了却没接进模板，
+        // 所以「缺了可选能力」时用户什么都看不到，只会以为插件坏了。
+        id: 3,
+        name: '可选能力缺失',
+        code: 'optional_missing_probe',
+        description: '硬依赖都满足，只是有些可选功能用不了',
+        keywords: ['optional'],
+        enabled: true,
+        pluginType: 'remote',
+        entry: unreachableEntryUrl,
+        version: '1.0.0',
+        author: 'smoke',
+        permissions: [],
+        minApiLevel: 0,
+        requires: [],
+        optional: ['window:overlay', 'system:tray']
       }
     ],
     logs: [],
@@ -320,6 +339,28 @@ async function waitForOverlayGone(session, waitMs) {
   return { gone: false, elapsedMs: Date.now() - startedAt, last }
 }
 
+/**
+ * 等降级提示出现，返回是否出现与文本。
+ *
+ * 单独写一个而不是复用 waitForHostState：那条等的是「容器落到某个终态」，
+ * 而这里要等的是一条**可能在加载过程中就出现**的提示——入口连不上时插件永远到不了终态，
+ * 拿终态当条件会一直等下去（第一版就是这么写错的）。
+ */
+async function waitForDegradedHint(session, waitMs) {
+  const deadline = Date.now() + waitMs
+  // 放弃时刻。
+  let last = { present: false, text: '' }
+  while (Date.now() < deadline) {
+    last = await evaluate(session, `(() => {
+      const hint = document.querySelector('.remote-plugin-host-degraded')
+      return { present: Boolean(hint), text: hint ? hint.textContent.trim() : '' }
+    })()`)
+    if (last.present) return last
+    await settle(250)
+  }
+  return last
+}
+
 /** 收尾：杀掉子进程并删掉临时目录。 */
 function cleanup(child) {
   if (!child) return
@@ -467,6 +508,23 @@ async function run() {
     assert(!plainState.hasIncompatible, `不挑宿主的插件不该被版本闸拦下：${JSON.stringify(plainState)}`)
     assert(plainState.hasError, `不挑宿主的插件应当照常走到加载失败（入口故意指向连不上的地址）：${JSON.stringify(plainState)}`)
     log('对照插件未被拦下，照常走到加载失败')
+
+    // ---- 5. 只缺可选能力：放行 + 给出降级提示 ----
+    // 这条路径此前是死代码（missingOptionalHint 定义了却没接进模板）：
+    // 插件照常加载，但用户看不到任何「有些功能用不了」的说明，只会以为插件坏了。
+    const back2 = await backToLauncher(session)
+    assert(back2.clicked, `没能返回启动器：${JSON.stringify(back2)}`)
+    const optOpened = await openPluginBySearch(session, '可选能力缺失')
+    assert(optOpened.clicked, `没能点开「可选能力缺失」插件：${JSON.stringify(optOpened)}`)
+    // 等降级提示出现即可——入口连不上，插件最终会走到加载失败，但那条提示必须在
+    // **加载中**就已经显示（它挂在 Suspense 之外，不受异步解析挂起影响）。
+    const degraded = await waitForDegradedHint(session, 8000)
+    assert(degraded.present, `缺可选能力时应当给出降级提示，实际没找到 .remote-plugin-host-degraded：${JSON.stringify(degraded)}`)
+    assert(degraded.text.includes('2'), `提示应当说明缺了几项（本用例缺 2 项）：${degraded.text}`)
+    // 同时确认它没被版本闸误拦。
+    const optState = await readHostState(session)
+    assert(!optState.hasIncompatible, `只缺可选能力时不该被拦下：${JSON.stringify(optState)}`)
+    log(`降级提示已显示：${degraded.text}`)
 
     console.log('smoke-plugin-compat-window: ok')
   } catch (error) {

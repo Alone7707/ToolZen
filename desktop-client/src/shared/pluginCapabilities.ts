@@ -112,13 +112,22 @@ export type PluginCompatibility = {
   reason: string
 }
 
-/** 收窄一个能力数组：去空、去重、只留字符串。 */
+/**
+ * 收窄一个能力数组：只留非空字符串、去重。
+ *
+ * **非字符串一律丢弃，不做 String() 强转。** 强转的后果比"少收一项"严重得多：
+ * `requires: [2]`（作者本意大概是想写 minApiLevel）会被转成能力名 `"2"`，
+ * 而客户端永远不可能有名为 `"2"` 的能力——于是这个插件被**永久拦下**，
+ * 用户看到的是「此插件需要「2」能力，当前客户端不支持」这种无从理解的提示。
+ * 丢弃它反而是安全的：少一项 requires 只会更宽松，不会凭空造出一个拦不住的门槛。
+ */
 export function normalizeCapabilityList(value: unknown): string[] {
   if (!Array.isArray(value)) return []
   const seen = new Set<string>()
   // 已收下的能力名。
   for (const item of value) {
-    const name = String(item ?? '').trim()
+    if (typeof item !== 'string') continue
+    const name = item.trim()
     if (name) seen.add(name)
   }
   return [...seen]
@@ -153,7 +162,10 @@ export function evaluatePluginCompatibility(
 ): PluginCompatibility {
   const minApiLevel = normalizeMinApiLevel(requirement?.minApiLevel)
   const requires = normalizeCapabilityList(requirement?.requires)
-  const optional = normalizeCapabilityList(requirement?.optional)
+  // 同一能力同时写进两边时以 requires 为准：那是更严的一侧，
+  // 若两边都留，调用方会对同一个能力提示两次（「缺失硬依赖」与「可选降级」各一次），
+  // 用户看到的是自相矛盾的两句话。服务端上传校验也会把这种写法打回，这里兜住运行期。
+  const optional = normalizeCapabilityList(requirement?.optional).filter((name) => !requires.includes(name))
 
   const missingRequired = requires.filter((name) => !supports(name))
   const missingOptional = optional.filter((name) => !supports(name))

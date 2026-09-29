@@ -256,6 +256,15 @@ watch(
       <button type="button" class="remote-plugin-host-update" @click="openClientUpdate">前往更新</button>
     </div>
     <template v-else>
+      <!--
+        降级提示：插件声明了 optional 而本机没有时，插件照常加载，
+        但用户该知道「有些功能在这儿用不了」——否则他只会以为插件坏了。
+
+        位置必须在 Suspense **之外**：Suspense 在异步组件解析完成前只渲染 #fallback，
+        放进去的话这条提示要等插件加载完才出现，而插件加载失败时它永远不出现——
+        恰恰是最需要解释「为什么用不了」的时候看不到。
+      -->
+      <p v-if="missingOptionalHint" class="remote-plugin-host-degraded">{{ missingOptionalHint }}</p>
       <div v-if="loadError" class="remote-plugin-host-error">
         <button type="button" class="remote-plugin-host-retry" @click="retryLoad">重新加载插件</button>
       </div>

@@ -10870,9 +10870,31 @@ body,
   box-shadow: var(--plugin-inner-shadow);
 }
 
+/*
+ * 降级提示：插件声明了 optional 而本机没有时，插件照常加载，但得让用户知道
+ * 「有些功能在这儿用不了」——否则他只会以为插件坏了。
+ * 做成内容区上方一条窄提示，不挡插件界面。
+ */
+.remote-plugin-host-degraded {
+  margin: 0 0 8px;
+  padding: 7px 12px;
+  color: #8a5300;
+  font-size: 12px;
+  line-height: 1.5;
+  background: rgba(255, 159, 10, 0.1);
+  border: 1px solid rgba(255, 159, 10, 0.28);
+  border-radius: 8px;
+}
+
+.plugin-page.dark .remote-plugin-host-degraded,
+.remote-plugin-host-degraded.dark {
+  color: #ffb340;
+  background: rgba(255, 159, 10, 0.14);
+  border-color: rgba(255, 159, 10, 0.36);
+}
+
 /* 版本闸占位页：老客户端打开「要求更高宿主能力」的插件时的说明页。 */
-.remote-plugin-host-incompatible {
-  display: grid;
+.remote-plugin-host-incompatible {  display: grid;
   place-content: center;
   justify-items: center;
   gap: 8px;
