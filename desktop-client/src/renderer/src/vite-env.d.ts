@@ -526,6 +526,17 @@ type PluginRecord = {
   version?: string
   author?: string
   permissions?: string[]
+  /**
+   * 宿主 API 级别下限；缺省 / 0 表示不挑宿主。
+   *
+   * 由插件 manifest 声明、安装时随元数据写到本地，打开插件前用来判断
+   * 「这台客户端跑不跑得动」。见 utils/pluginApi.ts 的 evaluatePluginCompatibility。
+   */
+  minApiLevel?: number
+  /** 硬依赖的宿主能力：当前客户端缺任一项时，宿主拒绝打开并提示升级。 */
+  requires?: string[]
+  /** 可选能力：缺了插件自己降级，不影响加载。 */
+  optional?: string[]
   config?: Record<string, string | number | boolean>
   /** 商店卡片主题色（安装自商店时写入，启动器磁贴同色）。 */
   tone?: string
@@ -565,6 +576,12 @@ type StoreCatalogItem = {
   entryUrl?: string
   keywords?: string[]
   permissions?: string[]
+  /** 宿主 API 级别下限；0 / 缺省表示插件不挑宿主。 */
+  minApiLevel?: number
+  /** 硬依赖的宿主能力（老客户端据此拒绝打开）。 */
+  requires?: string[]
+  /** 可选能力（老客户端缺了只降级，不拦截）。 */
+  optional?: string[]
   /** 插件主页 / 仓库地址。 */
   homepage?: string
   /** 截图 URL 列表（详情轮播）。 */
@@ -581,6 +598,20 @@ type StoreCatalogItem = {
   updatedAt?: string
   /** 首次发布时间（ISO）。 */
   publishedAt?: string
+  /**
+   * 兼容性标注：**本客户端**能不能跑这个插件。
+   *
+   * 服务端只在请求带了 `X-ToolZen-Api-Level` 时才算这个值。缺省（undefined）表示
+   * 「服务端没给结论」——老服务端、或本站请求没带上头，此时按「不拦」处理，
+   * 由打开插件时的运行时闸门兜底，不要在商店页自己猜。
+   */
+  compatible?: boolean
+  /** 跑得动它所需的最低宿主 API 级别。 */
+  requiredApiLevel?: number
+  /** 本客户端缺哪些硬依赖能力。 */
+  missingCapabilities?: string[]
+  /** 客户端级别低于要求时为 true：提示「升级客户端即可」。 */
+  upgradeRecommended?: boolean
 }
 
 type LocalApplication = {
@@ -727,6 +758,18 @@ type UpdateCheckResult = {
   publishedAt: string | null
   message: string
   checkedAt: string
+  /**
+   * 当前版本已低于服务端要求的最低支持线（服务端按后台配置的 MIN_SUPPORTED_* 判定）。
+   *
+   * 与 `updateAvailable` 是两件事，都要看：
+   * - `updateAvailable`：「有更新的版本」，用户可以不升；
+   * - `upgradeRequired`：「你必须升」，可能在没有更高版本时也成立（门槛按 apiLevel 卡）。
+   *
+   * 老服务端不回这个字段 → undefined → 按 false 处理，绝不会凭空弹升级提示。
+   */
+  upgradeRequired: boolean
+  /** 需要升级时给用户看的原因（如「当前客户端能力级别为 1，已低于最低要求的 2」）。 */
+  upgradeReason: string
 }
 
 type AppUpdateState = UpdateCheckResult & {
@@ -894,6 +937,10 @@ type ToolZenApi = {
     icon?: string
     keywords?: string[]
     permissions?: string[]
+    /** 兼容性声明：随元数据落到本地，打开插件前用来判断这台客户端跑不跑得动。 */
+    minApiLevel?: number
+    requires?: string[]
+    optional?: string[]
     config?: Record<string, string | number | boolean>
     tone?: string
     clipboardRules?: PluginClipboardRule[]

@@ -233,6 +233,8 @@ const applicationUpdateState = ref<AppUpdateState>({
   publishedAt: null,
   message: '',
   checkedAt: '',
+  upgradeRequired: false,
+  upgradeReason: '',
   phase: 'idle',
   progress: 0,
   downloadedBytes: 0
@@ -411,6 +413,10 @@ const hasSearchKeyword = computed(() => keyword.value.trim().length > 0)
 // 是否正在搜索。
 const hasApplicationUpdate = computed(() => applicationUpdateState.value.updateAvailable)
 // 是否存在高于当前版本的新版本，用于两处红点。
+const isApplicationUpdateRequired = computed(() => Boolean(applicationUpdateState.value.upgradeRequired))
+// 当前版本是否已低于服务端要求的最低支持线：这时红点必须在，哪怕没有更高版本可装。
+const hasPendingApplicationUpdate = computed(() => hasApplicationUpdate.value || isApplicationUpdateRequired.value)
+// 「有需要用户处理的更新事项」：红点、菜单入口都用它，避免「必须升级」时反而不提示。
 const isApplicationUpdateBusy = computed(() => applicationUpdateState.value.phase === 'checking' || applicationUpdateState.value.phase === 'downloading' || applicationUpdateState.value.phase === 'ready')
 // 更新检查、下载或启动安装器是否正在进行。
 const applicationUpdateDescription = computed(() => {
@@ -2562,6 +2568,24 @@ async function focusAccountWindow(view: PersonalCenterView): Promise<void> {
 }
 
 /**
+ * 打开「应用更新」入口。
+ *
+ * 商店里点了「需更新客户端」的插件时走这里：把用户送到真正能升级的地方
+ * （个人中心 - 设置，那一页的「检查更新」旁边就是「必须升级」的说明）。
+ *
+ * 与 RemotePluginHost 提示页上那颗「前往更新」同一个去处——同一个诉求不该有两个答案。
+ * 独立窗口已经开着就把它叫到前面并切到设置页，否则内嵌打开。
+ */
+function openApplicationUpdateEntry(): void {
+  if (accountWindowOpen.value) {
+    void focusAccountWindow('settings')
+    return
+  }
+  openPersonalCenter()
+  requestSelectPersonalCenterView('settings')
+}
+
+/**
  * 双击个人中心顶栏：把个人中心搬到独立窗口。
  *
  * 顺序和插件分离那两处一致——先确认独立窗口真开出来了，再关掉内嵌的这一份，
@@ -2880,6 +2904,13 @@ async function downloadOfficialPluginFromStore(item: StoreCatalogItem): Promise<
       tone: item.tone ? String(item.tone) : undefined,
       keywords: [...(item.keywords || item.tags || [])].map(String),
       permissions: [...(item.permissions || [])].map(String),
+      // 兼容性声明随安装写入本地元数据：老客户端装到「要求新能力」的插件时，
+      // 打开前就能给出可解释的提示，而不是加载到一半炸掉。
+      minApiLevel: Number.isFinite(Number(item.minApiLevel)) && Number(item.minApiLevel) > 0
+        ? Math.floor(Number(item.minApiLevel))
+        : undefined,
+      requires: [...(item.requires || [])].map(String),
+      optional: [...(item.optional || [])].map(String),
       clipboardRules: Array.isArray(item.clipboardRules)
         ? item.clipboardRules.map((rule) => ({
             name: String(rule.name || '规则'),
@@ -4909,6 +4940,9 @@ onUnmounted(() => {
           :plugin-type='selectedPlugin.pluginType || "remote"'
           :config='selectedPlugin.config || {}'
           :permissions='selectedPlugin.permissions || []'
+          :min-api-level='selectedPlugin.minApiLevel || 0'
+          :requires='selectedPlugin.requires || []'
+          :optional='selectedPlugin.optional || []'
           :initial-text='remotePluginSeedText'
           :enter-action='remotePluginEnterAction'
           :dark='themeClass === "dark"'
@@ -5002,7 +5036,7 @@ onUnmounted(() => {
               <button type='button' class='settings-sidebar-button settings-sidebar-settings'
                 :class='{ active: personalCenterView === "settings" }' @click='requestSelectPersonalCenterView("settings")'>
                 <SettingsIcon :size='18' /><span>设置</span>
-                <i v-if='hasApplicationUpdate' class='application-update-dot' aria-label='有新版本'></i>
+                <i v-if='hasPendingApplicationUpdate' class='application-update-dot' aria-label='有新版本'></i>
               </button>
               <!-- 打赏排在最后一项，并且由后台开关决定有没有：作者不想收打赏的时候，客户端连入口都不该出现。 -->
               <button v-if='isDonationNavVisible' type='button' class='settings-sidebar-button'
@@ -5160,6 +5194,8 @@ onUnmounted(() => {
                 :shortcut-label='formatShortcutLabel(settings.shortcut)'
                 :default-title-bar-style='defaultTitleBarStyle'
                 :update-available='hasApplicationUpdate'
+                :update-required='isApplicationUpdateRequired'
+                :update-required-reason='applicationUpdateState.upgradeReason'
                 :update-busy='isApplicationUpdateBusy'
                 :update-progress='applicationUpdateState.progress'
                 :is-web-dav-busy='isWebDavBusy'
@@ -5228,6 +5264,7 @@ onUnmounted(() => {
         @open-installed='openInstalledPluginFromStore'
         @uninstall='uninstallPluginFromStore'
         @status='setStatus'
+        @upgrade='openApplicationUpdateEntry'
       />
 
       <ContextMenuPanel

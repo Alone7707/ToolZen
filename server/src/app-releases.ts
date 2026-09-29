@@ -17,6 +17,7 @@ import {
   type GithubReleaseAsset,
   type GithubReleaseConfig
 } from './github-releases'
+import { getSettingNumber, getSettingString } from './settings'
 
 /** 安装包来源：本地上传，或从私有仓库 Release 导入。 */
 type AppReleaseSource = 'local' | 'github'
@@ -311,9 +312,57 @@ function describeRelease(row: AppReleaseRow): AppReleaseDescriptor {
   }
 }
 
+/**
+ * 读取「最低支持门槛」并算出请求方客户端是否需要升级。
+ *
+ * 门槛有两项，取严（任一不满足就要升级）：
+ * - `minSupportedApiLevel`：宿主能力级别，与插件规格 §5.1 的 apiLevel 同一套编号；
+ * - `minSupportedVersion`：客户端版本号。
+ *
+ * 客户端可以把这两项留空（老客户端不知道要报），此时**一律判为「不需要升级」**——
+ * 这是我们唯一能选的方向：把「没说」当成「太旧」会把所有还没升级的用户一次性弹窗，
+ * 而那正是我们想引导、而不是想惩罚的一群人。
+ */
+function describeSupportThresholds(request: Request): {
+  minSupportedApiLevel: number
+  minSupportedVersion: string
+  clientApiLevel: number | null
+  clientVersion: string
+  upgradeRequired: boolean
+  upgradeReason: string
+} {
+  const minSupportedApiLevel = getSettingNumber('MIN_SUPPORTED_API_LEVEL')
+  // 后台配置的最低能力级别（0 = 不设门槛）。
+  const minSupportedVersion = getSettingString('MIN_SUPPORTED_VERSION')
+  // 后台配置的最低版本号（空 = 不设门槛）。
+  const rawApiLevel = String(request.headers['x-toolzen-api-level'] || '').trim()
+  // 客户端自报的能力级别。
+  const parsedApiLevel = Number(rawApiLevel)
+  // 解析后的级别。
+  const clientApiLevel = Number.isInteger(parsedApiLevel) && parsedApiLevel > 0 ? parsedApiLevel : null
+  const clientVersion = String(request.headers['x-toolzen-app-version'] || '').trim()
+  // 客户端自报的版本号。
+
+  let upgradeReason = ''
+  // 需要升级的原因（空串表示不需要）。
+  if (clientApiLevel != null && minSupportedApiLevel > 0 && clientApiLevel < minSupportedApiLevel) {
+    upgradeReason = `当前客户端能力级别为 ${clientApiLevel}，已低于最低要求的 ${minSupportedApiLevel}`
+  } else if (clientVersion && minSupportedVersion && compareSemanticVersions(clientVersion, minSupportedVersion) < 0) {
+    upgradeReason = `当前版本 ${clientVersion} 低于最低要求的 ${minSupportedVersion}`
+  }
+
+  return {
+    minSupportedApiLevel,
+    minSupportedVersion,
+    clientApiLevel,
+    clientVersion,
+    upgradeRequired: Boolean(upgradeReason),
+    upgradeReason
+  }
+}
+
 /** 查询指定 ID 的应用版本记录。 */
-async function findRelease(db: DbConnection, id: number): Promise<AppReleaseRow | null> {
-  const rows = await db.query<AppReleaseRow>('SELECT * FROM app_releases WHERE id = ? LIMIT 1', [id])
+async function findRelease(db: DbConnection, id: number): Promise<AppReleaseRow | null> {  const rows = await db.query<AppReleaseRow>('SELECT * FROM app_releases WHERE id = ? LIMIT 1', [id])
   // 命中的版本记录。
   return rows[0] || null
 }
@@ -1075,7 +1124,19 @@ export function registerAppReleaseRoutes(app: Express, dependencies: AppReleaseR
     }
   })
 
-  /** 桌面客户端读取指定平台和架构中由管理员设置的最新版本。 */
+  /**
+   * 桌面客户端读取指定平台和架构中由管理员设置的最新版本。
+   *
+   * 除版本本身，还**追加**两个「最低支持门槛」字段（后台可配，见 settings.ts 的 MIN_SUPPORTED_*）：
+   * 客户端据此判断自己是不是已经旧到必须升级。
+   *
+   * 注意这里是「追加」而不是"包一层"：响应体仍然是一份 AppReleaseInfo（`version` / `downloadUrl` /
+   * `notes` 等都在顶层原处）加上几个新字段。**更新通道是最不能弄坏的地方**——它正是把用户从旧版本
+   * 拉上来的那条路，一旦改坏了，我们连修复都送不出去。所以只增不改，老客户端读到的字段一个不少。
+   *
+   * 没有已发布版本时仍然回 null（与改动前一致）：此时用户没有可升的目标，
+   * 报「必须升级」只会把人指向死路。
+   */
   app.get('/api/app/releases/latest', async (request, response, next: NextFunction) => {
     try {
       const platform = normalizePlatform(request.query.platform)
@@ -1087,7 +1148,9 @@ export function registerAppReleaseRoutes(app: Express, dependencies: AppReleaseR
         [platform, arch]
       )
       // 当前目标由管理员设置的最新版本。
-      response.json(ok(rows[0] ? describeRelease(rows[0]) : null))
+      const release = rows[0] ? describeRelease(rows[0]) : null
+      // 待下发的版本描述。
+      response.json(ok(release ? { ...release, ...describeSupportThresholds(request) } : null))
     } catch (error) {
       if (!respondWithReleaseError(response, error)) next(error)
     }

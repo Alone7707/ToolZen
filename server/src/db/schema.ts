@@ -391,6 +391,10 @@ const storePluginsTable: TableDefinition = {
     { name: 'features', kind: 'text', nullable: true, comment: '功能列表JSON数组' },
     { name: 'clipboard_rules', kind: 'text', nullable: true, comment: '剪贴板规则JSON数组' },
     { name: 'permissions', kind: 'text', nullable: true, comment: '权限列表JSON数组' },
+    // 兼容性声明：老客户端靠这三项决定「拦下」还是「降级」，见 store.ts 的 STORE_CAPABILITY_LEVELS。
+    { name: 'min_api_level', kind: 'int', nullable: true, default: 0, comment: '宿主API级别下限，0=不挑宿主' },
+    { name: 'requires_caps', kind: 'text', nullable: true, comment: '硬依赖能力JSON数组' },
+    { name: 'optional_caps', kind: 'text', nullable: true, comment: '可选能力JSON数组' },
     { name: 'config', kind: 'text', nullable: true, comment: '配置JSON对象' },
     { name: 'changelog', kind: 'text', nullable: true, comment: '更新日志JSON数组' },
     { name: 'rating', kind: 'decimal', nullable: true, comment: '平均评分0-5' },

@@ -1,4 +1,7 @@
 import { app, BrowserWindow, Menu, Notification, Tray, clipboard, desktopCapturer, dialog, globalShortcut, ipcMain, nativeImage, net, session, shell, systemPreferences, webContents, type DesktopCapturerSource, type Display, type NativeImage, type Rectangle, type Session as PluginSession, type WebContents } from 'electron'
+// 宿主能力级别：商店请求要带上去，服务端据此标注「需升级客户端」的插件。
+// 与渲染层共用同一份定义（shared/），避免两处不一致。
+import { HOST_API_LEVEL } from '../shared/pluginCapabilities'
 import { createHash, createHmac, randomUUID } from 'node:crypto'
 import { screen } from 'electron'
 import { nativeTheme } from 'electron'
@@ -45,7 +48,7 @@ type UserProfile = { id: number; username: string; nickname: string; email?: str
 type PluginClipboardRule = { name: string; pattern: string; example: string; action: string; matchType?: 'json' | 'regex' | 'url' | 'timestamp' | 'color' | 'image' | 'file'; regex?: string; regexFlags?: string }
 type PluginFeatureCmd = string | { type: 'regex'; match: string; flags?: string } | { type: 'over'; minLength?: number; maxLength?: number } | { type: 'img' } | { type: 'file' }
 type PluginFeatureItem = { name: string; description: string; code?: string; cmds?: PluginFeatureCmd[] }
-type PluginRecord = { id: number; name: string; code: string; description: string; keywords: string[]; enabled: boolean; pluginType?: 'builtin' | 'local' | 'remote'; entry?: string; icon?: string; version?: string; author?: string; permissions?: string[]; config?: Record<string, string | number | boolean>; tone?: string; clipboardRules?: PluginClipboardRule[]; features?: PluginFeatureItem[]; /** 官方标记；仅 builtin 插件随客户端交付且不可卸载。 */ official?: boolean }
+type PluginRecord = { id: number; name: string; code: string; description: string; keywords: string[]; enabled: boolean; pluginType?: 'builtin' | 'local' | 'remote'; entry?: string; icon?: string; version?: string; author?: string; permissions?: string[]; /** 宿主 API 级别下限；0 / 缺省表示不挑宿主。 */ minApiLevel?: number; /** 硬依赖的宿主能力：老客户端据此拒绝打开。 */ requires?: string[]; /** 可选能力：缺了只降级，不拦截加载。 */ optional?: string[]; config?: Record<string, string | number | boolean>; tone?: string; clipboardRules?: PluginClipboardRule[]; features?: PluginFeatureItem[]; /** 官方标记；仅 builtin 插件随客户端交付且不可卸载。 */ official?: boolean }
 type LocalApplication = { id: string; name: string; path: string; keywords: string; icon?: string; targetPath?: string; iconPath?: string; /** 快捷方式登记的启动参数；同一个 exe 的不同入口（如 OneNote 与便笺）只能靠它区分。 */ shortcutArgs?: string; launchCommand?: string; launchArgs?: string[] }
 type ApplicationLaunchPayload = { path: string; launchCommand?: string; launchArgs?: string[] }
 type WindowsSystemToolDefinition = { name: string; command: string; args?: string[]; keywords: string[] }
@@ -106,10 +109,22 @@ type AccountWindowState = { open: boolean; maximized: boolean }
 type DonationConfig = { enabled: boolean; alipayQr: string; wechatQr: string }
 type AppDataChangeReason = 'settings' | 'auth' | 'profile' | 'import' | 'restore'
 type AppReleaseInfo = { id: number; version: string; notes: string; platform: string; arch: string; fileName: string; sizeBytes: number; sha256: string; status: 'draft' | 'published'; downloadUrl: string | null; publishedAt: string | null }
-type UpdateCheckResult = { currentVersion: string; latestVersion: string | null; updateAvailable: boolean; notes: string; sizeBytes: number; sha256: string; downloadUrl: string | null; publishedAt: string | null; message: string; checkedAt: string }
+/**
+ * 服务端在版本信息上追加的最低支持门槛（可选）。
+ *
+ * 老服务端不回这几个字段 → 全部 undefined → 一律判为「不需要升级」。
+ * 这与服务端那边「客户端没报身份就不判」是同一个方向：把「没说」当「没事」，绝不误伤。
+ */
+type AppSupportThresholds = {
+  minSupportedApiLevel?: number
+  minSupportedVersion?: string
+  upgradeRequired?: boolean
+  upgradeReason?: string
+}
+type AppReleaseWithThresholds = AppReleaseInfo & AppSupportThresholds
+type UpdateCheckResult = { currentVersion: string; latestVersion: string | null; updateAvailable: boolean; notes: string; sizeBytes: number; sha256: string; downloadUrl: string | null; publishedAt: string | null; message: string; checkedAt: string; /** 当前版本已低于服务端要求的最低支持线。 */ upgradeRequired: boolean; /** 需要升级时给用户看的原因。 */ upgradeReason: string }
 type AppUpdatePhase = 'idle' | 'checking' | 'available' | 'downloading' | 'ready' | 'error'
 type AppUpdateState = UpdateCheckResult & { phase: AppUpdatePhase; progress: number; downloadedBytes: number }
-
 let mainWindow: BrowserWindow | null = null
 // 主窗口实例。
 const pluginWindows = new Map<number, BrowserWindow>()
@@ -384,6 +399,8 @@ const initialApplicationUpdateState: AppUpdateState = {
   publishedAt: null,
   message: '',
   checkedAt: '',
+  upgradeRequired: false,
+  upgradeReason: '',
   phase: 'idle',
   progress: 0,
   downloadedBytes: 0
@@ -391,6 +408,16 @@ const initialApplicationUpdateState: AppUpdateState = {
 // 主进程启动时的更新状态。
 let applicationUpdateState: AppUpdateState = initialApplicationUpdateState
 // 当前应用更新状态，通过 IPC 向渲染层广播。
+
+/**
+ * 是否有需要用户处理的更新事项（有新版本，或已低于最低支持线）。
+ *
+ * 悬浮球红点、托盘菜单、账户页入口都该用这个而不是单看 updateAvailable：
+ * 「必须升级」也可能在没有更高版本时成立（门槛按 apiLevel 卡），漏了它用户就完全没有提示。
+ */
+function hasPendingApplicationUpdate(state: AppUpdateState = applicationUpdateState): boolean {
+  return state.updateAvailable || state.upgradeRequired
+}
 
 /** 在桌面冒烟环境注入一个可用版本，覆盖红点与手动确认框。 */
 function seedSmokeApplicationUpdate(): void {
@@ -421,6 +448,10 @@ function seedSmokeApplicationUpdate(): void {
     publishedAt: release.publishedAt,
     message: `发现新版本 ${release.version}`,
     checkedAt: new Date().toISOString(),
+    // 冒烟注入的是「有新版本」，不是「必须升级」——强制升级那条路径由专门的烟测覆盖，
+    // 默认置 false 才不会让所有桌面冒烟都意外看到升级拦截。
+    upgradeRequired: false,
+    upgradeReason: '',
     phase: 'available',
     progress: 0,
     downloadedBytes: 0
@@ -1560,10 +1591,37 @@ async function probeServer<T>(run: () => Promise<T>): Promise<T | null> {
 /**
  * 请求远程服务。
  */
+/**
+ * 客户端版本头：告诉服务端「这个请求来自哪个客户端版本」。
+ *
+ * 服务端据此在商店目录里标注「需升级客户端」的插件（见 store.ts 的 annotateCatalogCompatibility）。
+ * 老客户端不发这个头，服务端就当它支持一切——**不能反过来当它不支持**：
+ * 那样会让所有还没升级的用户瞬间看到整个商店都不可用，比不加这个头糟得多。
+ */
+const CLIENT_VERSION_HEADER = 'X-ToolZen-App-Version'
+
+/**
+ * 客户端能力级别头：这是兼容判定的真正依据。
+ *
+ * 与上面那个版本号头的分工：版本号给人看/给后台统计（「还有多少人在 0.0.28」），
+ * 这个数字才是「会不会某个能力」的机器判据。两个都发，服务端优先用这个。
+ */
+const CLIENT_API_LEVEL_HEADER = 'X-ToolZen-Api-Level'
+
+/** 给一个请求头集合补上客户端身份（幂等；同一个 Headers 重复调用不会重复写）。 */
+function applyClientCapabilityHeaders(headers: Headers): void {
+  headers.set(CLIENT_API_LEVEL_HEADER, String(HOST_API_LEVEL))
+  headers.set(CLIENT_VERSION_HEADER, app.getVersion())
+}
+
+/**
+ * 调用服务端接口并解出统一响应体。
+ */
 async function requestServer<T>(settings: Settings, path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers)
   // 请求头。
   headers.set('Content-Type', 'application/json')
+  applyClientCapabilityHeaders(headers)
   const token = settings.serverToken
   // 本次携带的登录令牌，空串表示这是一个匿名请求（登录、注册、发码）。
   if (token) headers.set('Authorization', 'Bearer ' + token)
@@ -4727,7 +4785,7 @@ function activateMainWindowFromFloatBall(): void {
 /** 把「有没有新版本」推给悬浮球，用来点亮右上角那颗红点。 */
 function sendFloatBallUpdateState(): void {
   if (!floatBallWindow || floatBallWindow.isDestroyed()) return
-  floatBallWindow.webContents.send('float-ball:update-state', Boolean(applicationUpdateState.updateAvailable))
+  floatBallWindow.webContents.send('float-ball:update-state', hasPendingApplicationUpdate())
 }
 
 /** 记录一次悬浮球拖动的起点（窗口边界 + 光标位置）。 */
@@ -4795,9 +4853,15 @@ function endFloatBallDrag(contentsId: number): void {
 function buildFloatBallMenuTemplate(): Electron.MenuItemConstructorOptions[] {
   const menuTemplate: Electron.MenuItemConstructorOptions[] = []
   // 悬浮球右键菜单项。
-  if (applicationUpdateState.updateAvailable) {
+  if (hasPendingApplicationUpdate()) {
     menuTemplate.push(
-      { label: '发现新版本 ' + (applicationUpdateState.latestVersion || ''), click: () => void openAccountWindow(null, 'settings') },
+      {
+        label: applicationUpdateState.updateAvailable
+          ? '发现新版本 ' + (applicationUpdateState.latestVersion || '')
+          // 没有更高版本但低于最低支持线：这里说清是「必须升级」而不是「有新版本」。
+          : '需要升级客户端',
+        click: () => void openAccountWindow(null, 'settings')
+      },
       { type: 'separator' }
     )
   }
@@ -9884,7 +9948,10 @@ function toUpdateCheckResult(state: AppUpdateState): UpdateCheckResult {
     downloadUrl: state.downloadUrl,
     publishedAt: state.publishedAt,
     message: state.message,
-    checkedAt: state.checkedAt
+    checkedAt: state.checkedAt,
+    // 最低支持门槛：渲染层据此把「必须升级」做成常驻提示，而不是一次性的红点。
+    upgradeRequired: state.upgradeRequired,
+    upgradeReason: state.upgradeReason
   }
 }
 
@@ -9917,10 +9984,14 @@ async function checkApplicationUpdate(settings: Settings): Promise<UpdateCheckRe
   try {
     const query = new URLSearchParams({ platform: process.platform, arch: process.arch })
     // 当前运行目标查询参数。
-    const release = await requestServer<AppReleaseInfo | null>(settings, `/api/app/releases/latest?${query.toString()}`)
-    // 服务端返回的最高已发布版本。
+    const release = await requestServer<AppReleaseWithThresholds | null>(settings, `/api/app/releases/latest?${query.toString()}`)
+    // 服务端返回的最高已发布版本（含可选的升级门槛字段）。
     const updateAvailable = Boolean(release && compareApplicationVersions(release.version, currentVersion) > 0)
     // 最高发布版本是否高于当前版本。
+    // 服务端说必须升级吗？老服务端不回这几个字段，此时一律当 false——把"没说"当"没事"。
+    const upgradeRequired = Boolean(release?.upgradeRequired)
+    // 需要升级的原因。
+    const upgradeReason = upgradeRequired ? String(release?.upgradeReason || '') : ''
     availableApplicationRelease = updateAvailable ? release : null
     applicationUpdateState = {
       currentVersion,
@@ -9933,7 +10004,11 @@ async function checkApplicationUpdate(settings: Settings): Promise<UpdateCheckRe
       publishedAt: updateAvailable ? release?.publishedAt || null : null,
       message: updateAvailable ? `发现新版本 ${release?.version}` : '当前已是最新版本',
       checkedAt,
-      phase: updateAvailable ? 'available' : 'idle',
+      upgradeRequired,
+      upgradeReason,
+      // 必须升级时把 phase 推到 available，让悬浮球红点与账户页提示能亮起来；
+      // 光靠 updateAvailable 是不够的——门槛可能由版本号以外的原因触发（apiLevel 偏低）。
+      phase: updateAvailable || upgradeRequired ? 'available' : 'idle',
       progress: 0,
       downloadedBytes: 0
     }
@@ -9946,7 +10021,9 @@ async function checkApplicationUpdate(settings: Settings): Promise<UpdateCheckRe
       ...applicationUpdateState,
       currentVersion,
       checkedAt,
-      phase: applicationUpdateState.updateAvailable ? 'available' : 'error',
+      // 检查失败时**保留**上一次的门槛结论：网络抖一下不该把「必须升级」的提示抹掉，
+      // 也不该反过来把提示凭空立起来。这里只改 message/phase。
+      phase: applicationUpdateState.updateAvailable || applicationUpdateState.upgradeRequired ? 'available' : 'error',
       message: `检查更新失败：${reason}`
     }
     emitApplicationUpdateState()
@@ -10235,7 +10312,7 @@ async function performApplicationUpdate(): Promise<boolean> {
     if (abortController.signal.aborted) {
       applicationUpdateState = {
         ...applicationUpdateState,
-        phase: applicationUpdateState.updateAvailable ? 'available' : 'idle',
+        phase: hasPendingApplicationUpdate() ? 'available' : 'idle',
         progress: 0,
         downloadedBytes: 0,
         message: `已取消下载 ${release.version}`
@@ -12873,7 +12950,7 @@ function registerIpc(): void {
   /**
    * 从商店安装远程 Vue 插件（仅写入元数据 + entryUrl，运行时异步组件加载）。
    */
-  ipcMain.handle('plugin:install-remote', (_event, payload: { code: string; name: string; description?: string; entryUrl: string; official?: boolean; version?: string; author?: string; icon?: string; keywords?: string[]; permissions?: string[]; config?: Record<string, string | number | boolean>; tone?: string; clipboardRules?: PluginClipboardRule[]; features?: PluginFeatureItem[] }) => {
+  ipcMain.handle('plugin:install-remote', (_event, payload: { code: string; name: string; description?: string; entryUrl: string; official?: boolean; version?: string; author?: string; icon?: string; keywords?: string[]; permissions?: string[]; minApiLevel?: number; requires?: string[]; optional?: string[]; config?: Record<string, string | number | boolean>; tone?: string; clipboardRules?: PluginClipboardRule[]; features?: PluginFeatureItem[] }) => {
     try {
       const data = readData()
       // 当前应用数据。
@@ -12911,6 +12988,13 @@ function registerIpc(): void {
         version: String(plain.version || existing?.version || '1.0.0'),
         author: String(plain.author || existing?.author || 'ToolZen Official'),
         permissions: Array.isArray(plain.permissions) ? plain.permissions.map(String) : (existing?.permissions || []),
+        // 兼容性声明跟着元数据走：老客户端装了个要求新能力的插件时，靠它把提示说清楚，
+        // 而不是等插件加载到一半炸出 TypeError。
+        minApiLevel: Number.isFinite(Number(plain.minApiLevel)) && Number(plain.minApiLevel) > 0
+          ? Math.floor(Number(plain.minApiLevel))
+          : existing?.minApiLevel,
+        requires: Array.isArray(plain.requires) ? plain.requires.map(String) : existing?.requires,
+        optional: Array.isArray(plain.optional) ? plain.optional.map(String) : existing?.optional,
         config: plain.config && typeof plain.config === 'object' ? plain.config : (existing?.config || {}),
         clipboardRules,
         features
@@ -12941,7 +13025,11 @@ function registerIpc(): void {
       if (query?.sort) params.set('sort', String(query.sort))
       const url = `${baseUrl}/api/store/plugins${params.toString() ? `?${params}` : ''}`
       // 商店列表 URL。
-      const response = await fetch(url)
+      // 带上客户端身份头：服务端据此标注哪些插件需要更高版本的客户端（公开接口，无需登录）。
+      const headers = new Headers()
+      // 请求头。
+      applyClientCapabilityHeaders(headers)
+      const response = await fetch(url, { headers })
       // HTTP 响应。
       if (!response.ok) throw new Error(`商店接口请求失败（${response.status}），请确认后端已启动：${baseUrl}`)
       const body = await response.json() as { code?: number; message?: string; data?: unknown }
@@ -12987,7 +13075,11 @@ function registerIpc(): void {
     if (!pluginCode) throw new Error('插件编码不能为空')
     const baseUrl = String(data.settings.apiBaseUrl || defaultSettings.apiBaseUrl).replace(/\/$/, '')
     // 后端地址。
-    const response = await fetch(`${baseUrl}/api/store/plugins/${encodeURIComponent(pluginCode)}`)
+    // 与列表接口同一口径：带上客户端身份头，详情页才能和卡片显示一致的兼容结论。
+    const detailHeaders = new Headers()
+    // 详情请求头。
+    applyClientCapabilityHeaders(detailHeaders)
+    const response = await fetch(`${baseUrl}/api/store/plugins/${encodeURIComponent(pluginCode)}`, { headers: detailHeaders })
     // HTTP 响应。
     if (response.status === 404) throw new Error('商店中未找到该插件')
     if (!response.ok) throw new Error(`商店详情请求失败（${response.status}）`)
@@ -13278,7 +13370,7 @@ function registerIpc(): void {
   ipcMain.on('float-image:menu', (event) => showFloatImageMenu(event.sender.id))
   ipcMain.on('float-image:close', (event) => findFloatImageWindow(event.sender.id)?.close())
   ipcMain.handle('float-ball:state', (event) => (isFloatBallContents(event.sender.id)
-    ? { icon: getFloatBallIconDataUrl(), updateAvailable: Boolean(applicationUpdateState.updateAvailable) }
+    ? { icon: getFloatBallIconDataUrl(), updateAvailable: hasPendingApplicationUpdate() }
     : { icon: '', updateAvailable: false }))
   ipcMain.on('float-ball:drag-begin', (event) => beginFloatBallDrag(event.sender.id))
   ipcMain.on('float-ball:drag-update', (event) => updateFloatBallDrag(event.sender.id))

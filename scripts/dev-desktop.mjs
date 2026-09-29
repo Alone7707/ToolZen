@@ -49,6 +49,43 @@ const forwardedArgs = process.argv.slice(2)
 const childEnv = { ...process.env }
 // 子进程环境变量。
 
+/*
+ * 开发态默认使用独立的用户数据目录，不再和已安装的正式版共用。
+ *
+ * 病根是 Chromium 的磁盘缓存（Cache / GPUCache / Code Cache）在同一个 userData 下
+ * **同一时刻只允许一个进程独占**。正式版常驻后台时再起 `pnpm dev`，开发进程抢不到，
+ * 启动日志就会刷一串：
+ *     Unable to move the cache: 拒绝访问 (0x5) / Unable to create cache
+ *     Gpu Cache Creation failed: -2
+ * 它不是故障（拿不到磁盘缓存就退化成不用缓存），但会持续刷屏并**盖住真正的报错**——
+ * 这是最坏的一点：真出问题时人已经习惯了这一屏红字。
+ *
+ * 为什么是「默认」而不是「强制」：共用一份 userData 本来是有用的
+ * （见主进程 resolveDefaultApiBaseUrl 那一带——同一份配置在 dev 与安装版之间来回切，
+ * 各自解析各自的服务端地址）。所以想临时看正式版那份登录态与配置时，显式指回去即可：
+ *     TOOLZEN_USER_DATA_PATH="%APPDATA%\ToolZen" pnpm dev
+ *
+ * 目录放在 data/ 下：它已在 .gitignore 里，也不会污染 %APPDATA%。
+ */
+const sharedUserDataPath = join(process.env.APPDATA || '', 'ToolZen')
+// 正式版用的是这个目录。
+const explicitUserDataPath = childEnv.TOOLZEN_USER_DATA_PATH
+// 用户显式指定的数据目录（没指定则 undefined）。
+if (!explicitUserDataPath) {
+  childEnv.TOOLZEN_USER_DATA_PATH = join(repoRoot, 'data', 'dev-userdata')
+}
+
+// 把数据目录打出来：换了目录之后，登录态与已装插件都是新的，
+// 不说一句的话「我的账号怎么没了」会变成下一个困惑。
+console.log(`[ToolZen] 用户数据目录：${childEnv.TOOLZEN_USER_DATA_PATH}`)
+if (childEnv.TOOLZEN_USER_DATA_PATH === sharedUserDataPath) {
+  console.log('[ToolZen] 与已安装的正式版共用同一份数据（可能与其缓存争用，见上方注释）。')
+} else if (!explicitUserDataPath) {
+  console.log('[ToolZen] 与已安装的正式版相互隔离，因此不含正式版的登录态与已装插件。')
+  console.log('[ToolZen] 想临时改用正式版那份配置：')
+  console.log('[ToolZen]   PowerShell: $env:TOOLZEN_USER_DATA_PATH="$env:APPDATA\\ToolZen"; pnpm dev')
+}
+
 // 只在自己接的确实是终端、且用户没有显式要求无色时才补 FORCE_COLOR，
 // 免得把颜色转义码写进重定向出去的日志文件里。
 if (process.stdout.isTTY && !process.env.NO_COLOR && !process.env.FORCE_COLOR) {

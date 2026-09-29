@@ -494,6 +494,9 @@ function createBrowserApi(): ToolZenApi {
         version: payload.version || '1.0.0',
         author: payload.author || 'preview',
         permissions: payload.permissions || [],
+        minApiLevel: payload.minApiLevel,
+        requires: payload.requires || [],
+        optional: payload.optional || [],
         config: payload.config || {},
         tone: payload.tone,
         clipboardRules: payload.clipboardRules || [],
@@ -593,6 +596,38 @@ function createBrowserApi(): ToolZenApi {
           packageHint: '随客户端内置，无需下载',
           keywords: ['image', 'pin', 'float', '悬浮', '图片', '贴图'],
           permissions: ['clipboard:read']
+        },
+        {
+          // 浏览器预览专用：演示「当前客户端跑不动」的商店卡片。
+          // 真实环境下 compatible 由服务端按客户端自报的 apiLevel 算出来（见 server/src/store.ts
+          // 的 annotateCatalogCompatibility），预览里没有服务端，就给一条写死的样本，
+          // 好让这条 UI 在浏览器直开时也看得见、截得到。
+          id: 'store-screen-recorder',
+          name: '屏幕录制',
+          code: 'screen_recorder',
+          description: '录制屏幕与窗口，支持系统声音与区域选区',
+          author: 'ToolZen Community',
+          version: '1.2.0',
+          category: '媒体处理',
+          downloads: '1.2k',
+          icon: '⏺',
+          tone: 'sky',
+          tags: ['录屏', '社区'],
+          official: false,
+          builtin: false,
+          runtime: 'vue' as const,
+          entryUrl: 'https://example.com/screen-recorder/index.js',
+          features: [{ name: '屏幕录制', description: '选择屏幕或窗口开始录制' }],
+          clipboardRules: [],
+          packageHint: '第三方远程 Vue ESM',
+          keywords: ['record', 'screen', '录屏'],
+          permissions: ['screen:capture'],
+          requires: ['screen:capture'],
+          minApiLevel: 2,
+          compatible: false,
+          requiredApiLevel: 2,
+          missingCapabilities: ['screen:capture'],
+          upgradeRecommended: true
         }
       ]
     },
@@ -870,8 +905,52 @@ function createBrowserApi(): ToolZenApi {
     onWindowSessionReset: () => () => undefined,
     notifyWindowSessionResetDone: () => undefined,
     onWindowFocusSearch: () => () => undefined,
-    getUpdateState: async () => ({ currentVersion: '1.0.0', latestVersion: null, updateAvailable: false, notes: '', sizeBytes: 0, sha256: '', downloadUrl: null, publishedAt: null, message: '', checkedAt: '', phase: 'idle', progress: 0, downloadedBytes: 0 }),
-    checkUpdate: async () => ({ currentVersion: '1.0.0', latestVersion: null, updateAvailable: false, notes: '', sizeBytes: 0, sha256: '', downloadUrl: null, publishedAt: null, message: '当前已是最新版本', checkedAt: new Date().toISOString() }),
+    /*
+     * 预览开关：`localStorage['toolzen-preview-upgrade-required'] === '1'` 时，
+     * 假装服务端要求升级。
+     *
+     * 「必须升级」这条提示的判据来自服务端（见 server/src/app-releases.ts 的
+     * describeSupportThresholds），浏览器预览没有服务端，默认就永远是 false，
+     * 那条 UI 在预览里根本看不见、也截不到。做成显式开关而不是恒为 true：
+     * 后者会让日常预览一直挂着一条假的升级警告，比看不见更糟。
+     */
+    getUpdateState: async () => ({
+      currentVersion: '1.0.0',
+      latestVersion: null,
+      updateAvailable: false,
+      notes: '',
+      sizeBytes: 0,
+      sha256: '',
+      downloadUrl: null,
+      publishedAt: null,
+      message: '',
+      checkedAt: '',
+      upgradeRequired: localStorage.getItem('toolzen-preview-upgrade-required') === '1',
+      upgradeReason: localStorage.getItem('toolzen-preview-upgrade-required') === '1'
+        ? '当前客户端能力级别为 1，已低于最低要求的 2'
+        : '',
+      phase: 'idle',
+      progress: 0,
+      downloadedBytes: 0
+    }),
+    checkUpdate: async () => {
+      const upgradeRequired = localStorage.getItem('toolzen-preview-upgrade-required') === '1'
+      // 预览开关是否打开。
+      return {
+        currentVersion: '1.0.0',
+        latestVersion: null,
+        updateAvailable: false,
+        notes: '',
+        sizeBytes: 0,
+        sha256: '',
+        downloadUrl: null,
+        publishedAt: null,
+        message: '当前已是最新版本',
+        checkedAt: new Date().toISOString(),
+        upgradeRequired,
+        upgradeReason: upgradeRequired ? '当前客户端能力级别为 1，已低于最低要求的 2' : ''
+      }
+    },
     downloadUpdate: async () => true,
     cancelUpdate: async () => false,
     onUpdateStateChanged: () => () => undefined,

@@ -40,6 +40,8 @@ import { createHostNetworkFetch } from './hostNetworkFetch'
 // 会话重置持有的登记表：渲染层的隐藏定时器要认它，否则持有挡不住插件页被卸载。
 import { acquireSessionHold, releaseSessionHold } from './sessionHold'
 import { peekHandoff } from './streamHandoff'
+// 能力清单与兼容性判定的实现在 shared/：主进程发商店请求时也要用同一个 apiLevel。
+import { HOST_API_LEVEL, hostSupportsCapability, listHostCapabilities } from '../../../shared/pluginCapabilities'
 
 /** 插件进入动作（见 vite-env.d.ts 的 PluginEnterAction）。 */
 export type PluginApiEnterAction = PluginEnterAction
@@ -78,6 +80,23 @@ const PLUGIN_DB_PREFIX = 'toolzen-plugin-db:'
 
 /** 屏幕采集权限：枚举采集源、按源取流、区域选区、录制期保持会话都归它管。 */
 const SCREEN_CAPTURE_PERMISSION = 'screen:capture'
+
+// 能力清单与兼容性判定原样转出（实现在 shared/pluginCapabilities），插件与既有调用方
+// 不用改导入路径。
+export {
+  HOST_API_LEVEL,
+  HOST_CAPABILITY_LEVELS,
+  HOST_CAPABILITY_LABELS,
+  hostSupportsCapability,
+  capabilityApiLevel,
+  listHostCapabilities,
+  describeCapability,
+  normalizeCapabilityList,
+  normalizeMinApiLevel,
+  evaluatePluginCompatibility,
+  type PluginCompatibility,
+  type PluginCompatibilityRequirement
+} from '../../../shared/pluginCapabilities'
 
 /** 插件请求的采集流参数。 */
 export type PluginCaptureStreamOptions = {
@@ -404,6 +423,33 @@ export type ToolZenPluginApi = {
   getAppName: () => Promise<string>
   /** 读取应用版本。 */
   getAppVersion: () => Promise<string>
+  /**
+   * 读取宿主 API 级别（apiLevel）。
+   *
+   * **不需要权限**：它只是宿主自报家门，不读也不改用户数据。
+   *
+   * 与 `getAppVersion()` 的分工：版本号是给人看的（「你的客户端是 0.0.28」），
+   * apiLevel 是给代码判断的（「你的宿主会不会屏幕采集」）。判断能力请用 apiLevel 或
+   * `hasCapability()`，**不要去解析版本号**——版本号里既有修 bug 也有加能力，
+   * 拿它当能力判据迟早会误判。
+   *
+   * 老宿主（apiLevel 这个概念之前发的版本）没有这个方法，插件会拿到 `undefined`，
+   * 所以探测要写成 `typeof api.getApiLevel === 'function' ? api.getApiLevel() : 1`，
+   * 或者干脆用 `hasCapability()` 的兜底写法（见 spec §5.2）。
+   */
+  getApiLevel: () => number
+  /**
+   * 宿主是否具备某个能力（能力名见 spec §5.1，与 permissions 同名）。
+   *
+   * **不需要权限**：它只回答「宿主会不会」，不代表插件被授权使用。
+   * 真实调用仍然要过权限门，两者是两件事。
+   *
+   * 与 `getApiLevel()` 一样，老宿主没有这个方法，务必用 spec §5.2 的
+   * `supports()` 兜底写法调用，别直接 `api.hasCapability(...)`——老宿主上那是 TypeError。
+   */
+  hasCapability: (name: string) => boolean
+  /** 列出宿主全部能力名（按首次出现的 apiLevel 排序）。同样受老宿主缺方法的影响。 */
+  getCapabilities: () => string[]
   /** 读取运行平台。 */
   getPlatform: () => string
   /**
@@ -1054,6 +1100,11 @@ export function createPluginApiContext(options: {
     getWindowType: () => options.windowType || (options.closeCurrentPlugin ? 'detach' : 'main'),
     getAppName: async () => String(await window.toolzen?.getAppName?.() || 'ToolZen'),
     getAppVersion: async () => String(await window.toolzen?.getAppVersion?.() || ''),
+    // 这几条是「宿主自报家门」，值就是本模块的常量：渲染层与主进程同一个构建产物发出去，
+    // 所以不需要过 IPC。这也意味着插件拿到的答案必然与它正在跑的宿主一致，不会自相矛盾。
+    getApiLevel: () => HOST_API_LEVEL,
+    hasCapability: (name) => hostSupportsCapability(name),
+    getCapabilities: () => listHostCapabilities(),
     getPlatform: () => options.getPlatform?.() || window.toolzen?.getPlatform?.() || navigator.platform,
     getStandardPaths: async () => {
       // 老宿主没有这条接口时回一份全空对象，插件据此走降级链，不会炸。

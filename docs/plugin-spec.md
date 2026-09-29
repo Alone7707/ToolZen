@@ -83,6 +83,9 @@ entryUrl = /store-packages/<code>/<version>/<entry>   （目录输出时补全�
 | `tags` | string[] | ≤ 10 项，单项 ≤ 30 字符（商店展示用） |
 | `icon` | string | ≤ 8 字符的字符/emoji 图标，或 ≤ 300 字符的 http(s) URL |
 | `permissions` | string[] | 白名单见 §5 |
+| `minApiLevel` | number | 可选；≥ 1 的整数，宿主 API 级别下限。不声明 = 不挑宿主。见 §5.1 |
+| `requires` | string[] | 可选；≤ 12 项，**硬依赖**的宿主能力，白名单见 §5.1。缺任一项，宿主拒绝打开插件 |
+| `optional` | string[] | 可选；≤ 12 项，**可选**的宿主能力。缺失时插件应自行降级，不影响加载 |
 | `features` | `{ name, description, code?, cmds? }[]` | ≤ 12 项；name ≤ 30、description ≤ 100 字符；`code`/`cmds` 见下方「features[].cmds」 |
 | `clipboardRules` | rule[] | ≤ 8 条，见 §4；无规则省略或 `[]` |
 | `config` | object | ≤ 20 键；值仅 string / number / boolean（用户可覆盖的默认配置） |
@@ -217,14 +220,17 @@ const text = ref(props.initialText)
 | `file.rename` | `(request) => Promise<PluginFileRenameResult>` | — | 批量重命名；需声明 `file:write`。支持 `dryRun` 预检、`onConflict`/`allowOverwrite` 冲突策略与 `continueOnError`，逐项返回契约口径的 `results` 和宿主诊断口径的 `items`，`applied` 可用于撤销；详见下方「文件能力」 |
 | `network.fetch` | `(input, init?) => Promise<Response>` | — | 由宿主主进程代发网络请求，不受同源策略限制，返回真正的 `Response`（含 body 流）；需声明 `network:fetch`，详见下方「网络能力」 |
 | `file.write` | `(request) => Promise<{ ok, path?, code?, message? }>` | — | 把二进制内容写入磁盘并返回**真实落盘路径**；需声明 `file:write`。只受理本次会话授权过的路径（`showSaveDialog` 选中 / 剪贴板文件 / 拖放登记 / 事先 `grant`），否则回 `not-granted`；上限 512MB（`EFBIG`） |
-| `desktopCapturer.getSources` | `(options?) => Promise<PluginDesktopSource[]>` | — | 枚举可录制的屏幕与窗口（标题 / 缩略图 / 应用图标）；需声明 `screen:capture`，详见 §5.1 |
-| `capture.getStream` | `(options?) => Promise<MediaStream>` | — | 按 `sourceId` 取流，可请求系统声音；需声明 `screen:capture`，**必须在用户手势里调用**，详见 §5.1 |
+| `desktopCapturer.getSources` | `(options?) => Promise<PluginDesktopSource[]>` | — | 枚举可录制的屏幕与窗口（标题 / 缩略图 / 应用图标）；需声明 `screen:capture`，详见 §5.2 |
+| `capture.getStream` | `(options?) => Promise<MediaStream>` | — | 按 `sourceId` 取流，可请求系统声音；需声明 `screen:capture`，**必须在用户手势里调用**，详见 §5.2 |
 | `systemPreferences.getMediaAccessStatus` | `(type) => Promise<string>` | — | 查询 `'screen' \| 'microphone' \| 'camera'` 的系统级权限状态；需声明 `screen:capture` |
 | `overlay.selectRegion` | `() => Promise<PluginScreenRect \| null>` | — | 桌面级区域选区，返回 DIP 屏幕坐标矩形；需声明 `screen:capture` |
-| `floatWindow.open/close/resize` | 见 §5.1「置顶悬浮窗」 | — | 在所有应用之上开一个小窗加载插件自己的产物；需声明 `screen:capture` |
+| `floatWindow.open/close/resize` | 见 §5.2「置顶悬浮窗」 | — | 在所有应用之上开一个小窗加载插件自己的产物；需声明 `screen:capture` |
 | `floatWindow.beginDrag/updateDrag/endDrag` | `() => void` | — | 拖动悬浮窗；位移由宿主按屏幕坐标算；需声明 `screen:capture` |
 | `postFloatMessage` / `onFloatMessage` | `(payload) => Promise<boolean>` / `(cb) => () => void` | — | 插件两个窗口之间的消息通道，方向由宿主判定；需声明 `screen:capture` |
 | `getWindowType` | `() => 'main' \| 'detach' \| 'float'` | — | 当前实例所在窗口形态；**不需要权限** |
+| `getApiLevel` | `() => number` | — | 宿主 API 级别；判断兼容用，见 §5.1。**不需要权限** |
+| `hasCapability` | `(name) => boolean` | — | 宿主是否具备某能力；**不是「本插件是否被授权」**，见 §5.1。老宿主上不存在，需兜底调用 |
+| `getCapabilities` | `() => string[]` | — | 宿主全部能力名（按级别升序）；同上的老宿主缺方法问题 |
 | `holdSessionReset` | `(held) => Promise<boolean>` | — | 阻止主窗口隐藏后的会话重置，让插件页留在内存里；**不需要权限** |
 | `hideMainWindowKeepAlive` | `(hold?) => void` | — | 收起主窗口并保持插件页不被会话重置卸载（等价 `holdSessionReset(true)` + `hideMainWindow()`）；**不需要权限** |
 
@@ -433,7 +439,159 @@ manifest 中声明、商店详情页向用户展示；未声明的能力后续�
 
 `holdSessionReset` / `hideMainWindowKeepAlive` **不需要权限**：它们只表达「别把本插件页卸载掉」，不读也不改用户数据。
 
-## 5.1 屏幕采集能力
+## 5.1 宿主能力与 apiLevel（插件的兼容性契约）
+
+**权限和能力的区别，是这一节的全部要点：**
+
+- `permissions` 管的是**安全**——「我要读你的剪贴板」，由服务端审核、向用户展示、运行期强制；
+- `requires` / `optional` / `minApiLevel` 管的是**兼容**——「宿主得会屏幕采集」，由**客户端**在加载前判定。
+
+两者是独立的轴。同一个名字（如 `screen:capture`）会同时出现在两边，但它们回答的问题不同：权限说「插件获准用」，能力说「客户端会不会用」。**两个条件都满足才能真正调用。**
+
+### 5.1.1 能力清单与级别
+
+宿主 API 用整数 `apiLevel` 表述「我会到哪一步」。**只增不减**：新增能力时 +1，删除能力是禁止的（会让已发布插件瞬间非法）。
+
+| apiLevel | 能力 | 说明 |
+|----------|------|------|
+| 1 | `clipboard:read` `clipboard:write` `network:fetch` `file:dialog` `file:read` `file:write` | 首批能力 |
+| 2 | `screen:capture` | 屏幕采集（含悬浮窗、系统媒体权限状态） |
+
+> **不要用版本号判断能力。** `getAppVersion()` 返回的 `0.0.28` 里既有修 bug 也有加能力，拿它比较迟早误判。判断能力请用 `apiLevel` 或 `hasCapability()`。
+
+### 5.1.2 运行时探测（插件侧）
+
+宿主在 `api` 上提供三个探测接口，**都不需要权限**：
+
+| 接口 | 签名 | 说明 |
+|------|------|------|
+| `api.getApiLevel` | `() => number` | 宿主 API 级别 |
+| `api.hasCapability` | `(name) => boolean` | 宿主是否具备某个能力 |
+| `api.getCapabilities` | `() => string[]` | 宿主全部能力名（按级别升序） |
+
+**关键：老客户端上这三个方法根本不存在。** 旧版本客户端是加这套接口之前发出去的，直接 `api.hasCapability(...)` 会抛 `TypeError`——那正是我们要避免的事。所以必须用下面这个兜底写法：
+
+```js
+/**
+ * 探测宿主能力。老宿主没有 hasCapability，缺方法即视为不支持。
+ * 注意 hasCapability 回答的是「宿主机会不会」，不代表本插件被授权——真实调用仍要过权限门。
+ */
+function supports(api, name) {
+  try {
+    return typeof api.hasCapability === 'function' && api.hasCapability(name) === true
+  } catch {
+    return false
+  }
+}
+
+if (supports(api, 'screen:capture')) {
+  // 新路径：宿主会屏幕采集
+} else {
+  // 降级路径：退回旧实现，或明确告诉用户为什么这项用不了
+  api.toast('屏幕采集需要升级 ToolZen 客户端')
+}
+```
+
+### 5.1.3 声明式兼容（manifest 侧）
+
+比运行时探测更省事的做法是让宿主替你判定。manifest 里声明后，**老客户端会在加载插件之前就拦下并给出可解释的提示页**，而不是把插件加载到一半炸在插件代码里：
+
+```jsonc
+{
+  "minApiLevel": 2,                    // 粗粒度：至少 2 级宿主
+  "requires": ["screen:capture"],       // 精确：硬依赖，缺了拒绝打开
+  "optional": ["clipboard:read"]        // 可选：缺了只降级，不影响加载
+}
+```
+
+判定规则（客户端与烟测共用同一份纯函数实现）：
+
+1. **缺 `requires` 任一项 → 拒绝打开**，提示页写明缺的是哪项能力，并给一个「前往更新」入口；
+2. **缺 `optional` → 正常加载**，宿主把缺失项记下来（插件应自己走降级分支）；
+3. **`minApiLevel` 高于本机级别 → 拒绝打开**；
+4. 三者取严：`requires` 隐含的级别与 `minApiLevel` 谁高听谁的。
+
+**怎么写才对：**
+
+- 能用降级解决的，写成 `optional`，别写成 `requires`。`requires` 意味着「这个插件在旧客户端上完全不能用」，对用户是硬伤害；
+- 没声明任何兼容字段的插件**照常运行**（等价于「不挑宿主」），存量插件不需要改；
+- `minApiLevel` 可以不写，让宿主按 `requires` 推导。写了就必须 ≥ `requires` 隐含级别，否则上传会被打回。
+
+**服务端上传校验**会拒绝这些情况：未知能力名、同一能力同时出现在 `requires` 和 `optional`、非法或超限的 `minApiLevel`、`minApiLevel` 低于 `requires` 隐含级别。
+
+### 5.1.4 商店里的兼容标注（用户侧提示）
+
+光有运行时闸门还不够——那要等用户点开插件才发现。商店页会**提前**告知：
+
+- **卡片**上出现「需更新客户端」徽标；
+- **未安装**且不兼容的主按钮变成「需更新客户端」，点击不会发起安装（装一个注定跑不动的插件只会让用户白装一次、再去卸载）；
+- **已安装**的插件仍然允许「打开」——用户点进去会看到客户端的升级提示页，那里有更新入口。在商店页拦着不让点，用户反而找不到原因。
+
+这套标注的实现方式是客户端在商店请求里带上自己的身份头（公开接口，不需要登录）：
+
+| 请求头 | 含义 |
+|--------|------|
+| `X-ToolZen-Api-Level` | 客户端自报的宿主 API 级别，**兼容标注的机器判据** |
+| `X-ToolZen-App-Version` | 客户端版本号 `0.0.28`，给人看 / 供后台统计版本分布 |
+
+服务端在 `compatible` / `requiredApiLevel` / `missingCapabilities` / `upgradeRecommended` 四个字段里回结论，列表与详情**同一口径**。
+
+> **老客户端不发这两个头**，服务端此时**不做任何标注**，客户端按「未知 = 不拦」处理，把判定留给打开插件时的运行时闸门。
+> 这个方向上的取舍是刻意的：宁可漏标也要避免误标——若把「没说」当成「什么都不支持」，所有没升级的用户会看到整个商店都标着「需更新客户端」，比不加这套机制更糟。
+
+### 5.1.5 平台建议：优先用服务端能力
+
+每次有新需求时，先问一句「**这件事能不能做成服务端接口？**」：
+
+| 需求类型 | 例子 | 是否必须发客户端 |
+|----------|------|------------------|
+| 纯网络 / 云端逻辑 | AI 调用、格式转换、第三方 API 代理、云端存储 | **不需要**——用现有 `api.network.fetch` 调服务端接口，老客户端天然支持 |
+| 账号 / 数据类 | 用户资料、同步、配额 | **不需要** |
+| OS 交互 | 屏幕采集、原生剪贴板格式、文件系统、窗口控制、全局快捷键 | **必须**——Electron 独占，无替代方案 |
+
+能走服务端的走服务端，是唯一真正「零发版」的通道，也是减少 `requires` 声明、从而减少旧用户被拦的唯一办法。
+
+### 5.1.6 维护者须知：新增一个能力要改什么
+
+能力表存在两份（客户端一份、服务端一份），这是**部署形态决定的取舍**，不是疏忽：服务端是独立部署的 CommonJS 包，无法直接 import 客户端的 ESM 源码。因此用一致性契约测试兜住它们。
+
+新增一个能力时，按顺序改这几处：
+
+1. `desktop-client/src/shared/pluginCapabilities.ts` — 往 `HOST_CAPABILITY_LEVELS` 加一行、`HOST_CAPABILITY_LABELS` 加中文名，**并把 `HOST_API_LEVEL` 提到新级别**；
+2. `server/src/store.ts` — 往 `STORE_CAPABILITY_LEVELS` 加同一行、同时在 `STORE_CAPABILITIES` 与（若涉及授权）`STORE_PERMISSIONS` 里登记；
+3. 在 `pluginApi.ts` 里实现真正的 API，并加上权限门；
+4. 跑 `pnpm smoke:capability-parity` —— 它会逐条比对两边的能力名、级别与判定结论，漏改任何一处都会红。
+
+**删能力是禁止的**：已发布插件的 manifest 里写着它，删掉会让那些插件瞬间变成非法。要淘汰某个能力，只能停止维护、在文档里标记弃用，不能从表里拿走。
+
+### 5.1.7 收敛存量：最低支持门槛
+
+前面几节解决的是「旧客户端用户不被搞崩」；这一节解决「怎么把旧客户端用户**逐步收敛掉**」——否则生态里永远躺着一批跑不了新插件的用户。
+
+后台上「应用发布」页有两个门槛配置（`MIN_SUPPORTED_*`，对应 `settings.ts` 的 release 分组）：
+
+| 配置项 | 含义 |
+|--------|------|
+| `MIN_SUPPORTED_API_LEVEL` | 最低宿主要能力级别。低于它的客户端会被提示「必须升级」。`0` = 不设门槛 |
+| `MIN_SUPPORTED_VERSION` | 最低客户端版本号（如 `0.0.29`）。留空 = 不设门槛 |
+
+两者**取严**：任一不满足即要求升级。
+
+**它是怎么落到用户面前的：**
+
+1. 客户端每次检查更新时自报 `X-ToolZen-Api-Level` 与 `X-ToolZen-App-Version`；
+2. `/api/app/releases/latest` 在**原响应体上追加** `minSupportedApiLevel` / `upgradeRequired` / `upgradeReason` 等字段；
+3. 客户端把 `upgradeRequired` 汇总进更新状态，悬浮球红点、托盘菜单、设置页提示条一起亮起。
+
+**三个刻意的设计取舍：**
+
+- **响应体只增不改，不包一层。** 更新通道正是把用户从旧版本拉上来的那条路——一旦改坏，我们连修复都送不出去。老客户端读的 `version` / `downloadUrl` / `notes` 全部留在顶层原处。
+- **不拦启动，只提示。** 旧版本仍然能用，只是生态里的新插件用不了。强更会得罪人，而且对「用户只是暂时不想升」这种情况毫无必要地惩罚；把选择权和说明一起交给用户。
+- **客户端没报身份时不判升级。** 老客户端不知道要报这两个头，把「没说」当「太旧」会让所有还没升级的用户一次性弹窗——而那正是我们想引导、而不是想惩罚的一群人。宁可漏判，等它升一次之后就会开始自报。
+
+**怎么用：** 新能力发布后先观察（客户端版本分布可从日志上报的 `app_version` 看），等目标能力的覆盖率够高，再把 `MIN_SUPPORTED_API_LEVEL` 抬到对应级别。抬之前想清楚：这一步之后，没升级的用户打开受影响的插件会看到「必须升级」而不是「可选升级」。
+
+## 5.2 屏幕采集能力
 
 屏幕采集是一整块能力，全部归 `screen:capture` 一个权限管。插件跑在宿主渲染进程里，但**采集源无法在渲染层枚举**（W3C 规范明确禁止 `enumerateDevices` 暴露它们），所以枚举必须走宿主主进程。
 

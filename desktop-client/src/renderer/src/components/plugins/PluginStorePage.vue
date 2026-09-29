@@ -2,6 +2,8 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ArrowLeft, ArrowRight, ChevronLeft, ChevronRight, ClipboardList, Clock, Compass, Download, ExternalLink, History, Images, ListChecks, Package, Search, ShieldCheck, Sparkles, Star, Store, TrendingUp, X } from 'lucide-vue-next'
 import { resolvePluginIconSource } from '../../utils/pluginIcon'
+// 能力中文名与运行时提示页共用一份，避免商店卡片和插件内提示两处叫法不同。
+import { HOST_CAPABILITY_LABELS } from '../../../../shared/pluginCapabilities'
 
 /** 商店展示用插件条目（接口 + 本地安装态）。 */
 export type StorePluginItem = StoreCatalogItem & {
@@ -28,6 +30,8 @@ const emit = defineEmits<{
   openInstalled: [code: string]
   uninstall: [code: string]
   status: [message: string]
+  /** 用户点了「需更新客户端」：交给宿主打开更新入口（与插件提示页的「前往更新」同一去处）。 */
+  upgrade: []
 }>()
 // 插件商店交互与状态提示事件。
 
@@ -368,13 +372,57 @@ onUnmounted(() => {
 
 /**
  * 详情/卡片主按钮：已安装打开，未安装下载官方远程包。
+ *
+ * 不兼容时区分两种情况，这个区分很重要：
+ * - **已安装**：照常打开。用户点进去会看到客户端的「需升级客户端」提示页，
+ *   那里有升级入口——在商店页拦着不让点，用户反而找不到原因；
+ * - **未安装**：不让装。装一个注定跑不动的插件只会让用户白装一次、再去卸载。
  */
 function handlePrimaryAction(item: StorePluginItem): void {
   if (item.installed || item.builtin) {
     emit('openInstalled', item.code)
     return
   }
+  if (isIncompatible(item)) {
+    /*
+     * 未安装且不兼容：不去安装，而是**真的把更新入口打开**。
+     *
+     * 这里原先只 emit 一句提示。问题在于这颗按钮是蓝色主按钮、看起来点了会做事，
+     * 结果只弹个 toast，用户点完还是不知道去哪升级；而插件提示页上的「前往更新」是真能打开入口的——
+     * 同一个诉求两处行为不一致。按钮长什么样就该做什么事。
+     */
+    emit('status', incompatibilityReason(item) || '当前客户端版本不支持此插件，请先更新客户端')
+    emit('upgrade')
+    return
+  }
   emit('download', item)
+}
+
+/**
+ * 本客户端是否跑不动这个插件。
+ *
+ * 只在服务端**明确**给了 `compatible: false` 时才为 true。undefined（老服务端、
+ * 或请求没带上客户端级别头）一律按「不知道 = 不拦」处理——宁可漏标、由运行时闸门兜底，
+ * 也不要在商店页凭猜测拦人。
+ */
+function isIncompatible(item: StorePluginItem): boolean {
+  return item.compatible === false
+}
+
+/** 不兼容的原因文案（优先说「缺什么能力」，其次说「级别不够」）。 */
+function incompatibilityReason(item: StorePluginItem): string {
+  const missing = item.missingCapabilities || []
+  // 本客户端缺的能力。
+  if (missing.length) {
+    return `需要「${missing.map((name) => capabilityLabel(name)).join('、')}」能力，请更新客户端`
+  }
+  if (item.requiredApiLevel) return `需要 ${item.requiredApiLevel} 级宿主能力，请更新客户端`
+  return '当前客户端版本不支持此插件'
+}
+
+/** 能力名 → 中文名（与运行时提示页同一套词，避免两处叫法不同）。 */
+function capabilityLabel(name: string): string {
+  return HOST_CAPABILITY_LABELS[name] || name
 }
 
 /**
@@ -383,6 +431,7 @@ function handlePrimaryAction(item: StorePluginItem): void {
 function primaryLabel(item: StorePluginItem): string {
   if (item.builtin) return '打开'
   if (item.installed) return '打开'
+  if (isIncompatible(item)) return '需更新客户端'
   return '安装'
 }
 
@@ -560,6 +609,8 @@ function featureCmdLabels(feature: PluginFeatureItem): string[] {
                             <strong>{{ item.name }}</strong>
                             <em v-if="item.isOfficial" class="plugin-store-badge">官方</em>
                             <em v-else-if="item.installed" class="plugin-store-badge installed">已安装</em>
+                            <!-- 本客户端跑不动：卡片上先给个标，别让用户点进去才发现。 -->
+                            <em v-if="isIncompatible(item)" class="plugin-store-badge incompatible">需更新客户端</em>
                           </h3>
                           <p class="plugin-store-card-author">{{ item.author }}</p>
                         </div>
@@ -648,6 +699,8 @@ function featureCmdLabels(feature: PluginFeatureItem): string[] {
                             <strong>{{ item.name }}</strong>
                             <em v-if="item.isOfficial" class="plugin-store-badge">官方</em>
                             <em v-else-if="item.installed" class="plugin-store-badge installed">已安装</em>
+                            <!-- 本客户端跑不动：卡片上先给个标，别让用户点进去才发现。 -->
+                            <em v-if="isIncompatible(item)" class="plugin-store-badge incompatible">需更新客户端</em>
                           </h3>
                           <p class="plugin-store-card-author">{{ item.author }}</p>
                         </div>
@@ -719,6 +772,9 @@ function featureCmdLabels(feature: PluginFeatureItem): string[] {
                       <em v-else-if="selectedPlugin.isOfficial" class="plugin-store-badge">官方</em>
                       <em v-else-if="selectedPlugin.installed" class="plugin-store-badge installed">已安装</em>
                       <em v-else class="plugin-store-badge">未安装</em>
+                      <!-- 与卡片同一口径：跑不动这件事比「装没装」更该被看见，
+                           所以单独占一个标，而不是把「未安装」换掉——两者信息不冲突。 -->
+                      <em v-if="isIncompatible(selectedPlugin)" class="plugin-store-badge incompatible">需更新客户端</em>
                     </div>
                     <p class="plugin-store-detail-author">
                       {{ selectedPlugin.author }} · v{{ selectedPlugin.version }} · {{ selectedPlugin.category }}
@@ -851,6 +907,15 @@ function featureCmdLabels(feature: PluginFeatureItem): string[] {
           </div>
 
           <footer class="plugin-store-detail-footer">
+            <!--
+              不兼容说明：已安装的插件仍然允许「打开」（用户点进去会看到客户端的升级提示页，
+              那里有更新入口）；未安装的不让装——装一个注定跑不动的插件只会让用户白装一次。
+            -->
+            <p v-if="isIncompatible(selectedPlugin)" class="plugin-store-incompatible-hint">
+              {{ selectedPlugin.installed
+                ? `${incompatibilityReason(selectedPlugin)}（已安装，仍可打开查看）`
+                : incompatibilityReason(selectedPlugin) }}
+            </p>
             <button type="button" class="plugin-store-secondary" @click="backToList">返回</button>
             <button
               v-if="canUninstall(selectedPlugin)"

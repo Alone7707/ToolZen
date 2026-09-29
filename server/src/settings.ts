@@ -619,6 +619,31 @@ export const SETTING_DEFINITIONS: SettingDefinition[] = [
     fallback: 'https://api.github.com',
     hint: '服务器直连不了 GitHub 时改成自建反代地址，尾部斜杠会自动去掉'
   },
+  {
+    key: 'MIN_SUPPORTED_API_LEVEL',
+    group: 'release',
+    label: '最低支持的宿主能力级别',
+    type: 'number',
+    envKeys: ['MIN_SUPPORTED_API_LEVEL'],
+    // 默认 0 = 不设门槛。这一项默认开着会让所有旧客户端立刻被要求升级，
+    // 属于运营决策，不该由一次部署默认替用户做掉。
+    fallback: '0',
+    min: 0,
+    max: 1000,
+    hint: '低于这个级别（见插件规格 §5.1 的 apiLevel）的客户端会被提示「必须升级」。0 = 不设门槛。' +
+      '用途：插件生态整体依赖某个新能力时，用它把存量旧客户端收敛掉。只影响提示强度，不会阻止客户端启动'
+  },
+  {
+    key: 'MIN_SUPPORTED_VERSION',
+    group: 'release',
+    label: '最低支持的客户端版本',
+    type: 'string',
+    envKeys: ['MIN_SUPPORTED_VERSION'],
+    fallback: '',
+    placeholder: '0.0.29',
+    hint: '低于这个版本号的客户端会被提示「必须升级」，写法与版本号一致（如 0.0.29）。留空 = 不设门槛。' +
+      '与上面那项取严：任一条不满足就提示升级'
+  },
 
   {
     key: 'BACKUP_SCHEDULE_HOURS',
