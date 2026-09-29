@@ -296,6 +296,32 @@ async function run() {
   })()`)
   await capture(window, 'legacy-compat-store-detail-light')
 
+  /*
+   * 点一下详情页那颗「需更新客户端」，确认它真的把用户送到升级入口。
+   *
+   * 这条是行为验证，不只是排版：这颗按钮原先只弹一句提示，用户点完还是不知道去哪升级，
+   * 而插件提示页上的「前往更新」是真能打开入口的。按钮长什么样就该做什么事。
+   */
+  const upgradeLanded = await window.webContents.executeJavaScript(`(() => {
+    const button = Array.from(document.querySelectorAll('.plugin-store-detail-footer button'))
+      .find((item) => (item.textContent || '').includes('需更新客户端'))
+    if (!button) return { clicked: false }
+    button.click()
+    return { clicked: true }
+  })()`)
+  if (!upgradeLanded.clicked) throw new Error('详情页底部找不到「需更新客户端」按钮')
+  // 切到设置页要跑一段过渡，等它落定再读。
+  await settle(1600)
+  const landed = await report(window, '点「需更新客户端」后落点', `(() => ({
+    onSettings: Boolean(document.querySelector('.settings-preferences-view')),
+    hasUpdateRow: Boolean(document.querySelector('.settings-update-check')),
+    hasStorePage: Boolean(document.querySelector('.plugin-store-page'))
+  }))()`)
+  if (!landed.onSettings) {
+    throw new Error('点「需更新客户端」没有落到设置页（升级入口），实际：' + JSON.stringify(landed))
+  }
+  await capture(window, 'legacy-compat-store-upgrade-entry')
+
   // 深色下的商店卡片：徽标用的是警示色，深色底最容易糊。
   await loadLauncherPage(window, 'dark')
   await window.webContents.executeJavaScript(`(() => {

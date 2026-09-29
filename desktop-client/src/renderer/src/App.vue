@@ -2568,6 +2568,24 @@ async function focusAccountWindow(view: PersonalCenterView): Promise<void> {
 }
 
 /**
+ * 打开「应用更新」入口。
+ *
+ * 商店里点了「需更新客户端」的插件时走这里：把用户送到真正能升级的地方
+ * （个人中心 - 设置，那一页的「检查更新」旁边就是「必须升级」的说明）。
+ *
+ * 与 RemotePluginHost 提示页上那颗「前往更新」同一个去处——同一个诉求不该有两个答案。
+ * 独立窗口已经开着就把它叫到前面并切到设置页，否则内嵌打开。
+ */
+function openApplicationUpdateEntry(): void {
+  if (accountWindowOpen.value) {
+    void focusAccountWindow('settings')
+    return
+  }
+  openPersonalCenter()
+  requestSelectPersonalCenterView('settings')
+}
+
+/**
  * 双击个人中心顶栏：把个人中心搬到独立窗口。
  *
  * 顺序和插件分离那两处一致——先确认独立窗口真开出来了，再关掉内嵌的这一份，
@@ -5246,6 +5264,7 @@ onUnmounted(() => {
         @open-installed='openInstalledPluginFromStore'
         @uninstall='uninstallPluginFromStore'
         @status='setStatus'
+        @upgrade='openApplicationUpdateEntry'
       />
 
       <ContextMenuPanel

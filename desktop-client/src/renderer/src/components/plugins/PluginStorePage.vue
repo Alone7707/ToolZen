@@ -30,6 +30,8 @@ const emit = defineEmits<{
   openInstalled: [code: string]
   uninstall: [code: string]
   status: [message: string]
+  /** 用户点了「需更新客户端」：交给宿主打开更新入口（与插件提示页的「前往更新」同一去处）。 */
+  upgrade: []
 }>()
 // 插件商店交互与状态提示事件。
 
@@ -382,8 +384,15 @@ function handlePrimaryAction(item: StorePluginItem): void {
     return
   }
   if (isIncompatible(item)) {
-    // 未安装且不兼容：直接引导去更新客户端，不发起安装。
+    /*
+     * 未安装且不兼容：不去安装，而是**真的把更新入口打开**。
+     *
+     * 这里原先只 emit 一句提示。问题在于这颗按钮是蓝色主按钮、看起来点了会做事，
+     * 结果只弹个 toast，用户点完还是不知道去哪升级；而插件提示页上的「前往更新」是真能打开入口的——
+     * 同一个诉求两处行为不一致。按钮长什么样就该做什么事。
+     */
     emit('status', incompatibilityReason(item) || '当前客户端版本不支持此插件，请先更新客户端')
+    emit('upgrade')
     return
   }
   emit('download', item)
