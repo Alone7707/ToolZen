@@ -6,6 +6,7 @@
  *
  * 商店卡片与启动器磁贴共用本模块，保证两处图标与底色逐像素一致。
  */
+import { ref } from 'vue'
 import aiChatIcon from '../assets/plugin-icons/ai-chat.png'
 import encodingAssistantIcon from '../assets/plugin-icons/encoding-assistant.png'
 import jsonToolboxIcon from '../assets/plugin-icons/json-toolbox.png'
@@ -119,6 +120,10 @@ export function resolvePluginIconSource(icon?: string, tone?: string, fallbackTi
   const builtin = BUILTIN_PLUGIN_ICONS[String(code || '').trim()]
   // 内置插件自带的整图。
   if (builtin) return builtin
+  const key = String(code || '').trim()
+  const refreshed = key ? refreshedPluginIcons.value[key] : ''
+  // 从商店重新取到的真 logo 优先于本地那条失效地址。
+  if (refreshed) return refreshed
   const trimmed = String(icon || '').trim()
   // 插件声明的图标。
   if (isImageIconSource(trimmed)) return trimmed
@@ -129,24 +134,69 @@ export function resolvePluginIconSource(icon?: string, tone?: string, fallbackTi
 }
 
 /**
- * 图片图标加载失败时的兜底：换成按名称首字符烘焙的图标。
+ * 图标失效后从商店重新取到的地址，按插件 code 缓存（会话内一次）。
  *
- * 为什么必须有这一层：插件图标存的是「**安装那一刻的版本静态路径**」
- *（`/store-packages/<code>/<version>/icon.png`），而服务端只保留最近几版，
- * 旧版本目录一被清理，那个地址就是 404，浏览器默认渲染成一张裂图。
+ * 用 ref 而不是普通 Map：`resolvePluginIconSource` 在 computed 里被调用，
+ * 读这个 ref 会让它建立依赖——商店那边的地址一回来，磁贴自动换成真 logo，
+ * 不需要任何组件手写 watch。
+ */
+const refreshedPluginIcons = ref<Record<string, string>>({})
+
+/** 已经为哪些插件尝试过重新取图标：每个插件只试一次，避免反复打商店接口。 */
+const iconRefreshAttempted = new Set<string>()
+
+/**
+ * 图标加载失败时先顶一张按名称烘焙的字符图标，避免浏览器那张难看的裂图。
  *
- * 启动器磁贴在你打开插件**之前**就要显示，所以这里必须能自愈——
- * 用户对着裂图没有任何自救手段：他既不知道原因，也没有入口去修。
- * 插件入口失效有「打开时切最新版」兜底，图标这条路没有那次机会。
- *
- * 只换一次：`dataset.iconFallback` 挡住重复触发，避免 fallback 本身也失败时无限递归。
+ * 这只是**临时占位**：真正的补救是下面 handlePluginIconError 去商店要真 logo。
+ * 为什么用「当前 src 是不是兜底图」而不是一次性标记来防重入：商店把真 logo 换回来之后，
+ * 如果那张也加载失败，会再进一次这里——用标记挡的话那次就什么都不做，
+ * 屏幕上留一张裂图。按 src 判断则能再兜一层，同时不会无限递归。
  */
 export function applyPluginIconFallback(event: Event, title: string, tone?: string): void {
   const target = event.target as HTMLImageElement | null
-  if (!target || target.dataset.iconFallback === '1') return
-  target.dataset.iconFallback = '1'
+  if (!target) return
+  const current = String(target.getAttribute('src') || '')
+  // 已经在兜底图上了就停手。
+  if (current.startsWith('data:image/svg+xml')) return
   const letter = String(title || '').trim().slice(0, 1).toUpperCase() || 'A'
   target.src = buildBakedIconDataUrl(letter, tone)
+}
+
+/**
+ * 图标加载失败时的完整补救，顺序很重要：
+ *   1. 先顶一张字符图标占位 —— 别让用户看到裂图
+ *   2. 再去商店问**当前发布版**的图标地址，拿到就换成插件真正的 logo
+ *
+ * 为什么不是直接退到字符图标就完事：图标失效的原因几乎总是「本地存的是安装那一刻的
+ * 版本路径，而那个版本已被服务端清理」。字符图标只是遮丑——插件 logo 一直好好地在
+ * 商店里躺着，没有任何理由不给用户看。
+ */
+export async function handlePluginIconError(event: Event, code: string, title: string, tone?: string): Promise<void> {
+  applyPluginIconFallback(event, title, tone)
+  const pluginCode = String(code || '').trim()
+  if (!pluginCode || iconRefreshAttempted.has(pluginCode)) return
+  if (refreshedPluginIcons.value[pluginCode]) return
+  iconRefreshAttempted.add(pluginCode)
+  try {
+    if (typeof window === 'undefined' || typeof window.toolzen?.getStorePlugin !== 'function') return
+    const item = await window.toolzen.getStorePlugin(pluginCode) as { icon?: string } | null
+    const icon = String(item?.icon || '').trim()
+    // 只认真能当图片用的地址：字符图标在本地已经烘焙过了，不必再让图片绕一圈。
+    if (!/^(https?:\/\/|data:image\/)/i.test(icon)) return
+    refreshedPluginIcons.value = { ...refreshedPluginIcons.value, [pluginCode]: icon }
+    // 落盘，免得每次启动都重来一遍（用户会看见占位图闪一下再变回 logo）。
+    // 只是优化，失败不影响本次显示——内存里那份已经生效了。
+    try {
+      if (typeof window.toolzen.updatePluginIcon === 'function') {
+        await window.toolzen.updatePluginIcon({ code: pluginCode, icon })
+      }
+    } catch {
+      // 写盘失败（权限、磁盘满）：本次照常显示真 logo，下次启动再刷新一次而已。
+    }
+  } catch {
+    // 离线、插件已下架、服务端异常：字符图标就是最终结果，不打扰用户。
+  }
 }
 
 /**

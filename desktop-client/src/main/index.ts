@@ -12675,6 +12675,30 @@ function registerIpc(): void {
     return data.plugins
   })
   ipcMain.handle('plugin:save-config', (_event, payload: { code: string; config: Record<string, string | number | boolean> }) => { const data = readData(); data.plugins = data.plugins.map((item) => item.code === payload.code ? { ...item, config: payload.config } : item); appendLog(data, 'plugin', payload.code, 'Save plugin config'); writeData(data); return data.plugins })
+  /**
+   * 就地刷新某个插件记录的图标。
+   *
+   * 为什么需要单独一条：插件图标存的是「安装那一刻的版本静态路径」，服务端清理旧版本后
+   * 那个地址就 404 了。渲染层发现图标加载失败时会去商店取回当前版本的真 logo，
+   * 但那只活在内存里——不落盘的话每次启动都要重来一遍，用户会看见占位图闪一下再变回来。
+   *
+   * 不走 plugin:install-remote：那条要求已登录，而图标是纯本地展示数据；
+   * 而且为了一张图把整条插件记录重写一遍，风险没必要。
+   */
+  ipcMain.handle('plugin:update-icon', (_event, payload: { code: string; icon: string }) => {
+    const code = String(payload?.code || '').trim()
+    const icon = String(payload?.icon || '').trim()
+    const data = readData()
+    // 只接受真能当图片用的地址。拒绝空值与字符图标：图标本身是好的就不该被改，
+    // 更不能因为一次网络抖动把用户好好的 logo 抹成空。
+    if (!code || !/^(https?:\/\/|data:image\/|file:\/\/)/i.test(icon)) return data.plugins
+    const target = data.plugins.find((item) => item.code === code)
+    if (!target || target.icon === icon) return data.plugins
+    data.plugins = data.plugins.map((item) => item.code === code ? { ...item, icon } : item)
+    appendLog(data, 'plugin', code, 'Refresh plugin icon')
+    writeData(data)
+    return data.plugins
+  })
   ipcMain.handle('encoding:hash', (_event, payload: { algorithm: string; text: string }) => {
     const algorithm = payload.algorithm.toLowerCase()
     // 当前哈希算法。

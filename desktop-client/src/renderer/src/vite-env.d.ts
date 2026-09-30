@@ -963,6 +963,8 @@ type ToolZenApi = {
   reportStoreDownload: (code: string) => Promise<boolean>
   deletePlugin: (code: string) => Promise<PluginRecord[]>
   savePluginConfig: (payload: { code: string; config: Record<string, string | number | boolean> }) => Promise<PluginRecord[]>
+  /** 就地刷新插件图标（旧版本图标地址失效后从商店取回真 logo，落盘避免每次启动重来）。 */
+  updatePluginIcon: (payload: { code: string; icon: string }) => Promise<PluginRecord[]>
   hashText: (payload: { algorithm: string; text: string }) => Promise<string>
   /** 为已安装且启用的插件打开受控独立窗口。 */
   openPluginWindow: (payload: PluginWindowOpenPayload) => Promise<boolean>

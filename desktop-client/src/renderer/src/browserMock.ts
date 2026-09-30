@@ -755,6 +755,14 @@ function createBrowserApi(): ToolZenApi {
       writeBrowserData(data)
       return data.plugins
     },
+    updatePluginIcon: async (payload) => {
+      const data = readBrowserData()
+      // 与主进程同口径：只接受真能当图片用的地址。
+      if (!/^(https?:\/\/|data:image\/|file:\/\/)/i.test(String(payload.icon || ''))) return data.plugins
+      data.plugins = data.plugins.map((item) => item.code === payload.code ? { ...item, icon: payload.icon } : item)
+      writeBrowserData(data)
+      return data.plugins
+    },
     hashText: async (payload) => {
       const encoded = new TextEncoder().encode(payload.text)
       // 待计算哈希的 UTF-8 字节。

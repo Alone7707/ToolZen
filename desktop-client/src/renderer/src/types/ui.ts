@@ -18,6 +18,8 @@ export type LauncherContextItem = {
   description: string
   iconUrl?: string
   keyword?: string
+  /** 归属插件编码；插件类启动项用它去商店补取图标等元数据。 */
+  pluginCode?: string
   applicationPath?: string
   targetPath?: string
   applicationLaunchCommand?: string

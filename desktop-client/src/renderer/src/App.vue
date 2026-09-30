@@ -56,7 +56,7 @@ import {
   normalizeResultTitle
 } from './utils/launcher'
 import { PLUGIN_REDIRECT_EVENT, type PluginRedirectDetail } from './utils/pluginApi'
-import { resolvePluginIconSource, applyPluginIconFallback } from './utils/pluginIcon'
+import { resolvePluginIconSource, handlePluginIconError } from './utils/pluginIcon'
 import { formatReleaseNotesForPlainText } from './utils/releaseNotes'
 import { detectEncodingOperation, encodingOperations, executeEncodingOperation } from './utils/encoding'
 import { clearRemotePluginCache } from './utils/remotePlugins'
@@ -5084,7 +5084,7 @@ onUnmounted(() => {
               :class='{ active: selectedPluginCode === plugin.code }' @click='selectedPluginCode = plugin.code'>
               <strong>
                 <img class='plugin-button-icon' :src='pluginTileIcon(plugin)' alt='' draggable='false' decoding='async'
-                  @error='applyPluginIconFallback($event, plugin.name, plugin.tone)' />
+                  @error='handlePluginIconError($event, plugin.code, plugin.name, plugin.tone)' />
                 {{ plugin.name }}
               </strong>
               <small>{{ plugin.description }}</small>

@@ -230,6 +230,7 @@ const api = {
   reportStoreDownload: (code: string) => invoke('store:report-download', code),
   deletePlugin: (code: string) => invoke('plugin:delete', code),
   savePluginConfig: (payload: unknown) => invoke('plugin:save-config', payload),
+  updatePluginIcon: (payload: unknown) => invoke('plugin:update-icon', payload),
   hashText: (payload: { algorithm: string; text: string }) => invoke('encoding:hash', payload),
   /** 为已安装且启用的插件打开受控独立窗口。 */
   openPluginWindow: (payload: unknown) => invoke('plugin-window:open', payload),

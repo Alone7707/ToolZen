@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ArrowLeft, ArrowRight, ChevronLeft, ChevronRight, ClipboardList, Clock, Compass, Download, ExternalLink, History, Images, ListChecks, Package, Search, ShieldCheck, Sparkles, Star, Store, TrendingUp, X } from 'lucide-vue-next'
-import { resolvePluginIconSource, applyPluginIconFallback } from '../../utils/pluginIcon'
+import { resolvePluginIconSource, handlePluginIconError } from '../../utils/pluginIcon'
 // 能力中文名与运行时提示页共用一份，避免商店卡片和插件内提示两处叫法不同。
 import { HOST_CAPABILITY_LABELS } from '../../../../shared/pluginCapabilities'
 
@@ -604,7 +604,7 @@ function featureCmdLabels(feature: PluginFeatureItem): string[] {
                     <div class="plugin-store-card-inner">
                       <div class="plugin-store-card-head">
                         <img class="plugin-store-card-icon" :src="iconSource(item)" :alt="item.name" draggable="false" decoding="async"
-                          @error="applyPluginIconFallback($event, item.name, item.tone)" />
+                          @error="handlePluginIconError($event, item.code, item.name, item.tone)" />
                         <div class="plugin-store-card-heading">
                           <h3 class="plugin-store-card-title">
                             <strong>{{ item.name }}</strong>
@@ -695,7 +695,7 @@ function featureCmdLabels(feature: PluginFeatureItem): string[] {
                     <div class="plugin-store-card-inner">
                       <div class="plugin-store-card-head">
                         <img class="plugin-store-card-icon" :src="iconSource(item)" :alt="item.name" draggable="false" decoding="async"
-                          @error="applyPluginIconFallback($event, item.name, item.tone)" />
+                          @error="handlePluginIconError($event, item.code, item.name, item.tone)" />
                         <div class="plugin-store-card-heading">
                           <h3 class="plugin-store-card-title">
                             <strong>{{ item.name }}</strong>
@@ -767,7 +767,7 @@ function featureCmdLabels(feature: PluginFeatureItem): string[] {
                     <ArrowLeft :size="18" />
                   </button>
                   <img class="plugin-store-card-icon large" :src="iconSource(selectedPlugin)" :alt="selectedPlugin.name" draggable="false" decoding="async"
-                    @error="applyPluginIconFallback($event, selectedPlugin.name, selectedPlugin.tone)" />
+                    @error="handlePluginIconError($event, selectedPlugin.code, selectedPlugin.name, selectedPlugin.tone)" />
                   <div class="plugin-store-detail-hero-meta">
                     <div class="plugin-store-detail-title-row">
                       <h2>{{ selectedPlugin.name }}</h2>

@@ -44,7 +44,13 @@ export default {
 }
 
 /** 统计各路径被请求的次数，用来断言「该不该走更新」。 */
-const hits = { pluginJs: 0, storeApi: 0 }
+const hits = { pluginJs: 0, storeApi: 0, icon: 0 }
+
+/** 1×1 透明 PNG：图标兜底用例只需要一张「真的能解码」的图，内容不重要。 */
+const TINY_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
+  'base64'
+)
 
 function startServer() {
   const server = createServer((req, res) => {
@@ -59,12 +65,25 @@ function startServer() {
         message: 'ok',
         data: {
           id: '1', code, name: '烟测插件', description: '自动更新烟测', author: 'smoke',
-          version: currentStoreVersion, category: '开发工具', downloads: '0', icon: '◆', tone: '',
+          version: currentStoreVersion, category: '开发工具', downloads: '0',
+          // 商店给出的图标：默认给一张真图（能验证「取回真 logo」），
+          // 用例可把它改成字符图标来模拟「商店也没有可用图标」。
+          icon: storeIconKind === 'image'
+            ? `http://127.0.0.1:${SERVER_PORT}/packages/${code}/icon.png`
+            : '◆',
+          tone: '',
           tags: [], runtime: 'vue', features: [], clipboardRules: [], packageHint: '',
           entryUrl: `http://127.0.0.1:${SERVER_PORT}/packages/${code}/${currentStoreVersion}/index.js`,
           official: false, permissions: []
         }
       }))
+      return
+    }
+    // 稳定图标地址：服务端现在会把图标放在版本目录之外。
+    if (/^\/packages\/[^/]+\/icon\.png/.test(url)) {
+      hits.icon += 1
+      res.writeHead(200, { 'Content-Type': 'image/png', 'Access-Control-Allow-Origin': '*' })
+      res.end(TINY_PNG)
       return
     }
     // 包体托管：只有 currentStoreVersion 与 previousStoreVersion 存在，其余 404。
@@ -92,6 +111,8 @@ function startServer() {
 let currentStoreVersion = '2.0.5'
 /** 服务端还留着的上一版。 */
 let previousStoreVersion = '2.0.4'
+/** 商店返回的图标种类：'image' 给真图，'char' 给字符图标。 */
+let storeIconKind = 'image'
 
 async function waitForTarget(waitMs = 30000) {
   const deadline = Date.now() + waitMs
@@ -220,6 +241,38 @@ async function stop(launched) {
   try { rmSync(launched.workDir, { recursive: true, force: true }) } catch { /* 占用就留着 */ }
 }
 
+/**
+ * 读启动器磁贴上那张图最终落在什么地址。
+ *
+ * 按**磁贴标题**定位，不能按 src 里含 icon.png 找：补救生效后 src 会换成别的地址，
+ * 那个特征当场就没了（第一版探针就是这么写错的，明明成功了却报「找不到」）。
+ */
+async function probeLauncherTileIcon(session, waitMs = 6000) {
+  const deadline = Date.now() + waitMs
+  let last = null
+  while (Date.now() < deadline) {
+    const r = await session.evaluate(`(() => {
+      const tile = Array.from(document.querySelectorAll('.launcher-tile'))
+        .find((el) => (el.textContent || '').includes('烟测插件'))
+      if (!tile) {
+        return { found: false, titles: Array.from(document.querySelectorAll('.launcher-tile')).map((el) => (el.textContent || '').trim().slice(0, 20)) }
+      }
+      const img = tile.querySelector('.tile-image')
+      return {
+        found: true,
+        hasImage: Boolean(img),
+        src: img ? String(img.getAttribute('src') || '') : ''
+      }
+    })()`)
+    if (r.__timeout) return { found: false, timeout: true }
+    last = r
+    // 等它落到一个「终态」：既不是当初那条失效地址，也不是还在加载。
+    if (r.found && r.src && !r.src.includes('/2.0.3/')) return r
+    await new Promise((res) => setTimeout(res, 400))
+  }
+  return last
+}
+
 const results = []
 
 async function runCase(name, fn) {
@@ -310,10 +363,11 @@ async function main() {
     }
   })
 
-  // ---- D. 图标地址失效 → 启动器磁贴必须兜底，不能是裂图 ----
-  await runCase('D 图标 404 兜底：启动器磁贴不显示裂图', async () => {
-    // 复刻真实现场：客户端本地存的图标是「安装那一刻的版本路径」，
-    // 服务端清理旧版本后那个地址 404（默认商店场景下 2.0.3 已被清理）。
+  // ---- D. 图标失效 + 商店有真图标 → 必须换回插件**真正的 logo** ----
+  await runCase('D 图标失效：换回商店里的真 logo（不是首字母）', async () => {
+    // 复刻真实现场：客户端本地存的是「安装那一刻的版本路径」，服务端清理旧版本后 404。
+    storeIconKind = 'image'
+    hits.icon = 0
     const brokenIcon = `http://127.0.0.1:${SERVER_PORT}/packages/smoke_plugin/2.0.3/icon.png`
     const launched = await launch('2.0.5', `http://127.0.0.1:${SERVER_PORT}/packages/smoke_plugin/2.0.5/index.js`, {
       icon: brokenIcon,
@@ -323,35 +377,77 @@ async function main() {
     try {
       session = await connect(await waitForTarget())
       await session.evaluate('window.toolzen.holdWindowVisible()')
-      await new Promise((r) => setTimeout(r, 1600))
-      // 按**磁贴标题**定位，不能按 src 里含 icon.png 找：
-      // 兜底生效后 src 已经换成 data URL，那个特征当场就没了（第一版探针就是这么写错的，
-      // 明明兜底成功却报「找不到」）。
-      const probe = await session.evaluate(`(() => {
-        const tile = Array.from(document.querySelectorAll('.launcher-tile'))
-          .find((el) => (el.textContent || '').includes('烟测插件'))
-        if (!tile) {
-          const titles = Array.from(document.querySelectorAll('.launcher-tile')).map((el) => (el.textContent || '').trim().slice(0, 20))
-          return { found: false, titles }
-        }
-        const img = tile.querySelector('.tile-image')
-        return {
-          found: true,
-          hasImage: Boolean(img),
-          src: img ? String(img.getAttribute('src') || '') : '',
-          failed: img ? img.dataset.iconFallback === '1' : false
-        }
-      })()`)
-      if (probe.__timeout) return { pass: false, reason: '求值超时' }
-      if (!probe.found) {
-        return { pass: false, reason: `没找到烟测插件的磁贴：${JSON.stringify(probe)}` }
-      }
-      // 兜底后 src 应变成烘焙出来的 SVG data URL，而不是那张 404 的 png。
-      const pass = probe.failed === true && probe.src.startsWith('data:image/svg+xml')
+      await new Promise((r) => setTimeout(r, 1200))
+      const probe = await probeLauncherTileIcon(session)
+      if (!probe || !probe.found) return { pass: false, reason: `没找到磁贴：${JSON.stringify(probe)}` }
+      // 关键断言：src 落在商店给出的那张真图上，而**不是**字符兜底图。
+      const expect = `/packages/smoke_plugin/icon.png`
+      const pass = String(probe.src).includes(expect)
       return {
         pass,
-        reason: pass ? '' : `hasImage=${probe.hasImage} failed=${probe.failed} src=${String(probe.src).slice(0, 70)}`,
-        detail: `兜底标记=${probe.failed}，src 前缀=${String(probe.src).slice(0, 32)}…`
+        reason: pass ? '' : `src=${String(probe.src).slice(0, 80)}`,
+        detail: `最终 src=${String(probe.src).slice(0, 64)}…，图标请求 ${hits.icon} 次`
+      }
+    } finally {
+      if (session) session.close()
+      await stop(launched)
+    }
+  })
+
+  // ---- E. 图标失效且商店也没有可用图标（离线 / 已下架）→ 才退到字符图标 ----
+  await runCase('E 商店也没图标：退到字符占位（不留裂图）', async () => {
+    storeIconKind = 'char'
+    const brokenIcon = `http://127.0.0.1:${SERVER_PORT}/packages/smoke_plugin/2.0.3/icon.png`
+    const launched = await launch('2.0.5', `http://127.0.0.1:${SERVER_PORT}/packages/smoke_plugin/2.0.5/index.js`, {
+      icon: brokenIcon,
+      seedRecent: true
+    })
+    let session = null
+    try {
+      session = await connect(await waitForTarget())
+      await session.evaluate('window.toolzen.holdWindowVisible()')
+      await new Promise((r) => setTimeout(r, 1200))
+      const probe = await probeLauncherTileIcon(session)
+      if (!probe || !probe.found) return { pass: false, reason: `没找到磁贴：${JSON.stringify(probe)}` }
+      // 商店也没有可用图标：只能力保不留裂图，落到烘焙出来的字符占位上。
+      const pass = String(probe.src).startsWith('data:image/svg+xml')
+      return {
+        pass,
+        reason: pass ? '' : `src=${String(probe.src).slice(0, 80)}`,
+        detail: `最终 src 前缀=${String(probe.src).slice(0, 32)}…（字符占位）`
+      }
+    } finally {
+      if (session) session.close()
+      await stop(launched)
+    }
+  })
+
+  // ---- F. 刷新后的图标要落盘：否则每次启动都要重来一遍，用户会看见占位图闪一下 ----
+  await runCase('F 图标修复要落盘（下次启动不再闪占位图）', async () => {
+    storeIconKind = 'image'
+    const brokenIcon = `http://127.0.0.1:${SERVER_PORT}/packages/smoke_plugin/2.0.3/icon.png`
+    const launched = await launch('2.0.5', `http://127.0.0.1:${SERVER_PORT}/packages/smoke_plugin/2.0.5/index.js`, {
+      icon: brokenIcon,
+      seedRecent: true
+    })
+    let session = null
+    try {
+      session = await connect(await waitForTarget())
+      await session.evaluate('window.toolzen.holdWindowVisible()')
+      await new Promise((r) => setTimeout(r, 1200))
+      const probe = await probeLauncherTileIcon(session)
+      if (!probe || !probe.found) return { pass: false, reason: `没找到磁贴：${JSON.stringify(probe)}` }
+      // 等落盘。
+      await new Promise((r) => setTimeout(r, 2000))
+      const dataPath = join(launched.workDir, 'toolzen-data.json')
+      const saved = JSON.parse(readFileSync(dataPath, 'utf8'))
+      const record = (saved.plugins || []).find((p) => p.code === 'smoke_plugin')
+      if (!record) return { pass: false, reason: '数据文件里找不到插件记录' }
+      const pass = String(record.icon || '').includes('/packages/smoke_plugin/icon.png')
+      return {
+        pass,
+        reason: pass ? '' : `落盘的 icon=${String(record.icon).slice(0, 80)}`,
+        detail: `落盘 icon=${String(record.icon).slice(0, 60)}…`
       }
     } finally {
       if (session) session.close()

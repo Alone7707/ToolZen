@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import type { LauncherLayout, LauncherTile, SearchResult } from '../../types/ui'
 import { getLauncherIcon, getLauncherTone } from '../../utils/launcher'
-import { applyPluginIconFallback } from '../../utils/pluginIcon'
+import { handlePluginIconError } from '../../utils/pluginIcon'
 
 const props = defineProps<{
   tile?: LauncherTile
@@ -32,6 +32,15 @@ const itemKey = computed(() => props.tile?.itemKey || props.result?.itemKey || '
 const tone = computed(() => props.tile?.tone || getLauncherTone(props.index || 0))
 const letterIcon = computed(() => props.tile?.icon || getLauncherIcon(title.value))
 // 磁贴字符图标：优先用启动项解析出的插件图标（{} / 🎨 等），回退标题首字符。
+// 图标加载失败时要拿它去商店补真 logo，所以这里得知道归属哪个插件。
+// 先读显式字段，再退回 itemKey（'plugin:<code>' / 'plugin:<code>#<feature>'）——
+// 搜索结果那条路构造时只写了 itemKey，没有 pluginCode。
+const pluginCode = computed(() => {
+  const direct = props.tile?.pluginCode || props.result?.pluginCode
+  if (direct) return String(direct).trim()
+  const key = itemKey.value
+  return key.startsWith('plugin:') ? key.slice('plugin:'.length).split('#')[0] : ''
+})
 const listDetail = computed(() => {
   if (props.layout !== 'list') return ''
   const detail = (props.tile?.applicationPath || props.result?.applicationPath || props.tile?.description || props.result?.description || '').trim()
@@ -73,10 +82,11 @@ const tooltip = computed(() => {
     @dragstart="emit('drag-start', $event)"
     @dragend="emit('drag-end')"
   >
-    <!-- 加载失败要兜底：插件图标存的是安装那一刻的版本路径，服务端清理旧版本后那张图会 404。
-         没有这个 @error，用户看到的就是一张裂图，而且他对此无能为力。 -->
+    <!-- 加载失败要先顶一张占位图，再去商店取插件真正的 logo：
+         本地存的是「安装那一刻的版本路径」，服务端清理旧版本后那张图会 404。
+         只退到字符图标是不够的——用户想看的是插件 logo，而它在商店里一直好好的。 -->
     <img v-if="iconUrl" class="tile-image" :src="iconUrl" alt="" draggable="false" decoding="async"
-      @error="applyPluginIconFallback($event, title, tone)" />
+      @error="handlePluginIconError($event, pluginCode, title, tone)" />
     <span v-else class="tile-icon" :class="tone">{{ letterIcon }}</span>
     <strong>{{ title }}</strong>
     <span v-if="listDetail" class="tile-list-detail">{{ listDetail }}</span>
