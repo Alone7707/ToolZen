@@ -1,5 +1,5 @@
 import express, { Express, NextFunction, Request, RequestHandler, Response } from 'express'
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, extname, join, normalize, sep } from 'node:path'
 import JSZip from 'jszip'
 import type { AdminPermission } from './admin-permissions'
@@ -319,6 +319,44 @@ const PACKAGE_ZIP_CONTENT_TYPES = ['application/zip', 'application/octet-stream'
 // 上传插件包落盘目录：<code>/<version>/**，位置见 db/index.ts 的 getStorePackagesDir。
 
 /**
+ * 稳定图标文件名：放在 `<code>/` 下，与版本目录同级。
+ *
+ * 存在的理由：图标原本被解析成 `/store-packages/<code>/<version>/xxx.png`，
+ * 而清理旧版本会把整个版本目录删掉——客户端本地存的图标地址随即 404，
+ * 启动器磁贴上就是一张裂图。放在版本目录**外面**，清理（只删版本目录）碰不到它。
+ */
+const STABLE_PLUGIN_ICON_FILENAME = 'icon.png'
+
+/**
+ * 把即将发布的这一版的包内图标复制到稳定位置，返回稳定地址。
+ *
+ * 只处理「包内相对路径被解析成版本静态路径」这一种情形：外链、站内绝对路径、
+ * 字符图标（🎨 这种）都不该也不能复制，一律返回空串让调用方保持原值。
+ *
+ * 导出是为了让烟测直接跑真实实现（scripts/smoke-plugin-update.ts），
+ * 而不是在测试里复刻一份逻辑——复刻品改错了两边都对不上。
+ */
+export function publishStablePluginIcon(code: string, version: string, iconField: string): string {
+  const value = String(iconField || '').trim()
+  // 版本静态路径的前缀；对不上说明这个图标不是包内文件。
+  const versionPrefix = `/store-packages/${code}/${version}/`
+  if (!value.startsWith(versionPrefix)) return ''
+  const relative = value.slice(versionPrefix.length)
+  // 包内相对路径只允许往下走，不允许借 .. 跳出版本目录。
+  if (!relative || relative.includes('..')) return ''
+  const source = join(getStorePackagesDir(), code, version, relative)
+  if (!existsSync(source)) return ''
+  try {
+    copyFileSync(source, join(getStorePackagesDir(), code, STABLE_PLUGIN_ICON_FILENAME))
+    return `/store-packages/${code}/${STABLE_PLUGIN_ICON_FILENAME}`
+  } catch (error) {
+    // 复制失败只是回到「图标会随版本清理失效」的老行为，不该让发布失败。
+    console.warn(`[store] 稳定图标写入失败（${code}@${version}）：` + (error instanceof Error ? error.message : String(error)))
+    return ''
+  }
+}
+
+/**
  * 每个插件保留的版本目录数（含当前发布版）。
  *
  * 留两个而不是一个，与 app-releases 的 RETAINED_RELEASE_PACKAGE_COUNT 同一个理由，
@@ -344,8 +382,10 @@ const RETAINED_PLUGIN_PACKAGE_VERSIONS = 2
  *
  * 排序用 semver 比较（1.10.0 > 1.9.0）。这里的版本号已在入库时校验过三段式，
  * 所以按数字段比就够了；遇到解析不出的目录名（手工放进来的杂物）排在最后，优先被清理。
+ *
+ * 导出理由同 publishStablePluginIcon：让烟测跑真实实现。
  */
-function prunePluginPackageVersions(code: string, keepVersions: string[]): string[] {
+export function prunePluginPackageVersions(code: string, keepVersions: string[]): string[] {
   const codeDir = join(getStorePackagesDir(), code)
   if (!existsSync(codeDir)) return []
   let entries: string[] = []
@@ -2074,11 +2114,16 @@ export function registerStoreRoutes(app: Express, options: StoreModuleOptions): 
       // 包内相对截图补全为站内绝对路径（不存在的相对图片丢弃）。
       const resolvedIcon = resolvePackageIcon(manifest.icon, uploadedPaths, versionBase)
       // 图标：包内图片补成版本静态路径，其余原样。
+      //
+      // 官方上传会立即发布，所以这一刻就把图标换成稳定地址：留在版本路径上的话，
+      // 下次发布新版本清理旧目录时，客户端本地存的这个地址就 404 了（启动器上是一张裂图）。
+      // 开发者上传先停在 draft，稳定化推迟到管理员发布的那个时点（见 publish 路由）。
+      const uploadStableIcon = officialUpload ? publishStablePluginIcon(code, manifest.version, resolvedIcon) : ''
       const now = new Date().toISOString()
       // 当前时间。
       const packageHint = officialUpload ? '官方托管远程 Vue 插件' : existing?.packageHint || '第三方远程 Vue ESM · 商店托管'
       // 商店中展示的插件包来源说明。
-      const catalog = normalizeDevStorePayload({ ...manifest, icon: resolvedIcon, entryUrl, screenshots: resolvedScreenshots, packageHint } as unknown as Record<string, unknown>, existing)
+      const catalog = normalizeDevStorePayload({ ...manifest, icon: uploadStableIcon || resolvedIcon, entryUrl, screenshots: resolvedScreenshots, packageHint } as unknown as Record<string, unknown>, existing)
       // 由 manifest 驱动的目录字段。
       const featuredFlag = readOptionalFlag(request.query.featured)
       // 本次上传携带的推荐开关；未传时为 undefined，官方插件沿用已有运营配置。
@@ -2166,8 +2211,13 @@ export function registerStoreRoutes(app: Express, options: StoreModuleOptions): 
       }
       if (record.builtin) throw new StoreValidationError(['内置插件随客户端版本发布，无需重新发布'])
       if (!record.entryUrl) throw new StoreValidationError(['该插件尚未上传包或登记 entryUrl，无法发布'])
+      // 图标换成稳定地址：原本它指向 <code>/<version>/xxx.png，而这个版本目录会在
+      // 后续发布新版本时被清理掉。客户端把图标地址存在本地，清理后那个地址就是 404，
+      // 启动器磁贴上直接是一张裂图。复制到版本目录外（清理只删版本目录，碰不到它）。
+      const stableIcon = publishStablePluginIcon(code, record.version, record.icon)
       const next: DevStorePluginRecord = {
         ...record,
+        icon: stableIcon || record.icon,
         status: 'published',
         publishedVersion: record.version,
         publishedEntryUrl: record.entryUrl,

@@ -129,6 +129,27 @@ export function resolvePluginIconSource(icon?: string, tone?: string, fallbackTi
 }
 
 /**
+ * 图片图标加载失败时的兜底：换成按名称首字符烘焙的图标。
+ *
+ * 为什么必须有这一层：插件图标存的是「**安装那一刻的版本静态路径**」
+ *（`/store-packages/<code>/<version>/icon.png`），而服务端只保留最近几版，
+ * 旧版本目录一被清理，那个地址就是 404，浏览器默认渲染成一张裂图。
+ *
+ * 启动器磁贴在你打开插件**之前**就要显示，所以这里必须能自愈——
+ * 用户对着裂图没有任何自救手段：他既不知道原因，也没有入口去修。
+ * 插件入口失效有「打开时切最新版」兜底，图标这条路没有那次机会。
+ *
+ * 只换一次：`dataset.iconFallback` 挡住重复触发，避免 fallback 本身也失败时无限递归。
+ */
+export function applyPluginIconFallback(event: Event, title: string, tone?: string): void {
+  const target = event.target as HTMLImageElement | null
+  if (!target || target.dataset.iconFallback === '1') return
+  target.dataset.iconFallback = '1'
+  const letter = String(title || '').trim().slice(0, 1).toUpperCase() || 'A'
+  target.src = buildBakedIconDataUrl(letter, tone)
+}
+
+/**
  * 解析插件图标为「可以交给主进程当窗口（任务栏）图标」的绝对地址。
  *
  * 与界面那两处不同：

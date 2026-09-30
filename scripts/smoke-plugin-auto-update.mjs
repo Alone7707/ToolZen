@@ -130,11 +130,25 @@ async function connect(target) {
   return { evaluate, close: () => ws.close() }
 }
 
-/** 起一个隔离实例，seed 里带一个已装的插件记录。 */
-async function launch(installedVersion, installedEntry) {
+/**
+ * 起一个隔离实例，seed 里带一个已装的插件记录。
+ *
+ * options.icon：插件图标地址（默认字符图标）。给一个会 404 的地址就能验图标兜底。
+ * options.seedRecent：是否把它放进「最近使用」，让启动器磁贴把它渲染出来——
+ *   图标兜底只在磁贴上才看得出来，插件列表那条路点击才会出现。
+ */
+async function launch(installedVersion, installedEntry, options = {}) {
   const workDir = mkdtempSync(join(tmpdir(), 'autoupd-'))
   const dataPath = join(workDir, 'toolzen-data.json')
   const now = new Date().toISOString()
+  const pluginIcon = options.icon === undefined ? '◆' : options.icon
+  const recentLaunchers = options.seedRecent
+    ? [{
+        id: 1, itemKey: 'plugin:smoke_plugin', itemType: 'plugin',
+        title: '烟测插件', description: '自动更新烟测',
+        icon: pluginIcon, pluginCode: 'smoke_plugin', lastUsedAt: now
+      }]
+    : []
   writeFileSync(dataPath, JSON.stringify({
     users: [{ id: 1, username: 'u', nickname: 'u', email: 'u@t.t', role: 'user', createdAt: now }],
     currentUserId: 1,
@@ -148,10 +162,10 @@ async function launch(installedVersion, installedEntry) {
     plugins: [{
       id: 1, name: '烟测插件', code: 'smoke_plugin', description: '自动更新烟测',
       keywords: ['smoke'], enabled: true, pluginType: 'remote',
-      entry: installedEntry, version: installedVersion, author: 'smoke', icon: '◆',
+      entry: installedEntry, version: installedVersion, author: 'smoke', icon: pluginIcon,
       permissions: [], config: {}, features: [{ name: '烟测插件', description: 'd', code: 'main', cmds: ['烟测插件'] }]
     }],
-    logs: [], searchHistory: [], recentLaunchers: [], pinnedLaunchers: []
+    logs: [], searchHistory: [], recentLaunchers, pinnedLaunchers: []
   }, null, 2), 'utf8')
 
   const child = spawn(process.execPath, [resolve('node_modules/electron/cli.js'), '--disable-gpu', `--remote-debugging-port=${DEBUG_PORT}`, 'desktop-client'], {
@@ -289,6 +303,55 @@ async function main() {
         pass,
         reason: pass ? '' : `rendered=${state.rendered} version=${state.version} hasError=${state.hasError}`,
         detail: `渲染版本=${state.version}，商店查询=${hits.storeApi} 次，包体请求=${hits.pluginJs} 次`
+      }
+    } finally {
+      if (session) session.close()
+      await stop(launched)
+    }
+  })
+
+  // ---- D. 图标地址失效 → 启动器磁贴必须兜底，不能是裂图 ----
+  await runCase('D 图标 404 兜底：启动器磁贴不显示裂图', async () => {
+    // 复刻真实现场：客户端本地存的图标是「安装那一刻的版本路径」，
+    // 服务端清理旧版本后那个地址 404（默认商店场景下 2.0.3 已被清理）。
+    const brokenIcon = `http://127.0.0.1:${SERVER_PORT}/packages/smoke_plugin/2.0.3/icon.png`
+    const launched = await launch('2.0.5', `http://127.0.0.1:${SERVER_PORT}/packages/smoke_plugin/2.0.5/index.js`, {
+      icon: brokenIcon,
+      seedRecent: true
+    })
+    let session = null
+    try {
+      session = await connect(await waitForTarget())
+      await session.evaluate('window.toolzen.holdWindowVisible()')
+      await new Promise((r) => setTimeout(r, 1600))
+      // 按**磁贴标题**定位，不能按 src 里含 icon.png 找：
+      // 兜底生效后 src 已经换成 data URL，那个特征当场就没了（第一版探针就是这么写错的，
+      // 明明兜底成功却报「找不到」）。
+      const probe = await session.evaluate(`(() => {
+        const tile = Array.from(document.querySelectorAll('.launcher-tile'))
+          .find((el) => (el.textContent || '').includes('烟测插件'))
+        if (!tile) {
+          const titles = Array.from(document.querySelectorAll('.launcher-tile')).map((el) => (el.textContent || '').trim().slice(0, 20))
+          return { found: false, titles }
+        }
+        const img = tile.querySelector('.tile-image')
+        return {
+          found: true,
+          hasImage: Boolean(img),
+          src: img ? String(img.getAttribute('src') || '') : '',
+          failed: img ? img.dataset.iconFallback === '1' : false
+        }
+      })()`)
+      if (probe.__timeout) return { pass: false, reason: '求值超时' }
+      if (!probe.found) {
+        return { pass: false, reason: `没找到烟测插件的磁贴：${JSON.stringify(probe)}` }
+      }
+      // 兜底后 src 应变成烘焙出来的 SVG data URL，而不是那张 404 的 png。
+      const pass = probe.failed === true && probe.src.startsWith('data:image/svg+xml')
+      return {
+        pass,
+        reason: pass ? '' : `hasImage=${probe.hasImage} failed=${probe.failed} src=${String(probe.src).slice(0, 70)}`,
+        detail: `兜底标记=${probe.failed}，src 前缀=${String(probe.src).slice(0, 32)}…`
       }
     } finally {
       if (session) session.close()

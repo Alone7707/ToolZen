@@ -139,81 +139,135 @@ async function run() {
     assert(isNewerPluginVersion('2.0.0', '1.0.0'), '确有新版应 true')
   })
 
-  console.log('=== 3. 服务端旧版本清理的保留窗口 ===')
+  console.log('=== 3. 服务端：旧版本清理与稳定图标 ===')
 
   const store = await import('../server/src/store.ts')
-  // 清理函数没有导出（它是发布流程的内部步骤），所以这里对**同一套规则**做等价验证：
-  // 用真实目录跑一遍「保留 2 个版本」的筛选逻辑，断言留下的正是最新两版。
-  const { mkdtempSync, mkdirSync, rmSync, readdirSync } = await import('node:fs')
+  const { mkdtempSync, mkdirSync, rmSync, readdirSync, readFileSync, writeFileSync, existsSync } = await import('node:fs')
   const { tmpdir } = await import('node:os')
   const { join } = await import('node:path')
 
-  /**
-   * 复刻 prunePluginPackageVersions 的保留集合计算（与实现同一套排序与窗口）。
-   *
-   * 窗口只数盘上真实存在的版本：库里有而盘上没有的版本号（比如 3.0.0 已被手工删掉）
-   * 不该占用名额，否则会连盘上仅有的两个版本都删掉一个。
-   */
-  function retainedVersions(versions, keepVersions, window = 2) {
-    const keep = new Set(keepVersions)
-    const ordered = [...versions].sort((l, r) => comparePluginVersions(r, l))
-    let retainedFromDisk = 0
-    for (const v of ordered) {
-      if (retainedFromDisk >= window) break
-      keep.add(v)
-      retainedFromDisk += 1
+  // 数据目录指到临时目录，直接跑**真实实现**（getStorePackagesDir 是按 DATA_DIR 惰性求值的）。
+  // 不在测试里复刻一份筛选逻辑：复刻品和实现各改各的，两边都对不上还都显示通过。
+  const dataDir = mkdtempSync(join(tmpdir(), 'store-pkgs-'))
+  const originalDataDir = process.env.DATA_DIR
+  process.env.DATA_DIR = dataDir
+  const packagesRoot = join(dataDir, 'store-packages')
+
+  /** 造一个插件包目录：<code>/<version>/<文件...>。 */
+  function seed(code, version, files = {}) {
+    const dir = join(packagesRoot, code, version)
+    mkdirSync(dir, { recursive: true })
+    for (const [name, content] of Object.entries(files)) {
+      const target = join(dir, name)
+      mkdirSync(join(target, '..'), { recursive: true })
+      writeFileSync(target, content)
     }
-    return keep
+    return dir
   }
 
-  check('保留窗口 = 当前发布版 + 上一版', () => {
-    const keep = retainedVersions(['2.0.5', '2.0.4', '2.0.3', '2.0.2'], ['2.0.5'])
-    assert(keep.has('2.0.5'), '当前发布版必须保留')
-    assert(keep.has('2.0.4'), '上一版必须保留（给自动更新失败的用户兜底）')
-    assert(!keep.has('2.0.3'), '2.0.3 应被清理')
-    assert(!keep.has('2.0.2'), '2.0.2 应被清理')
+  /** 造一个包内图标文件的二进制内容（内容不重要，只验存在性与搬运）。 */
+  const FAKE_PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+
+  check('清理只删版本目录，保留窗口 = 当前版 + 上一版', () => {
+    const code = 'prune_basic'
+    for (const v of ['2.0.2', '2.0.3', '2.0.4', '2.0.5']) seed(code, v, { 'index.js': 'x' })
+    const pruned = store.prunePluginPackageVersions(code, ['2.0.5'])
+    const left = readdirSync(join(packagesRoot, code)).sort()
+    assert(JSON.stringify(left) === JSON.stringify(['2.0.4', '2.0.5']), `应只剩 2.0.4 与 2.0.5，实际 ${JSON.stringify(left)}`)
+    assert(pruned.length === 2, `应清理 2 个版本，实际 ${pruned.length}`)
   })
 
-  check('按数值排序，不是按目录时间（重传旧版本不挤掉新版）', () => {
-    // 场景：管理员重新上传了 1.9.0（目录 mtime 变成最新），此时新版 1.10.0 不该被挤掉。
-    const keep = retainedVersions(['1.9.0', '1.10.0', '1.8.0'], ['1.10.0'])
-    assert(keep.has('1.10.0'), '1.10.0 是当前版，必须保留')
-    assert(keep.has('1.9.0'), '1.9.0 应是「上一版」而被保留（数值上 1.9.0 < 1.10.0）')
-    assert(!keep.has('1.8.0'), '1.8.0 应被清理')
+  check('按版本号数值排序，不是按目录时间', () => {
+    // 重传一个旧版本会把它的目录 mtime 刷成最新；若按时间排，1.9.0 会被当成「新版」，
+    // 于是把真正的 1.10.0 挤掉。这里把 1.8.0 放在最后创建（mtime 最新）来复现这个陷阱。
+    const code = 'prune_numeric'
+    seed(code, '1.10.0', { 'index.js': 'x' })
+    seed(code, '1.9.0', { 'index.js': 'x' })
+    seed(code, '1.8.0', { 'index.js': 'x' })
+    store.prunePluginPackageVersions(code, ['1.10.0'])
+    const left = readdirSync(join(packagesRoot, code)).sort()
+    assert(left.includes('1.10.0'), '1.10.0 是当前版，必须保留')
+    assert(left.includes('1.9.0'), '1.9.0 应是「上一版」而被保留')
+    assert(!left.includes('1.8.0'), '1.8.0 应被清理')
   })
 
-  check('当前发布版不在目录里时也保留窗口内的最新版', () => {
-    // 极端情况：库里写着 3.0.0 但盘上没有（手工删过）。不能因此把 2.0.5 也删光。
-    const keep = retainedVersions(['2.0.5', '2.0.4'], ['3.0.0'])
-    assert(keep.has('2.0.5'), '应保留盘上最新的')
-    assert(keep.has('2.0.4'), '应保留盘上第二新的')
+  check('当前发布版不在盘上时，保留盘上最新的两个（曾经的写错点）', () => {
+    // 曾经的实现拿 keep.size 计数：库里有而盘上没有的 3.0.0 会白占一个名额，
+    // 于是盘上只剩 2.0.5 与 2.0.4 时会删掉 2.0.4——正好把用户打挂。
+    const code = 'prune_missing_published'
+    seed(code, '2.0.5', { 'index.js': 'x' })
+    seed(code, '2.0.4', { 'index.js': 'x' })
+    store.prunePluginPackageVersions(code, ['3.0.0'])
+    const left = readdirSync(join(packagesRoot, code)).sort()
+    assert(JSON.stringify(left) === JSON.stringify(['2.0.4', '2.0.5']), `盘上两个都该留着，实际 ${JSON.stringify(left)}`)
   })
 
-  check('只有一个版本时不删任何东西', () => {
-    const keep = retainedVersions(['1.0.0'], ['1.0.0'])
-    assert(keep.has('1.0.0'), '唯一版本必须保留')
-    assert(keep.size === 1, '不该多出别的')
+  check('稳定图标：复制到版本目录外，返回稳定地址', () => {
+    const code = 'icon_basic'
+    seed(code, '2.0.5', { 'icon.png': FAKE_PNG })
+    const stable = store.publishStablePluginIcon(code, '2.0.5', `/store-packages/${code}/2.0.5/icon.png`)
+    assert(stable === `/store-packages/${code}/icon.png`, `应返回稳定地址，实际 ${stable}`)
+    assert(existsSync(join(packagesRoot, code, 'icon.png')), '稳定图标文件应已落盘')
   })
 
-  check('真实目录上跑一遍：只留最新两个', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'prune-'))
-    try {
-      for (const v of ['1.0.0', '1.1.0', '1.2.0', '1.3.0']) mkdirSync(join(dir, v))
-      const entries = readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name)
-      const keep = retainedVersions(entries, ['1.3.0'])
-      for (const v of entries) {
-        if (!keep.has(v)) rmSync(join(dir, v), { recursive: true, force: true })
-      }
-      const left = readdirSync(dir).sort()
-      assert(JSON.stringify(left) === JSON.stringify(['1.2.0', '1.3.0']), `应只剩 1.2.0 与 1.3.0，实际 ${JSON.stringify(left)}`)
-    } finally {
-      rmSync(dir, { recursive: true, force: true })
+  check('★ 清理旧版本之后，稳定图标仍然可服务（这就是裂图的根因）', () => {
+    // 完整走一遍真实时序：用户装的是 2.0.3（图标按版本路径存进客户端）→ 发布 2.0.5 →
+    // 清理把 2.0.3 目录删掉（保留窗口是 2：2.0.5 与 2.0.4 留下）→
+    // 客户端本地存的 2.0.3 图标地址失效；稳定地址必须还在。
+    const code = 'icon_survives_prune'
+    seed(code, '2.0.3', { 'icon.png': FAKE_PNG, 'index.js': 'x' })
+    seed(code, '2.0.4', { 'icon.png': FAKE_PNG, 'index.js': 'x' })
+    seed(code, '2.0.5', { 'icon.png': FAKE_PNG, 'index.js': 'x', 'manifest.json': '{}' })
+    const stable = store.publishStablePluginIcon(code, '2.0.5', `/store-packages/${code}/2.0.5/icon.png`)
+    assert(stable, '应产出稳定地址')
+    store.prunePluginPackageVersions(code, ['2.0.5'])
+    // 2.0.3 已超出保留窗口，被清理——老客户端存的正是它的图标地址。
+    assert(!existsSync(join(packagesRoot, code, '2.0.3')), '2.0.3 版本目录应已被清理')
+    // 但稳定图标必须还在：它放在版本目录之外，清理碰不到。
+    assert(existsSync(join(packagesRoot, code, 'icon.png')), '稳定图标不该被清理掉')
+    assert(readFileSync(join(packagesRoot, code, 'icon.png')).equals(FAKE_PNG), '稳定图标内容应与源图一致')
+  })
+
+  check('非包内图标（外链 / 站内路径 / 字符图标）不复制', () => {
+    const code = 'icon_passthrough'
+    seed(code, '1.0.0', { 'index.js': 'x' })
+    for (const value of [
+      'https://cdn.example.com/logo.png',
+      '/store-packages/other/1.0.0/logo.png',
+      '🎨',
+      ''
+    ]) {
+      const stable = store.publishStablePluginIcon(code, '1.0.0', value)
+      assert(stable === '', `「${value}」不该被复制，实际返回 ${stable}`)
     }
+    assert(!existsSync(join(packagesRoot, code, 'icon.png')), '不该凭空造出稳定图标')
   })
 
-  check('服务端确实导出了清理相关能力（发布流程已接上）', () => {
-    // 清理函数本身不导出，但它的依赖（readdirSync）与调用点必须在 store 模块里。
-    // 这里只做一次「没被误删」的存在性检查，防止将来重构把整段摘掉。
+  check('包内图标不存在时不复制（避免指向一个空文件）', () => {
+    const code = 'icon_missing'
+    seed(code, '1.0.0', { 'index.js': 'x' })
+    const stable = store.publishStablePluginIcon(code, '1.0.0', `/store-packages/${code}/1.0.0/nope.png`)
+    assert(stable === '', '源文件不存在时不该产出稳定地址')
+  })
+
+  check('拒绝借 .. 跳出版本目录', () => {
+    const code = 'icon_traversal'
+    seed(code, '1.0.0', { 'index.js': 'x' })
+    const stable = store.publishStablePluginIcon(code, '1.0.0', `/store-packages/${code}/1.0.0/../../../secret.png`)
+    assert(stable === '', '含 .. 的路径必须拒绝')
+  })
+
+  check('清理对不存在的插件编码不炸', () => {
+    const pruned = store.prunePluginPackageVersions('never_uploaded', ['1.0.0'])
+    assert(Array.isArray(pruned) && pruned.length === 0, '应回空数组')
+  })
+
+  // 还原环境变量，避免影响后续（同一进程内其它用例）。
+  if (originalDataDir === undefined) delete process.env.DATA_DIR
+  else process.env.DATA_DIR = originalDataDir
+  rmSync(dataDir, { recursive: true, force: true })
+
+  check('store 模块仍可加载（重构没把发布流程整段摘掉）', () => {
     assert(typeof store.validateStoreManifest === 'function', 'store 模块应仍可加载')
   })
 

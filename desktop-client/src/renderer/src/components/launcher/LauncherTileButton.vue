@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import type { LauncherLayout, LauncherTile, SearchResult } from '../../types/ui'
 import { getLauncherIcon, getLauncherTone } from '../../utils/launcher'
+import { applyPluginIconFallback } from '../../utils/pluginIcon'
 
 const props = defineProps<{
   tile?: LauncherTile
@@ -72,7 +73,10 @@ const tooltip = computed(() => {
     @dragstart="emit('drag-start', $event)"
     @dragend="emit('drag-end')"
   >
-    <img v-if="iconUrl" class="tile-image" :src="iconUrl" alt="" draggable="false" decoding="async" />
+    <!-- 加载失败要兜底：插件图标存的是安装那一刻的版本路径，服务端清理旧版本后那张图会 404。
+         没有这个 @error，用户看到的就是一张裂图，而且他对此无能为力。 -->
+    <img v-if="iconUrl" class="tile-image" :src="iconUrl" alt="" draggable="false" decoding="async"
+      @error="applyPluginIconFallback($event, title, tone)" />
     <span v-else class="tile-icon" :class="tone">{{ letterIcon }}</span>
     <strong>{{ title }}</strong>
     <span v-if="listDetail" class="tile-list-detail">{{ listDetail }}</span>
