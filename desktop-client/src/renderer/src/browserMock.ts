@@ -65,7 +65,7 @@ const initialData: AppData = {
     autoUpdate: true,
     floatBallEnabled: true,
     floatBallAutoStart: true,
-    apiBaseUrl: 'http://localhost:4392',
+    apiBaseUrl: 'http://localhost:15192',
     syncEnabled: false,
     serverToken: '',
     webdavUrl: '',

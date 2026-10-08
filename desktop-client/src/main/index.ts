@@ -556,8 +556,12 @@ const builtinPluginCodes = new Set(['encoding_assistant', 'json_toolbox', 'color
 // 随客户端交付并允许保留的官方内置插件编码。
 const removedBuiltinPluginCodes = new Set(['json_formatter', 'base64_tool', 'url_codec', 'timestamp_converter', 'qrcode_generator', 'text_tool', 'calculator'])
 // 已删除的旧版内置插件编码。
-const devApiBaseUrl = 'http://localhost:4392'
+const devApiBaseUrl = 'http://localhost:15192'
 // 开发环境的内置服务端地址：连本机 pnpm dev:server。
+// 端口选在 15000 以上而不是随手挑个四位数：本机 MaxUserPort=15000，动态端口范围被压成
+// 1024-15000，Hyper-V/winnat 就在这段里按一百个端口一块地动态预留。原来的 4392 被 4314-4413
+// 整块吞掉，绑定时报 EACCES（不是被占用，是系统拒绝绑定），而且这份预留每次重启还会漂移。
+// 放到动态范围之外就不会再被预留，实测 15192 与相邻端口都能正常绑定。
 const prodApiBaseUrl = 'https://api.toolzen.top'
 // 生产环境的内置服务端地址：连线上部署。
 const builtinApiBaseUrls = new Set([
@@ -568,6 +572,10 @@ const builtinApiBaseUrls = new Set([
   'http://toolzen.top',
   'http://www.toolzen.top',
   'https://tools.770733914.xyz',
+  'http://127.0.0.1:15192',
+  // 下面两个是旧端口 4392 的历史形态，必须留着：老 userData 里存的是它们，
+  // 落在集合里才会被当成「用户没自定义过」重新解析到新端口，否则会一直连不上的旧地址。
+  'http://localhost:4392',
   'http://127.0.0.1:4392',
   'http://127.0.0.1:3000',
   'http://192.3.90.246:3000',
@@ -831,7 +839,7 @@ type DonationCacheFile = {
   /**
    * 这份缓存是问哪台服务端要来的。
    *
-   * 同一份 userData 会被开发态与安装版共用，而内置地址在两边解析出来的默认值不同（开发态连本机 4392、
+   * 同一份 userData 会被开发态与安装版共用，而内置地址在两边解析出来的默认值不同（开发态连本机 15192、
    * 安装版连线上）。开发态取回的「本机服务端没开打赏」若被安装版当成自己的答案，线上明明开着也照样没有入口。
    */
   baseUrl: string

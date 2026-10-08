@@ -263,7 +263,7 @@ const isRecordingShortcut = ref(false)
 // 快捷键录制状态。
 const shortcutRecordingTarget = ref<'app' | 'color_picker'>('app')
 // 这次录的是谁的快捷键：应用自己的呼出键（app），还是取色面板的全局取色快捷键。
-const settings = reactive<Settings>({ shortcut: getPlatformDefaultShortcut(), colorPickerShortcut: '', theme: 'system', titleBarStyle: 'win', launcherLayout: 'grid', searchHistoryEnabled: true, maxSearchHistory: 100, opacity: 96, sessionResetSeconds: 30, autoLaunch: false, autoUpdate: true, floatBallEnabled: true, floatBallAutoStart: true, apiBaseUrl: import.meta.env.DEV ? 'http://localhost:4392' : 'https://api.toolzen.top', syncEnabled: false, serverToken: '', webdavUrl: '', webdavUsername: '', webdavPassword: '', webdavRemotePath: '/ToolZen/backups' })
+const settings = reactive<Settings>({ shortcut: getPlatformDefaultShortcut(), colorPickerShortcut: '', theme: 'system', titleBarStyle: 'win', launcherLayout: 'grid', searchHistoryEnabled: true, maxSearchHistory: 100, opacity: 96, sessionResetSeconds: 30, autoLaunch: false, autoUpdate: true, floatBallEnabled: true, floatBallAutoStart: true, apiBaseUrl: import.meta.env.DEV ? 'http://localhost:15192' : 'https://api.toolzen.top', syncEnabled: false, serverToken: '', webdavUrl: '', webdavUsername: '', webdavPassword: '', webdavRemotePath: '/ToolZen/backups' })
 // 应用设置。首屏占位值，主进程 loadData 后会被真实设置覆盖，这里也按环境区分免得闪一下错地址。
 const defaultTitleBarStyle = ref<'mac' | 'win'>('win')
 // 本机平台默认的标题栏风格。标题栏风格没有「跟随系统」这一档，恢复默认与选项标注都得靠它。

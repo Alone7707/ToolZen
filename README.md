@@ -22,7 +22,9 @@ pnpm dev:server
 pnpm admin:dev
 ```
 
-服务端默认地址：`http://localhost:3000`。桌面端开发环境默认连接 `http://localhost:4392`，打包版默认连接 `https://api.toolzen.top`，可通过 `TOOLZEN_API_BASE_URL` 覆盖。
+服务端默认地址：`http://localhost:3000`。桌面端开发环境默认连接 `http://localhost:15192`，打包版默认连接 `https://api.toolzen.top`，可通过 `TOOLZEN_API_BASE_URL` 覆盖。
+
+开发端口刻意选在 15000 以上：Windows 的动态端口范围（受 `MaxUserPort` 影响）里会被 Hyper-V/winnat 按块预留，落在其中的端口绑定时报 `EACCES: permission denied` 而不是「已被占用」，且预留范围每次重启还会漂移。用 `netsh interface ipv4 show excludedportrange protocol=tcp` 可以复查当前被预留的区间。
 
 官网与后台在 `server/admin-frontend/` 中共用一个 Vue SPA：`/`、`/plugins`、`/download` 为官网，`/admin` 为后台，数据统一通过 API 获取。前后端分开部署时设置 `VITE_API_BASE_URL`。
 

@@ -4,9 +4,14 @@ import vue from '@vitejs/plugin-vue'
 
 const rootPath = __dirname
 // 项目根目录路径。
-const rendererDevPort = 4390
-// 避开 Windows 系统保留范围的渲染进程开发端口。
-// 该保留范围每次重启后可能漂移，可用 netsh interface ipv4 show excludedportrange protocol=tcp 复查。
+const rendererDevPort = 15471
+// 渲染进程开发端口，刻意选在动态端口范围之外。
+// 原来的 4390 当年也标着「避开系统保留范围」，后来仍被 Hyper-V/winnat 的动态预留吞掉
+// （本机实测落进 4314-4413，与隔壁 4392 同一块），启动时报 EACCES: permission denied —— 
+// 那不是端口被占用，是系统拒绝绑定。根因是本机 MaxUserPort=15000 把动态端口范围压成了
+// 1024-15000，而预留只发生在这段区间里，所以这段里的号无论挑得多空都只是拖时间。
+// 15471 在 15000 以上，不会被预留。哪天又起不来，用下面这条复查当前区间：
+//   netsh interface ipv4 show excludedportrange protocol=tcp
 
 export default defineConfig({
   main: {
