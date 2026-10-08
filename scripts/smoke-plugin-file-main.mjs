@@ -91,16 +91,28 @@ run()
     const result = status.pluginFileApiSmoke
     // 本趟的插件网络代理烟测结果。
     const network = status.pluginNetworkFetchSmoke
+    // 本趟的开机自启路径判定结果。
+    const autoLaunch = status.autoLaunchPathSmoke
     stop(child)
     try {
       if (result) console.log('pluginFileApiSmoke: ' + JSON.stringify(result))
       if (network) console.log('pluginNetworkFetchSmoke: ' + JSON.stringify(network))
+      if (autoLaunch) console.log('autoLaunchPathSmoke: ' + JSON.stringify(autoLaunch))
       assert(result, '状态行里没有 pluginFileApiSmoke（主进程烟测没被调用？）：' + JSON.stringify(Object.keys(status)))
       assert(result.passed === true, '插件文件能力烟测没通过：' + JSON.stringify(result))
       assert(network, '状态行里没有 pluginNetworkFetchSmoke：' + JSON.stringify(Object.keys(status)))
       assert(network.passed === true, '插件网络代理烟测没通过：' + JSON.stringify(network))
+      /*
+       * 开机自启路径判定。
+       *
+       * 单独断言它，是因为它只在 Linux 上才暴露错误，而 CI 的 Linux job 只打包、不跑这套
+       * 桌面烟测——漏了这条，「AppImage 下写了临时挂载点」这种静默失效就没有任何一道闸。
+       */
+      assert(autoLaunch, '状态行里没有 autoLaunchPathSmoke：' + JSON.stringify(Object.keys(status)))
+      assert(autoLaunch.passed === true, '开机自启路径判定没通过：' + JSON.stringify(autoLaunch.failed))
       console.log('  ✅ 解析 / 授权 / 扫描 / 重命名判定通过' + (result.clipboardRead === 'passed' ? '，真剪贴板读取也通过' : '（剪贴板真读：' + result.clipboardRead + '）'))
       console.log('  ✅ 网络代理：头部先回 / 分块流式 / 中断 / 协议护栏 / 坏头不连累鉴权头 通过')
+      console.log('  ✅ 开机自启路径：AppImage 取 APPIMAGE（不取临时挂载点）、deb 与 Win/macOS 退回 execPath 通过')
       console.log('\nplugin file api（主进程）: 验证通过')
     } catch (error) {
       console.error('\n  ❌ ' + (error instanceof Error ? error.message : String(error)))

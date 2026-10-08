@@ -8806,6 +8806,48 @@ async function measurePluginFrame(): Promise<Record<string, unknown>> {
 }
 
 /**
+ * 开机自启可执行路径判定的烟测（纯逻辑，不依赖真的跑在 Linux 上）。
+ *
+ * 这条判定只在 Linux 上才暴露错误，而 CI 的 Linux job 只负责打包、不跑这套桌面烟测，
+ * 所以必须在纯函数这一层钉住：把 process.platform 当成入参，就能在 Windows / macOS 上
+ * 验「Linux + AppImage」这条最要紧的分支。
+ *
+ * 要防的正是那个静默失效：AppImage 自挂载后 execPath 是 /tmp/.mount_xxx 下的临时路径，
+ * 拿它写进 ~/.config/autostart/toolzen.desktop，下次开机那条路径早没了——
+ * 用户看到「勾了开机启动却没生效」，而设置页读回来还是「已启用」。
+ */
+function runAutoLaunchPathSmoke(): Record<string, unknown> {
+  const execPath = '/tmp/.mount_ToolZenAb12/usr/bin/toolzen'
+  // AppImage 自挂载后的 execPath（临时挂载点）。
+  const realAppImage = '/home/me/Applications/ToolZen-1.2.3-x86_64.AppImage'
+  // 用户磁盘上那份真实文件。
+  const cases: Array<{ label: string; input: { platform: string; appImagePath: string; execPath: string }; expected: string }> = [
+    // 核心用例：Linux + AppImage，必须取 APPIMAGE。
+    { label: 'linux-appimage', input: { platform: 'linux', appImagePath: realAppImage, execPath }, expected: realAppImage },
+    // deb 安装（无 APPIMAGE）：execPath 就是真实路径，保持原样。
+    { label: 'linux-deb', input: { platform: 'linux', appImagePath: '', execPath: '/opt/ToolZen/toolzen' }, expected: '/opt/ToolZen/toolzen' },
+    // Linux 但 APPIMAGE 是相对路径：不可信，退回 execPath（相对路径写进 Exec= 会让启动项失效）。
+    { label: 'linux-relative-appimage', input: { platform: 'linux', appImagePath: 'ToolZen.AppImage', execPath }, expected: execPath },
+    // Linux 但 APPIMAGE 只有空白：同上。
+    { label: 'linux-blank-appimage', input: { platform: 'linux', appImagePath: '   ', execPath }, expected: execPath },
+    // Windows / macOS 上不该被 APPIMAGE 影响（那些平台上它本来也不会被设置）。
+    { label: 'win32-ignores-appimage', input: { platform: 'win32', appImagePath: realAppImage, execPath: 'C:\\Program Files\\ToolZen\\ToolZen.exe' }, expected: 'C:\\Program Files\\ToolZen\\ToolZen.exe' },
+    { label: 'darwin-ignores-appimage', input: { platform: 'darwin', appImagePath: realAppImage, execPath: '/Applications/ToolZen.app/Contents/MacOS/ToolZen' }, expected: '/Applications/ToolZen.app/Contents/MacOS/ToolZen' }
+  ]
+  const checks: Record<string, boolean> = {}
+  // 逐项结果。
+  const failed: string[] = []
+  // 没通过的用例名。
+  for (const item of cases) {
+    const actual = resolveAutoLaunchExecutablePath(item.input)
+    const ok = actual === item.expected
+    checks[item.label] = ok
+    if (!ok) failed.push(`${item.label}（期望 ${item.expected}，实际 ${actual}）`)
+  }
+  return { passed: failed.length === 0, failed, checks }
+}
+
+/**
  * 验证应用启动成功后主窗口自动隐藏。
  */
 async function runApplicationLaunchHideSmoke(): Promise<boolean> {
@@ -10114,6 +10156,8 @@ async function emitSmokeStatus(): Promise<void> {
   const lanFileApiVerify = process.env.TOOLZEN_SMOKE_LAN_VERIFY === '1' ? await runLanFileApiVerify() : undefined
   // 插件页尺寸实测（只在显式要求时跑）。
   const pluginFrameMeasure = process.env.TOOLZEN_SMOKE_MEASURE_FRAME === '1' ? await measurePluginFrame() : undefined
+  // 开机自启路径判定（纯逻辑，每次都跑：它便宜，而且错一次就是静默失效）。
+  const autoLaunchPathSmoke = runAutoLaunchPathSmoke()
   const shortcutClipboardSearchSmoke = await runShortcutClipboardSearchSmoke()
   const shortcutClipboardImageHintSmoke = await runShortcutClipboardImageHintSmoke()
   const pluginActiveWindowSmoke = await runPluginActiveWindowSmoke()
@@ -10190,7 +10234,7 @@ async function emitSmokeStatus(): Promise<void> {
   const applicationIconSize = nativeImage.createFromPath(applicationIconPath).getSize()
   // 打包运行时实际解出的应用图标尺寸。图标资源没进 files 白名单、或者导出成了 Electron 解不了的
   // 格式时，这里会是 0×0——那时任务栏和托盘都会退回宿主 exe 的图标，界面上看不出报错。
-  const status = { appUserModelId: process.platform === 'win32' ? applicationUserModelId : '', applicationIconSize, windowVisible: isMainWindowPresented(), windowBounds, windowVerticalCenterOffset, windowTopOffset, expectedWindowTopOffset, taskbarHidden: mainWindowSkipsTaskbar, configuredShortcut, windowToggleSmoke, shortcutClipboardSearchSmoke, shortcutClipboardImageHintSmoke, pluginActiveWindowSmoke, pluginShortcutSmoke, pluginFileApiSmoke, pluginNetworkFetchSmoke, hostScreenCaptureSmoke, pluginFloatWindowSmoke, regionOverlaySmoke, colorPickerShortcutSmoke, pluginFixedHeightSmoke, applicationLaunchHideSmoke, windowRecallAfterBlurSmoke, trayClickToggleSmoke, floatBallSmoke, nativeDialogVisibilitySmoke, restoreVisibilitySmoke, updateDialogVisibilitySmoke, updateVisibilityHandoffSmoke, trayReady: Boolean(tray), trayMenuLabels, shortcutRegistered, applicationCount: applications.length, applicationIconCount, qqApplicationCount, qqApplicationIconCount, qqApplicationPngIconCount, uninstallApplicationCount, rendererSmoke, localDataSmoke, lanFileApiVerify, pluginFrameMeasure }
+  const status = { appUserModelId: process.platform === 'win32' ? applicationUserModelId : '', applicationIconSize, windowVisible: isMainWindowPresented(), windowBounds, windowVerticalCenterOffset, windowTopOffset, expectedWindowTopOffset, taskbarHidden: mainWindowSkipsTaskbar, configuredShortcut, windowToggleSmoke, shortcutClipboardSearchSmoke, shortcutClipboardImageHintSmoke, pluginActiveWindowSmoke, pluginShortcutSmoke, pluginFileApiSmoke, pluginNetworkFetchSmoke, hostScreenCaptureSmoke, pluginFloatWindowSmoke, regionOverlaySmoke, colorPickerShortcutSmoke, pluginFixedHeightSmoke, applicationLaunchHideSmoke, windowRecallAfterBlurSmoke, trayClickToggleSmoke, floatBallSmoke, nativeDialogVisibilitySmoke, restoreVisibilitySmoke, updateDialogVisibilitySmoke, updateVisibilityHandoffSmoke, trayReady: Boolean(tray), trayMenuLabels, shortcutRegistered, applicationCount: applications.length, applicationIconCount, qqApplicationCount, qqApplicationIconCount, qqApplicationPngIconCount, uninstallApplicationCount, rendererSmoke, localDataSmoke, lanFileApiVerify, pluginFrameMeasure, autoLaunchPathSmoke }
   // 桌面烟测状态。
   const serializedStatus = JSON.stringify(status)
   // 序列化后的烟测状态。
@@ -10695,10 +10739,41 @@ async function getRendererSmokeStatus(applicationSearchTerm: string): Promise<Re
   `) as Promise<RendererSmokeStatus>
 }
 /**
+ * 决定开机自启该写哪个可执行文件路径（纯函数，便于烟测直接验）。
+ *
+ * **AppImage 下必须用 APPIMAGE 而不是 execPath。**
+ *
+ * AppImage 运行时是「自挂载」的：它把自身解到一个临时目录（`/tmp/.mount_ToolZenXXXX`），
+ * 再从那里启动。于是 `process.execPath` 指向那个挂载点里的可执行文件，而**真实文件路径
+ * 只在 APPIMAGE 环境变量里**（这与本文件 cleanupApplicationUpdateDirectory 的注释是同一件事）。
+ *
+ * 拿 execPath 去写开机自启的后果是静默失效：`~/.config/autostart/toolzen.desktop` 里
+ * 记下 `/tmp/.mount_ToolZenXXXX/...`，下次开机那个挂载点早没了，桌面环境静默跳过这条——
+ * 用户只会觉得「勾了开机启动但没生效」，而设置页读回来还是「已启用」。
+ *
+ * 非 AppImage 的 Linux 形态（deb 装到 /opt、解压目录）没有这层挂载，execPath 就是真实路径；
+ * Windows / macOS 同理，所以只有「Linux + 有 APPIMAGE」时才覆盖。
+ *
+ * 拆成纯函数是因为它没法在非 Linux 上端到端跑（process.platform 改不了），
+ * 而这条判定的错误恰恰只在 Linux 上才暴露——把决策摊出来才验得了。
+ */
+function resolveAutoLaunchExecutablePath(options: { platform: string; appImagePath: string; execPath: string }): string {
+  const appImagePath = options.appImagePath.trim()
+  // 必须是绝对路径才认：APPIMAGE 在某些启动方式下可能是相对路径或空串，
+  // 那种值写进 .desktop 的 Exec= 反而会让整条启动项失效。
+  if (options.platform === 'linux' && appImagePath && isAbsolute(appImagePath)) return appImagePath
+  return options.execPath
+}
+
+/**
  * 获取当前平台开机启动可执行路径。
  */
 function getAutoLaunchExecutablePath(): string {
-  return process.execPath
+  return resolveAutoLaunchExecutablePath({
+    platform: process.platform,
+    appImagePath: process.env.APPIMAGE || '',
+    execPath: process.execPath
+  })
 }
 
 /**

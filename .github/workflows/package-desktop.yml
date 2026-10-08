@@ -204,11 +204,23 @@ jobs:
             desktop-client/release/ToolZen-Setup-*.exe
             desktop-client/release/ToolZen-*.dmg
             desktop-client/release/ToolZen-*.AppImage
+            desktop-client/release/ToolZen-*.deb
             desktop-client/release/install-unsigned-macos.sh
           )
           # 逐个确认文件真的在，别指望 nullglob：它只清理「没匹配上的通配符」，
           # 而 install-unsigned-macos.sh 是字面路径，不含通配符就照原样留在数组里，
           # 于是 Windows / Linux 的 job 会把一个不存在的文件交给 gh，上传直接失败。
+          #
+          # 四条通配符都按「ToolZen-<版本>-<架构>.<扩展名>」写，这是 package.json 里
+          # 各平台 artifactName 的统一形状。**别照抄 electron-builder 的默认命名**：
+          # 它给 deb 的默认是 ${name}_${version}_${arch}.deb（下划线），我们已经在
+          # build.deb.artifactName 里显式覆盖成连字符了。
+          #
+          # 另外注意 ${arch} 在各平台展开成不同的串（builder-util 的 getArtifactArchName）：
+          # deb 是 amd64，AppImage 是 x86_64，arm64 两边都是 arm64。所以真实文件名长这样：
+          #   ToolZen-<版本>-amd64.deb
+          #   ToolZen-<版本>-x86_64.AppImage
+          # 通配符里**不要**写死 x64/amd64，否则换个架构打包就漏传。
           files=()
           for f in "${candidates[@]}"; do
             if [ -f "$f" ]; then files+=("$f"); fi

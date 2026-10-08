@@ -52,7 +52,49 @@ pnpm package
 ToolZen-Setup-<version>-<arch>.exe
 ToolZen-<version>-<arch>.dmg
 ToolZen-<version>-<arch>.AppImage
+ToolZen-<version>-<arch>.deb
 ```
+
+## Linux 安装
+
+官网 Linux 标签页给的是 **`.deb` 安装包**（AppImage 也随 Release 一起产出，但不在官网主推）。
+
+```bash
+sudo dpkg -i ToolZen-<version>-amd64.deb
+# 依赖没装全时补一下
+sudo apt-get install -f
+```
+
+装完在应用菜单里能找到（图标、`.desktop` 项与 `StartupWMClass` 关联都由包自动登记），
+`sudo apt remove toolzen` 卸载。
+
+也可以直接装 GitHub Release 页上挂着的 `.AppImage`（免安装，`chmod +x` 后直接运行）：
+
+```bash
+chmod +x ToolZen-<version>-x86_64.AppImage
+./ToolZen-<version>-x86_64.AppImage
+```
+
+> **Linux 的自动更新是「下载 + 手动装」，不是原地升级。**
+>
+> deb 装到 `/opt`，替换文件要提权，没法像 AppImage 那样把正在运行的自己换掉。所以客户端
+> 在 Linux 上走的是「下载安装包 → 交给系统安装器打开」这条路（见
+> `launchApplicationInstaller`），用户要确认一次并输入密码。
+>
+> 官网那一个下载位只可能给**一个**文件：服务端对「一个平台 + 一个架构」只保留一条最新发布记录
+> （`app_releases` 上 `(platform, arch) WHERE is_latest = 1` 是唯一索引），下载页也按
+> `平台:架构` 建索引、只渲染一个按钮。**所以 deb 与 AppImage 不能同时在官网上并列。**
+> 当前选择是把 Linux 的最新版本指到 `.deb`，AppImage 作为 Release 上的备选。
+>
+> ⚠️ 由此带来一个已知的粗糙处：如果用户装的是 AppImage、而官网最新版是 deb，
+> 自动更新会推给他一个 deb 包——**装下去会变成两份安装**。别混用两种形态。
+
+Ubuntu 上跑 AppImage 常遇到的两个问题（deb 不受影响）：
+
+- 缺 FUSE 2：Ubuntu 22.04 装 `sudo apt install libfuse2`，24.04 装 `libfuse2t64`；
+- 24.04 的 AppArmor 会限制非特权用户命名空间，报 `SUID sandbox helper binary` 时
+  用 `--no-sandbox` 临时绕过（deb 包不受影响：它装的是 `/opt` 下的完整安装，
+  且安装脚本会按内核是否支持 user namespace 自动决定 `chrome-sandbox` 的权限位）。
 
 ## Docker
 

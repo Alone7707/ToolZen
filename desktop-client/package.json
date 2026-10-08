@@ -3,6 +3,8 @@
   "version": "0.0.32",
   "description": "Personal desktop productivity toolbox",
   "author": "ToolZen",
+  "homepage": "https://toolzen.top/",
+  "desktopName": "toolzen.desktop",
   "private": true,
   "main": "out/main/index.js",
   "scripts": {
@@ -73,10 +75,29 @@
     "linux": {
       "icon": "build/icon.png",
       "target": [
-        "AppImage"
+        "AppImage",
+        "deb"
       ],
       "artifactName": "ToolZen-${version}-${arch}.${ext}",
-      "category": "Utility"
+      "category": "Utility",
+      "synopsis": "桌面效率工具：本地应用搜索、快捷入口与插件商店",
+      "description": "ToolZen 是基于 Electron 与 Vue 3 的桌面效率工具箱：搜索本机应用与文件、一键快捷入口、插件商店，并支持局域网文件传输等插件能力。",
+      "maintainer": "ToolZen <770733914@qq.com>",
+      "executableName": "toolzen",
+      "syncDesktopName": true,
+      "desktop": {
+        "entry": {
+          "Name": "ToolZen",
+          "Comment": "桌面效率工具",
+          "Categories": "Utility;",
+          "Keywords": "toolbox;launcher;productivity;插件;效率;"
+        }
+      }
+    },
+    "deb": {
+      "priority": "optional",
+      "artifactName": "ToolZen-${version}-${arch}.${ext}",
+      "packageName": "toolzen"
     },
     "nsis": {
       "oneClick": false,

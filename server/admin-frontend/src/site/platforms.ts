@@ -20,7 +20,7 @@ export type PlatformDefinition = {
 export const PLATFORMS: PlatformDefinition[] = [
   { key: 'win32', name: 'Windows', requirement: '系统要求：Windows 10 1809 及以上', installer: '.exe 安装程序' },
   { key: 'darwin', name: 'macOS', requirement: '系统要求：macOS 11 及以上', installer: '.dmg 安装程序' },
-  { key: 'linux', name: 'Linux', requirement: '系统要求：Ubuntu 20.04 及以上', installer: '.AppImage 安装程序' }
+  { key: 'linux', name: 'Linux', requirement: '系统要求：Ubuntu 20.04 及以上', installer: '.deb 安装包' }
 ]
 
 /** 支持的架构，顺序即每个平台下版本行的顺序。 */
