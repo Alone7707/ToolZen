@@ -93,11 +93,14 @@ run()
     const network = status.pluginNetworkFetchSmoke
     // 本趟的开机自启路径判定结果。
     const autoLaunch = status.autoLaunchPathSmoke
+    // 本趟的图形后端选择判定结果。
+    const ozone = status.ozonePlatformSmoke
     stop(child)
     try {
       if (result) console.log('pluginFileApiSmoke: ' + JSON.stringify(result))
       if (network) console.log('pluginNetworkFetchSmoke: ' + JSON.stringify(network))
       if (autoLaunch) console.log('autoLaunchPathSmoke: ' + JSON.stringify(autoLaunch))
+      if (ozone) console.log('ozonePlatformSmoke: ' + JSON.stringify(ozone))
       assert(result, '状态行里没有 pluginFileApiSmoke（主进程烟测没被调用？）：' + JSON.stringify(Object.keys(status)))
       assert(result.passed === true, '插件文件能力烟测没通过：' + JSON.stringify(result))
       assert(network, '状态行里没有 pluginNetworkFetchSmoke：' + JSON.stringify(Object.keys(status)))
@@ -110,9 +113,18 @@ run()
        */
       assert(autoLaunch, '状态行里没有 autoLaunchPathSmoke：' + JSON.stringify(Object.keys(status)))
       assert(autoLaunch.passed === true, '开机自启路径判定没通过：' + JSON.stringify(autoLaunch.failed))
+      /*
+       * 图形后端选择判定。
+       *
+       * 与开机自启同理：判错只在 Linux 上才暴露，而 CI 的 Linux job 只打包、不跑这套桌面烟测。
+       * 漏了这条，「Ubuntu 上悬浮球拖不动」就没有任何一道闸。
+       */
+      assert(ozone, '状态行里没有 ozonePlatformSmoke：' + JSON.stringify(Object.keys(status)))
+      assert(ozone.passed === true, '图形后端选择判定没通过：' + JSON.stringify(ozone.failed))
       console.log('  ✅ 解析 / 授权 / 扫描 / 重命名判定通过' + (result.clipboardRead === 'passed' ? '，真剪贴板读取也通过' : '（剪贴板真读：' + result.clipboardRead + '）'))
       console.log('  ✅ 网络代理：头部先回 / 分块流式 / 中断 / 协议护栏 / 坏头不连累鉴权头 通过')
       console.log('  ✅ 开机自启路径：AppImage 取 APPIMAGE（不取临时挂载点）、deb 与 Win/macOS 退回 execPath 通过')
+      console.log('  ✅ 图形后端：Linux 有 X 服务时强制走 X11（Wayland 上禁用读光标与移窗）、显式指定与环境变量逃生舱通过')
       console.log('\nplugin file api（主进程）: 验证通过')
     } catch (error) {
       console.error('\n  ❌ ' + (error instanceof Error ? error.message : String(error)))

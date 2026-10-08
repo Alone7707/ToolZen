@@ -213,3 +213,33 @@ export function buildDevPluginEntryUrl(code: string, entryFile: string, revision
   // 编码后的包内入口路径。
   return `http://127.0.0.1:${serverPort}/${encodeURIComponent(code)}/${entryPath}?r=${revision || 1}`
 }
+
+/**
+ * 把清单里的图标字段解析成可以真正加载的地址。
+ *
+ * 服务端商店那条路早就有这一步（`resolvePackageIcon` 会把包内相对路径补成版本静态路径），
+ * 但本地调试这条路原先只把 `manifest.icon` 原样透传。于是清单里写 `"icon": "icon.png"`
+ * 的插件在商店里图标正常，挂到开发者专区调试时却会被当成**字符图标**渲染——
+ * 顶栏上出现「ic」两个字。同一份清单两条路表现不一致，是宿主这边的缺口。
+ *
+ * 判定口径与服务端 `isIconImagePath` 对齐：带图片扩展名、不含 `://`、不含 `..`。
+ * 命中且文件确实存在才转成静态服务地址；文件不存在就原样返回，让渲染层走字符兜底
+ * ——比留一个裂图好，作者也能一眼看出是漏把图标打进包里了。
+ */
+export function resolveDevPluginIconUrl(code: string, icon: string | undefined, directory: string): string {
+  const value = String(icon || '').trim().replace(/^\.\//, '')
+  if (!value || !serverPort) return value
+  // 外链、站内绝对路径、data URL 都不是包内路径，原样返回。
+  if (value.includes('://') || value.startsWith('/')) return value
+  if (value.includes('..')) return value
+  if (!/^[A-Za-z0-9_\-][A-Za-z0-9_\-/.]*\.(png|jpe?g|webp|gif|svg|ico)$/i.test(value)) return value
+  // 声明了包内图标却没打进包：退回原值（字符兜底），别给出一个必然 404 的地址。
+  try {
+    if (!existsSync(join(directory, value))) return value
+  } catch {
+    return value
+  }
+  const iconPath = value.split('/').map(encodeURIComponent).join('/')
+  // 编码后的包内图标路径。
+  return `http://127.0.0.1:${serverPort}/${encodeURIComponent(code)}/${iconPath}`
+}

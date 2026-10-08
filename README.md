@@ -96,6 +96,40 @@ Ubuntu 上跑 AppImage 常遇到的两个问题（deb 不受影响）：
   用 `--no-sandbox` 临时绕过（deb 包不受影响：它装的是 `/opt` 下的完整安装，
   且安装脚本会按内核是否支持 user namespace 自动决定 `chrome-sandbox` 的权限位）。
 
+## Linux 上为什么默认走 X11（XWayland）
+
+GNOME 从 Ubuntu 22.04 起默认就是 **Wayland**，而 Wayland 出于安全设计**禁止客户端读全局光标位置、
+也禁止客户端自己移动窗口**。Electron 的类型定义把这些限制写得很直白：
+
+| API | Wayland 上的行为 |
+| --- | --- |
+| `screen.getCursorScreenPoint()` | 不支持（读不到全局光标） |
+| `win.setPosition()` | 不支持 |
+| `win.setBounds()` | 与 `setSize` / `setPosition` 同限制 |
+| `win.getBounds()` | 恒返回 `{ x: 0, y: 0, ... }` |
+| `win.showInactive()` | 不支持 |
+
+而这个应用的悬浮球、悬浮图片、区域选区覆盖层、独立窗口定位**全都建立在「读光标 + 移窗口」之上**。
+在 Wayland 上表现为：悬浮球看得见、点得动，**就是拖不走**（位移恒为 0，永远越不过 4px 的拖动阈值，
+于是每次拖动都被判成单击）。区域选区、悬浮图片拖拽同理。
+
+所以客户端在 Linux 上会**自动追加 `--ozone-platform=x11`**，退回 XWayland——那条路径下上述 API 都正常。
+判定见 `resolveOzonePlatform()`：只在「Linux + `DISPLAY` 有值（说明有 X 服务）+ 用户没在命令行显式指定过」
+时才切。纯 Wayland（没装 XWayland）不切，因为切过去连窗口都建不出来。
+
+想手动控制：
+
+```bash
+# 显式指定（客户端就不再插手）
+ToolZen --ozone-platform=wayland
+
+# 或者用逃生舱环境变量
+TOOLZEN_OZONE_PLATFORM=wayland toolzen
+```
+
+代价说明：走 XWayland 会失去原生 Wayland 的一部分合成优势，分数缩放下可能略微发虚。
+但这个应用的交互模型依赖程序化窗口定位，X11 是唯一能完整工作的选择。
+
 ## Docker
 
 ```bash

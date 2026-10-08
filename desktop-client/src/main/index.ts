@@ -20,6 +20,7 @@ import {
   ensureDevPluginServer,
   getDevPluginServerPort,
   removeDevPluginRoot,
+  resolveDevPluginIconUrl,
   setDevPluginRoots
 } from './devPluginServer'
 import { createWebDavBackupArchive, downloadWebDavBackup, listWebDavBackups, readWebDavBackupArchive, testWebDavConnection, uploadWebDavBackup, type WebDavConnectionSettings } from './webdavBackup'
@@ -73,6 +74,59 @@ mkdirSync(toolZenUserDataPath, { recursive: true })
   if (!disabled.includes('WebRtcHideLocalIpsWithMdns')) {
     app.commandLine.appendSwitch('disable-features', [...disabled, 'WebRtcHideLocalIpsWithMdns'].join(','))
   }
+}
+
+/**
+ * 决定 Linux 上要不要强制走 X11（XWayland）。纯函数，便于烟测直接验。
+ *
+ * **这是「Ubuntu 上悬浮球拖不动」的根因修复。**
+ *
+ * Wayland 出于安全设计，禁止客户端「读全局光标位置」和「自己移动窗口」，
+ * Electron 自己的类型定义把这几条限制写得很直白：
+ *   - `screen.getCursorScreenPoint()` → Not supported on Wayland (Linux)
+ *   - `win.setPosition()`             → Not supported on Wayland (Linux)
+ *   - `win.setBounds()`               → 与 setSize / setPosition 同限制
+ *   - `win.getBounds()`               → 在 Wayland 上恒返回 `{ x: 0, y: 0, ... }`
+ *   - `win.showInactive()`            → Not supported on Wayland (Linux)
+ *
+ * 而本应用的悬浮球、悬浮图片、区域选区覆盖层、独立窗口定位**全都建立在
+ * 「读光标 + setBounds」之上**（单 index.ts 里就有 17 处 getCursorScreenPoint、
+ * 15 处 setBounds、39 处 getBounds）。在 Wayland 上一个都动不了。
+ *
+ * 悬浮球拖拽的表现正是这条链路的必然结果：`getCursorScreenPoint()` 拿不到真实坐标，
+ * 位移恒为 0，永远越不过 FLOAT_BALL_DRAG_THRESHOLD（4px），
+ * 于是**每一次拖动都被判成单击**——球看得见、点得动，就是拖不走。
+ * Ubuntu 22.04 起 GNOME 默认就是 Wayland，所以这在 Ubuntu 上是必踩的。
+ *
+ * Chromium 支持 `--ozone-platform=x11` 退回 XWayland，那条路径下上述 API 全部正常。
+ * 两个前提都满足才切：
+ *   1. `DISPLAY` 有值——说明这台机器上有 X 服务。没有（纯 Wayland、没装 XWayland）时
+ *      强切过去会连窗口都建不出来，比拖不动更糟，所以宁可不切；
+ *   2. 用户没在命令行显式指定过 `--ozone-platform`——显式选择优先级最高。
+ * 另外留一个逃生舱 `TOOLZEN_OZONE_PLATFORM`，便于不改代码就切回去验证。
+ */
+function resolveOzonePlatform(options: { platform: string; display: string; switchValue: string; envValue: string }): string {
+  // 只管 Linux：Windows / macOS 没有这套平台分歧。
+  if (options.platform !== 'linux') return ''
+  // 命令行显式指定过就原样尊重，不再插手。
+  if (options.switchValue.trim()) return ''
+  // 逃生舱：设了就用它（允许 x11 / wayland）。
+  const fromEnv = options.envValue.trim()
+  if (fromEnv) return fromEnv
+  // 没有 X 服务就别切：纯 Wayland 上强切会让窗口一个都建不出来。
+  if (!options.display.trim()) return ''
+  return 'x11'
+}
+
+// 与上面那条一样，必须在 app ready 之前追加：Chromium 只在初始化窗口系统时读一次。
+{
+  const ozonePlatform = resolveOzonePlatform({
+    platform: process.platform,
+    display: process.env.DISPLAY || '',
+    switchValue: app.commandLine.getSwitchValue('ozone-platform'),
+    envValue: process.env.TOOLZEN_OZONE_PLATFORM || ''
+  })
+  if (ozonePlatform) app.commandLine.appendSwitch('ozone-platform', ozonePlatform)
 }
 
 type UserRecord = { id: number; username: string; nickname: string; email?: string; avatar?: string; /** 服务端角色。个人中心据此决定显示「申请插件开发者」还是「开发者专区」。 */ role?: UserRole; createdAt: string; lastLoginAt?: string }
@@ -1929,7 +1983,8 @@ function applyDevPlugins(data: AppData): void {
       enabled: existing?.enabled ?? true,
       pluginType: 'local',
       entry: buildDevPluginEntryUrl(record.code, record.entryFile, record.revision),
-      icon: record.icon,
+      // 包内图标路径要补成静态服务地址，否则会被渲染层当成字符图标（顶栏显示「ic」）。
+      icon: resolveDevPluginIconUrl(record.code, record.icon, record.directory),
       version: record.version,
       author: existing?.author || 'Local Debug',
       permissions: record.permissions,
@@ -1946,6 +2001,8 @@ function applyDevPlugins(data: AppData): void {
 function listDevPluginStatus(data: AppData): DevPluginStatus[] {
   return (data.devPlugins || []).map((record) => ({
     ...record,
+    // 开发者专区那一栏同样要看到真图标，所以这里也要解析，不能只给入口。
+    icon: resolveDevPluginIconUrl(record.code, record.icon, record.directory),
     available: existsSync(join(record.directory, record.entryFile)),
     entryUrl: buildDevPluginEntryUrl(record.code, record.entryFile, record.revision)
   }))
@@ -8848,6 +8905,44 @@ function runAutoLaunchPathSmoke(): Record<string, unknown> {
 }
 
 /**
+ * 图形后端选择的烟测（纯逻辑，不依赖真的跑在 Linux 上）。
+ *
+ * 要防的是「Ubuntu 上悬浮球拖不动」那类回归：Wayland 禁止读全局光标、禁止程序化移动窗口，
+ * 而这个应用的悬浮球／悬浮图片／区域选区／独立窗口定位全都建立在这两件事上。
+ * 判定错一次的后果是整条交互链路静默失效（球还在、点也点得动，就是拖不走），
+ * 所以必须钉住。
+ */
+function runOzonePlatformSmoke(): Record<string, unknown> {
+  const cases: Array<{ label: string; input: { platform: string; display: string; switchValue: string; envValue: string }; expected: string }> = [
+    // 核心用例：Linux + 有 X 服务 + 没被显式指定 → 强制走 X11。
+    { label: 'linux+display->x11', input: { platform: 'linux', display: ':0', switchValue: '', envValue: '' }, expected: 'x11' },
+    // 纯 Wayland（没有 DISPLAY，即没装 XWayland）：不能切，切了连窗口都建不出来。
+    { label: 'linux-no-display', input: { platform: 'linux', display: '', switchValue: '', envValue: '' }, expected: '' },
+    { label: 'linux-blank-display', input: { platform: 'linux', display: '   ', switchValue: '', envValue: '' }, expected: '' },
+    // 命令行显式指定过：原样尊重，一个字都不加。
+    { label: 'linux-explicit-switch', input: { platform: 'linux', display: ':0', switchValue: 'wayland', envValue: '' }, expected: '' },
+    { label: 'linux-explicit-switch-x11', input: { platform: 'linux', display: ':0', switchValue: 'x11', envValue: '' }, expected: '' },
+    // 逃生舱优先级高于自动判定：设了就用它（便于不改代码切回去验证）。
+    { label: 'linux-env-override-wayland', input: { platform: 'linux', display: ':0', switchValue: '', envValue: 'wayland' }, expected: 'wayland' },
+    { label: 'linux-env-override-x11', input: { platform: 'linux', display: '', switchValue: '', envValue: 'x11' }, expected: 'x11' },
+    // 其它平台一律不插手。
+    { label: 'win32-untouched', input: { platform: 'win32', display: '', switchValue: '', envValue: '' }, expected: '' },
+    { label: 'darwin-untouched', input: { platform: 'darwin', display: ':0', switchValue: '', envValue: '' }, expected: '' }
+  ]
+  const checks: Record<string, boolean> = {}
+  // 逐项结果。
+  const failed: string[] = []
+  // 没通过的用例名。
+  for (const item of cases) {
+    const actual = resolveOzonePlatform(item.input)
+    const ok = actual === item.expected
+    checks[item.label] = ok
+    if (!ok) failed.push(`${item.label}（期望 ${JSON.stringify(item.expected)}，实际 ${JSON.stringify(actual)}）`)
+  }
+  return { passed: failed.length === 0, failed, checks }
+}
+
+/**
  * 验证应用启动成功后主窗口自动隐藏。
  */
 async function runApplicationLaunchHideSmoke(): Promise<boolean> {
@@ -10158,6 +10253,8 @@ async function emitSmokeStatus(): Promise<void> {
   const pluginFrameMeasure = process.env.TOOLZEN_SMOKE_MEASURE_FRAME === '1' ? await measurePluginFrame() : undefined
   // 开机自启路径判定（纯逻辑，每次都跑：它便宜，而且错一次就是静默失效）。
   const autoLaunchPathSmoke = runAutoLaunchPathSmoke()
+  // 图形后端选择判定（纯逻辑，同上：Wayland 上判错一次，悬浮球就再也拖不动）。
+  const ozonePlatformSmoke = runOzonePlatformSmoke()
   const shortcutClipboardSearchSmoke = await runShortcutClipboardSearchSmoke()
   const shortcutClipboardImageHintSmoke = await runShortcutClipboardImageHintSmoke()
   const pluginActiveWindowSmoke = await runPluginActiveWindowSmoke()
@@ -10234,7 +10331,7 @@ async function emitSmokeStatus(): Promise<void> {
   const applicationIconSize = nativeImage.createFromPath(applicationIconPath).getSize()
   // 打包运行时实际解出的应用图标尺寸。图标资源没进 files 白名单、或者导出成了 Electron 解不了的
   // 格式时，这里会是 0×0——那时任务栏和托盘都会退回宿主 exe 的图标，界面上看不出报错。
-  const status = { appUserModelId: process.platform === 'win32' ? applicationUserModelId : '', applicationIconSize, windowVisible: isMainWindowPresented(), windowBounds, windowVerticalCenterOffset, windowTopOffset, expectedWindowTopOffset, taskbarHidden: mainWindowSkipsTaskbar, configuredShortcut, windowToggleSmoke, shortcutClipboardSearchSmoke, shortcutClipboardImageHintSmoke, pluginActiveWindowSmoke, pluginShortcutSmoke, pluginFileApiSmoke, pluginNetworkFetchSmoke, hostScreenCaptureSmoke, pluginFloatWindowSmoke, regionOverlaySmoke, colorPickerShortcutSmoke, pluginFixedHeightSmoke, applicationLaunchHideSmoke, windowRecallAfterBlurSmoke, trayClickToggleSmoke, floatBallSmoke, nativeDialogVisibilitySmoke, restoreVisibilitySmoke, updateDialogVisibilitySmoke, updateVisibilityHandoffSmoke, trayReady: Boolean(tray), trayMenuLabels, shortcutRegistered, applicationCount: applications.length, applicationIconCount, qqApplicationCount, qqApplicationIconCount, qqApplicationPngIconCount, uninstallApplicationCount, rendererSmoke, localDataSmoke, lanFileApiVerify, pluginFrameMeasure, autoLaunchPathSmoke }
+  const status = { appUserModelId: process.platform === 'win32' ? applicationUserModelId : '', applicationIconSize, windowVisible: isMainWindowPresented(), windowBounds, windowVerticalCenterOffset, windowTopOffset, expectedWindowTopOffset, taskbarHidden: mainWindowSkipsTaskbar, configuredShortcut, windowToggleSmoke, shortcutClipboardSearchSmoke, shortcutClipboardImageHintSmoke, pluginActiveWindowSmoke, pluginShortcutSmoke, pluginFileApiSmoke, pluginNetworkFetchSmoke, hostScreenCaptureSmoke, pluginFloatWindowSmoke, regionOverlaySmoke, colorPickerShortcutSmoke, pluginFixedHeightSmoke, applicationLaunchHideSmoke, windowRecallAfterBlurSmoke, trayClickToggleSmoke, floatBallSmoke, nativeDialogVisibilitySmoke, restoreVisibilitySmoke, updateDialogVisibilitySmoke, updateVisibilityHandoffSmoke, trayReady: Boolean(tray), trayMenuLabels, shortcutRegistered, applicationCount: applications.length, applicationIconCount, qqApplicationCount, qqApplicationIconCount, qqApplicationPngIconCount, uninstallApplicationCount, rendererSmoke, localDataSmoke, lanFileApiVerify, pluginFrameMeasure, autoLaunchPathSmoke, ozonePlatformSmoke }
   // 桌面烟测状态。
   const serializedStatus = JSON.stringify(status)
   // 序列化后的烟测状态。
