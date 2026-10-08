@@ -372,6 +372,14 @@ type PluginFileWriteRequest = {
   data: ArrayBuffer | ArrayBufferView
   /** MIME 类型，仅作参考。 */
   mimeType?: string
+  /**
+   * 写入起点（字节）。不传时按 0 处理，也就是「从 0 开始整份覆盖」的老语义（会截断）。
+   *
+   * 传了就从该偏移落笔且**不截断**，用于边收边写的大文件传输。目标文件不存在时会新建。
+   */
+  offset?: number
+  /** 写完把文件截断到「offset + 本次写入长度」；用于续传收尾时清掉上一次遗留的多余尾巴。 */
+  truncate?: boolean
 }
 
 /** 写入结果；成功时 path 是真实落盘路径，可直接喂给 file.reveal。 */
@@ -382,6 +390,88 @@ type PluginFileWriteResult = {
   code?: 'invalid' | 'not-granted' | 'EFBIG' | 'failed'
   message?: string
 }
+
+/** 插件按偏移读取文件内容的请求。 */
+type PluginFileReadRequest = {
+  /** 目标绝对路径；必须已在本次会话的授权范围内。 */
+  path: string
+  /** 起始字节偏移；默认 0。 */
+  offset?: number
+  /** 本次最多读多少字节；默认到文件末尾（单次上限 64MB）。 */
+  length?: number
+}
+
+/** 读取结果；data 是本次读到的字节，size / eof 供调用方循环。 */
+type PluginFileReadResult = {
+  ok: boolean
+  /** 本次读到的字节；读到一个空块且 eof 为 true 表示已经到末尾。 */
+  data?: ArrayBuffer
+  /** 文件总大小（字节），便于算进度。 */
+  size?: number
+  /** 本次是否已经读到文件末尾。 */
+  eof?: boolean
+  /** 失败码：invalid / not-granted / ENOENT / EISDIR / EACCES / EBUSY / failed。 */
+  code?: 'invalid' | 'not-granted' | 'ENOENT' | 'EISDIR' | 'EACCES' | 'EBUSY' | 'failed'
+  message?: string
+}
+
+/** 局域网播报的请求。 */
+type PluginLanAdvertiseRequest = {
+  /** 服务标识；同一项服务的对端才会互相发现，例如 'lan-file-transfer'。 */
+  service: string
+  /** 展示名，通常是本机名；对端列表里显示。 */
+  name?: string
+  /** 交给对端的载荷，最长 2048 字符；连接码这类短文本走这里。 */
+  payload?: string
+}
+
+/** 播报结果；id 用于停止播报。 */
+type PluginLanAdvertiseResult = { ok: boolean; id?: string; name?: string; code?: string; message?: string }
+
+/** 局域网发现的请求。 */
+type PluginLanDiscoverRequest = {
+  /** 要搜索的服务标识。 */
+  service: string
+  /** 等待时长（毫秒），默认 3000，上限 15000。 */
+  timeoutMs?: number
+}
+
+/** 发现到的一个对端。 */
+type PluginLanPeer = {
+  id: string
+  service: string
+  name: string
+  /** 对端的局域网 IP。 */
+  address: string
+  payload: string
+}
+
+/** 发现结果；局域网不可用时 ok 为 false，peers 为空数组。 */
+type PluginLanDiscoverResult = { ok: boolean; peers: PluginLanPeer[]; code?: string; message?: string }
+
+/** 本机网卡地址。 */
+type PluginLocalAddress = {
+  /** 网卡名，如 'WLAN' / '以太网'。 */
+  interface: string
+  address: string
+  family: 'IPv4' | 'IPv6'
+  /** 回环地址（127.0.0.1 / ::1）。 */
+  internal: boolean
+}
+
+/** 生成二维码的请求。 */
+type PluginQrCodeRequest = {
+  text: string
+  /** 图片边长（像素），默认 320，范围 64–1024。 */
+  size?: number
+  /** 静默区宽度（模块数），默认 2，范围 0–8。 */
+  margin?: number
+  /** 纠错级别，默认 'M'。 */
+  level?: 'L' | 'M' | 'Q' | 'H'
+}
+
+/** 生成二维码的结果；dataUrl 是 PNG 的 Data URL。 */
+type PluginQrCodeResult = { ok: boolean; dataUrl?: string; size?: number; code?: string; message?: string }
 
 /** 枚举屏幕 / 窗口采集源的参数。 */
 type PluginDesktopSourcesOptions = {
@@ -827,8 +917,15 @@ type AiChatPublicConfig = {
 /** 一次平台 AI 对话的请求体。 */
 type AiChatRequestPayload = {
   model: string
-  messages: { role: string; content: unknown }[]
+  messages: { role: string; content: unknown; tool_calls?: unknown; tool_call_id?: string }[]
   temperature?: number
+  /**
+   * 内置工具清单（OpenAI 的 function 格式）。
+   *
+   * 工具本身跑在客户端，这里只是把它随请求带给上游——上游据此才可能回 tool_calls。
+   * 服务端会收窄形状与体积后原样转发（见 server/src/ai-chat.ts 的 normalizeTools）。
+   */
+  tools?: { type: 'function'; function: { name: string; description: string; parameters: unknown } }[]
 }
 
 type ToolZenApi = {
@@ -1082,6 +1179,18 @@ type ToolZenApi = {
   getMediaAccessStatus: (type: PluginMediaAccessType) => Promise<PluginMediaAccessStatus>
   /** 把二进制内容写入磁盘；只受理本次会话授权过的路径（showSaveDialog / file.grant）。 */
   writeFileContent: (payload: PluginFileWriteRequest) => Promise<PluginFileWriteResult>
+  /** 按偏移读取文件内容；同样只受理本次会话授权过的路径。 */
+  readFileContent: (payload: PluginFileReadRequest) => Promise<PluginFileReadResult>
+  /** 开始在同网段播报自己的存在；返回的 id 用于停止播报。 */
+  advertiseLanService: (payload: PluginLanAdvertiseRequest) => Promise<PluginLanAdvertiseResult>
+  /** 搜一轮同网段的对端；等 timeoutMs 后返回这一轮听到的清单。 */
+  discoverLanService: (payload: PluginLanDiscoverRequest) => Promise<PluginLanDiscoverResult>
+  /** 停止播报；不传 id 时停掉本窗口登记的全部广告。 */
+  stopLanService: (payload?: { id?: string }) => Promise<{ ok: boolean }>
+  /** 列出本机网卡地址（含回环），用于排查两台电脑是否在同一网段。 */
+  getLocalAddresses: () => Promise<PluginLocalAddress[]>
+  /** 把文本渲染成二维码 PNG Data URL。 */
+  renderQrCode: (payload: PluginQrCodeRequest) => Promise<PluginQrCodeResult>
   /** 要求宿主在录制等长任务期间不要做会话重置，避免插件页被卸载导致任务中断。 */
   holdSessionReset: (held: boolean) => Promise<boolean>
   /** 打开桌面级区域选区覆盖层；返回屏幕坐标（DIP）矩形，取消时为 null。 */

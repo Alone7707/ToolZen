@@ -45,7 +45,7 @@ const initialData: AppData = {
       { name: '自动复制', description: '取色完成自动复制 HEX 到剪贴板' }
     ] },
     { id: 4, name: '悬浮图片', code: 'float_image', description: '官方内置插件：把剪贴板或粘贴的图片悬浮在屏幕最上层。', keywords: ['image', 'pin', 'float', '悬浮', '图片', '贴图'], enabled: true, pluginType: 'builtin', official: true, version: '1.0.0', author: 'ToolZen Official', icon: '🖼️', tone: 'amber', permissions: ['clipboard:read'] },
-    { id: 5, name: 'AI 对话', code: 'ai_chat', description: '官方内置插件：多服务商、多模型的 AI 对话助手。登录后可直接用平台内置服务（每日有免费次数），也可以添加自己的服务商与密钥。', keywords: ['ai', 'chat', '对话', '聊天', '问答', 'gpt', 'claude', 'deepseek', '大模型', '助手'], enabled: true, pluginType: 'builtin', official: true, version: '1.0.0', author: 'ToolZen Official', icon: '💬', tone: 'violet', permissions: ['network:fetch', 'clipboard:write'] }
+    { id: 5, name: 'AI 对话', code: 'ai_chat', description: '官方内置插件：多服务商、多模型的 AI 对话助手。登录后可直接用平台内置服务（每日有免费次数），也可以添加自己的服务商与密钥。支持读取网址等内置工具。', keywords: ['ai', 'chat', '对话', '聊天', '问答', 'gpt', 'claude', 'deepseek', '大模型', '助手', '联网', '读网页'], enabled: true, pluginType: 'builtin', official: true, version: '1.1.0', author: 'ToolZen Official', icon: '💬', tone: 'violet', permissions: ['network:fetch', 'clipboard:write', 'clipboard:read'] }
   ],
   logs: [],
   searchHistory: [],
@@ -1002,6 +1002,50 @@ function createBrowserApi(): ToolZenApi {
     selectCaptureSource: async () => false,
     getMediaAccessStatus: async () => 'unknown' as const,
     writeFileContent: async () => ({ ok: false, code: 'not-granted' as const, message: '浏览器预览不支持写入本地文件' }),
+    readFileContent: async () => ({ ok: false, code: 'not-granted' as const, message: '浏览器预览不支持读取本地文件' }),
+    /**
+     * 浏览器预览里没有主进程，也就没有组播套接字，局域网发现一律如实回「不可用」。
+     *
+     * 不返回假数据：插件据此走「退回手工交换连接码」的降级分支，
+     * 而不是显示一个永远搜不到人的「正在搜索」。
+     */
+    advertiseLanService: async () => ({ ok: false, code: 'unavailable' as const, message: '浏览器预览不支持局域网发现' }),
+    discoverLanService: async () => ({ ok: false, code: 'unavailable' as const, message: '浏览器预览不支持局域网发现', peers: [] }),
+    stopLanService: async () => ({ ok: false }),
+    /** 浏览器里拿不到网卡地址，如实回空数组。 */
+    getLocalAddresses: async () => [],
+    /**
+     * 二维码是纯计算，浏览器预览里**真渲染**，与宿主返回同一种东西（PNG Data URL）。
+     *
+     * 这里不用假图糊弄：预览的作用就是让人看清真实布局与真实内容，
+     * 画一张扫不出来的网格图，等于把「预览通过」变成一句空话。
+     * 同文件里的 hashText 也是这个口径——用 Web Crypto 真算，而不是回一串占位字符。
+     *
+     * qrcode 走**动态 import**：这段代码只有浏览器预览会走到，
+     * 静态引入会让它的 80 多 KB 进真实应用的渲染包（那里用的是主进程的 qrcode，用不上这份）。
+     */
+    renderQrCode: async (payload) => {
+      const body = (payload && typeof payload === 'object' ? payload : {}) as { text?: unknown; size?: unknown; margin?: unknown; level?: unknown }
+      const text = typeof body.text === 'string' ? body.text : ''
+      if (!text) return { ok: false, code: 'invalid' as const, message: 'text 不能为空' }
+      // 尺寸与留白按宿主同一套规则收窄，预览才不会画出一个和真机不一样的版式。
+      const requestedSize = Number(body.size)
+      const size = Number.isFinite(requestedSize) && requestedSize > 0 ? Math.max(64, Math.min(1024, Math.floor(requestedSize))) : 320
+      const requestedMargin = Number(body.margin)
+      const margin = Number.isFinite(requestedMargin) && requestedMargin >= 0 ? Math.max(0, Math.min(8, Math.floor(requestedMargin))) : 2
+      // 纠错级别：与宿主一致，默认 M。
+      const level = body.level === 'L' || body.level === 'Q' || body.level === 'H' ? body.level : 'M'
+      try {
+        // 浏览器构建：走 canvas 渲染器，不需要 Node 的 pngjs / zlib。
+        const qrcode = await import('qrcode/lib/browser')
+        const canvas = document.createElement('canvas')
+        await qrcode.toCanvas(canvas, text, { margin, width: size, errorCorrectionLevel: level })
+        return { ok: true, dataUrl: canvas.toDataURL('image/png'), size }
+      } catch (error) {
+        // 文本超出二维码容量时编码器会抛，如实回报而不是给一张扫不出来的图。
+        return { ok: false, code: 'failed' as const, message: error instanceof Error ? error.message : '生成二维码失败' }
+      }
+    },
     holdSessionReset: async () => false,
     selectScreenRegion: async () => null,
     regionSelectDone: async () => false,

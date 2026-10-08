@@ -81,6 +81,18 @@ const PLUGIN_DB_PREFIX = 'toolzen-plugin-db:'
 /** 屏幕采集权限：枚举采集源、按源取流、区域选区、录制期保持会话都归它管。 */
 const SCREEN_CAPTURE_PERMISSION = 'screen:capture'
 
+/**
+ * 读取文件内容的权限。
+ *
+ * 刻意与 `file:read` 分开：后者自 1 级起就发给插件了，用途只有元信息。若把「读字节」
+ * 并进同一个权限名，已发布插件会静默获得读任意文件内容的能力——用户当初同意的是
+ * 「读文件信息」，不是「读文件内容」。
+ */
+const FILE_READ_CONTENT_PERMISSION = 'file:read-content'
+
+/** 局域网发现权限：播报与搜索都归它管。 */
+const LAN_DISCOVER_PERMISSION = 'lan:discover'
+
 // 能力清单与兼容性判定原样转出（实现在 shared/pluginCapabilities），插件与既有调用方
 // 不用改导入路径。
 export {
@@ -203,9 +215,72 @@ export type ToolZenPluginApi = {
      * 只受理**本次会话里用户确实交出来过的路径**——`showSaveDialog` 选中的、剪贴板里的
      * 文件、拖放/粘贴登记过的、或本插件事先 `grant` 过的。插件自己拼的路径一律回
      * `not-granted`，这是与 `rename` 同一层的护栏（防误操作，不是防恶意插件）。
+     *
+     * 传 `offset` 即可从中间续写（边收边落盘），不传则是「从 0 整份覆盖」的老语义。
      */
     write: (request: PluginFileWriteRequest) => Promise<PluginFileWriteResult>
+    /**
+     * 按偏移读取文件内容，返回这一段字节。需要 `file:read-content`。
+     *
+     * **与 `scan` 不是同一项权限**：`scan` 只给元信息，这个方法给的是**文件内容本身**，
+     * 所以宿主单开了一项权限，商店与用户都能看到这次授权升级。
+     *
+     * 授权护栏与 `write` 同级：只读本次会话里用户确实交出来过的路径，
+     * 没 `grant` 过的路径一律 `not-granted`。拖进来的文件要先 `getPathForFile` + `grant`。
+     *
+     * 循环读的写法（`size` 与 `eof` 就是为它准备的，不必先 scan 一次）：
+     * ```js
+     * let offset = 0
+     * for (;;) {
+     *   const chunk = await api.file.read({ path, offset, length: 4 * 1024 * 1024 })
+     *   if (!chunk.ok) throw new Error(chunk.message)
+     *   if (chunk.data.byteLength) send(chunk.data)
+     *   offset += chunk.data.byteLength
+     *   if (chunk.eof) break
+     * }
+     * ```
+     */
+    read: (request: PluginFileReadRequest) => Promise<PluginFileReadResult>
   }
+  /**
+   * 局域网自动发现。需要 `lan:discover`。
+   *
+   * 宿主在管理范围组播地址上收发小报文，**同一网段**的 ToolZen 之间可以互相看见，
+   * 不用用户手工复制粘贴连接码。不经过任何服务器，也不出本地网络。
+   *
+   * 前提是网络允许组播：企业 WiFi、访客网络、部分路由器会屏蔽它，此时
+   * `advertise` / `discover` 会如实回 `ok: false`（`code: 'unavailable'`），
+   * 插件应当退回到「手工交换连接码」那条路，而不是卡在「正在搜索」。
+   *
+   * 载荷（`payload`）最长 2048 字符，正好够放一条 SDP 连接码；更大的内容请走已经建立的数据通道。
+   */
+  lan: {
+    /** 开始播报自己；返回的 id 交给 stop。窗口销毁时宿主自动收摊。 */
+    advertise: (request: PluginLanAdvertiseRequest) => Promise<PluginLanAdvertiseResult>
+    /**
+     * 搜一轮同网段的对端，等 `timeoutMs` 后返回这一轮听到的清单。
+     *
+     * 语义是「探一次、等一会儿、把听到的给你」，不是持续订阅。要长期盯着就自己隔几秒调一次
+     * ——一次调用只占一个短窗口，不会在插件被卸载后还留一条监听。
+     */
+    discover: (request: PluginLanDiscoverRequest) => Promise<PluginLanDiscoverResult>
+    /** 停止播报；不传 id 时停掉本插件在当前窗口登记的全部广告。 */
+    stop: (id?: string) => Promise<boolean>
+  }
+  /**
+   * 读取本机网卡地址。**不需要权限**（只读、不含用户数据）。
+   *
+   * 用途是排查「两台电脑不在同一网段」这类失败：界面上把本机地址显示出来，
+   * 用户对一眼就知道问题在哪。仍登记为 `lan:discover` 能力，让老宿主能被 `requires` 拦下。
+   */
+  getLocalAddresses: () => Promise<PluginLocalAddress[]>
+  /**
+   * 把一段文本渲染成二维码 PNG Data URL。**不需要权限**（纯计算，不碰用户数据）。
+   *
+   * 典型用途是把长连接码变成二维码，对端扫码即可，省掉「复制长文本漏字符」这一类问题。
+   * 返回的地址可直接喂给 `copyClipboardImage`，也可以塞进 `<img src>`。
+   */
+  renderQrCode: (request: PluginQrCodeRequest) => Promise<PluginQrCodeResult>
   /**
    * 屏幕采集能力。需要 screen:capture。
    *
@@ -791,10 +866,96 @@ export function createPluginApiContext(options: {
           path: target,
           name: request?.name != null ? String(request.name) : undefined,
           data,
-          mimeType: request?.mimeType != null ? String(request.mimeType) : undefined
+          mimeType: request?.mimeType != null ? String(request.mimeType) : undefined,
+          // 续写相关的两个字段按需带上：不带 offset 时主进程走老语义（从 0 整份覆盖并截断）。
+          offset: Number.isFinite(Number(request?.offset)) && request?.offset != null ? Math.max(0, Math.floor(Number(request.offset))) : undefined,
+          truncate: request?.truncate === true ? true : undefined
         })
         return result && typeof result === 'object' ? result : { ok: false, code: 'failed', message: '写入失败' }
+      },
+      read: async (request) => {
+        const target = String(request?.path || '').trim()
+        // 收窄后的目标路径。
+        if (!target) return { ok: false, code: 'invalid', message: '需要一个绝对路径' }
+        // 权限门在渲染层：没声明 file:read-content 的插件直接拒，口径与 write 一致。
+        if (!hasPermission(FILE_READ_CONTENT_PERMISSION) || !window.toolzen?.readFileContent) {
+          return { ok: false, code: 'invalid', message: '需要声明 file:read-content 权限' }
+        }
+        // 偏移与长度都要是非负数字；非法值在渲染层就挡掉，别让主进程去猜。
+        const offset = request?.offset == null ? undefined : Number(request.offset)
+        // 起始偏移。
+        const length = request?.length == null ? undefined : Number(request.length)
+        // 读取长度。
+        if (offset !== undefined && (!Number.isFinite(offset) || offset < 0)) return { ok: false, code: 'invalid', message: 'offset 须为不小于 0 的数字' }
+        if (length !== undefined && (!Number.isFinite(length) || length < 0)) return { ok: false, code: 'invalid', message: 'length 须为不小于 0 的数字' }
+        const result = await window.toolzen.readFileContent({
+          path: target,
+          offset: offset === undefined ? undefined : Math.floor(offset),
+          length: length === undefined ? undefined : Math.floor(length)
+        })
+        return result && typeof result === 'object' ? result : { ok: false, code: 'failed', message: '读取失败' }
       }
+    },
+    lan: {
+      advertise: async (request) => {
+        const service = String(request?.service || '').trim()
+        // 服务标识。
+        if (!service) return { ok: false, code: 'invalid', message: 'service 不能为空' }
+        if (!hasPermission(LAN_DISCOVER_PERMISSION) || !window.toolzen?.advertiseLanService) {
+          return { ok: false, code: 'invalid', message: '需要声明 lan:discover 权限' }
+        }
+        const result = await window.toolzen.advertiseLanService({
+          service,
+          name: request?.name != null ? String(request.name) : undefined,
+          payload: request?.payload != null ? String(request.payload) : undefined
+        })
+        return result && typeof result === 'object' ? result : { ok: false, code: 'failed', message: '播报失败' }
+      },
+      discover: async (request) => {
+        const service = String(request?.service || '').trim()
+        // 服务标识。
+        if (!service) return { ok: false, code: 'invalid', message: 'service 不能为空', peers: [] }
+        if (!hasPermission(LAN_DISCOVER_PERMISSION) || !window.toolzen?.discoverLanService) {
+          return { ok: false, code: 'invalid', message: '需要声明 lan:discover 权限', peers: [] }
+        }
+        const timeout = request?.timeoutMs == null ? undefined : Number(request.timeoutMs)
+        // 等待时长。
+        const result = await window.toolzen.discoverLanService({
+          service,
+          timeoutMs: timeout !== undefined && Number.isFinite(timeout) && timeout > 0 ? Math.floor(timeout) : undefined
+        })
+        // 对端清单必须是数组：主进程回错形状时退回空，插件不必自己判类型。
+        if (!result || typeof result !== 'object') return { ok: false, code: 'failed', message: '发现失败', peers: [] }
+        return { ...result, peers: Array.isArray(result.peers) ? result.peers : [] }
+      },
+      stop: async (id) => {
+        if (!hasPermission(LAN_DISCOVER_PERMISSION) || !window.toolzen?.stopLanService) return false
+        const result = await window.toolzen.stopLanService(id != null && String(id).trim() ? { id: String(id).trim() } : {})
+        return Boolean(result?.ok)
+      }
+    },
+    getLocalAddresses: async () => {
+      // 不需要权限；老宿主没有这条接口时回空数组，插件据此走「读不到」的降级分支。
+      if (!window.toolzen?.getLocalAddresses) return []
+      try {
+        const result = await window.toolzen.getLocalAddresses()
+        return Array.isArray(result) ? result : []
+      } catch {
+        return []
+      }
+    },
+    renderQrCode: async (request) => {
+      const text = String(request?.text ?? '')
+      // 空文本直接短路：主进程那边也会拒，没必要走一趟 IPC。
+      if (!text) return { ok: false, code: 'invalid', message: 'text 不能为空' }
+      if (!window.toolzen?.renderQrCode) return { ok: false, code: 'invalid', message: '当前宿主版本不支持生成二维码' }
+      const result = await window.toolzen.renderQrCode({
+        text,
+        size: request?.size,
+        margin: request?.margin,
+        level: request?.level
+      })
+      return result && typeof result === 'object' ? result : { ok: false, code: 'failed', message: '生成二维码失败' }
     },
     desktopCapturer: {
       getSources: async (options = {}) => {

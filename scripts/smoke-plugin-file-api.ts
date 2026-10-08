@@ -25,6 +25,14 @@ let grantResult: unknown = { granted: [], rejected: [] }
 // 宿主对下一次 fileGrant 的回答。
 let writeResult: unknown = { ok: true, path: 'C:\\tmp\\out.bin' }
 // 宿主对下一次 writeFileContent 的回答。
+let readResult: unknown = { ok: true, data: new ArrayBuffer(0), size: 0, eof: true }
+// 宿主对下一次 readFileContent 的回答。
+let advertiseResult: unknown = { ok: true, id: 'peer-1', name: 'DESKTOP-A' }
+// 宿主对下一次 advertiseLanService 的回答。
+let discoverResult: unknown = { ok: true, peers: [] }
+// 宿主对下一次 discoverLanService 的回答。
+let qrResult: unknown = { ok: true, dataUrl: 'data:image/png;base64,AAAA', size: 320 }
+// 宿主对下一次 renderQrCode 的回答。
 let clipboardFileResult: unknown = []
 // 宿主对下一次 readClipboardFiles 的回答。
 
@@ -64,10 +72,37 @@ const bridge = {
   },
   writeFileContent: async (payload: unknown) => {
     // 二进制内容不能直接 JSON 化（会把 ArrayBuffer 变成 {}），只记路径与字节数。
-    const body = payload as { path?: string; data?: ArrayBuffer | ArrayBufferView }
+    const body = payload as { path?: string; data?: ArrayBuffer | ArrayBufferView; offset?: number; truncate?: boolean }
     const bytes = body?.data instanceof ArrayBuffer ? body.data.byteLength : (body?.data as ArrayBufferView | undefined)?.byteLength || 0
-    record('writeFileContent', { path: body?.path, bytes })
+    record('writeFileContent', { path: body?.path, bytes, offset: body?.offset, truncate: body?.truncate })
     return writeResult
+  },
+  readFileContent: async (payload: unknown) => {
+    record('readFileContent', payload)
+    return readResult
+  },
+  advertiseLanService: async (payload: unknown) => {
+    record('advertiseLanService', payload)
+    return advertiseResult
+  },
+  discoverLanService: async (payload: unknown) => {
+    record('discoverLanService', payload)
+    return discoverResult
+  },
+  stopLanService: async (payload: unknown) => {
+    record('stopLanService', payload)
+    return { ok: true }
+  },
+  getLocalAddresses: async () => {
+    record('getLocalAddresses')
+    return [
+      { interface: 'WLAN', address: '192.168.1.5', family: 'IPv4', internal: false },
+      { interface: 'Loopback Pseudo-Interface 1', address: '127.0.0.1', family: 'IPv4', internal: true }
+    ]
+  },
+  renderQrCode: async (payload: unknown) => {
+    record('renderQrCode', payload)
+    return qrResult
   }
 }
 // 被替换成 bridge 的那部分 window.toolzen。
@@ -241,6 +276,195 @@ async function run(): Promise<void> {
   const seen = withAction.api.getEnterAction()
   assert(seen?.type === 'file' && Array.isArray(seen.files) && seen.files.length === 2 && seen.payload.includes('\n'), `进入动作的文件列表应当原样交给插件：${JSON.stringify(seen)}`)
   checks.push('enterAction 的 type=file 与 files 数组原样透传给插件')
+
+  // ---- 8. file.read 的权限门：file:read 不放开它，file:read-content 才放开 ----
+  {
+    // 只有 file:read（元信息）：读内容必须被拦住，且一次宿主调用都不能发生。
+    calls.length = 0
+    const metadataOnly = await reader.api.file.read({ path: 'C:\\tmp\\a.txt' })
+    assert(metadataOnly.ok === false && metadataOnly.code === 'invalid', `只有 file:read 时 read 应当被拦住：${JSON.stringify(metadataOnly)}`)
+    assert(calls.length === 0, `没声明 file:read-content 时不该打扰宿主：${JSON.stringify(calls)}`)
+
+    // 只有 file:write：同样不该放开读内容。
+    calls.length = 0
+    const writerOnly = await writer.api.file.read({ path: 'C:\\tmp\\a.txt' })
+    assert(writerOnly.ok === false, `只有 file:write 时 read 应当被拦住：${JSON.stringify(writerOnly)}`)
+    assert(calls.length === 0, `file:write 不该顺带放开读内容：${JSON.stringify(calls)}`)
+    checks.push('file.read 由 file:read-content 单独把门：file:read / file:write 都不会顺带放开它')
+  }
+
+  // ---- 8.1 file:read-content 放行：偏移与长度原样转发，空路径在渲染层短路 ----
+  {
+    const contentReader = createPluginApiContext({
+      pluginCode: 'file_smoke_content',
+      pluginName: '文件烟测（读内容）',
+      permissions: ['file:read-content'],
+      getEnterAction: () => ({ code: 'main', type: 'open', payload: '' })
+    })
+    calls.length = 0
+    // 4 字节的假内容。
+    readResult = { ok: true, data: new Uint8Array([1, 2, 3, 4]).buffer, size: 100, eof: false }
+    const chunk = await contentReader.api.file.read({ path: ' C:\\tmp\\a.bin ', offset: 8, length: 4 })
+    assert(chunk.ok === true && chunk.size === 100 && chunk.eof === false && chunk.data?.byteLength === 4, `read 应当把宿主结果原样交回：${JSON.stringify({ ok: chunk.ok, size: chunk.size, eof: chunk.eof, bytes: chunk.data?.byteLength })}`)
+    assert(calls[0] === `readFileContent:${JSON.stringify({ path: 'C:\\tmp\\a.bin', offset: 8, length: 4 })}`, `read 应当去空白并原样转发 offset / length：${calls[0]}`)
+
+    // 不传 offset / length 时不该塞进 payload（主进程据此走默认值）。
+    calls.length = 0
+    await contentReader.api.file.read({ path: 'C:\\tmp\\a.bin' })
+    assert(calls[0] === `readFileContent:${JSON.stringify({ path: 'C:\\tmp\\a.bin' })}`, `不传偏移时不该凭空补 0：${calls[0]}`)
+
+    // 非法偏移 / 长度在渲染层就挡掉。
+    calls.length = 0
+    const badOffset = await contentReader.api.file.read({ path: 'C:\\tmp\\a.bin', offset: -1 })
+    const badLength = await contentReader.api.file.read({ path: 'C:\\tmp\\a.bin', length: -5 })
+    const emptyTarget = await contentReader.api.file.read({ path: '   ' })
+    assert(badOffset.ok === false && badOffset.code === 'invalid', `负偏移应当回 invalid：${JSON.stringify(badOffset)}`)
+    assert(badLength.ok === false && badLength.code === 'invalid', `负长度应当回 invalid：${JSON.stringify(badLength)}`)
+    assert(emptyTarget.ok === false && emptyTarget.code === 'invalid', `空路径应当回 invalid：${JSON.stringify(emptyTarget)}`)
+    assert(calls.length === 0, `参数不合法时不该打扰宿主：${JSON.stringify(calls)}`)
+
+    // 宿主拒绝（未授权）时原样透传。
+    readResult = { ok: false, code: 'not-granted', message: '不在授权范围内' }
+    const denied = await contentReader.api.file.read({ path: 'C:\\tmp\\a.bin' })
+    assert(denied.ok === false && denied.code === 'not-granted', `宿主回 not-granted 时应当原样交回：${JSON.stringify(denied)}`)
+    checks.push('file.read 转发 offset / length，非法参数与空路径在渲染层短路，宿主拒绝时原样透传')
+  }
+
+  // ---- 8.2 file.write 的 offset / truncate：续写字段按需带上，不传时保持老语义 ----
+  {
+    calls.length = 0
+    writeResult = { ok: true, path: 'C:\\tmp\\out.bin' }
+    await writer.api.file.write({ path: 'C:\\tmp\\out.bin', data: new Uint8Array([1, 2]).buffer, offset: 16, truncate: true })
+    assert(calls[0] === `writeFileContent:${JSON.stringify({ path: 'C:\\tmp\\out.bin', bytes: 2, offset: 16, truncate: true })}`, `续写字段应当原样转发：${calls[0]}`)
+
+    // 不传 offset / truncate：payload 里就不该出现这两个键（主进程据此走「从 0 整份覆盖」）。
+    calls.length = 0
+    await writer.api.file.write({ path: 'C:\\tmp\\out.bin', data: new Uint8Array([1, 2]).buffer })
+    assert(calls[0] === `writeFileContent:${JSON.stringify({ path: 'C:\\tmp\\out.bin', bytes: 2 })}`, `不传续写字段时不该凭空补键（会改变老语义）：${calls[0]}`)
+
+    // 非法 offset 归零处理，而不是把一个 NaN 交给主进程。
+    calls.length = 0
+    await writer.api.file.write({ path: 'C:\\tmp\\out.bin', data: new Uint8Array([1]).buffer, offset: Number.NaN as unknown as number })
+    assert(calls[0] === `writeFileContent:${JSON.stringify({ path: 'C:\\tmp\\out.bin', bytes: 1 })}`, `非法 offset 应当被丢掉：${calls[0]}`)
+    checks.push('file.write 按需带上 offset / truncate，不传时保持「从 0 整份覆盖」的老语义')
+  }
+
+  // ---- 9. 局域网能力：权限门 + 转发形状 + 对端清单兜底 ----
+  {
+    // 没声明 lan:discover：三条调用全部拦住，宿主零调用。
+    calls.length = 0
+    const lanDenied = await bare.api.lan.advertise({ service: 'lan-file-transfer' })
+    const lanDiscoverDenied = await bare.api.lan.discover({ service: 'lan-file-transfer' })
+    const lanStopDenied = await bare.api.lan.stop('peer-1')
+    assert(lanDenied.ok === false && lanDiscoverDenied.ok === false && lanDiscoverDenied.peers.length === 0 && lanStopDenied === false, `没声明 lan:discover 时局域网能力应当全部拦住：${JSON.stringify({ lanDenied, lanDiscoverDenied, lanStopDenied })}`)
+    assert(calls.length === 0, `没声明权限时不该打扰宿主：${JSON.stringify(calls)}`)
+
+    const lanUser = createPluginApiContext({
+      pluginCode: 'lan_smoke',
+      pluginName: '局域网烟测',
+      permissions: ['lan:discover'],
+      getEnterAction: () => ({ code: 'main', type: 'open', payload: '' })
+    })
+    calls.length = 0
+    advertiseResult = { ok: true, id: 'peer-1', name: 'DESKTOP-A' }
+    const advertised = await lanUser.api.lan.advertise({ service: 'lan-file-transfer', name: 'DESKTOP-A', payload: 'TZLAN1:xxx' })
+    assert(advertised.ok === true && advertised.id === 'peer-1', `播报应当把 id 交回插件：${JSON.stringify(advertised)}`)
+    assert(calls[0] === `advertiseLanService:${JSON.stringify({ service: 'lan-file-transfer', name: 'DESKTOP-A', payload: 'TZLAN1:xxx' })}`, `播报应当原样转发三个字段：${calls[0]}`)
+
+    // 空 service 在渲染层短路。
+    calls.length = 0
+    const emptyService = await lanUser.api.lan.advertise({ service: '  ' })
+    assert(emptyService.ok === false && emptyService.code === 'invalid', `空 service 应当回 invalid：${JSON.stringify(emptyService)}`)
+    assert(calls.length === 0, `空 service 不该打扰宿主：${JSON.stringify(calls)}`)
+
+    // 发现：对端清单原样交回。
+    calls.length = 0
+    discoverResult = { ok: true, peers: [{ id: 'p1', service: 'lan-file-transfer', name: 'DESKTOP-B', address: '192.168.1.9', payload: 'TZLAN1:yyy' }] }
+    const found = await lanUser.api.lan.discover({ service: 'lan-file-transfer', timeoutMs: 2000 })
+    assert(found.ok === true && found.peers.length === 1 && found.peers[0].address === '192.168.1.9', `发现结果应当原样交回：${JSON.stringify(found)}`)
+    assert(calls[0] === `discoverLanService:${JSON.stringify({ service: 'lan-file-transfer', timeoutMs: 2000 })}`, `发现应当原样转发 timeoutMs：${calls[0]}`)
+
+    // 宿主回错形状（peers 不是数组）时退化成空清单，不让插件拿到 undefined 去 .length。
+    discoverResult = { ok: true }
+    const malformed = await lanUser.api.lan.discover({ service: 'lan-file-transfer' })
+    assert(Array.isArray(malformed.peers) && malformed.peers.length === 0, `宿主回的 peers 不是数组时应当退化成空：${JSON.stringify(malformed)}`)
+
+    // 局域网不可用（组播被禁）时如实交回，插件据此退回手工交换连接码。
+    discoverResult = { ok: false, code: 'unavailable', message: '组播被网络屏蔽', peers: [] }
+    const unavailable = await lanUser.api.lan.discover({ service: 'lan-file-transfer' })
+    assert(unavailable.ok === false && unavailable.code === 'unavailable', `局域网不可用时应当如实回报：${JSON.stringify(unavailable)}`)
+
+    // 停止播报：带 id 与不带 id 的两种形状。
+    calls.length = 0
+    await lanUser.api.lan.stop('peer-1')
+    await lanUser.api.lan.stop()
+    assert(calls[0] === `stopLanService:${JSON.stringify({ id: 'peer-1' })}`, `带 id 的停止应当原样转发：${calls[0]}`)
+    assert(calls[1] === `stopLanService:${JSON.stringify({})}`, `不带 id 的停止应当传空对象（停全部）：${calls[1]}`)
+    checks.push('lan.advertise / discover / stop 由 lan:discover 把门，转发形状正确，对端清单与不可用状态都如实交回')
+  }
+
+  // ---- 9.1 getLocalAddresses / renderQrCode：不需要权限，老宿主缺接口时安全降级 ----
+  {
+    calls.length = 0
+    const addresses = await bare.api.getLocalAddresses()
+    assert(Array.isArray(addresses) && addresses.length === 2 && addresses[0].address === '192.168.1.5' && addresses[1].internal === true, `网卡地址应当原样交回（含回环标记）：${JSON.stringify(addresses)}`)
+
+    calls.length = 0
+    qrResult = { ok: true, dataUrl: 'data:image/png;base64,AAAA', size: 320 }
+    const qr = await bare.api.renderQrCode({ text: 'TZLAN1:hello', size: 320 })
+    assert(qr.ok === true && String(qr.dataUrl).startsWith('data:image/png;base64,'), `二维码应当交回 Data URL：${JSON.stringify(qr)}`)
+    assert(calls[0] === `renderQrCode:${JSON.stringify({ text: 'TZLAN1:hello', size: 320 })}`, `二维码请求应当原样转发：${calls[0]}`)
+
+    // 空文本在渲染层短路。
+    calls.length = 0
+    const emptyQr = await bare.api.renderQrCode({ text: '' })
+    assert(emptyQr.ok === false && emptyQr.code === 'invalid', `空文本应当回 invalid：${JSON.stringify(emptyQr)}`)
+    assert(calls.length === 0, `空文本不该打扰宿主：${JSON.stringify(calls)}`)
+    checks.push('getLocalAddresses / renderQrCode 不需要权限即可调用，空文本在渲染层短路')
+  }
+
+  // ---- 9.2 老宿主缺这些桥接方法时：一律安全降级，不抛 TypeError ----
+  {
+    // 只保留老宿主那几样，新接口全部拿掉。
+    const legacyWindow = {
+      toolzen: {
+        readClipboardFiles: async () => [],
+        getDroppedPath: () => '',
+        fileScan: async () => ({ ok: true, entries: [], errors: [], truncated: false }),
+        fileExists: async () => ({ ok: true, exists: [] }),
+        fileRename: async () => ({ ok: true, dryRun: false, results: [], succeeded: 0, failed: 0, items: [], applied: [] }),
+        fileGrant: async () => ({ ok: true, granted: [], rejected: [] }),
+        fileReveal: async () => true,
+        writeFileContent: async () => ({ ok: true, path: 'C:\\tmp\\out.bin' })
+      },
+      matchMedia: () => ({ matches: false }),
+      dispatchEvent: () => true
+    }
+    const originalWindow = (globalThis as unknown as { window: unknown }).window
+    ;(globalThis as unknown as { window: unknown }).window = legacyWindow
+    try {
+      const legacy = createPluginApiContext({
+        pluginCode: 'legacy_host_smoke',
+        pluginName: '老宿主烟测',
+        permissions: ['file:read-content', 'lan:discover'],
+        getEnterAction: () => ({ code: 'main', type: 'open', payload: '' })
+      })
+      // 声明了权限，但宿主没有对应通道：必须回可读的失败，而不是 TypeError。
+      const legacyRead = await legacy.api.file.read({ path: 'C:\\tmp\\a.bin' })
+      const legacyAdvertise = await legacy.api.lan.advertise({ service: 'lan-file-transfer' })
+      const legacyDiscover = await legacy.api.lan.discover({ service: 'lan-file-transfer' })
+      const legacyStop = await legacy.api.lan.stop('peer-1')
+      const legacyAddresses = await legacy.api.getLocalAddresses()
+      const legacyQr = await legacy.api.renderQrCode({ text: 'x' })
+      assert(legacyRead.ok === false, `老宿主上 file.read 应当回失败：${JSON.stringify(legacyRead)}`)
+      assert(legacyAdvertise.ok === false && legacyDiscover.ok === false && legacyDiscover.peers.length === 0 && legacyStop === false, `老宿主上局域网能力应当安全降级：${JSON.stringify({ legacyAdvertise, legacyDiscover, legacyStop })}`)
+      assert(Array.isArray(legacyAddresses) && legacyAddresses.length === 0, `老宿主上应当回空网卡清单：${JSON.stringify(legacyAddresses)}`)
+      assert(legacyQr.ok === false, `老宿主上 renderQrCode 应当回失败：${JSON.stringify(legacyQr)}`)
+      checks.push('老宿主缺新通道时全部安全降级（回可读失败而不是 TypeError），插件不必写 try/catch 兜底')
+    } finally {
+      ;(globalThis as unknown as { window: unknown }).window = originalWindow
+    }
+  }
 
   for (const item of checks) console.log(`  ✅ ${item}`)
   console.log('\nplugin file api: 渲染层验证通过')

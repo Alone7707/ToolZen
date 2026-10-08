@@ -113,5 +113,26 @@ run()
     process.exitCode = 1
   })
   .finally(() => {
-    rmSync(smokeDir, { recursive: true, force: true })
+    /*
+     * 清理临时目录，但**不要让它决定退出码**。
+     *
+     * 客户端刚被 taskkill 掉，Chromium 还占着 user-data 下的词典文件（en-US-*.bdic），
+     * 这时 rmSync 会抛 EBUSY。原先这行裸调，于是「所有断言都通过」的一趟也会以退出码 1 收场——
+     * 退出码是这套脚本唯一的机器可读信号，被清理噪音污染之后它就没法当门禁用了。
+     * 这里重试几次、仍失败就算了：临时目录由系统回收，不值得让一次成功的验证变成失败。
+     */
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      try {
+        rmSync(smokeDir, { recursive: true, force: true })
+        return
+      } catch {
+        // 等客户端进程真正退出、文件句柄释放。
+        try {
+          spawnSync(process.execPath, ['-e', 'setTimeout(()=>{},250)'], { stdio: 'ignore' })
+        } catch {
+          /* 等待失败也无所谓，下一轮再试 */
+        }
+      }
+    }
+    console.warn('  · 临时目录未能清理（文件仍被占用），跳过：' + smokeDir)
   })

@@ -8,8 +8,9 @@ import { nativeTheme } from 'electron'
 import { createServer as createHttpServer } from 'node:http'
 import { spawn } from 'node:child_process'
 import { chmodSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, watch, writeFileSync, type FSWatcher, type Stats } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { readdir, writeFile } from 'node:fs/promises'
+import { networkInterfaces, tmpdir } from 'node:os'
+import { open, readdir, writeFile, type FileHandle } from 'node:fs/promises'
+import { createSocket, type Socket as DgramSocket } from 'node:dgram'
 import { basename, delimiter, dirname, extname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Transform } from 'node:stream'
@@ -34,6 +35,14 @@ import {
 } from './appIcons'
 // 子进程收尾：Windows 上必须杀进程树，child.kill() 会留下孤儿 PowerShell。
 import { killProcessTree } from './childProcess'
+/*
+ * 二维码只取 qrcode 的两条深路径，不走它的主入口。
+ *
+ * 主入口（qrcode/lib/index.js → server.js）会连带 require 浏览器 canvas 渲染器与文件写盘分支，
+ * 主进程里既用不到、又会在打包时把无关代码一起拉进来。核心编码 + PNG 渲染这两条就够。
+ */
+import * as qrCodeCore from 'qrcode/lib/core/qrcode'
+import * as qrCodePng from 'qrcode/lib/renderer/png'
 
 const toolZenUserDataPath = process.env.TOOLZEN_USER_DATA_PATH || join(app.getPath('appData'), 'ToolZen')
 // ToolZen 当前用户数据目录；冒烟用环境变量指到隔离目录——下面这句 setPath 会盖掉 Chromium 的
@@ -41,6 +50,30 @@ const toolZenUserDataPath = process.env.TOOLZEN_USER_DATA_PATH || join(app.getPa
 app.setName('ToolZen')
 app.setPath('userData', toolZenUserDataPath)
 mkdirSync(toolZenUserDataPath, { recursive: true })
+
+/**
+ * 让 WebRTC 交出**真实局域网 IP 候选**，而不是 mDNS 混淆名。
+ *
+ * Chromium 默认开启 `WebRtcHideLocalIpsWithMdns`：SDP 里出现的是 `a2687d3a-….local`
+ * 这种随机主机名而非 `192.168.x.x`。桌面浏览器上这是隐私保护，但插件的局域网直连
+ * （WebRTC DataChannel 点对点传文件）会因此踩两个坑：
+ *   1. 对端要靠多播 DNS 解析那个 .local 名，而企业 WiFi、访客网络、部分路由器**屏蔽多播**，
+ *      解析不了 → ICE 一个候选都配不上 → 连接直接失败，且失败原因对用户完全不可读；
+ *   2. 插件想提示「确认两台电脑在同一网段」时，SDP 里根本没有可展示的地址。
+ *
+ * 关掉它不影响走公网的 WebRTC：那类场景本来就用 STUN 拿 srflx 候选，与本地候选无关。
+ *
+ * 必须在 app ready **之前**追加：Chromium 只在初始化网络栈时读一次命令行开关，
+ * 放到 whenReady 里就来不及了。用 getSwitchValue 读回已有值再拼，避免覆盖别的开关。
+ */
+{
+  const existing = app.commandLine.getSwitchValue('disable-features')
+  // 已经关过就不要重复追加（重复的 feature 名虽然无害，但会让命令行越来越长）。
+  const disabled = existing.split(',').map((item) => item.trim()).filter(Boolean)
+  if (!disabled.includes('WebRtcHideLocalIpsWithMdns')) {
+    app.commandLine.appendSwitch('disable-features', [...disabled, 'WebRtcHideLocalIpsWithMdns'].join(','))
+  }
+}
 
 type UserRecord = { id: number; username: string; nickname: string; email?: string; avatar?: string; /** 服务端角色。个人中心据此决定显示「申请插件开发者」还是「开发者专区」。 */ role?: UserRole; createdAt: string; lastLoginAt?: string }
 // 服务端账号的本地缓存。账号与密码由服务端权威保管，这里只留展示用的资料，绝不存任何凭据。
@@ -5462,6 +5495,511 @@ function isPluginPathGranted(target: string): boolean {
 const PLUGIN_FILE_WRITE_MAX_BYTES = 512 * 1024 * 1024
 
 /**
+ * 插件单次读取的字节上限。
+ *
+ * 比写入的 512MB 小得多是有意的：读回来的这块内容要在**渲染进程里再驻留一份**，
+ * 而写入只是把插件手里已有的那块交出去。64MB 一次已经能让「边读边发」的大文件传输
+ * 把内存峰值压在一个分片量级（见 file.read 的 offset / eof 契约），再大就只是白白占内存。
+ */
+const PLUGIN_FILE_READ_MAX_BYTES = 64 * 1024 * 1024
+
+/** 按偏移读取文件内容的结果信封，与插件侧契约一致。 */
+type PluginFileReadResult = { ok: boolean; data?: ArrayBuffer; size?: number; eof?: boolean; code?: string; message?: string }
+
+/** 写入结果信封，与插件侧契约一致。 */
+type PluginFileWriteResult = { ok: boolean; path?: string; code?: string; message?: string }
+
+/**
+ * 按偏移读一段文件内容（插件侧由 file:read-content 权限拦截）。
+ *
+ * 护栏与 write / rename 同一层：只肯读**本会话里用户确实交出来过的路径**。
+ * 这条比写入更要紧——写错了顶多毁一个文件，读错了是把用户磁盘上的任意内容交给插件，
+ * 而插件是第三方代码。所以哪怕插件声明了权限，没有 grant 过的路径一律 not-granted。
+ *
+ * 返回值刻意带上 size 与 eof：调用方据此循环 `offset += data.byteLength`，
+ * 不必先 scan 一次、也不会因为「读到的比要的少」而误判成文件结束。
+ *
+ * 单独成函数（而不是写在 ipcMain.handle 里）是为了让主进程烟测能直接调它——
+ * 走 IPC 需要真窗口，而这里的判定逻辑（偏移语义、eof、护栏）与窗口无关。
+ */
+async function readPluginFileContent(payload: unknown): Promise<PluginFileReadResult> {
+  const request = (payload && typeof payload === 'object' ? payload : {}) as { path?: unknown; offset?: unknown; length?: unknown }
+  const target = String(request.path || '').trim()
+  // 目标绝对路径。
+  if (!target || !isAbsolute(target)) return { ok: false, code: 'invalid', message: '需要一个绝对路径' }
+  if (!isPluginPathGranted(target)) {
+    return { ok: false, code: 'not-granted', message: '该路径不在本次会话的授权范围内，请先用 file.grant 登记' }
+  }
+  // 起始偏移：不传按 0 处理。
+  const offsetValue = Number(request.offset)
+  if (request.offset != null && (!Number.isFinite(offsetValue) || offsetValue < 0)) {
+    return { ok: false, code: 'invalid', message: 'offset 须为不小于 0 的数字' }
+  }
+  const start = request.offset == null ? 0 : Math.floor(offsetValue)
+  // 读取长度：不传就按上限读一段，由 eof 告诉调用方还有没有。
+  const lengthValue = Number(request.length)
+  if (request.length != null && (!Number.isFinite(lengthValue) || lengthValue < 0)) {
+    return { ok: false, code: 'invalid', message: 'length 须为不小于 0 的数字' }
+  }
+  const length = request.length == null ? PLUGIN_FILE_READ_MAX_BYTES : Math.min(Math.floor(lengthValue), PLUGIN_FILE_READ_MAX_BYTES)
+  // 已打开的文件句柄；无论成功失败都要关掉。
+  let handle: FileHandle | null = null
+  try {
+    handle = await open(target, 'r')
+    const stats = await handle.stat()
+    if (stats.isDirectory()) return { ok: false, code: 'EISDIR', message: '这是一个目录，不能按文件读取' }
+    const size = stats.size
+    // 偏移已经到末尾（或刚好等于文件大小）：回一个空块并标 eof，别让调用方以为读失败。
+    if (start >= size) return { ok: true, data: new ArrayBuffer(0), size, eof: true }
+    const toRead = Math.min(length, size - start)
+    // 读进一块临时缓冲；后面按真实读到的长度裁出来。
+    const buffer = Buffer.allocUnsafe(toRead)
+    const { bytesRead } = await handle.read(buffer, 0, toRead, start)
+    /*
+     * 必须 slice 出一份新的 ArrayBuffer 再交出去。
+     *
+     * allocUnsafe 对小块走的是共享内存池，buffer.subarray 仍指向池里那一段；
+     * 直接把它交给 IPC 等于把池里相邻的内存也一起暴露出去，而且下一次分配会把它覆盖掉。
+     */
+    const data = buffer.subarray(0, bytesRead)
+    return {
+      ok: true,
+      data: data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength),
+      size,
+      eof: start + bytesRead >= size
+    }
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code
+    // 错误码翻译成人能看懂的话：插件直接拿去 toast 就够用。
+    if (code === 'ENOENT') return { ok: false, code: 'ENOENT', message: '文件不存在' }
+    if (code === 'EACCES' || code === 'EPERM') return { ok: false, code: 'EACCES', message: '没有读取该文件的权限' }
+    if (code === 'EBUSY') return { ok: false, code: 'EBUSY', message: '文件被其他程序占用' }
+    return { ok: false, code: 'failed', message: error instanceof Error ? error.message : '读取失败' }
+  } finally {
+    if (handle) await handle.close().catch(() => undefined)
+  }
+}
+
+/**
+ * 写入二进制内容到磁盘（插件侧由 file:write 权限拦截）。
+ *
+ * 与 rename 同一层护栏：只肯写「本次会话里用户确实交出来过的路径」——
+ * showSaveDialog 选中的、剪贴板里的文件、拖放登记过的、或插件事先 grant 过的。
+ *
+ * 支持 `offset` 指定写入起点：不传时保持「从 0 开始整份覆盖」的老语义（**会截断**），
+ * 传了就从该偏移落笔、不截断，用于边收边写的大文件传输。父目录一律自动补建。
+ *
+ * 同样单独成函数，供主进程烟测直接调用。
+ */
+async function writePluginFileContent(payload: unknown): Promise<PluginFileWriteResult> {
+  const body = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>
+  const target = String(body.path || '').trim()
+  // 目标绝对路径。
+  if (!target || !isAbsolute(target)) return { ok: false, code: 'invalid', message: '需要一个绝对路径' }
+  if (!isPluginPathGranted(target)) {
+    return { ok: false, code: 'not-granted', message: '该路径不在本次会话的授权范围内，请先用 showSaveDialog 选择或 file.grant 登记' }
+  }
+  const raw = body.data
+  // 插件交来的二进制内容。
+  let buffer: Buffer
+  if (Buffer.isBuffer(raw)) buffer = raw
+  else if (raw instanceof ArrayBuffer) buffer = Buffer.from(raw)
+  else if (ArrayBuffer.isView(raw)) buffer = Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength)
+  else return { ok: false, code: 'invalid', message: 'data 必须是二进制内容（ArrayBuffer / TypedArray）' }
+  if (buffer.byteLength > PLUGIN_FILE_WRITE_MAX_BYTES) {
+    return { ok: false, code: 'EFBIG', message: `内容 ${Math.round(buffer.byteLength / 1048576)}MB 超过上限 ${PLUGIN_FILE_WRITE_MAX_BYTES / 1048576}MB` }
+  }
+  // 写入起点：不传时按 0 处理，也就是老语义（整份覆盖并截断）。
+  const offsetValue = Number(body.offset)
+  if (body.offset != null && (!Number.isFinite(offsetValue) || offsetValue < 0)) {
+    return { ok: false, code: 'invalid', message: 'offset 须为不小于 0 的数字' }
+  }
+  const offset = body.offset == null ? 0 : Math.floor(offsetValue)
+  try {
+    // 父目录不存在时补上：授权可能给的是一个目录，插件自己拼了子路径。
+    mkdirSync(dirname(target), { recursive: true })
+    if (offset === 0) {
+      // 从 0 写：沿用 writeFile 的整份覆盖语义，长度变短时自动截断，不留上一次的尾巴。
+      // 续传时「从 0 重来」本来也该丢掉旧内容，所以这里不必再区分 truncate。
+      await writeFile(target, buffer)
+      return { ok: true, path: target }
+    }
+    /*
+     * 从中间写：必须定位落笔，绝不能走 writeFile（那会把前面已收的字节抹掉）。
+     *
+     * 用 'r+' 而不是 'a'：追加模式在并发下位置由内核决定，而续传的偏移是插件算出来的，
+     * 两者一旦不一致，落盘的字节会静默错位——文件能打开、内容却是坏的。
+     * 目标还不存在时（第一片就带 offset 属于插件用法错误）退回 'w' 建一个，别直接失败。
+     */
+    let handle: FileHandle
+    try {
+      handle = await open(target, 'r+')
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') throw error
+      handle = await open(target, 'w')
+    }
+    try {
+      await handle.write(buffer, 0, buffer.byteLength, offset)
+      // 插件显式要求按本次写入的长度截断（续传收尾时清掉上一次遗留的多余尾巴）。
+      if (body.truncate === true) await handle.truncate(offset + buffer.byteLength)
+    } finally {
+      await handle.close().catch(() => undefined)
+    }
+    return { ok: true, path: target }
+  } catch (error) {
+    return { ok: false, code: 'failed', message: error instanceof Error ? error.message : '写入失败' }
+  }
+}
+
+/**
+ * 局域网自动发现的组播地址与端口。
+ *
+ * 选在管理范围组播段（239.255.0.0/16）里自取一个，避开 mDNS 的 5353：
+ * 很多企业网络对 5353 有专门的策略，而换一个冷门端口能少踩这些坑。
+ */
+const LAN_MULTICAST_GROUP = '239.255.77.90'
+const LAN_MULTICAST_PORT = 47823
+/** 报文协议标识。认不出的一律忽略，避免和同网段别的组播程序串味。 */
+const LAN_PROTOCOL = 'toolzen-lan/1'
+/** 心跳间隔与过期时间：3 秒播报一次，10 秒收不到就当对方下线。 */
+const LAN_ANNOUNCE_INTERVAL_MS = 3000
+const LAN_PEER_TTL_MS = 10000
+/** 一次发现的默认等待时长与上限。 */
+const LAN_DISCOVER_DEFAULT_TIMEOUT_MS = 3000
+const LAN_DISCOVER_MAX_TIMEOUT_MS = 15000
+/** service / name / payload 的长度上限：组播包越小越不容易被网络设备丢掉。 */
+const LAN_SERVICE_MAX_LENGTH = 40
+const LAN_NAME_MAX_LENGTH = 60
+const LAN_PAYLOAD_MAX_LENGTH = 2048
+
+/** 组播报文（字段名刻意压到一个字母，省带宽）。 */
+type LanWireMessage = { p?: unknown; t?: unknown; s?: unknown; i?: unknown; n?: unknown; y?: unknown }
+/** 发现到的一个对端。 */
+type LanPeer = { id: string; service: string; name: string; address: string; payload: string; lastSeenAt: number }
+
+/** 本进程的组播套接字；懒建，失败时把原因留在 lanSocketError 里。 */
+let lanSocket: DgramSocket | null = null
+/** 套接字是否已经绑定并加入组播组。 */
+let lanSocketReady = false
+/** 组播不可用时的原因；插件据此给出「当前网络不支持自动发现」的可读提示。 */
+let lanSocketError = ''
+/** 心跳定时器。 */
+let lanAnnounceTimer: NodeJS.Timeout | null = null
+/**
+ * 本机正在播报的广告，按 id 索引。
+ *
+ * 记 ownerId 是为了让插件卸载时能自动收摊：广告挂在窗口上，窗口一销毁就撤掉，
+ * 否则同网段的对端会一直看到一个已经关掉的 ToolZen。
+ */
+const lanLocalAdvertisements = new Map<string, { ownerId: number; service: string; name: string; payload: string }>()
+/** 已经挂过 destroyed 清理的窗口，避免重复监听。 */
+const lanAdvertisementCleanupHooked = new Set<number>()
+/** 发现到的对端，按 `service + id` 索引。 */
+const lanPeers = new Map<string, LanPeer>()
+
+/** 收窄组播报文里的一个字符串字段。 */
+function readLanField(value: unknown, maxLength: number): string {
+  const text = typeof value === 'string' ? value.trim() : ''
+  return text.length > maxLength ? text.slice(0, maxLength) : text
+}
+
+/** 对端的索引键。 */
+function lanPeerKey(service: string, id: string): string {
+  return service + '\n' + id
+}
+
+/** 清掉已经过期的对端。 */
+function pruneLanPeers(now: number): void {
+  for (const [key, peer] of lanPeers) {
+    if (now - peer.lastSeenAt > LAN_PEER_TTL_MS) lanPeers.delete(key)
+  }
+}
+
+/**
+ * 起一个组播套接字（全进程共用一个）。
+ *
+ * 共用而不是每次调用建一个：同一个端口重复绑定要靠 SO_REUSEADDR，多开几个套接字只会让
+ * 同一份报文被处理多次、心跳也发多份。这里一次建好，播报与发现都走它。
+ *
+ * 返回是否可用；不可用时 lanSocketError 里是原因（无网卡、组播被禁、端口被占等）。
+ */
+async function ensureLanSocket(): Promise<boolean> {
+  if (lanSocketReady) return true
+  if (lanSocketError) return false
+  return await new Promise<boolean>((done) => {
+    // reuseAddr 让同一台机器上开两个 ToolZen（或调试时反复重启）不会互相抢端口。
+    const socket = createSocket({ type: 'udp4', reuseAddr: true })
+    lanSocket = socket
+    /** 只让第一次的结果决定成败，后面的错误不再改判。 */
+    let settled = false
+    const finish = (ok: boolean, reason?: string): void => {
+      if (settled) return
+      settled = true
+      if (!ok) {
+        lanSocketError = reason || '局域网发现不可用'
+        lanSocket = null
+        try { socket.close() } catch { /* 已经关了 */ }
+      } else {
+        lanSocketReady = true
+      }
+      done(ok)
+    }
+    socket.on('error', (error: Error) => {
+      if (settled) {
+        // 运行期出错（例如网卡被拔掉）：如实记下，后续调用会拿到不可用。
+        lanSocketError = error.message || '局域网发现不可用'
+        lanSocketReady = false
+        return
+      }
+      finish(false, error.message)
+    })
+    socket.on('message', (data: Buffer, remote: { address?: string }) => {
+      handleLanMessage(data, String(remote?.address || ''))
+    })
+    socket.bind(LAN_MULTICAST_PORT, () => {
+      try {
+        // 只在本网段传播：跨路由的组播既没必要，也常被网关直接丢掉。
+        socket.setMulticastTTL(1)
+        // 回环打开：同一台电脑上开两个 ToolZen 时能互相发现，调试两机流程时很有用。
+        socket.setMulticastLoopback(true)
+        socket.addMembership(LAN_MULTICAST_GROUP)
+        finish(true)
+      } catch (error) {
+        finish(false, error instanceof Error ? error.message : '加入组播组失败')
+      }
+    })
+    // 兜底：某些网络环境下 bind 迟迟不回调，别让插件的调用永远挂着。
+    setTimeout(() => finish(false, '组播套接字初始化超时'), 3000).unref()
+  })
+}
+
+/** 往组播组发一条报文。 */
+function sendLanMessage(message: Record<string, unknown>): void {
+  if (!lanSocket || !lanSocketReady) return
+  try {
+    const buffer = Buffer.from(JSON.stringify(message), 'utf8')
+    lanSocket.send(buffer, 0, buffer.byteLength, LAN_MULTICAST_PORT, LAN_MULTICAST_GROUP, () => undefined)
+  } catch {
+    // 发不出去就是发不出去（网卡消失等）：心跳下一轮会再试，不必打扰用户。
+  }
+}
+
+/** 处理一条收到的组播报文。 */
+function handleLanMessage(data: Buffer, address: string): void {
+  // 报文可能来自同网段任何程序，解析失败一律安静丢掉。
+  let message: LanWireMessage
+  try {
+    message = JSON.parse(data.toString('utf8')) as LanWireMessage
+  } catch {
+    return
+  }
+  if (readLanField(message.p, 32) !== LAN_PROTOCOL) return
+  const service = readLanField(message.s, LAN_SERVICE_MAX_LENGTH)
+  if (!service) return
+  const id = readLanField(message.i, 64)
+  if (!id) return
+  const type = readLanField(message.t, 16)
+  if (type === 'probe') {
+    // 有人来找：把自己在这一项服务下的广告回给对方（单播回，省得全网再收一遍）。
+    for (const [advertisementId, advertisement] of lanLocalAdvertisements) {
+      if (advertisement.service !== service) continue
+      if (!lanSocket || !lanSocketReady || !address) continue
+      try {
+        const reply = Buffer.from(JSON.stringify({
+          p: LAN_PROTOCOL,
+          t: 'announce',
+          s: advertisement.service,
+          i: advertisementId,
+          n: advertisement.name,
+          y: advertisement.payload
+        }), 'utf8')
+        lanSocket.send(reply, 0, reply.byteLength, LAN_MULTICAST_PORT, address, () => undefined)
+      } catch {
+        // 回不出去就算了：对方下一次探测还会再问。
+      }
+    }
+    return
+  }
+  if (type !== 'announce') return
+  // 自己发出去的广告会因回环回来，记下也没有意义。
+  if (lanLocalAdvertisements.has(id)) return
+  lanPeers.set(lanPeerKey(service, id), {
+    id,
+    service,
+    name: readLanField(message.n, LAN_NAME_MAX_LENGTH),
+    address,
+    payload: readLanField(message.y, LAN_PAYLOAD_MAX_LENGTH),
+    lastSeenAt: Date.now()
+  })
+}
+
+/** 启动 / 停掉心跳：有广告在播报时才需要定时器。 */
+function syncLanAnnounceTimer(): void {
+  if (lanLocalAdvertisements.size > 0) {
+    if (lanAnnounceTimer) return
+    lanAnnounceTimer = setInterval(() => {
+      for (const [id, advertisement] of lanLocalAdvertisements) {
+        sendLanMessage({ p: LAN_PROTOCOL, t: 'announce', s: advertisement.service, i: id, n: advertisement.name, y: advertisement.payload })
+      }
+    }, LAN_ANNOUNCE_INTERVAL_MS)
+    // 定时器不该拖着进程不退出。
+    lanAnnounceTimer.unref?.()
+    return
+  }
+  if (lanAnnounceTimer) {
+    clearInterval(lanAnnounceTimer)
+    lanAnnounceTimer = null
+  }
+}
+
+/**
+ * 开始播报自己的存在（插件侧由 lan:discover 权限拦截）。
+ *
+ * 返回的 id 用于 stop；插件卸载时宿主会自动收摊，插件不必额外收尾。
+ */
+async function advertiseLanService(event: { sender: WebContents }, payload: unknown): Promise<Record<string, unknown>> {
+  const body = (payload && typeof payload === 'object' ? payload : {}) as { service?: unknown; name?: unknown; payload?: unknown }
+  const service = readLanField(body.service, LAN_SERVICE_MAX_LENGTH)
+  if (!service) return { ok: false, code: 'invalid', message: 'service 不能为空' }
+  if (!(await ensureLanSocket())) return { ok: false, code: 'unavailable', message: lanSocketError || '局域网发现不可用' }
+  const id = randomUUID()
+  const ownerId = event.sender.id
+  // 展示名：没给就用服务名。
+  const name = readLanField(body.name, LAN_NAME_MAX_LENGTH) || service
+  // 交给对端的载荷（通常是 SDP 连接码）。
+  const advertisementPayload = readLanField(body.payload, LAN_PAYLOAD_MAX_LENGTH)
+  lanLocalAdvertisements.set(id, { ownerId, service, name, payload: advertisementPayload })
+  // 立刻播一次：让已经在探测的对端不用等下一个心跳。
+  sendLanMessage({ p: LAN_PROTOCOL, t: 'announce', s: service, i: id, n: name, y: advertisementPayload })
+  syncLanAnnounceTimer()
+  if (!lanAdvertisementCleanupHooked.has(ownerId)) {
+    lanAdvertisementCleanupHooked.add(ownerId)
+    event.sender.once('destroyed', () => {
+      for (const [advertisementId, advertisement] of lanLocalAdvertisements) {
+        if (advertisement.ownerId === ownerId) lanLocalAdvertisements.delete(advertisementId)
+      }
+      lanAdvertisementCleanupHooked.delete(ownerId)
+      syncLanAnnounceTimer()
+    })
+  }
+  return { ok: true, id, name }
+}
+
+/** 停止播报。只肯停自己（同一个窗口）登记的广告。 */
+function stopLanService(event: { sender: WebContents }, payload: unknown): Record<string, unknown> {
+  const body = (payload && typeof payload === 'object' ? payload : {}) as { id?: unknown }
+  const id = readLanField(body.id, 64)
+  const ownerId = event.sender.id
+  if (id) {
+    const advertisement = lanLocalAdvertisements.get(id)
+    // 不是自己的广告就不动：插件之间不该能互相打断播报。
+    if (advertisement && advertisement.ownerId === ownerId) lanLocalAdvertisements.delete(id)
+    syncLanAnnounceTimer()
+    return { ok: true }
+  }
+  // 不传 id：停掉本窗口登记的全部广告。
+  for (const [advertisementId, advertisement] of lanLocalAdvertisements) {
+    if (advertisement.ownerId === ownerId) lanLocalAdvertisements.delete(advertisementId)
+  }
+  syncLanAnnounceTimer()
+  return { ok: true }
+}
+
+/**
+ * 搜一轮同网段的对端（插件侧由 lan:discover 权限拦截）。
+ *
+ * 语义是「探一次、等一会儿、把听到的给你」，不是持续订阅：插件要长期盯着就自己隔几秒调一次
+ * （一次调用只占一个短窗口，不会像长订阅那样在插件被卸载后还留着一条监听）。
+ */
+async function discoverLanService(payload: unknown): Promise<Record<string, unknown>> {
+  const body = (payload && typeof payload === 'object' ? payload : {}) as { service?: unknown; timeoutMs?: unknown }
+  const service = readLanField(body.service, LAN_SERVICE_MAX_LENGTH)
+  if (!service) return { ok: false, code: 'invalid', message: 'service 不能为空', peers: [] }
+  if (!(await ensureLanSocket())) return { ok: false, code: 'unavailable', message: lanSocketError || '局域网发现不可用', peers: [] }
+  const requested = Number(body.timeoutMs)
+  const timeoutMs = Number.isFinite(requested) && requested > 0
+    ? Math.min(Math.floor(requested), LAN_DISCOVER_MAX_TIMEOUT_MS)
+    : LAN_DISCOVER_DEFAULT_TIMEOUT_MS
+  pruneLanPeers(Date.now())
+  // 先清掉这一项服务上一轮的记录：调用方拿到的永远是「刚刚这一轮听到的」。
+  for (const [key, peer] of lanPeers) {
+    if (peer.service === service) lanPeers.delete(key)
+  }
+  sendLanMessage({ p: LAN_PROTOCOL, t: 'probe', s: service, i: 'probe-' + randomUUID() })
+  // 探测要发两遍：UDP 组播不保证送达，隔一段时间补一次能显著提高命中率。
+  const retry = setTimeout(() => sendLanMessage({ p: LAN_PROTOCOL, t: 'probe', s: service, i: 'probe-' + randomUUID() }), Math.min(600, Math.floor(timeoutMs / 3)))
+  retry.unref?.()
+  await new Promise((done) => setTimeout(done, timeoutMs))
+  clearTimeout(retry)
+  pruneLanPeers(Date.now())
+  const peers = [...lanPeers.values()]
+    .filter((peer) => peer.service === service)
+    .sort((left, right) => right.lastSeenAt - left.lastSeenAt)
+  return { ok: true, peers }
+}
+
+/**
+ * 列出本机网卡地址。
+ *
+ * 用途是排查「两台电脑不在同一网段」这类失败：插件界面上把本机地址显示出来，
+ * 用户对一眼就知道该连哪个。**不需要权限**——这些地址在同网段本来就是公开的，
+ * 而且它只读不写。仍登记为能力（lan:discover），让老宿主能被 requires 拦下。
+ */
+function listLocalAddresses(): Array<{ interface: string; address: string; family: 'IPv4' | 'IPv6'; internal: boolean }> {
+  const result: Array<{ interface: string; address: string; family: 'IPv4' | 'IPv6'; internal: boolean }> = []
+  try {
+    const interfaces = networkInterfaces()
+    for (const [name, entries] of Object.entries(interfaces)) {
+      for (const entry of entries || []) {
+        // family 在旧版本 Node 上是字符串，新版本可能给数字，两种都收下。
+        const family = String(entry.family) === 'IPv6' || (entry.family as unknown as number) === 6 ? 'IPv6' : 'IPv4'
+        result.push({ interface: name, address: entry.address, family, internal: Boolean(entry.internal) })
+      }
+    }
+  } catch {
+    // 拿不到网卡信息时回空数组，插件据此显示「读取失败」，不必抛。
+  }
+  return result
+}
+
+/**
+ * 把一段文本渲染成二维码 PNG Data URL（插件侧不需要权限）。
+ *
+ * 用宿主依赖里的 qrcode 生成，插件不必自己打包一份二维码库。只走**核心编码 + PNG 渲染**两条
+ * 深路径，绕开 qrcode 主入口：那个入口会 require 浏览器 canvas 渲染器，在主进程里用不上。
+ *
+ * 返回的地址可以直接喂给 `api.copyClipboardImage`，也可以塞进 <img src>。
+ */
+async function renderQrCodeDataUrl(payload: unknown): Promise<Record<string, unknown>> {
+  const body = (payload && typeof payload === 'object' ? payload : {}) as { text?: unknown; size?: unknown; margin?: unknown; level?: unknown }
+  const text = typeof body.text === 'string' ? body.text : ''
+  if (!text) return { ok: false, code: 'invalid', message: 'text 不能为空' }
+  // 尺寸收窄在 64–1024：再小扫不出来，再大纯属浪费内存。
+  const requestedSize = Number(body.size)
+  const size = Number.isFinite(requestedSize) && requestedSize > 0 ? Math.max(64, Math.min(1024, Math.floor(requestedSize))) : 320
+  // 留白：二维码四周必须有静默区，否则贴到深色背景上扫不出来。
+  const requestedMargin = Number(body.margin)
+  const margin = Number.isFinite(requestedMargin) && requestedMargin >= 0 ? Math.max(0, Math.min(8, Math.floor(requestedMargin))) : 2
+  // 纠错级别：默认 M（约 15% 冗余），长连接码用得上。
+  const level = body.level === 'L' || body.level === 'Q' || body.level === 'H' ? body.level : 'M'
+  try {
+    const data = qrCodeCore.create(text, { errorCorrectionLevel: level })
+    const png = qrCodePng.render(data, { margin, width: size, errorCorrectionLevel: level })
+    const chunks: Buffer[] = []
+    const buffer = await new Promise<Buffer>((resolve, reject) => {
+      png.on('error', reject)
+      png.on('data', (chunk: Buffer) => chunks.push(chunk))
+      png.on('end', () => resolve(Buffer.concat(chunks)))
+      png.pack()
+    })
+    return { ok: true, dataUrl: 'data:image/png;base64,' + buffer.toString('base64'), size }
+  } catch (error) {
+    // 文本过长（超出二维码容量）时 qrcode 会抛，如实回报而不是给一个扫不出来的图。
+    return { ok: false, code: 'failed', message: error instanceof Error ? error.message : '生成二维码失败' }
+  }
+}
+
+/**
  * 插件请求屏幕采集时记下的「这次要录哪个源」。
  *
  * getDisplayMedia 按规范不接受 deviceId（W3C 明确禁止枚举采集源），插件没法在调用时直接指定
@@ -8178,6 +8716,96 @@ async function runPluginFixedHeightSmoke(): Promise<{ passed: boolean; opened: b
 }
 
 /**
+ * 实测插件页的像素尺寸（供 scripts/measure-plugin-frame.mjs 取用）。
+ *
+ * 尺寸不该靠读 CSS 推断：宽度受 app-shell 的 184px 首列、媒体查询与插件页自身 padding 影响，
+ * 高度由主进程按内容自适应、又被屏幕工作区上限裁剪。这几层任意一层改了纸面推算就失准。
+ * 这里真进一次插件页，把窗口尺寸与插件容器的盒子一起量回来。
+ */
+async function measurePluginFrame(): Promise<Record<string, unknown>> {
+  if (!mainWindow) return { ok: false, reason: '主窗口不存在' }
+  const workArea = screen.getDisplayMatching(mainWindow.getBounds()).workArea
+  // 主窗口所在屏幕的可用工作区。
+  const availableMaximumHeight = getMainWindowAvailableMaximumHeight(workArea)
+  // 高度上限（与窗口缩放逻辑一致）。
+  const expectedHeight = Math.min(640, availableMaximumHeight)
+  try {
+    const measured = await mainWindow.webContents.executeJavaScript(`
+      (async () => {
+        const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+        // 等插件页真正挂上并且窗口高度落地。
+        const waitForPlugin = async (remaining = 40) => {
+          if (document.querySelector('.plugin-page') && window.innerHeight === ${expectedHeight}) return;
+          if (remaining <= 1) return;
+          await wait(100);
+          return waitForPlugin(remaining - 1);
+        };
+        /*
+         * 走搜索框进插件——这是最稳的入口。
+         *
+         * 不去点启动器磁贴：那个列表的内容取决于别的烟测先跑了什么（"Smoke Recent 1" 是
+         * 本地数据烟测塞进去的），依赖它会让这条测量在单独跑时直接失败。
+         */
+        const input = document.querySelector('.search-box input');
+        if (!input) return { ok: false, reason: '找不到搜索框' };
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+        setter.call(input, '编码');
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        await wait(900);
+        const tiles = Array.from(document.querySelectorAll('.launcher-tile, .icon-result-tile'));
+        const target = tiles.find((item) => (item.textContent || '').includes('编码助手')) || tiles[0];
+        if (!target) return { ok: false, reason: '搜索结果里没有可打开的插件', tileCount: tiles.length };
+        target.click();
+        await waitForPlugin();
+        // 量一个元素的外框尺寸。
+        const box = (selector) => {
+          const el = document.querySelector(selector);
+          if (!el) return null;
+          const r = el.getBoundingClientRect();
+          const cs = getComputedStyle(el);
+          return {
+            width: Math.round(r.width * 100) / 100,
+            height: Math.round(r.height * 100) / 100,
+            left: Math.round(r.left * 100) / 100,
+            top: Math.round(r.top * 100) / 100,
+            paddingTop: cs.paddingTop,
+            paddingRight: cs.paddingRight,
+            paddingBottom: cs.paddingBottom,
+            paddingLeft: cs.paddingLeft
+          };
+        };
+        const result = {
+          ok: true,
+          innerWidth: window.innerWidth,
+          innerHeight: window.innerHeight,
+          devicePixelRatio: window.devicePixelRatio,
+          shell: box('.app-shell'),
+          workspace: box('.workspace.plugin-active') || box('.workspace'),
+          frameBar: box('.plugin-frame-bar'),
+          pluginPage: box('.plugin-page'),
+          pluginHost: box('.remote-plugin-page-host') || box('.builtin-plugin-page-host') || box('.encoding-workspace')
+        };
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        await wait(260);
+        return result;
+      })()
+    `) as Record<string, unknown>
+    const bounds = mainWindow.getBounds()
+    // 窗口在主进程侧报的尺寸（DIP）。
+    return {
+      ...measured,
+      windowBounds: bounds,
+      workArea,
+      expectedPluginHeight: expectedHeight,
+      // 缩放比：125% 缩放下 innerWidth 会比 DIP 宽，判读时要用到。
+      scaleFactor: screen.getDisplayMatching(bounds).scaleFactor
+    }
+  } catch (error) {
+    return { ok: false, reason: error instanceof Error ? error.message : String(error) }
+  }
+}
+
+/**
  * 验证应用启动成功后主窗口自动隐藏。
  */
 async function runApplicationLaunchHideSmoke(): Promise<boolean> {
@@ -9076,8 +9704,153 @@ async function runPluginFileApiSmoke(): Promise<Record<string, unknown>> {
       }
     }
 
+    // ---- 8. 按偏移读内容 / 续写落盘 / 二维码 / 网卡地址 / 组播报文 ----
+    /*
+     * 这一段覆盖 3 级新增能力里**判定逻辑**那部分。它们都是纯函数或只碰临时目录，
+     * 不需要真实网卡或用户交互，所以能在这里稳定复现。
+     */
+    // 读写用例文件：8 个已知字节，便于验证「从中间写不会抹掉前面」。
+    const ioPath = join(docsDir, 'io.bin')
+    writeFileSync(ioPath, 'ABCDEFGH')
+    // 读整份。
+    const readAll = await readPluginFileContent({ path: ioPath })
+    // 从偏移 3 读 2 个字节。
+    const readMiddle = await readPluginFileContent({ path: ioPath, offset: 3, length: 2 })
+    // 偏移刚好等于文件长度：应当是空块 + eof。
+    const readAtEnd = await readPluginFileContent({ path: ioPath, offset: 8 })
+    // 偏移超出文件长度：同样空块 + eof，不能报错。
+    const readBeyondEnd = await readPluginFileContent({ path: ioPath, offset: 999 })
+    // 未授权路径（别处目录还没被授权）。
+    const readNotGranted = await readPluginFileContent({ path: dTxt })
+    // 相对路径。
+    const readRelative = await readPluginFileContent({ path: 'relative.bin' })
+    // 目录。
+    const readDirectory = await readPluginFileContent({ path: docsDir })
+    // 不存在的文件。
+    const readMissingFile = await readPluginFileContent({ path: join(docsDir, '没有这个.bin') })
+    // 非法偏移。
+    const readBadOffset = await readPluginFileContent({ path: ioPath, offset: -1 })
+    /** 把 ArrayBuffer 解成字符串，便于比对内容。 */
+    const decodeRead = (result: PluginFileReadResult): string => (result.data ? Buffer.from(result.data).toString('utf8') : '')
+    const readChecks = {
+      // 整份读：内容一致、size 正确、eof 为真。
+      whole: readAll.ok === true && decodeRead(readAll) === 'ABCDEFGH' && readAll.size === 8 && readAll.eof === true,
+      // 中间读：offset 3 + length 2 精确切到第 4-5 个字节（DE），且还没到末尾。
+      middle: readMiddle.ok === true && decodeRead(readMiddle) === 'DE' && readMiddle.size === 8 && readMiddle.eof === false,
+      // 偏移等于长度：空块 + eof，不是错误。
+      atEnd: readAtEnd.ok === true && (readAtEnd.data?.byteLength || 0) === 0 && readAtEnd.eof === true,
+      // 偏移超过长度：同样空块 + eof。
+      beyondEnd: readBeyondEnd.ok === true && (readBeyondEnd.data?.byteLength || 0) === 0 && readBeyondEnd.eof === true,
+      // 未授权：必须拒绝，而不是把内容交出去。
+      notGranted: readNotGranted.ok === false && readNotGranted.code === 'not-granted',
+      invalid: readRelative.ok === false && readRelative.code === 'invalid',
+      directory: readDirectory.ok === false && readDirectory.code === 'EISDIR',
+      missing: readMissingFile.ok === false && readMissingFile.code === 'ENOENT',
+      badOffset: readBadOffset.ok === false && readBadOffset.code === 'invalid'
+    }
+
+    // 续写：先写 4 个字节，再从偏移 4 续 4 个；前面的内容必须还在。
+    const offsetPath = join(docsDir, 'offset.bin')
+    const writeHead = await writePluginFileContent({ path: offsetPath, data: Buffer.from('1234') })
+    const writeTail = await writePluginFileContent({ path: offsetPath, data: Buffer.from('5678'), offset: 4 })
+    // 续写之后的完整内容。
+    const offsetContent = readFileSync(offsetPath, 'utf8')
+    // 再从偏移 0 整份覆盖：老语义要截断，不能留下上一次的尾巴。
+    const writeOverwrite = await writePluginFileContent({ path: offsetPath, data: Buffer.from('XY') })
+    // 覆盖之后的长度与内容。
+    const overwrittenContent = readFileSync(offsetPath, 'utf8')
+    // 续写时显式要求截断：写 2 个字节 + truncate，文件应当被截到 4。
+    writeFileSync(offsetPath, 'LONGCONTENT')
+    const writeTruncate = await writePluginFileContent({ path: offsetPath, data: Buffer.from('ZZ'), offset: 2, truncate: true })
+    // 截断之后的长度与内容。
+    const truncatedLength = readFileSync(offsetPath).length
+    const truncatedContent = readFileSync(offsetPath, 'utf8')
+    // 目标不存在 + 带 offset：应当新建而不是失败。
+    const freshPath = join(docsDir, 'fresh.bin')
+    const writeFresh = await writePluginFileContent({ path: freshPath, data: Buffer.from('QQ'), offset: 2 })
+    // 新建出来的文件内容（前面 2 个字节是空洞，按 0 填充）。
+    const freshContent = readFileSync(freshPath)
+    const writeChecks = {
+      head: writeHead.ok === true,
+      // 从偏移 4 续写不抹掉前 4 个字节。
+      appendKeepsPrefix: writeTail.ok === true && offsetContent === '12345678',
+      // 从 0 写回老语义：整份覆盖并截断到新长度。
+      overwriteTruncates: writeOverwrite.ok === true && overwrittenContent === 'XY',
+      // 显式 truncate 把文件截到「偏移 + 本次写入长度」。
+      truncate: writeTruncate.ok === true && truncatedLength === 4 && truncatedContent === 'LOZZ',
+      // 目标不存在时带 offset 也能建出来（否则续传第一片就会失败）：空洞补零 + 写入内容。
+      freshFile: writeFresh.ok === true && freshContent.length === 4 && freshContent[0] === 0 && freshContent[1] === 0 && freshContent.subarray(2).toString('utf8') === 'QQ'
+    }
+
+    // 网卡地址：至少要有回环，且字段形状齐全。
+    const addresses = listLocalAddresses()
+    const addressChecks = {
+      shape: addresses.every((item) => typeof item.interface === 'string' && typeof item.address === 'string' && (item.family === 'IPv4' || item.family === 'IPv6') && typeof item.internal === 'boolean'),
+      // 回环地址任何机器上都有；一条都没有说明 networkInterfaces 挂了。
+      hasLoopback: addresses.some((item) => item.internal === true)
+    }
+
+    // 二维码：前缀、尺寸收窄、空文本拒绝、超长文本如实报错。
+    const qrOk = await renderQrCodeDataUrl({ text: 'TZLAN1:' + 'x'.repeat(200), size: 256 })
+    const qrClampedSmall = await renderQrCodeDataUrl({ text: 'hi', size: 1 })
+    const qrClampedLarge = await renderQrCodeDataUrl({ text: 'hi', size: 99999 })
+    const qrEmpty = await renderQrCodeDataUrl({ text: '' })
+    const qrTooLong = await renderQrCodeDataUrl({ text: 'x'.repeat(5000) })
+    const qrChecks = {
+      dataUrl: qrOk.ok === true && String(qrOk.dataUrl).startsWith('data:image/png;base64,iVBOR') && qrOk.size === 256,
+      // 尺寸被夹到下限 64 / 上限 1024，而不是原样透传。
+      clampSmall: qrClampedSmall.ok === true && qrClampedSmall.size === 64,
+      clampLarge: qrClampedLarge.ok === true && qrClampedLarge.size === 1024,
+      empty: qrEmpty.ok === false && qrEmpty.code === 'invalid',
+      // 超出二维码容量时如实报错，而不是给一张扫不出来的图。
+      tooLong: qrTooLong.ok === false
+    }
+
+    // 组播报文解析：直接喂报文，验证协议过滤与对端表行为（不依赖真实网卡）。
+    const wireChecks = (() => {
+      // 清干净，免得受真实网络上别的实例影响。
+      lanPeers.clear()
+      /** 造一条报文。 */
+      const frame = (body: Record<string, unknown>): Buffer => Buffer.from(JSON.stringify(body), 'utf8')
+      // 正常播报。
+      handleLanMessage(frame({ p: LAN_PROTOCOL, t: 'announce', s: 'svc', i: 'peer-a', n: 'DESKTOP-B', y: 'TZLAN1:aaa' }), '192.168.1.9')
+      // 协议不认识的报文（同网段别的组播程序）。
+      handleLanMessage(frame({ p: 'other-app/1', t: 'announce', s: 'svc', i: 'peer-x', n: 'X', y: '' }), '192.168.1.10')
+      // 服务为空的报文。
+      handleLanMessage(frame({ p: LAN_PROTOCOL, t: 'announce', s: '  ', i: 'peer-y', n: 'Y', y: '' }), '192.168.1.11')
+      // id 为空的报文。
+      handleLanMessage(frame({ p: LAN_PROTOCOL, t: 'announce', s: 'svc', i: '', n: 'Z', y: '' }), '192.168.1.12')
+      // 完全不是 JSON 的垃圾。
+      handleLanMessage(Buffer.from('not json at all', 'utf8'), '192.168.1.13')
+      // probe 不该被当成对端记下来。
+      handleLanMessage(frame({ p: LAN_PROTOCOL, t: 'probe', s: 'svc', i: 'probe-1' }), '192.168.1.14')
+      const afterParsing = lanPeers.size
+      // 自己发出去的广告因回环回来时不能被记成对端。
+      lanLocalAdvertisements.set('self-1', { ownerId: 1, service: 'svc', name: 'ME', payload: '' })
+      handleLanMessage(frame({ p: LAN_PROTOCOL, t: 'announce', s: 'svc', i: 'self-1', n: 'ME', y: '' }), '127.0.0.1')
+      const afterSelfEcho = lanPeers.size
+      // 超长字段被截断到上限，而不是原样进内存。
+      handleLanMessage(frame({ p: LAN_PROTOCOL, t: 'announce', s: 'svc', i: 'peer-long', n: 'N'.repeat(500), y: 'Y'.repeat(9000) }), '192.168.1.15')
+      const longPeer = lanPeers.get(lanPeerKey('svc', 'peer-long'))
+      // 过期对端会被清掉。
+      lanPeers.set(lanPeerKey('svc', 'peer-stale'), { id: 'peer-stale', service: 'svc', name: 'OLD', address: '192.168.1.16', payload: '', lastSeenAt: Date.now() - LAN_PEER_TTL_MS - 1000 })
+      pruneLanPeers(Date.now())
+      const staleStillThere = lanPeers.has(lanPeerKey('svc', 'peer-stale'))
+      lanPeers.clear()
+      lanLocalAdvertisements.clear()
+      return {
+        // 只有那条合法播报进了对端表。
+        onlyValid: afterParsing === 1,
+        // 自己回环回来的广告不记。
+        selfEchoIgnored: afterSelfEcho === 1,
+        // 超长字段被截到上限。
+        truncated: longPeer?.name.length === LAN_NAME_MAX_LENGTH && longPeer?.payload.length === LAN_PAYLOAD_MAX_LENGTH,
+        stalePruned: staleStillThere === false
+      }
+    })()
+
     // 所有布尔断言分组：哪一条挂了直接看名字。
-    const groups: Record<string, Record<string, boolean>> = { url: urlChecks, glob: globChecks, scan: scanChecks, grant: grantChecks, rename: renameChecks, dev: devChecks }
+    const groups: Record<string, Record<string, boolean>> = { url: urlChecks, glob: globChecks, scan: scanChecks, grant: grantChecks, rename: renameChecks, dev: devChecks, read: readChecks, writeOffset: writeChecks, addresses: addressChecks, qrcode: qrChecks, lanWire: wireChecks }
     // 挂掉的断言名。
     const failed: string[] = []
     for (const [groupName, group] of Object.entries(groups)) {
@@ -9098,10 +9871,249 @@ async function runPluginFileApiSmoke(): Promise<Record<string, unknown>> {
 /**
  * 输出桌面运行态烟测状态。
  */
+/**
+ * 3 级新增能力的**真实 Electron 端到端**验证。
+ *
+ * 前面的 runPluginFileApiSmoke 验的是判定逻辑（权限门、偏移语义、报文过滤），它不建窗口，
+ * 因此回答不了最要紧的那个问题：**插件从渲染层经 preload bridge 走 IPC 打到主进程，这条链路真的通吗？**
+ *
+ * 这一份起一个真的 BrowserWindow、装上真的 preload，用 executeJavaScript 在渲染层里调
+ * `window.toolzen` 的每一个新通道，把结果带回来比对。走的是与插件**完全同一条路**
+ * （渲染层 → contextBridge → ipcRenderer.invoke → ipcMain.handle），不是复刻一份逻辑。
+ *
+ * 只读地跑：写盘全部落在临时目录里，跑完删掉。
+ */
+async function runLanFileApiVerify(): Promise<Record<string, unknown>> {
+  const root = mkdtempSync(join(tmpdir(), 'toolzen-lan-verify-'))
+  // 临时目录（下面那一层带中文，顺带验证非 ASCII 路径）。
+  const workDir = join(root, '传输验证')
+  mkdirSync(workDir, { recursive: true })
+  // 读内容的用例文件。
+  const sourcePath = join(workDir, 'source.bin')
+  // 续写落盘的用例文件。
+  const targetPath = join(workDir, 'target.bin')
+  writeFileSync(sourcePath, 'ABCDEFGH')
+  let verifyWindow: BrowserWindow | null = null
+  let previewWindow: BrowserWindow | null = null
+  try {
+    verifyWindow = new BrowserWindow({
+      show: false,
+      width: 900,
+      height: 700,
+      webPreferences: {
+        preload: join(__dirname, '../preload/index.js'),
+        contextIsolation: true,
+        nodeIntegration: false
+      }
+    })
+    await verifyWindow.loadFile(join(__dirname, '../renderer/index.html'))
+    /*
+     * 授权集合是主进程的进程级状态，这里直接登记，等价于用户在对话框里选了这两个路径。
+     * 必须在渲染层发起 IPC 之前登记：file:read-content 的护栏查的就是它。
+     */
+    grantPluginFilePaths([sourcePath, targetPath])
+    /*
+     * 在渲染层里把每个新通道都调一遍。
+     *
+     * 传进来的都是普通可序列化值；二进制结果（ArrayBuffer）不能直接 JSON 化，
+     * 所以在这里就地转成 base64 与长度再带回来。
+     */
+    const raw = await verifyWindow.webContents.executeJavaScript(`(async () => {
+      const bridge = window.toolzen || {}
+      const sourcePath = ${JSON.stringify(sourcePath)}
+      const targetPath = ${JSON.stringify(targetPath)}
+      const result = {}
+
+      // ---- 1. file.read：整份 / 中间段 / 越界 / 未授权 ----
+      const whole = await bridge.readFileContent({ path: sourcePath })
+      const middle = await bridge.readFileContent({ path: sourcePath, offset: 3, length: 2 })
+      const beyond = await bridge.readFileContent({ path: sourcePath, offset: 999 })
+      const notGranted = await bridge.readFileContent({ path: 'C:\\\\Windows\\\\notepad.exe' })
+      const toText = (chunk) => chunk && chunk.data ? new TextDecoder().decode(new Uint8Array(chunk.data)) : ''
+      result.read = {
+        whole: whole.ok === true && toText(whole) === 'ABCDEFGH' && whole.size === 8 && whole.eof === true,
+        middle: middle.ok === true && toText(middle) === 'DE' && middle.eof === false,
+        beyond: beyond.ok === true && (beyond.data ? beyond.data.byteLength : 0) === 0 && beyond.eof === true,
+        notGranted: notGranted.ok === false && notGranted.code === 'not-granted'
+      }
+
+      // ---- 2. file.write：从 0 写、续写、truncate ----
+      const head = await bridge.writeFileContent({ path: targetPath, data: new TextEncoder().encode('1234') })
+      const tail = await bridge.writeFileContent({ path: targetPath, data: new TextEncoder().encode('5678'), offset: 4 })
+      const appended = await bridge.readFileContent({ path: targetPath })
+      result.write = {
+        head: head.ok === true,
+        appendKeepsPrefix: tail.ok === true && toText(appended) === '12345678'
+      }
+
+      // ---- 3. 网卡地址：数组、字段齐全、含回环 ----
+      const addresses = await bridge.getLocalAddresses()
+      result.addresses = {
+        isArray: Array.isArray(addresses),
+        hasLoopback: Array.isArray(addresses) && addresses.some((item) => item.internal === true),
+        shape: Array.isArray(addresses) && addresses.every((item) => typeof item.interface === 'string' && typeof item.address === 'string')
+      }
+
+      // ---- 4. 二维码：真实 PNG Data URL、尺寸收窄、空文本拒绝 ----
+      const qr = await bridge.renderQrCode({ text: 'TZLAN1:' + 'x'.repeat(120), size: 256 })
+      const qrSmall = await bridge.renderQrCode({ text: 'hi', size: 1 })
+      const qrEmpty = await bridge.renderQrCode({ text: '' })
+      result.qrcode = {
+        dataUrl: qr.ok === true && typeof qr.dataUrl === 'string' && qr.dataUrl.indexOf('data:image/png;base64,iVBOR') === 0,
+        size: qr.ok === true && qr.size === 256,
+        clamped: qrSmall.ok === true && qrSmall.size === 64,
+        empty: qrEmpty.ok === false && qrEmpty.code === 'invalid'
+      }
+
+      // ---- 5. 局域网：播报 → 搜到**另一个进程** → 停止 ----
+      /*
+       * 这里刻意**不用回环自发现**来验 discover。
+       *
+       * 宿主不会把自己播的广告记成对端（否则插件界面上会出现「自己连自己」这种荒唐条目），
+       * 所以单进程里 discover 永远搜不到自己——那是设计正确，不是缺陷。
+       * 要真验这条链路，就得有另一个进程在同一组播组里说话：验证脚本会先起一个
+       * scripts/lan-announcer.mjs 当对端，这里搜的就是它。
+       */
+      const advertised = await bridge.advertiseLanService({ service: 'lan-verify', name: 'VERIFY-HOST', payload: 'TZLAN1:payload' })
+      const found = advertised.ok ? await bridge.discoverLanService({ service: 'lan-verify', timeoutMs: 3000 }) : { ok: false, peers: [] }
+      // 注意 stopLanService 回的是 { ok } 对象，不是布尔——别拿它直接和 true 比。
+      const stopped = advertised.ok ? await bridge.stopLanService({ id: advertised.id }) : { ok: false }
+      // 对端进程在别的机器/别的进程里，按 id 找它。
+      const external = (found.peers || []).find((peer) => peer.id === 'announcer-peer-1')
+      result.lan = {
+        advertised: advertised.ok === true && typeof advertised.id === 'string',
+        // 组播不可用时如实回 unavailable，而不是假装成功——这条不算失败，但要能区分。
+        available: advertised.ok === true || advertised.code === 'unavailable',
+        // 搜到了外部对端进程，且它带的载荷原样送达。
+        externalPeerFound: Boolean(external) && external.name === 'ANNOUNCER' && external.payload === 'TZLAN1:from-announcer',
+        // 对端地址必须是真实 IPv4，不是空串。
+        externalPeerAddress: Boolean(external) && /^\\d{1,3}(\\.\\d{1,3}){3}$/.test(external.address),
+        stopped: stopped.ok === true
+      }
+      /*
+       * 诊断值放在 lan 组**外面**。
+       *
+       * 组里每一项都会被当成布尔断言（value !== true 就记进 failed），塞一个字符串进去
+       * 会凭空多出一条永远失败的检查项。这类「给人看的证据」和「判定」必须分开摆。
+       */
+      result.lanAddressSeen = Boolean(external) ? external.address : '(没搜到对端)'
+
+      // ---- 6. 旧通道没被改坏：fileScan / fileExists 照常 ----
+      const scanned = await bridge.fileScan({ paths: [sourcePath] })
+      const exists = await bridge.fileExists([sourcePath, 'C:\\\\Windows\\\\notepad.exe'])
+      result.regression = {
+        scan: scanned.ok === true && scanned.entries.length === 1 && scanned.entries[0].size === 8,
+        exists: exists.ok === true && exists.exists[0] === true
+      }
+
+      return result
+    })()`, true)
+    // 渲染层带回来的各组结果。
+    const groups = raw as Record<string, Record<string, boolean>> & { lanAddressSeen?: string }
+    // 拍平成「检查项 → 是否通过」。
+    const checks: Record<string, boolean> = {}
+    // 挂掉的检查项。
+    const failed: string[] = []
+    for (const [groupName, group] of Object.entries(groups || {})) {
+      // 只认对象形态的分组；lanAddressSeen 这类给人看的诊断值是字符串，跳过。
+      if (!group || typeof group !== 'object') continue
+      for (const [name, value] of Object.entries(group)) {
+        checks[groupName + '.' + name] = value === true
+        if (value !== true) failed.push(groupName + '.' + name)
+      }
+    }
+    // 局域网那几项在组播被屏蔽的网络里本来就是 false，不能算失败——如实标注而不是假装通过。
+    const lanAvailable = checks['lan.advertised'] === true
+    if (!lanAvailable) {
+      // 组播不可用：把依赖它的检查从失败清单里摘掉，并单独记下原因。
+      for (const name of ['lan.advertised', 'lan.externalPeerFound', 'lan.externalPeerAddress', 'lan.stopped']) {
+        const index = failed.indexOf(name)
+        if (index >= 0) failed.splice(index, 1)
+      }
+    }
+
+    /*
+     * ---- 7. 浏览器预览的降级 mock ----
+     *
+     * 浏览器预览没有 preload，渲染层会走 browserMock（ensureBrowserMock 在 window.toolzen 缺席时接管）。
+     * 这里开一个**不带 preload** 的窗口来复现那个环境，验证 mock 的两条口径：
+     *   - 拿不到的能力（读内容 / 局域网 / 网卡）如实回「不支持」，不返回假数据；
+     *   - 纯计算的二维码**真渲染**，产出可用的 PNG Data URL（不是占位网格图）。
+     *
+     * 这两条正是插件在预览里判断「我该走哪条降级分支」的依据，写错了会让预览与真机表现不一致。
+     */
+    const previewChecks: Record<string, boolean> = {}
+    try {
+      previewWindow = new BrowserWindow({
+        show: false,
+        width: 900,
+        height: 700,
+        webPreferences: { contextIsolation: true, nodeIntegration: false }
+      })
+      await previewWindow.loadFile(join(__dirname, '../renderer/index.html'))
+      // 等 ensureBrowserMock 把 window.toolzen 装好。
+      const previewRaw = await previewWindow.webContents.executeJavaScript(`(async () => {
+        const bridge = window.toolzen || {}
+        const read = await bridge.readFileContent({ path: 'C:\\\\tmp\\\\x.bin' })
+        const advertised = await bridge.advertiseLanService({ service: 'lan-verify' })
+        const discovered = await bridge.discoverLanService({ service: 'lan-verify' })
+        const stopped = await bridge.stopLanService({ id: 'x' })
+        const addresses = await bridge.getLocalAddresses()
+        const qr = await bridge.renderQrCode({ text: 'TZLAN1:browser-preview', size: 256 })
+        const qrEmpty = await bridge.renderQrCode({ text: '' })
+        return {
+          // 读内容：如实回不支持，而不是给一个空 ArrayBuffer 让人以为读到了空文件。
+          readDenied: read.ok === false,
+          // 局域网：如实回 unavailable，插件据此退回手工交换连接码。
+          lanUnavailable: advertised.ok === false && advertised.code === 'unavailable'
+            && discovered.ok === false && discovered.code === 'unavailable'
+            && Array.isArray(discovered.peers) && discovered.peers.length === 0,
+          // 注意 stop 回的是 { ok } 对象，与真实 bridge 同一形状（api.lan.stop 内部才取 Boolean）。
+          lanStopped: stopped && stopped.ok === false,
+          // 网卡地址：空数组，不是 undefined。
+          addressesEmpty: Array.isArray(addresses) && addresses.length === 0,
+          // 二维码：真 PNG Data URL（含 PNG magic 的 base64 前缀），不是占位图。
+          qrReal: qr.ok === true && typeof qr.dataUrl === 'string' && qr.dataUrl.indexOf('data:image/png;base64,iVBOR') === 0,
+          qrSize: qr.ok === true && qr.size === 256,
+          qrEmptyRejected: qrEmpty.ok === false && qrEmpty.code === 'invalid'
+        }
+      })()`, true)
+      for (const [name, value] of Object.entries(previewRaw as Record<string, boolean>)) {
+        previewChecks['preview.' + name] = value === true
+        if (value !== true) failed.push('preview.' + name)
+      }
+    } catch (error) {
+      previewChecks['preview.threw'] = false
+      failed.push('preview.threw（' + (error instanceof Error ? error.message : String(error)) + '）')
+    }
+
+    return {
+      passed: failed.length === 0,
+      failed,
+      checks: { ...checks, ...previewChecks },
+      // 对端地址的诊断值：externalPeerAddress 挂掉时靠它一眼看出拿到的是什么。
+      externalPeerAddressSeen: groups?.lanAddressSeen || '',
+      lanAvailable,
+      // 组播可用但没搜到对端进程，才是真问题（验证脚本会另起一个进程当对端）。
+      lanNote: lanAvailable ? '组播可用，已搜到外部对端进程' : '组播不可用（网络屏蔽或端口占用），局域网四项按跳过处理'
+    }
+  } catch (error) {
+    return { passed: false, error: error instanceof Error ? error.message : String(error) }
+  } finally {
+    if (verifyWindow && !verifyWindow.isDestroyed()) verifyWindow.destroy()
+    if (previewWindow && !previewWindow.isDestroyed()) previewWindow.destroy()
+    rmSync(root, { recursive: true, force: true })
+  }
+}
+
 async function emitSmokeStatus(): Promise<void> {
   const localDataSmoke = process.env.TOOLZEN_SMOKE_LOCAL_DATA === '1' ? await runLocalDataSmoke() : undefined
   // 本地数据烟测结果。
   if (localDataSmoke) await reloadRendererAfterLocalDataSmoke()
+  // 3 级能力的真实端到端验证（只在显式要求时跑：它会真建窗口，比别的烟测重）。
+  const lanFileApiVerify = process.env.TOOLZEN_SMOKE_LAN_VERIFY === '1' ? await runLanFileApiVerify() : undefined
+  // 插件页尺寸实测（只在显式要求时跑）。
+  const pluginFrameMeasure = process.env.TOOLZEN_SMOKE_MEASURE_FRAME === '1' ? await measurePluginFrame() : undefined
   const shortcutClipboardSearchSmoke = await runShortcutClipboardSearchSmoke()
   const shortcutClipboardImageHintSmoke = await runShortcutClipboardImageHintSmoke()
   const pluginActiveWindowSmoke = await runPluginActiveWindowSmoke()
@@ -9178,7 +10190,7 @@ async function emitSmokeStatus(): Promise<void> {
   const applicationIconSize = nativeImage.createFromPath(applicationIconPath).getSize()
   // 打包运行时实际解出的应用图标尺寸。图标资源没进 files 白名单、或者导出成了 Electron 解不了的
   // 格式时，这里会是 0×0——那时任务栏和托盘都会退回宿主 exe 的图标，界面上看不出报错。
-  const status = { appUserModelId: process.platform === 'win32' ? applicationUserModelId : '', applicationIconSize, windowVisible: isMainWindowPresented(), windowBounds, windowVerticalCenterOffset, windowTopOffset, expectedWindowTopOffset, taskbarHidden: mainWindowSkipsTaskbar, configuredShortcut, windowToggleSmoke, shortcutClipboardSearchSmoke, shortcutClipboardImageHintSmoke, pluginActiveWindowSmoke, pluginShortcutSmoke, pluginFileApiSmoke, pluginNetworkFetchSmoke, hostScreenCaptureSmoke, pluginFloatWindowSmoke, regionOverlaySmoke, colorPickerShortcutSmoke, pluginFixedHeightSmoke, applicationLaunchHideSmoke, windowRecallAfterBlurSmoke, trayClickToggleSmoke, floatBallSmoke, nativeDialogVisibilitySmoke, restoreVisibilitySmoke, updateDialogVisibilitySmoke, updateVisibilityHandoffSmoke, trayReady: Boolean(tray), trayMenuLabels, shortcutRegistered, applicationCount: applications.length, applicationIconCount, qqApplicationCount, qqApplicationIconCount, qqApplicationPngIconCount, uninstallApplicationCount, rendererSmoke, localDataSmoke }
+  const status = { appUserModelId: process.platform === 'win32' ? applicationUserModelId : '', applicationIconSize, windowVisible: isMainWindowPresented(), windowBounds, windowVerticalCenterOffset, windowTopOffset, expectedWindowTopOffset, taskbarHidden: mainWindowSkipsTaskbar, configuredShortcut, windowToggleSmoke, shortcutClipboardSearchSmoke, shortcutClipboardImageHintSmoke, pluginActiveWindowSmoke, pluginShortcutSmoke, pluginFileApiSmoke, pluginNetworkFetchSmoke, hostScreenCaptureSmoke, pluginFloatWindowSmoke, regionOverlaySmoke, colorPickerShortcutSmoke, pluginFixedHeightSmoke, applicationLaunchHideSmoke, windowRecallAfterBlurSmoke, trayClickToggleSmoke, floatBallSmoke, nativeDialogVisibilitySmoke, restoreVisibilitySmoke, updateDialogVisibilitySmoke, updateVisibilityHandoffSmoke, trayReady: Boolean(tray), trayMenuLabels, shortcutRegistered, applicationCount: applications.length, applicationIconCount, qqApplicationCount, qqApplicationIconCount, qqApplicationPngIconCount, uninstallApplicationCount, rendererSmoke, localDataSmoke, lanFileApiVerify, pluginFrameMeasure }
   // 桌面烟测状态。
   const serializedStatus = JSON.stringify(status)
   // 序列化后的烟测状态。
@@ -11810,6 +12822,16 @@ async function runPluginNetworkFetchSmokeBody(): Promise<Record<string, unknown>
     return {
       isDestroyed: () => false,
       once: () => undefined,
+      /*
+       * removeListener 必须给，哪怕它什么也不做。
+       *
+       * 流结束走的是 finishPluginStream → record.unbindOwner() → sender.removeListener(...)。
+       * 这里原先只有 once 没有 removeListener，于是每次流正常收尾都会抛
+       * 「TypeError: sender.removeListener is not a function」，而且是在 response 的
+       * 'end' 事件里抛的——变成主进程未捕获异常，弹一个错误框把整趟烟测打断。
+       * 真实的 WebContents 两个方法都有，所以这个坑只在这个桩上存在。
+       */
+      removeListener: () => undefined,
       send: (channel: string, data: { chunk?: Uint8Array; code?: string; message?: string }) => {
         if (channel === 'network:fetch-chunk' && data.chunk) events.chunks.push(data.chunk)
         else if (channel === 'network:fetch-end') events.ended = true
@@ -12519,36 +13541,29 @@ function registerIpc(): void {
   /**
    * 写入二进制内容到磁盘（插件侧由 file:write 权限拦截）。
    *
-   * 与 rename 同一层护栏：只肯写「本次会话里用户确实交出来过的路径」——
-   * showSaveDialog 选中的、剪贴板里的文件、拖放登记过的、或插件事先 grant 过的。
+   * 判定逻辑在 writePluginFileContent：支持 offset 续写与 truncate 收尾，
+   * 不传 offset 时保持「从 0 整份覆盖」的老语义。
    */
-  ipcMain.handle('file:write-content', async (_event, payload: unknown) => {
-    const body = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>
-    const target = String(body.path || '').trim()
-    // 目标绝对路径。
-    if (!target || !isAbsolute(target)) return { ok: false, code: 'invalid', message: '需要一个绝对路径' }
-    if (!isPluginPathGranted(target)) {
-      return { ok: false, code: 'not-granted', message: '该路径不在本次会话的授权范围内，请先用 showSaveDialog 选择或 file.grant 登记' }
-    }
-    const raw = body.data
-    // 插件交来的二进制内容。
-    let buffer: Buffer
-    if (Buffer.isBuffer(raw)) buffer = raw
-    else if (raw instanceof ArrayBuffer) buffer = Buffer.from(raw)
-    else if (ArrayBuffer.isView(raw)) buffer = Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength)
-    else return { ok: false, code: 'invalid', message: 'data 必须是二进制内容（ArrayBuffer / TypedArray）' }
-    if (buffer.byteLength > PLUGIN_FILE_WRITE_MAX_BYTES) {
-      return { ok: false, code: 'EFBIG', message: `内容 ${Math.round(buffer.byteLength / 1048576)}MB 超过上限 ${PLUGIN_FILE_WRITE_MAX_BYTES / 1048576}MB` }
-    }
-    try {
-      // 父目录不存在时补上：授权可能给的是一个目录，插件自己拼了子路径。
-      mkdirSync(dirname(target), { recursive: true })
-      await writeFile(target, buffer)
-      return { ok: true, path: target }
-    } catch (error) {
-      return { ok: false, code: 'failed', message: error instanceof Error ? error.message : '写入失败' }
-    }
-  })
+  ipcMain.handle('file:write-content', (_event, payload: unknown) => writePluginFileContent(payload))
+  /**
+   * 按偏移读取文件内容（插件侧由 file:read-content 权限拦截）。
+   *
+   * 这是「插件按路径拿文件字节」的唯一通路，也是 file:read（只给元信息）之外单开的一项权限：
+   * 读到的内容会进到插件手里，授权口径比 scan 严——没有 grant 过的路径一律拒绝。
+   */
+  ipcMain.handle('file:read-content', (_event, payload: unknown) => readPluginFileContent(payload))
+  /**
+   * 局域网自动发现：播报 / 搜索 / 停止（插件侧由 lan:discover 权限拦截）。
+   *
+   * 三条通道共用一个进程级组播套接字，广告按窗口归属，窗口销毁时自动收摊。
+   */
+  ipcMain.handle('lan:advertise', (event, payload: unknown) => advertiseLanService(event, payload))
+  ipcMain.handle('lan:discover', (_event, payload: unknown) => discoverLanService(payload))
+  ipcMain.handle('lan:stop', (event, payload: unknown) => stopLanService(event, payload))
+  /** 列出本机网卡地址，供插件提示「两台电脑是否在同一网段」。不需要权限。 */
+  ipcMain.handle('system:local-addresses', () => listLocalAddresses())
+  /** 把文本渲染成二维码 PNG Data URL；不需要权限（纯计算，不碰用户数据）。 */
+  ipcMain.handle('qrcode:render', (_event, payload: unknown) => renderQrCodeDataUrl(payload))
   /** 插件在录制期间要求「别做会话重置」，避免插件页被卸载导致录制中断。 */
   ipcMain.handle('window:hold-session-reset', (event, held: unknown) => {
     const senderId = event.sender.id

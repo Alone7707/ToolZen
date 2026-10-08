@@ -19,7 +19,7 @@
  * 老客户端上跑新插件时，这个数是旧的——`evaluatePluginCompatibility` 据此在加载前
  * 拦下插件并给出可解释的提示，而不是让它加载到一半炸出 TypeError。
  */
-export const HOST_API_LEVEL = 2
+export const HOST_API_LEVEL = 3
 
 /**
  * 宿主能力清单：能力名 → 首次出现的 apiLevel。
@@ -39,7 +39,17 @@ export const HOST_CAPABILITY_LEVELS: Readonly<Record<string, number>> = {
   'file:read': 1,
   'file:write': 1,
   // level 2：屏幕采集（枚举采集源、按源取流、区域选区、置顶悬浮窗、系统媒体权限状态）。
-  'screen:capture': 2
+  'screen:capture': 2,
+  // level 3：读取文件内容、局域网发现、生成二维码。
+  //
+  // 为什么读内容要单开一项权限，而不是挂在 file:read 下：file:read 自 1 级起就发给插件了，
+  // 用途只有元信息（scan / exists / reveal）。若把「读文件字节」并进同一个权限名，
+  // **已发布的插件会静默获得读任意文件内容的能力**——用户当初同意的是「读文件信息」，
+  // 不是「读文件内容」。加一个名字，商店与用户才看得到这次授权升级。
+  'file:read-content': 3,
+  'lan:discover': 3,
+  // 纯计算能力，不需要任何权限（见下面的说明），登记它只为让老宿主能被 requires 拦下。
+  'qrcode:render': 3
 }
 
 /** 能力的中文名：只用于给用户看的提示页与商店标注，不参与任何判定。 */
@@ -50,7 +60,10 @@ export const HOST_CAPABILITY_LABELS: Readonly<Record<string, string>> = {
   'file:dialog': '系统文件对话框',
   'file:read': '读取文件信息',
   'file:write': '写入文件',
-  'screen:capture': '屏幕采集'
+  'screen:capture': '屏幕采集',
+  'file:read-content': '读取文件内容',
+  'lan:discover': '局域网发现',
+  'qrcode:render': '生成二维码'
 }
 
 /**

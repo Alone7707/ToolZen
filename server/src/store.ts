@@ -239,7 +239,7 @@ export async function seedStoreCategories(db: DbClient): Promise<void> {
 }
 
 /** 允许声明的权限。 */
-export const STORE_PERMISSIONS = ['clipboard:read', 'clipboard:write', 'network:fetch', 'file:dialog', 'file:read', 'file:write', 'screen:capture'] as const
+export const STORE_PERMISSIONS = ['clipboard:read', 'clipboard:write', 'network:fetch', 'file:dialog', 'file:read', 'file:write', 'screen:capture', 'file:read-content', 'lan:discover'] as const
 
 /**
  * 宿主能力清单（与客户端 `pluginApi.ts` 的 `HOST_CAPABILITY_LEVELS` 对齐）。
@@ -253,7 +253,7 @@ export const STORE_PERMISSIONS = ['clipboard:read', 'clipboard:write', 'network:
  *
  * **只增不删**：删掉一个能力名会让已发布插件瞬间变成非法 manifest。
  */
-export const STORE_CAPABILITIES = ['clipboard:read', 'clipboard:write', 'network:fetch', 'file:dialog', 'file:read', 'file:write', 'screen:capture'] as const
+export const STORE_CAPABILITIES = ['clipboard:read', 'clipboard:write', 'network:fetch', 'file:dialog', 'file:read', 'file:write', 'screen:capture', 'file:read-content', 'lan:discover', 'qrcode:render'] as const
 
 /**
  * 宿主能力 → 首次出现的 apiLevel（与客户端 `HOST_CAPABILITY_LEVELS` 逐条对齐）。
@@ -268,7 +268,10 @@ export const STORE_CAPABILITY_LEVELS: Readonly<Record<string, number>> = {
   'file:dialog': 1,
   'file:read': 1,
   'file:write': 1,
-  'screen:capture': 2
+  'screen:capture': 2,
+  'file:read-content': 3,
+  'lan:discover': 3,
+  'qrcode:render': 3
 }
 
 /**

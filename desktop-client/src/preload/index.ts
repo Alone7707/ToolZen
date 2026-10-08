@@ -426,6 +426,22 @@ const api = {
   getMediaAccessStatus: (type: string) => invoke('plugin:media-access-status', type),
   /** 把二进制内容写入磁盘；只受理本次会话授权过的路径。 */
   writeFileContent: (payload: unknown) => invoke('file:write-content', payload),
+  /** 按偏移读取文件内容；同样只受理本次会话授权过的路径。 */
+  readFileContent: (payload: unknown) => invoke('file:read-content', payload),
+  /**
+   * 开始在同网段播报自己的存在，返回一个 id 供 stopLanService 使用。
+   *
+   * 广告挂在**发起调用的窗口**上：窗口销毁时主进程自动撤下，插件不必在卸载时额外收尾。
+   */
+  advertiseLanService: (payload: unknown) => invoke('lan:advertise', payload),
+  /** 搜一轮同网段的对端；等 timeoutMs 后返回这一轮听到的清单。 */
+  discoverLanService: (payload: unknown) => invoke('lan:discover', payload),
+  /** 停止播报；不传 id 时停掉本窗口登记的全部广告。 */
+  stopLanService: (payload?: unknown) => invoke('lan:stop', payload || {}),
+  /** 列出本机网卡地址（含回环），用于排查两台电脑是否在同一网段。 */
+  getLocalAddresses: () => invoke('system:local-addresses'),
+  /** 把文本渲染成二维码 PNG Data URL，可直接喂给 copyClipboardImage 或 <img src>。 */
+  renderQrCode: (payload: unknown) => invoke('qrcode:render', payload),
   /** 要求宿主在录制期间不要做会话重置（避免插件页被卸载导致录制中断）。 */
   holdSessionReset: (held: boolean) => invoke('window:hold-session-reset', held),
   /** 打开桌面级区域选区覆盖层；返回屏幕坐标矩形，取消时为 null。 */
