@@ -7,6 +7,7 @@ import { reactive } from 'vue'
 import { initStorage, loadValue, saveValue, KEYS } from './storage'
 import { setToastApi, toast } from './toast'
 import { streamChat, AIError, isAbortError } from './providers'
+import { buildToolSchema, executeTool, parseToolArguments, DEFAULT_ENABLED_TOOLS, newToolCallId } from './tools'
 import { genId, ts, autoTitle, estimateTokens, estimateContextLimit } from './util'
 import {
   armPendingHandoff,
@@ -20,6 +21,14 @@ import {
 const DEFAULTS = { systemPrompt: '', temperature: 0.7, maxTokens: null }
 const CONTEXT_WINDOW = 24 // 每次请求携带的最近消息数
 
+/**
+ * 一轮提问里最多让模型调用几轮工具。
+ *
+ * 不设上限的话，模型有可能「抓一个页面、再抓一个、再抓一个」停不下来，
+ * 而每一次都要真发一次请求、真花一次额度。到顶之后不再给它工具，让它用手上已有的信息作答。
+ */
+export const MAX_TOOL_ROUNDS = 5
+
 // 显式标注 any：这份 state 由 JS 推断出来的类型里含 never，宿主模板一引用就会让整份 SFC 的
 // 类型声明生成失败（表现为引用方报「找不到模块」），标注成 any 是最省事也最诚实的写法。
 export const state = reactive({
@@ -31,7 +40,15 @@ export const state = reactive({
     providers: [],
     defaults: { ...DEFAULTS },
     // 上次用过的模型（{ providerId, modelId }）：新会话接着用它，除非服务商或模型已经没了。
-    lastModel: null
+    lastModel: null,
+    /**
+     * 内置工具的开关（工具名数组）。
+     *
+     * 存的是「开着哪些」而不是「关掉了哪些」：以后新增工具时，老配置里没有它，
+     * 按这里的语义就是没开——想让它默认开就得同时改 DEFAULT_ENABLED_TOOLS 与迁移逻辑，
+     * 所以下面 init 里对「从没存过」和「存过空数组」是区别对待的。
+     */
+    tools: { enabled: [...DEFAULT_ENABLED_TOOLS], configured: false }
   },
   sessions: [],
   activeId: null,
@@ -128,13 +145,22 @@ export function init(api) {
 
   const stored = loadValue(KEYS.settings, null)
   const settings = stored && typeof stored === 'object' ? stored : {}
+  // 老版本存下来的那份里没有 tools 字段：那种情况按「默认全开」处理，
+  // 而不是读成空数组把工具全关掉——升级上来的用户不该莫名其妙少一个功能。
+  const storedTools = settings.tools && typeof settings.tools === 'object' ? settings.tools : null
+  const toolNames = storedTools && Array.isArray(storedTools.enabled) ? storedTools.enabled : null
   state.settings = {
     defaultProviderId: settings.defaultProviderId || null,
     // 过滤掉历史版本可能存下来的平台服务商：它每次都由 syncPlatform 重新注入。
     providers: Array.isArray(settings.providers) ? settings.providers.filter((item) => item && item.kind !== 'platform') : [],
     defaults: { ...DEFAULTS, ...(settings.defaults || {}) },
     // 上次用过的模型；老版本存下来的那份里没有这一项，取不到就是 null（退回默认值那一层）。
-    lastModel: settings.lastModel && typeof settings.lastModel === 'object' ? settings.lastModel : null
+    lastModel: settings.lastModel && typeof settings.lastModel === 'object' ? settings.lastModel : null,
+    tools: {
+      enabled: toolNames ? [...new Set(toolNames.map((item) => String(item || '').trim()).filter(Boolean))] : [...DEFAULT_ENABLED_TOOLS],
+      // 有没有被用户动过：没动过时新增的工具自动带上，动过之后就完全按用户的选择来。
+      configured: Boolean(storedTools && storedTools.configured)
+    }
   }
 
   state.sessions = Array.isArray(loadValue(KEYS.sessions, null))
@@ -144,6 +170,18 @@ export function init(api) {
     if (!Array.isArray(session.messages)) session.messages = []
     if (typeof session.title !== 'string' || !session.title) session.title = '新对话'
     if (typeof session.reasoningEffort !== 'string') session.reasoningEffort = ''
+    for (const message of session.messages) {
+      if (!Array.isArray(message.toolCalls)) continue
+      // 上次退出时正好卡在「工具调用中」：进程已经没了，那次调用不可能再有结果。
+      // 留着会永远转圈，标成已停止更诚实，也让重建历史时能把它当成一次失败的结果发出去。
+      for (const call of message.toolCalls) {
+        if (call && call.status === 'running') {
+          call.status = 'error'
+          call.error = call.error || '上次退出时这次调用还没结束'
+          call.result = call.result || call.error
+        }
+      }
+    }
   }
 
   const storedActive = loadValue(KEYS.active, null)
@@ -300,7 +338,8 @@ export function isGenerating(id) {
 
 /**
  * 估算当前会话的上下文用量(粗略)。统计口径与实际请求一致:
- * 系统提示词 + 最近 CONTEXT_WINDOW 条有效消息(不含报错/被截断的助手消息)。
+ * 系统提示词 + 最近 CONTEXT_WINDOW 条有效消息(不含报错/被截断的助手消息),
+ * 以及工具调用的参数与结果——那些也是真占上下文的,不数进去圆环会一直显示得很宽松。
  * 返回 { used, limit, percent, over, systemTokens, messageTokens, messageCount, remaining }。
  */
 export function contextStats(session) {
@@ -314,7 +353,8 @@ export function contextStats(session) {
   const limit = Number.isFinite(declared) && declared > 0 ? declared : estimateContextLimit(session.modelId)
   const valid = session.messages.filter((m) => {
     if (m.role !== 'user' && m.role !== 'assistant') return false
-    if (!String(m.content || '').trim()) return false
+    const hasCalls = Array.isArray(m.toolCalls) && m.toolCalls.length > 0
+    if (!String(m.content || '').trim() && !hasCalls) return false
     if (m.role === 'assistant' && (m.error || m.stopped)) return false
     return true
   })
@@ -323,6 +363,10 @@ export function contextStats(session) {
   let messageTokens = 0
   for (const m of counted) {
     messageTokens += estimateTokens(m.content) + 4 // +4 近似每条消息的角色/结构开销
+    for (const call of m.toolCalls || []) {
+      // 一次工具往返在请求里是「助手消息 + 一条 tool 结果」两条,所以额外再加一份结构开销。
+      messageTokens += estimateTokens(call.arguments) + estimateTokens(call.result) + 4
+    }
   }
   const used = systemTokens + messageTokens
   const percent = limit > 0 ? Math.min(100, Math.round((used / limit) * 100)) : 0
@@ -682,19 +726,92 @@ export function updateDefaults(partial) {
   persistSoon()
 }
 
+// ---------------- 内置工具 ----------------
+
+/** 当前开启的工具名清单。 */
+export function enabledTools() {
+  return Array.isArray(state.settings.tools.enabled) ? state.settings.tools.enabled : []
+}
+
+/** 某个工具此刻是不是开着。 */
+export function isToolEnabled(name) {
+  return enabledTools().includes(String(name || ''))
+}
+
+/** 开关一个工具。用户动过之后就记下 configured，新增工具不再自动打开。 */
+export function toggleTool(name, enabled) {
+  const key = String(name || '').trim()
+  if (!key) return
+  const list = new Set(enabledTools())
+  if (enabled) list.add(key)
+  else list.delete(key)
+  state.settings.tools.enabled = [...list]
+  state.settings.tools.configured = true
+  persistSoon()
+}
+
+/**
+ * 组一份这次请求要带给模型的工具清单。
+ *
+ * 传了 round 且已经到上限时返回空数组：模型看不到工具就不会再调，
+ * 只能拿手上已有的信息作答——比强行打断它自然得多。
+ */
+function toolsForRequest(round) {
+  if (round >= MAX_TOOL_ROUNDS) return []
+  const enabled = enabledTools()
+  if (!enabled.length) return []
+  return buildToolSchema(enabled)
+}
+
 // ---------------- 发送与生成 ----------------
 
-/** 构造请求历史:跳过带错误 / 被截断的助手消息,只取最近 N 条。 */
+/**
+ * 构造请求历史:跳过带错误 / 被截断的助手消息,只取最近 N 条,再展开成协议认得的消息序列。
+ *
+ * 展开这一步是工具调用必需的:会话里一次工具往返存成「一条带 toolCalls 的助手消息」,
+ * 但发出去必须是「助手消息(含 tool_calls) + 一条 role=tool 的结果消息」两条,
+ * 而且 tool 消息要紧跟在它对应的助手消息之后——顺序错了上游会直接报参数错误。
+ */
 function contextMessages(session) {
   const valid = session.messages.filter((m) => {
     if (m.role !== 'user' && m.role !== 'assistant') return false
     const hasText = Boolean(String(m.content || '').trim())
     const hasFiles = Array.isArray(m.attachments) && m.attachments.length > 0
-    if (!hasText && !hasFiles) return false
+    // 只调了工具、还没写出正文的助手消息也是有效历史（正文可能整轮都是空的）。
+    const hasCalls = Array.isArray(m.toolCalls) && m.toolCalls.length > 0
+    if (!hasText && !hasFiles && !hasCalls) return false
     if (m.role === 'assistant' && (m.error || m.stopped)) return false
     return true
   })
-  return valid.slice(-CONTEXT_WINDOW)
+  const sliced = valid.slice(-CONTEXT_WINDOW)
+  const out = []
+  for (const m of sliced) {
+    if (m.role !== 'assistant') {
+      out.push(m)
+      continue
+    }
+    const calls = Array.isArray(m.toolCalls) ? m.toolCalls : []
+    // 只有已经跑完的调用才能进历史：还在跑的那条没有结果，发出去上游会拒。
+    const settled = calls.filter((call) => call && call.id && (call.status === 'ok' || call.status === 'error'))
+    const text = String(m.content || '')
+    if (!text.trim() && !settled.length && !(m.attachments || []).length) continue
+    out.push({
+      role: 'assistant',
+      content: m.content,
+      attachments: m.attachments,
+      toolCalls: settled.map((call) => ({ id: call.id, name: call.name, arguments: call.arguments }))
+    })
+    for (const call of settled) {
+      out.push({
+        role: 'tool',
+        toolCallId: call.id,
+        toolName: call.name,
+        // 失败也是结果：模型要知道「这个地址打不开」，才可能换一条路。
+        content: String(call.result || '') || '（工具没有返回内容）'
+      })
+    }
+  }
+  return out
 }
 
 function pushAssistantMessage(session, extra) {
@@ -740,11 +857,19 @@ async function generate(session) {
  *
  * 首次发送（generate）与分离交接后的接续（resumeGeneration）共用这一段——两者的差别只在
  * 「占位的助手消息是新建的还是沿用老窗口落盘的那条」，流本身的跑法完全一样。
+ *
+ * 这里是 function calling 的循环所在：模型要求调用工具时，先把调用记进当前这条助手消息、
+ * 执行完把结果也挂在同一个调用对象上，然后再发一次请求——`contextMessages` 会把这条消息
+ * 展开成「助手消息(含 tool_calls) + 若干条 role=tool 的结果」，模型于是看得到工具返回了什么。
+ *
+ * 每一轮工具往返单独占一条助手消息（而不是全往同一条里追加）：一轮里模型说的话在工具调用
+ * **之前**，下一轮说的话在工具结果**之后**，塞进同一条消息会让重建出来的历史把后说的话
+ * 排到工具调用前面，模型会以为自己早就答完了。
  */
 async function runGeneration(session, assistant, resolved) {
   const { provider, model } = resolved
   const modelId = session.modelId
-  const history = contextMessages(session)
+  const fromLabel = assistant.from
 
   const controller = new AbortController()
   state.generating = true
@@ -753,63 +878,131 @@ async function runGeneration(session, assistant, resolved) {
   session.updatedAt = ts()
   persistNow()
 
-  const append = (delta) => {
-    assistant.content += delta
-    persistStreamSoon()
-  }
-  // 推理模型的思考过程(DeepSeek/SiliconFlow 的 reasoning_content、Anthropic thinking、Gemini thought)
-  const appendReasoning = (delta) => {
-    assistant.reasoning = (assistant.reasoning || '') + delta
-    persistStreamSoon()
-  }
-
-  // 推理模型的思考也计入输出预算:这里已统一不传 max_tokens(见上),
-  // 因此若仍被截断,基本是服务商/模型自身限制了输出长度。
+  // 本轮正在填充的那条助手消息；每跑完一轮工具往返就换一条新的。
+  let current = assistant
+  // 已经跑过的工具往返轮数。
+  let rounds = 0
+  // 最后一轮的结束原因，用来判断有没有被输出上限截断。
   let finishReason = ''
+  // 工具轮里有没有真的调过工具（决定收尾时要不要把空占位回收掉）。
+  let usedTools = false
 
   try {
-    await streamChat({
-      provider,
-      modelId,
-      systemPrompt: session.systemPrompt,
-      messages: history,
-      temperature: Number.isFinite(session.temperature) ? session.temperature : undefined,
-      // 不传输出上限:推理模型的思考也计入该上限,固定 4096 会让思考吃满、
-      // 正文没有余量(官方 curl 同样不传)。Anthropic 需要 max_tokens,
-      // 由协议层给默认值(4096);其它协议交由服务商默认。
-      maxTokens: null,
-      reasoningEffort: session.reasoningEffort || undefined,
-      signal: controller.signal,
-      onDelta: append,
-      onReasoning: appendReasoning,
-      onFinish: (reason) => {
-        finishReason = String(reason || '')
-      },
-      onRetry: (attempt, max, error) => {
-        const reason = error && error.status ? `HTTP ${error.status}` : '网络异常'
-        toast(`请求失败(${reason}),正在自动重试 ${attempt}/${max}…`, 2500)
+    for (;;) {
+      // 每一轮都重新取一次历史：上一轮的工具调用与结果刚写进会话，这一轮要带上。
+      const history = contextMessages(session)
+      // 到上限之后不再给工具，模型只能拿手上已有的信息作答——比强行打断它自然。
+      const tools = toolsForRequest(rounds)
+      // 本轮模型要求调用的工具。
+      let pendingCalls = []
+
+      await streamChat({
+        provider,
+        modelId,
+        systemPrompt: session.systemPrompt,
+        messages: history,
+        temperature: Number.isFinite(session.temperature) ? session.temperature : undefined,
+        // 不传输出上限:推理模型的思考也计入该上限,固定 4096 会让思考吃满、
+        // 正文没有余量(官方 curl 同样不传)。Anthropic 需要 max_tokens,
+        // 由协议层给默认值(4096);其它协议交由服务商默认。
+        maxTokens: null,
+        reasoningEffort: session.reasoningEffort || undefined,
+        tools,
+        onToolCalls: (calls) => {
+          pendingCalls = calls
+        },
+        signal: controller.signal,
+        onDelta: (delta) => {
+          current.content += delta
+          persistStreamSoon()
+        },
+        // 推理模型的思考过程(DeepSeek/SiliconFlow 的 reasoning_content、Anthropic thinking、Gemini thought)
+        onReasoning: (delta) => {
+          current.reasoning = (current.reasoning || '') + delta
+          persistStreamSoon()
+        },
+        onFinish: (reason) => {
+          finishReason = String(reason || '')
+        },
+        onRetry: (attempt, max, error) => {
+          const reason = error && error.status ? `HTTP ${error.status}` : '网络异常'
+          toast(`请求失败(${reason}),正在自动重试 ${attempt}/${max}…`, 2500)
+        }
+      })
+
+      if (!pendingCalls.length) break
+      // 硬上限兜底：到顶之后即便模型还在幻觉式地要工具（这一轮已经没给它工具清单了），
+      // 也不再有下一轮——否则这里会一直转下去，每转一圈都真发一次请求。
+      if (rounds >= MAX_TOOL_ROUNDS) break
+
+      // 把这一轮要调的工具体现在界面上：先落成「调用中」，再逐个跑。
+      current.toolCalls = pendingCalls.map((call) => ({
+        id: String(call.id || '') || newToolCallId(),
+        name: String(call.name || ''),
+        arguments: String(call.arguments || '{}'),
+        status: 'running',
+        result: '',
+        error: ''
+      }))
+      usedTools = true
+      rounds += 1
+      session.updatedAt = ts()
+      persistNow()
+
+      for (const call of current.toolCalls) {
+        if (controller.signal.aborted) throw Object.assign(new Error('已停止生成'), { name: 'AbortError' })
+        let outcome
+        try {
+          const args = parseToolArguments(call.arguments)
+          outcome = await executeTool(call.name, args, { signal: controller.signal, api: state.api })
+        } catch (error) {
+          // 参数解析失败之类：也当成一次失败的调用回报给模型，而不是让整轮对话崩掉。
+          outcome = { ok: false, text: error && error.message ? error.message : String(error) }
+        }
+        call.status = outcome && outcome.ok ? 'ok' : 'error'
+        call.result = String((outcome && outcome.text) || '')
+        call.error = call.status === 'error' ? call.result : ''
+        session.updatedAt = ts()
+        persistNow()
       }
-    })
+
+      // 给下一轮开一条新的助手消息：这轮的调用与结果已经写完，接着让模型往下说。
+      // （到上限时这一轮不再带工具，模型只能拿手上已有的信息作答。）
+      current = pushAssistantMessage(session, { from: fromLabel })
+    }
+
     const truncated = /length|max[_-]?tokens?/i.test(finishReason)
-    if (!assistant.content && assistant.reasoning) {
-      assistant.error = truncated
+    if (!current.content && current.reasoning) {
+      current.error = truncated
         ? '输出被截断:思考过程已占满服务商允许的输出长度,没有余量给出正式回答。可点「重新生成」再试、换个输出上限更大的模型,或改用非推理模型。'
         : '模型只返回了思考内容,没有正式回答(该模型或网关可能只回传思考字段)。可点「重新生成」再试,或更换模型。'
-      if (truncated) assistant.truncated = true
-    } else if (!assistant.content) {
-      assistant.error = '模型没有返回内容,请检查模型名称是否有效、是否支持该请求参数。'
+      if (truncated) current.truncated = true
+    } else if (!current.content) {
+      // 收尾那一轮空手而归：如果前面调过工具，说清是「工具跑完了但没给结论」，
+      // 直接甩一句「模型没有返回内容」会让人以为是模型坏了。
+      current.error = usedTools
+        ? `工具已经跑完(${rounds} 轮),但模型没有给出最终回答。可点「重新生成」再试,或换个支持工具调用的模型。`
+        : '模型没有返回内容,请检查模型名称是否有效、是否支持该请求参数。'
     } else if (truncated) {
       // 有正文但被截断:提示但不当作错误
-      assistant.truncated = true
+      current.truncated = true
     }
   } catch (error) {
     if (isAbortError(error)) {
-      assistant.stopped = true
+      current.stopped = true
+      // 正在跑的那次调用要标成已停止：不然界面上会留一个永远转圈的「调用中」。
+      for (const call of current.toolCalls || []) {
+        if (call.status === 'running') {
+          call.status = 'error'
+          call.error = '已停止'
+          call.result = '已停止'
+        }
+      }
     } else if (isHandoffError(error)) {
       // 这一轮已经交给独立窗口了（见 resumeGeneration 那一侧），这里什么都不做：
       // 不是失败、也不是用户按的停止，标任何一个都会被独立窗口重放的内容盖成矛盾状态。
     } else {
-      assistant.error = error instanceof AIError ? error.message : String(error && error.message ? error.message : error)
+      current.error = error instanceof AIError ? error.message : String(error && error.message ? error.message : error)
     }
   } finally {
     state.generating = false
@@ -823,9 +1016,13 @@ async function runGeneration(session, assistant, resolved) {
       return
     }
     session.updatedAt = ts()
-    // 既没有回答、也没有思考过程且无错误时才不留占位
-    const tail = session.messages[session.messages.length - 1]
-    if (tail === assistant && !assistant.content && !assistant.reasoning && !assistant.error) {
+    // 空占位回收：从尾部往前，把「既没正文、也没思考、也没工具调用、也没错误」的助手消息去掉。
+    // 工具轮会新开消息，所以不能只看最后一条。
+    while (session.messages.length) {
+      const tail = session.messages[session.messages.length - 1]
+      if (!tail || tail.role !== 'assistant') break
+      const hasCalls = Array.isArray(tail.toolCalls) && tail.toolCalls.length > 0
+      if (tail.content || tail.reasoning || tail.error || tail.stopped || hasCalls) break
       session.messages.pop()
     }
     persistNow()
@@ -833,7 +1030,8 @@ async function runGeneration(session, assistant, resolved) {
     // 自备密钥的请求不占额度，也就不必为此多打一次接口。
     if (provider.kind === 'platform') void refreshPlatformUsage()
     // 先看这轮要不要提醒：得赶在排队被取走之前问，否则「后面还有没有要说的」就看不出来了。
-    void notifyRoundFinished(session, assistant)
+    // 提醒取最后一条助手消息（可能是收尾那轮，也可能是最后一条带工具调用的）。
+    void notifyRoundFinished(session, session.messages[session.messages.length - 1])
     // 本轮结束，接着发排队的下一条（没排队就什么都不做）。
     void drainQueuedMessages()
   }
@@ -892,6 +1090,9 @@ export async function resumeGeneration(handoff) {
   assistant.error = ''
   assistant.stopped = false
   assistant.truncated = false
+  // 工具调用也要一并清掉：重放会把这一轮的调用重新推来，旧的留着会和新的一起显示成两次调用。
+  // （上一轮已经跑完的工具调用挂在更早的消息上，不受影响，历史重建时照常带上。）
+  assistant.toolCalls = []
   assistant.from = `${provider.name} · ${model ? model.label || model.id : session.modelId || '模型'}`
   state.activeId = session.id
   await runGeneration(session, assistant, resolved)

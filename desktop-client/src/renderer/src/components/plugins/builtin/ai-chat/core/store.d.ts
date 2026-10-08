@@ -60,3 +60,7 @@ export const imageModels: any
 export const platformModelStat: any
 export const platformModelExhausted: any
 export const platformQuotaLabel: any
+export const MAX_TOOL_ROUNDS: any
+export const enabledTools: any
+export const isToolEnabled: any
+export const toggleTool: any

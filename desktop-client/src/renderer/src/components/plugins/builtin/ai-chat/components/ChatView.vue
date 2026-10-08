@@ -37,6 +37,7 @@ import EffortSlider from './EffortSlider.vue'
 import ThinkingBlock from './ThinkingBlock.vue'
 import ContextRing from './ContextRing.vue'
 import ModelSelect from './ModelSelect.vue'
+import ToolCallCard from './ToolCallCard.vue'
 
 defineOptions({ name: 'ChatView' })
 
@@ -645,6 +646,25 @@ function regenerate(idx) {
 }
 
 /**
+ * 这条助手消息是不是「这一轮的收尾那条」。
+ *
+ * 一次工具往返会留下多条助手消息（前几条挂着工具调用，最后一条才是正式回答），
+ * 「重新生成」只该出现在收尾那条上：前面那些点了也只会把同一轮重跑一遍，
+ * 按钮却会有好几个，看着像坏了。
+ *
+ * 判据是「到下一个用户提问之前，没有别的助手消息」——不能简单地看「后面还有没有助手消息」，
+ * 那会把上一轮的收尾也算成非收尾（后面几轮都有助手消息）。
+ */
+function isTurnFinal(idx) {
+  const list = messages.value
+  for (let i = idx + 1; i < list.length; i += 1) {
+    if (list[i].role === 'user') return true
+    if (list[i].role === 'assistant') return false
+  }
+  return true
+}
+
+/**
  * 打开个人中心的账号页。
  *
  * 未登录时那里就是登录/注册表单；登录成功会广播数据变更，插件模块挂载时会重新同步平台配置，
@@ -705,7 +725,12 @@ const scrollSignal = computed(() => {
   const msgs = messages.value
   const last = msgs[msgs.length - 1]
   const reasoningLen = last && last.reasoning ? last.reasoning.length : 0
-  return `${msgs.length}:${last ? last.content.length : 0}:${reasoningLen}:${last && last.error ? 1 : 0}:${state.generating ? 1 : 0}`
+  // 工具调用的状态也要进这个指纹：只调工具、还没出正文时，内容长度一直不变，
+  // 少了这一段，「调用中 → 已完成」就不会把视图带到最新那条消息上。
+  const toolSignal = last && last.toolCalls
+    ? last.toolCalls.map((call) => `${call.status}:${String(call.result || '').length}`).join(',')
+    : ''
+  return `${msgs.length}:${last ? last.content.length : 0}:${reasoningLen}:${toolSignal}:${last && last.error ? 1 : 0}:${state.generating ? 1 : 0}`
 })
 watch(scrollSignal, () => {
   if (!stickToBottom.value) return
@@ -970,6 +995,13 @@ function tokenTitle(msg) {
                       :text="msg.reasoning"
                       :streaming="false"
                     />
+                    <!-- 出错前调过的工具也要看得见：不然用户不知道模型到底干了什么 -->
+                    <ToolCallCard
+                      v-for="call in (msg.toolCalls || [])"
+                      :key="call.id"
+                      :call="call"
+                      :streaming="false"
+                    />
                     <div class="plugin-msg__error">{{ msg.error }}</div>
                   </template>
                   <template v-else>
@@ -978,13 +1010,20 @@ function tokenTitle(msg) {
                       :text="msg.reasoning"
                       :streaming="isGenerating(session ? session.id : '') && !msg.content"
                     />
+                    <!-- 工具调用排在正文之前：模型是先说要调什么，拿到结果之后才接着写 -->
+                    <ToolCallCard
+                      v-for="call in (msg.toolCalls || [])"
+                      :key="call.id"
+                      :call="call"
+                      :streaming="isGenerating(session ? session.id : '')"
+                    />
                     <div
                       v-if="msg.content"
                       class="plugin-md plugin-msg__content"
                       v-html="renderMarkdown(msg.content)"
                     />
                     <div
-                      v-else-if="isGenerating(session ? session.id : '') && !msg.reasoning"
+                      v-else-if="isGenerating(session ? session.id : '') && !msg.reasoning && !(msg.toolCalls || []).length"
                       class="plugin-msg__typing"
                     >
                       <span class="plugin-spin" />思考中…
@@ -1014,7 +1053,7 @@ function tokenTitle(msg) {
                       </svg>
                     </button>
                     <button
-                      v-if="!isGenerating(session ? session.id : '')"
+                      v-if="isTurnFinal(idx) && !isGenerating(session ? session.id : '')"
                       class="plugin-icon-btn plugin-msg__icon"
                       title="重新生成"
                       @click="regenerate(idx)"

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onMounted, onUnmounted, shallowRef, watch } from 'vue'
+// shallowRef 是给异步组件定义用的：组件定义本身是复杂对象，不需要（也不该）被深度代理。
 import { clearRemotePluginCache, exposeVueRuntimeForPlugins, loadRemotePluginComponent } from '../../utils/remotePlugins'
 import { createPluginApiContext, evaluatePluginCompatibility, HOST_API_LEVEL, type PluginApiContext } from '../../utils/pluginApi'
 import { armPendingHandoff } from '../../utils/streamHandoff'
@@ -183,35 +184,81 @@ const loadError = shallowRef('')
 const reloadToken = shallowRef(0)
 // 手动重试计数（触发异步组件重建）。
 
-const AsyncRemotePlugin = computed(() => {
-  const entryUrl = props.entryUrl?.trim()
-  // 当前入口。
-  if (!entryUrl) return null
-  // 不兼容就不去碰网络：加载一个注定跑不动的模块只会把它炸在插件代码里，
-  // 报出来的错还跟真正原因（客户端太旧）毫无关系。占位页负责解释，这里直接短路。
-  if (!compatibility.value.ok) return null
-  void reloadToken.value
-  // 依赖重试计数，点击重试后重建异步组件。
-  return defineAsyncComponent({
-    loader: () => loadRemotePluginComponent(entryUrl, props.version).then((component) => {
-      loadError.value = ''
-      emit('ready')
-      return component
-    }),
-    delay: 80,
-    timeout: 20000,
-    onError: (error, _retry, fail) => {
-      const message = error instanceof Error ? error.message : String(error)
-      // 远程插件加载失败提示。
-      loadError.value = message
-      emit('status', `加载失败：${message}`)
-      // 通知宿主：宿主可能知道这个插件的更新入口，能自动切过去重试。
-      emit('load-failed', message)
-      emit('ready')
-      fail()
+/**
+ * 异步组件定义缓存：`entry@version#reloadToken` → defineAsyncComponent 的产物。
+ *
+ * 为什么必须有这个缓存：`defineAsyncComponent()` **每次调用都返回一个全新的组件定义对象**，
+ * 而模板里 `:is` 是拿这个对象当组件类型用的——对象一变，Vue 就认为「换了个组件」，
+ * 把旧插件整个卸载、把新的挂载一遍。
+ *
+ * 而本组件的 props（`requires` / `optional` / `config` 这些数组与对象）在宿主刷新插件表时
+ * 会换成新引用（`plugins.value = data.plugins` 是整表替换），`compatibility` 这个 computed
+ * 因此重算并产出新对象，任何依赖它的 computed 都会跟着重算。于是只要插件定义写在 computed 里，
+ * 插件就会被**反复重建**：实测零交互静置 8 秒被重建 3 次。
+ *
+ * 后果不是性能问题，而是功能坏掉：重建会把插件组件里的 `ref` 全部清回初始值，
+ * 用户点出来的界面（向导进行到第二步、正在跑的传输）会在下一次重建时凭空消失，
+ * 表现出来就是「插件界面点哪个都没反应」。这是本文件曾经的真实缺陷。
+ *
+ * 所以这里按 key 缓存：只有入口 / 版本 / 重试计数**真的变了**才换新定义。
+ */
+const asyncComponentCache = new Map<string, ReturnType<typeof defineAsyncComponent>>()
+
+/** 当前挂到模板上的异步组件定义。 */
+const AsyncRemotePlugin = shallowRef<ReturnType<typeof defineAsyncComponent> | null>(null)
+
+/**
+ * 重建异步组件定义。
+ *
+ * 用 `watch` 而不是 `computed`：watch 的数组源逐项按 `Object.is` 比较，
+ * props 换新引用但**值没变**时不会触发回调，异步组件的身份因此保持稳定。
+ * computed 没有这层保护——依赖一重算就换新对象，正是上面说的那个坑。
+ */
+watch(
+  () => [props.entryUrl, props.version, reloadToken.value, compatibility.value.ok] as const,
+  ([rawEntry, version, token, compatible]) => {
+    const entryUrl = String(rawEntry || '').trim()
+    // 没有入口，或当前客户端跑不动这个插件：都不去碰网络。
+    // 加载一个注定跑不动的模块只会把它炸在插件代码里，报出来的错还跟真正原因（客户端太旧）毫无关系。
+    if (!entryUrl || !compatible) {
+      AsyncRemotePlugin.value = null
+      return
     }
-  })
-})
+    const key = `${entryUrl}@${version || ''}#${token}`
+    const cached = asyncComponentCache.get(key)
+    if (cached) {
+      AsyncRemotePlugin.value = cached
+      return
+    }
+    const created = defineAsyncComponent({
+      loader: () => loadRemotePluginComponent(entryUrl, version).then((component) => {
+        loadError.value = ''
+        emit('ready')
+        return component
+      }),
+      delay: 80,
+      timeout: 20000,
+      onError: (error, _retry, fail) => {
+        const message = error instanceof Error ? error.message : String(error)
+        // 远程插件加载失败提示。
+        loadError.value = message
+        emit('status', `加载失败：${message}`)
+        // 通知宿主：宿主可能知道这个插件的更新入口，能自动切过去重试。
+        emit('load-failed', message)
+        emit('ready')
+        fail()
+      }
+    })
+    /*
+     * 只留当前这一份：换插件 / 换版本后旧定义不会再被用到，
+     * 留着既占内存，也会让「同一个 entry 的不同版本」在缓存里悄悄堆积。
+     */
+    asyncComponentCache.clear()
+    asyncComponentCache.set(key, created)
+    AsyncRemotePlugin.value = created
+  },
+  { immediate: true }
+)
 
 /**
  * 清除缓存后重新加载远程插件。

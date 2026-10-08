@@ -28,6 +28,17 @@ function request(input, init) {
   return hostFetchImpl ? hostFetchImpl(input, init) : fetch(input, init)
 }
 
+/**
+ * 供内置工具复用的网络通道。
+ *
+ * 内置工具(core/tools.js)抓网页时也要走这条路:插件在渲染层直连会被同源策略挡住,
+ * 而它需要的那份实现就在本模块里(setHostFetch 注入),所以从这里开一个口子,
+ * 而不是让工具自己去 window.toolzen 上再拼一遍。
+ */
+export function requestViaHost(input, init) {
+  return request(input, init)
+}
+
 export class AIError extends Error {
   constructor(message) {
     super(message)
@@ -152,12 +163,17 @@ function buildHeaders(provider, headers) {
 /**
  * 构造某协议对应的 body / endpoint / headers,返回 fetch 参数。
  * normalized messages 已由调用方裁剪好,系统提示词单独传。
+ *
+ * tools 是 OpenAI 格式的工具清单(见 core/tools.js 的 buildToolSchema);传空数组等于不要工具,
+ * 各协议那一支就完全不写相关字段——有的网关对空数组也会报参数错误。
  */
 function buildRequest(provider, opts) {
   const kind = provider.kind
   const model = String(opts.modelId || '').trim()
   const { systemPrompt, messages, temperature, maxTokens, reasoningEffort } = opts
   const stream = Boolean(opts.stream)
+  const tools = Array.isArray(opts.tools) ? opts.tools : []
+  // 这次请求要带给模型的工具清单。
   // 这次请求用哪把密钥：多密钥轮询时由调用方指定，否则用清单第一把。
   const key = opts.keyOverride ? cleanKey(opts.keyOverride) : apiKeysOf(provider)[0] || ''
   const system = String(systemPrompt || '').trim()
@@ -173,6 +189,7 @@ function buildRequest(provider, opts) {
     }
     if (system) body.system = system
     if (Number.isFinite(temperature)) body.temperature = temperature
+    if (tools.length) body.tools = tools.map(toAnthropicTool)
     const headers = buildHeaders(provider, {
       'content-type': 'application/json',
       'anthropic-version': '2023-06-01',
@@ -187,6 +204,29 @@ function buildRequest(provider, opts) {
     for (const m of messages) {
       const text = textWithFiles(m)
       const images = imagesOf(m)
+      // 工具结果要单独走 functionResponse,不能拼进正文——拼进去 Gemini 就认不出这是工具返回。
+      if (m.role === 'tool') {
+        contents.push({
+          role: 'user',
+          parts: [{
+            functionResponse: {
+              name: String(m.toolName || ''),
+              response: { result: String(m.content || '') }
+            }
+          }]
+        })
+        continue
+      }
+      const toolCalls = Array.isArray(m.toolCalls) ? m.toolCalls : []
+      if (m.role === 'assistant' && toolCalls.length) {
+        const parts = []
+        if (text) parts.push({ text })
+        for (const call of toolCalls) {
+          parts.push({ functionCall: { name: String(call.name || ''), args: safeParseJson(call.arguments) } })
+        }
+        if (parts.length) contents.push({ role: 'model', parts })
+        continue
+      }
       if (!text && !images.length) continue
       const parts = []
       if (text) parts.push({ text })
@@ -201,6 +241,9 @@ function buildRequest(provider, opts) {
     }
     const body = { contents }
     if (system) body.systemInstruction = { parts: [{ text: system }] }
+    if (tools.length) {
+      body.tools = [{ functionDeclarations: tools.map(toGeminiTool) }]
+    }
     const generationConfig = {}
     if (Number.isFinite(temperature)) generationConfig.temperature = temperature
     if (Number.isFinite(maxTokens) && maxTokens > 0) generationConfig.maxOutputTokens = Math.floor(maxTokens)
@@ -214,8 +257,34 @@ function buildRequest(provider, opts) {
   const msgs = []
   if (system) msgs.push({ role: 'system', content: system })
   for (const m of messages) {
+    // 工具结果:单独一条 role=tool 的消息,并用 tool_call_id 认回是哪次调用。
+    if (m.role === 'tool') {
+      msgs.push({
+        role: 'tool',
+        tool_call_id: String(m.toolCallId || ''),
+        content: String(m.content || '')
+      })
+      continue
+    }
     const text = textWithFiles(m)
     const images = imagesOf(m)
+    const toolCalls = Array.isArray(m.toolCalls) ? m.toolCalls : []
+    // 带工具调用的助手消息:正文可以为空,但 tool_calls 必须在,否则后面那条 tool 消息没有归属。
+    if (m.role === 'assistant' && toolCalls.length) {
+      const parts = []
+      if (text) parts.push({ type: 'text', text })
+      for (const img of images) parts.push({ type: 'image_url', image_url: { url: img.dataUrl } })
+      msgs.push({
+        role: 'assistant',
+        content: parts.length ? parts : (text || null),
+        tool_calls: toolCalls.map((call) => ({
+          id: String(call.id || ''),
+          type: 'function',
+          function: { name: String(call.name || ''), arguments: String(call.arguments || '{}') }
+        }))
+      })
+      continue
+    }
     if (!text && !images.length) continue
     const role = m.role === 'assistant' ? 'assistant' : 'user'
     if (!images.length) {
@@ -234,9 +303,40 @@ function buildRequest(provider, opts) {
   if (Number.isFinite(temperature)) body.temperature = temperature
   if (Number.isFinite(maxTokens) && maxTokens > 0) body.max_tokens = Math.floor(maxTokens)
   if (effort) body.reasoning_effort = effort
+  if (tools.length) body.tools = tools
   const headers = buildHeaders(provider, { 'content-type': 'application/json' })
   if (key) headers.Authorization = `Bearer ${key}`
   return { url: openaiEndpoint(provider.baseUrl), headers, body }
+}
+
+/** 解析模型给的 JSON 参数;坏数据当空对象,不让一次畸形调用把整轮请求打挂。 */
+function safeParseJson(value) {
+  try {
+    const parsed = JSON.parse(String(value || '{}'))
+    return parsed && typeof parsed === 'object' ? parsed : {}
+  } catch {
+    return {}
+  }
+}
+
+/** OpenAI 的工具定义 → Anthropic 的 input_schema 形态。 */
+function toAnthropicTool(tool) {
+  const fn = tool && tool.function ? tool.function : {}
+  return {
+    name: String(fn.name || ''),
+    description: String(fn.description || ''),
+    input_schema: fn.parameters || { type: 'object', properties: {} }
+  }
+}
+
+/** OpenAI 的工具定义 → Gemini 的 functionDeclarations 形态(字段名是 parameters)。 */
+function toGeminiTool(tool) {
+  const fn = tool && tool.function ? tool.function : {}
+  return {
+    name: String(fn.name || ''),
+    description: String(fn.description || ''),
+    parameters: fn.parameters || { type: 'object', properties: {} }
+  }
 }
 
 /** 把文本类附件(代码/文本文件)拼进消息正文。 */
@@ -260,12 +360,46 @@ function splitDataUrl(dataUrl) {
   return { mime: m[1], data: m[2] }
 }
 
-/** Anthropic 要求 user/assistant 严格交替且以 user 开头,这里做收敛。 */
+/**
+ * Anthropic 要求 user/assistant 严格交替且以 user 开头,这里做收敛。
+ *
+ * 工具调用要转成它那套 content block:助手侧是 tool_use 块,结果侧是 user 消息里的
+ * tool_result 块(Anthropic 没有独立的 tool 角色,工具结果属于 user 轮次)。
+ */
 function toAnthropicMessages(messages) {
   const out = []
   for (const m of messages) {
+    // 工具结果:作为 user 消息里的 tool_result 块,用 tool_use_id 认回是哪次调用。
+    if (m.role === 'tool') {
+      const block = {
+        type: 'tool_result',
+        tool_use_id: String(m.toolCallId || ''),
+        content: String(m.content || '')
+      }
+      const last = out[out.length - 1]
+      if (last && last.role === 'user' && last.__toolResults) last.content.push(block)
+      else out.push({ role: 'user', content: [block], __toolResults: true })
+      continue
+    }
+
     const text = textWithFiles(m)
     const images = imagesOf(m)
+    const toolCalls = Array.isArray(m.toolCalls) ? m.toolCalls : []
+    if (m.role === 'assistant' && toolCalls.length) {
+      const parts = []
+      if (text) parts.push({ type: 'text', text })
+      for (const call of toolCalls) {
+        parts.push({
+          type: 'tool_use',
+          id: String(call.id || ''),
+          name: String(call.name || ''),
+          input: safeParseJson(call.arguments)
+        })
+      }
+      if (parts.length) out.push({ role: 'assistant', content: parts })
+      continue
+    }
+
     if (!text && !images.length) continue
     const parts = []
     if (text) parts.push({ type: 'text', text })
@@ -277,8 +411,10 @@ function toAnthropicMessages(messages) {
     }
     const role = m.role === 'assistant' ? 'assistant' : 'user'
     const last = out[out.length - 1]
+    // 工具结果那一条之后紧跟的用户文本要并进同一条 user 消息:Anthropic 不接受连续两条 user。
     if (last && last.role === role) {
       // 合并到上一条:相邻的文本片段拼成一个 part,图片各自独立
+      delete last.__toolResults
       for (const part of parts) {
         const prev = last.content[last.content.length - 1]
         if (part.type === 'text' && prev && prev.type === 'text') prev.text += `\n${part.text}`
@@ -289,6 +425,7 @@ function toAnthropicMessages(messages) {
     }
   }
   while (out.length && out[0].role !== 'user') out.shift()
+  for (const message of out) delete message.__toolResults
   return out
 }
 
@@ -329,9 +466,113 @@ async function readHttpError(response) {
 }
 
 /**
+ * 工具调用累加器。
+ *
+ * 三家协议把一次工具调用拆成好几个增量推来(OpenAI 分片拼 arguments、Anthropic 先给
+ * content_block_start 再逐段给 partial_json、Gemini 直接给整个 args),形状各不相同。
+ * 与其在每个分支里各写一套拼接,不如都收敛到这张按序号索引的表上,
+ * 流结束时一次交给上层——上层只关心「模型要调哪几个工具、参数是什么」。
+ */
+function createToolAccumulator() {
+  const byIndex = new Map()
+  let order = 0
+  return {
+    /** 按序号取(没有就建)一条调用记录。 */
+    entry(index, seed) {
+      const key = Number.isFinite(index) ? Number(index) : order++
+      let item = byIndex.get(key)
+      if (!item) {
+        item = { id: '', name: '', arguments: '', argsObject: null }
+        byIndex.set(key, item)
+      }
+      if (seed) {
+        if (seed.id && !item.id) item.id = seed.id
+        if (seed.name && !item.name) item.name = seed.name
+      }
+      return item
+    },
+    /** 追加一段 arguments 文本(OpenAI / Anthropic 的分片都走这里)。 */
+    appendArguments(index, chunk) {
+      if (!chunk) return
+      this.entry(index).arguments += String(chunk)
+    },
+    /** 记下一份完整的 args 对象(Gemini 直接给对象)。 */
+    setArgsObject(index, args) {
+      if (!args || typeof args !== 'object') return
+      const item = this.entry(index)
+      item.argsObject = { ...(item.argsObject || {}), ...args }
+    },
+    /**
+     * 直接收下一次完整的调用(名字 + args 对象)。
+     *
+     * Gemini 与「非流式整包 JSON」这两条路都是一次给全,没有分片可拼,
+     * 所以给一个不需要调用方关心序号的入口。
+     */
+    push(name, id, args) {
+      const index = order++
+      const item = this.entry(index, { id, name })
+      if (args && typeof args === 'object') item.argsObject = { ...args }
+    },
+    /** 取出全部调用;参数统一成字符串,后面那条 tool 消息要原样回给上游。 */
+    drain() {
+      const list = [...byIndex.entries()]
+        .sort((left, right) => left[0] - right[0])
+        .map(([, item]) => ({
+          id: item.id || '',
+          name: item.name || '',
+          arguments: item.arguments || (item.argsObject ? JSON.stringify(item.argsObject) : '{}')
+        }))
+        .filter((item) => item.name)
+      byIndex.clear()
+      order = 0
+      return list
+    },
+    get size() {
+      return byIndex.size
+    }
+  }
+}
+
+/** 从非流式 JSON 里取出工具调用(三家协议各自的形状)。 */
+function extractFinalToolCalls(json, kind) {
+  if (!json) return []
+  if (kind === 'anthropic') {
+    if (!Array.isArray(json.content)) return []
+    return json.content
+      .filter((part) => part && part.type === 'tool_use')
+      .map((part) => ({
+        id: String(part.id || ''),
+        name: String(part.name || ''),
+        arguments: JSON.stringify(part.input && typeof part.input === 'object' ? part.input : {})
+      }))
+  }
+  if (kind === 'gemini') {
+    const candidates = json.candidates || []
+    const parts = (candidates[0] && candidates[0].content && candidates[0].content.parts) || []
+    return parts
+      .filter((part) => part && part.functionCall)
+      .map((part) => ({
+        id: String(part.functionCall.id || ''),
+        name: String(part.functionCall.name || ''),
+        arguments: JSON.stringify(part.functionCall.args && typeof part.functionCall.args === 'object' ? part.functionCall.args : {})
+      }))
+  }
+  const message = json.choices && json.choices[0] && json.choices[0].message
+  const calls = message && Array.isArray(message.tool_calls) ? message.tool_calls : []
+  return calls
+    .map((call) => ({
+      id: String((call && call.id) || ''),
+      name: String((call && call.function && call.function.name) || ''),
+      arguments: String((call && call.function && call.function.arguments) || '{}')
+    }))
+    .filter((call) => call.name)
+}
+
+/**
  * 读取 SSE 响应流,逐段回调:
  *   handlers.onDelta(text)     —— 正式回答的增量
  *   handlers.onReasoning(text) —— 思考过程增量(推理模型,可能没有)
+ *   handlers.onToolCalls(list) —— 本轮要求调用的工具(流结束时一次性交付)
  * 返回 false 代表“不是事件流,已经用 text 方式消费完”。
  */
 async function readStream(response, opts) {
@@ -339,7 +580,8 @@ async function readStream(response, opts) {
   const handlers = {
     onDelta: opts.onDelta || (() => {}),
     onReasoning: opts.onReasoning || null,
-    onFinish: opts.onFinish || null
+    onFinish: opts.onFinish || null,
+    tools: opts.tools || null
   }
   const contentType = (response.headers.get('content-type') || '').toLowerCase()
 
@@ -392,6 +634,12 @@ async function readStream(response, opts) {
   if (reasoning && handlers.onReasoning) handlers.onReasoning(reasoning)
   const text = extractFinalText(json, kind)
   if (text) handlers.onDelta(text)
+  const calls = extractFinalToolCalls(json, kind)
+  if (calls.length && handlers.tools) {
+    for (const call of calls) {
+      handlers.tools.push(call.name, call.id, safeParseJson(call.arguments))
+    }
+  }
   if (handlers.onFinish) {
     const reason =
       kind === 'anthropic'
@@ -409,6 +657,7 @@ function consumeEventData(eventBlock, kind, handlers) {
   const onDelta = handlers.onDelta
   const onReasoning = handlers.onReasoning
   const onFinish = handlers.onFinish
+  const tools = handlers.tools
   const data = extractData(eventBlock)
   if (data == null) return false
   const trimmed = data.trim()
@@ -424,7 +673,16 @@ function consumeEventData(eventBlock, kind, handlers) {
     if (json.type === 'error') {
       throw new AIError(errorMessageOf(json.error, 'Anthropic 返回了错误'))
     }
-    // message_delta 里带 stop_reason(max_tokens / end_turn 等)
+    // 工具调用先来一个 content_block_start 声明名字与 id,参数随后逐段推来。
+    if (json.type === 'content_block_start' && json.content_block && json.content_block.type === 'tool_use' && tools) {
+      tools.entry(json.index, { id: json.content_block.id, name: json.content_block.name })
+      // 有些实现把完整参数直接放在 input 里,一并收下(后面还有分片就继续追加)。
+      const preset = json.content_block.input
+      if (preset && typeof preset === 'object' && Object.keys(preset).length) {
+        tools.appendArguments(json.index, JSON.stringify(preset))
+      }
+    }
+    // message_delta 里带 stop_reason(max_tokens / end_turn / tool_use 等)
     if (json.type === 'message_delta' && json.delta && json.delta.stop_reason && onFinish) {
       onFinish(json.delta.stop_reason)
     }
@@ -433,6 +691,10 @@ function consumeEventData(eventBlock, kind, handlers) {
       // 扩展思考:thinking_delta 为思考过程增量
       else if (json.delta.type === 'thinking_delta' && json.delta.thinking && onReasoning) {
         onReasoning(json.delta.thinking)
+      }
+      // 工具参数分片。
+      else if (json.delta.type === 'input_json_delta' && tools) {
+        tools.appendArguments(json.index, json.delta.partial_json)
       }
     }
     if (json.type === 'message_stop') return true
@@ -453,7 +715,13 @@ function consumeEventData(eventBlock, kind, handlers) {
     const parts = candidate && candidate.content && candidate.content.parts
     if (parts) {
       for (const part of parts) {
-        if (!part || !part.text) continue
+        if (!part) continue
+        // functionCall 是完整的调用(名字 + args 对象),不像另外两家要拼分片。
+        if (part.functionCall && tools) {
+          tools.push(part.functionCall.name, part.functionCall.id, part.functionCall.args)
+          continue
+        }
+        if (!part.text) continue
         // part.thought = true 表示这是思考内容
         if (part.thought && onReasoning) onReasoning(part.text)
         else onDelta(part.text)
@@ -479,6 +747,19 @@ function consumeEventData(eventBlock, kind, handlers) {
     // reasoning_content / reasoning:DeepSeek、商汤、SiliconFlow 等网关的思考字段
     const reasoning = delta.reasoning_content || delta.reasoning
     if (typeof reasoning === 'string' && reasoning && onReasoning) onReasoning(reasoning)
+    // 工具调用:首片带 id 与函数名,后续片只带 arguments 的增量。
+    if (Array.isArray(delta.tool_calls) && tools) {
+      for (const call of delta.tool_calls) {
+        if (!call) continue
+        tools.entry(call.index, {
+          id: call.id,
+          name: call.function && call.function.name
+        })
+        if (call.function && call.function.arguments) {
+          tools.appendArguments(call.index, call.function.arguments)
+        }
+      }
+    }
   }
   return false
 }
@@ -687,7 +968,12 @@ async function withRetry(run, options = {}) {
 /**
  * 发起一次对话请求并流式回调文本增量。
  * options: { provider, modelId, systemPrompt, messages, temperature, maxTokens,
- *            reasoningEffort, signal, onDelta, onReasoning, onRetry, maxRetries }
+ *            reasoningEffort, signal, onDelta, onReasoning, onRetry, maxRetries,
+ *            tools, onToolCalls }
+ *
+ * tools 是 OpenAI 格式的工具清单(见 core/tools.js 的 buildToolSchema);给了它才在请求里带上
+ * 工具,流结束时把模型要求调用的工具一次性交给 onToolCalls(没有调用就不回调)。工具的执行与
+ * 结果回填由调用方(store)负责——这一层只管协议。
  *
  * 自动重试:网络错误 / 限流(429)/ 5xx 会默认重试 3 次(退避 0.4s → 0.8s → 1.6s);
  * 一旦已经输出过内容(思考或正文)就不再重试,避免重复输出;参数/鉴权/模型不存在不重试。
@@ -714,12 +1000,14 @@ export async function streamChat(options) {
       : null,
     onFinish
   }
+  const tools = createToolAccumulator()
+  // 本轮流式推来的工具调用分片。
 
   await withRetry(
     async () => {
       try {
         const { resp } = await requestChat(provider, { ...options, stream: true })
-        await readStream(resp, { kind: provider.kind, ...handlers })
+        await readStream(resp, { kind: provider.kind, ...handlers, tools })
       } catch (error) {
         // 流中途断开且尚未输出内容 → 标记为可重试;已输出内容则不再重试
         if (emitted) error.__noRetry = true
@@ -729,6 +1017,10 @@ export async function streamChat(options) {
     },
     { signal, onRetry: options.onRetry, maxRetries: options.maxRetries }
   )
+
+  // 重试可能把上一次那半截分片留在累加器里，所以只在整条流真正跑完之后才交付。
+  const calls = tools.drain()
+  if (calls.length && typeof options.onToolCalls === 'function') options.onToolCalls(calls)
 }
 
 /** 把陆续推来的 SSE 文本块按空行分帧，逐帧交给三协议解析器。 */
@@ -775,9 +1067,13 @@ async function streamViaPlatform(options) {
   const built = buildRequest({ ...options.provider, kind: 'openai' }, { ...options, stream: true, reasoningEffort: null })
   const payload = { model: built.body.model, messages: built.body.messages, temperature: built.body.temperature }
   // 发给服务端的请求体，只带接口会透传的字段。
+  // 工具清单也要一起带过去：服务端原样转给上游，工具的执行仍然发生在客户端这一侧。
+  if (Array.isArray(built.body.tools) && built.body.tools.length) payload.tools = built.body.tools
 
   let emitted = false
   // 是否已经输出过内容，用于决定失败时能否重试。
+  const tools = createToolAccumulator()
+  // 本轮的流式工具调用分片。
   const consumer = createSseConsumer('openai', {
     onDelta: (text) => {
       emitted = true
@@ -789,7 +1085,8 @@ async function streamViaPlatform(options) {
           options.onReasoning(text)
         }
       : null,
-    onFinish: options.onFinish
+    onFinish: options.onFinish,
+    tools
   })
 
   // 分离过来的窗口带的是「原来那条流的 id」：不重新发一次请求，改成挂回那条流。
@@ -892,6 +1189,10 @@ async function streamViaPlatform(options) {
       settle(() => reject(error instanceof AIError ? error : new AIError(error && error.message ? error.message : '平台 AI 服务调用失败')))
     })
   })
+
+  // 与直连那条路一致：流跑完之后才交付工具调用，避免半截分片被当成完整参数。
+  const calls = tools.drain()
+  if (calls.length && typeof options.onToolCalls === 'function') options.onToolCalls(calls)
 }
 
 /** 非流式小请求,用于“测试连接”。返回模型回答文本。 */

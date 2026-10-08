@@ -12,3 +12,6 @@ export const testProvider: any
 export const listProviderModels: any
 export const isAbortError: any
 export const normalizeBase: any
+export const setHostFetch: any
+export const apiKeysOf: any
+export const requestViaHost: any

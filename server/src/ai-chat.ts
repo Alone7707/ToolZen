@@ -41,6 +41,21 @@ const IMAGE_TIMEOUT_MS = 3 * 60 * 1000
 /** 单次请求携带的历史消息条数上限（与客户端上下文窗口同量级，防畸形请求）。 */
 const MAX_MESSAGES = 200
 
+/** 一条助手消息里最多带几个工具调用。 */
+const MAX_TOOL_CALLS_PER_MESSAGE = 16
+
+/** 单次请求最多带几个工具定义。 */
+const MAX_TOOLS = 32
+
+/** 单个工具参数 JSON 的字符上限。 */
+const MAX_TOOL_ARGUMENT_CHARS = 64 * 1024
+
+/** 单个工具描述的字符上限。 */
+const MAX_TOOL_DESCRIPTION_CHARS = 4096
+
+/** 单个工具参数 schema 的字符上限。 */
+const MAX_TOOL_SCHEMA_CHARS = 32 * 1024
+
 /** 票据表。键是票据串，值是这张票据的签名密钥与用量状态。 */
 const tickets = new Map<string, AiTicket>()
 
@@ -780,20 +795,100 @@ function createHashOfBody(body: unknown): string {
   return createHash('sha256').update(raw).digest('hex')
 }
 
-/** 收窄客户端提交的消息数组。 */
-function normalizeMessages(raw: unknown): { role: string; content: unknown }[] | null {
+/** 收窄后的单条消息。工具往返会额外带上 tool_calls / tool_call_id，两者都原样透传给上游。 */
+type NormalizedMessage = {
+  role: string
+  content: unknown
+  tool_calls?: { id: string; type: string; function: { name: string; arguments: string } }[]
+  tool_call_id?: string
+}
+
+/**
+ * 收窄客户端提交的消息数组。
+ *
+ * 除了 user/assistant/system，还要放行两类工具相关的形状：
+ *  - assistant 消息带 tool_calls（模型要求调用工具）；
+ *  - role 为 tool 的结果消息（带 tool_call_id）。
+ * 这两样是 function calling 往返的必要组成，缺一样上游就会拒掉整轮请求。
+ */
+function normalizeMessages(raw: unknown): NormalizedMessage[] | null {
   if (!Array.isArray(raw) || raw.length === 0 || raw.length > MAX_MESSAGES) return null
-  const normalized: { role: string; content: unknown }[] = []
+  const normalized: NormalizedMessage[] = []
   for (const item of raw) {
     if (!item || typeof item !== 'object') return null
     const role = String((item as { role?: unknown }).role || '')
     // 单条消息的角色。
     const content = (item as { content?: unknown }).content
+    if (role === 'tool') {
+      // 工具结果：正文必须是字符串（上游只认字符串），tool_call_id 要对得上前面那条调用。
+      const toolCallId = String((item as { tool_call_id?: unknown }).tool_call_id || '').trim()
+      if (!toolCallId || typeof content !== 'string') return null
+      normalized.push({ role, content, tool_call_id: toolCallId })
+      continue
+    }
     if (role !== 'user' && role !== 'assistant' && role !== 'system') return null
-    if (typeof content !== 'string' && !Array.isArray(content)) return null
+    if (typeof content !== 'string' && !Array.isArray(content) && content !== null) return null
+    // 助手消息上的工具调用：逐条收窄成 { id, type, function:{ name, arguments } }。
+    const rawToolCalls = (item as { tool_calls?: unknown }).tool_calls
+    if (rawToolCalls !== undefined && rawToolCalls !== null) {
+      const toolCalls = normalizeToolCalls(rawToolCalls)
+      // 给了 tool_calls 但形状不对时直接拒，而不是把它丢掉：
+      // 丢掉之后后面那条 role=tool 的结果就成了找不到归属的孤儿，上游会报一个更难懂的错误。
+      if (!toolCalls) return null
+      normalized.push({ role, content, tool_calls: toolCalls })
+      continue
+    }
     normalized.push({ role, content })
   }
   return normalized
+}
+
+/** 收窄助手消息上的 tool_calls；没有这个字段返回 null，形状不对也返回 null。 */
+function normalizeToolCalls(raw: unknown): { id: string; type: string; function: { name: string; arguments: string } }[] | null {
+  if (!Array.isArray(raw) || raw.length === 0) return null
+  if (raw.length > MAX_TOOL_CALLS_PER_MESSAGE) return null
+  const calls: { id: string; type: string; function: { name: string; arguments: string } }[] = []
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') return null
+    const entry = item as { id?: unknown; function?: { name?: unknown; arguments?: unknown } }
+    const id = String(entry.id || '').trim().slice(0, 128)
+    const name = String((entry.function && entry.function.name) || '').trim().slice(0, 128)
+    const args = entry.function ? entry.function.arguments : ''
+    // arguments 上游要求是字符串；已经是对象的少数网关这里也兜一下。
+    const argsText = typeof args === 'string' ? args : JSON.stringify(args || {})
+    if (!id || !name) return null
+    if (argsText.length > MAX_TOOL_ARGUMENT_CHARS) return null
+    calls.push({ id, type: 'function', function: { name, arguments: argsText } })
+  }
+  return calls
+}
+
+/**
+ * 收窄客户端提交的工具清单。
+ *
+ * 只透传「名字 + 描述 + 参数 schema」，并且给 schema 一个体积上限：工具定义是客户端写的，
+ * 服务端在这里挡一道，免得有人拿它当上传通道。工具本身跑在客户端，服务端只负责转发。
+ */
+function normalizeTools(raw: unknown): { type: string; function: Record<string, unknown> }[] | null {
+  if (!Array.isArray(raw) || raw.length === 0) return null
+  if (raw.length > MAX_TOOLS) return null
+  const tools: { type: string; function: Record<string, unknown> }[] = []
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') return null
+    const fn = (item as { function?: unknown }).function
+    if (!fn || typeof fn !== 'object') return null
+    const name = String((fn as { name?: unknown }).name || '').trim().slice(0, 128)
+    // 函数名要能当标识符用，上游普遍这么校验。
+    if (!/^[a-zA-Z_][a-zA-Z0-9_-]*$/.test(name)) return null
+    const description = String((fn as { description?: unknown }).description || '').slice(0, MAX_TOOL_DESCRIPTION_CHARS)
+    const parameters = (fn as { parameters?: unknown }).parameters
+    const schema = parameters && typeof parameters === 'object' && !Array.isArray(parameters) ? parameters : { type: 'object', properties: {} }
+    // 序列化一次量体积，顺便确认它真的能进 JSON。
+    const serialized = JSON.stringify(schema)
+    if (!serialized || serialized.length > MAX_TOOL_SCHEMA_CHARS) return null
+    tools.push({ type: 'function', function: { name, description, parameters: JSON.parse(serialized) } })
+  }
+  return tools
 }
 
 /** 透传给上游的可选采样参数。 */
@@ -994,6 +1089,14 @@ export function registerAiChatRoutes(app: Express, dependencies: AiChatRouteDepe
       return
     }
 
+    // 客户端带来的工具清单（可为空）。工具的执行发生在客户端，服务端只把它转给上游，
+    // 上游于是会回 tool_calls；客户端执行完再把结果作为一条 role=tool 的消息发回来。
+    const rawTools = normalizeTools(body.tools)
+    if (body.tools !== undefined && body.tools !== null && !rawTools) {
+      response.status(400).json({ code: 400, message: '工具定义不合法', data: null })
+      return
+    }
+
     const rateLimit = getSettingNumber('AI_CHAT_RATE_LIMIT_PER_MINUTE')
     // 每分钟请求上限。
     if (!takeMinuteSlot(ticket.userId, rateLimit)) {
@@ -1055,6 +1158,7 @@ export function registerAiChatRoutes(app: Express, dependencies: AiChatRouteDepe
             model,
             messages,
             stream: true,
+            ...(rawTools ? { tools: rawTools } : {}),
             ...readSamplingParams(body)
           }),
           signal: abortController.signal

@@ -8,14 +8,33 @@ import {
   setDefaultProvider,
   updateDefaults,
   goChat,
-  FIXED_TEMPERATURE
+  FIXED_TEMPERATURE,
+  enabledTools,
+  toggleTool,
+  MAX_TOOL_ROUNDS
 } from '../core/store'
 import { PROVIDER_PRESETS, kindMeta } from '../core/presets'
 import { testProvider } from '../core/providers'
+import { TOOL_DEFINITIONS } from '../core/tools'
 import { toast } from '../core/toast'
 import ProviderForm from './ProviderForm.vue'
 
 defineOptions({ name: 'SettingsView' })
+
+// ---------- 内置工具 ----------
+/** 工具清单（定义来自 core/tools.js，界面只负责开关）。 */
+const tools = TOOL_DEFINITIONS
+/** 每个工具此刻开没开。 */
+const toolOn = computed(() => {
+  const list = enabledTools()
+  return Object.fromEntries(tools.map((tool) => [tool.name, list.includes(tool.name)]))
+})
+/** 开着几个，给页头那句汇总用。 */
+const enabledToolCount = computed(() => tools.filter((tool) => toolOn.value[tool.name]).length)
+
+function onToggleTool(name, value) {
+  toggleTool(name, value)
+}
 
 // ---------- 对话默认项(仅系统提示词;温度固定,输出上限随模型) ----------
 const defSystem = computed({
@@ -152,7 +171,7 @@ async function runTest(provider) {
         </div>
         <div class="plugin-settings__status">
           <span class="plugin-dot" :class="usableCount ? 'plugin-dot--ok' : ''" />
-          {{ usableCount }} 个服务商可用
+          {{ usableCount }} 个服务商可用 · {{ enabledToolCount }}/{{ tools.length }} 个工具
         </div>
       </div>
     </header>
@@ -210,10 +229,52 @@ async function runTest(provider) {
         </div>
       </section>
 
-      <!-- 02 服务商 -->
+      <!-- 02 内置工具 -->
       <section class="plugin-sec">
         <div class="plugin-sec__meta">
-          <p class="plugin-sec__kicker">02 · 连接管理</p>
+          <p class="plugin-sec__kicker">02 · 能力扩展</p>
+          <h2 class="plugin-sec__title">内置工具</h2>
+          <p class="plugin-sec__desc">
+            开启后模型可以主动调用这些工具去取信息，例如读取你给出的网址、算数、看时间、读剪贴板。
+            关掉的工具不会出现在模型的可用清单里。
+          </p>
+        </div>
+        <div class="plugin-sec__panel plugin-sec__panel--plain">
+          <div class="plugin-tool-list">
+            <label
+              v-for="tool in tools"
+              :key="tool.name"
+              class="plugin-toolrow"
+              :class="{ 'plugin-toolrow--on': toolOn[tool.name] }"
+            >
+              <span class="plugin-toolrow__icon" aria-hidden="true">{{ tool.icon }}</span>
+              <span class="plugin-toolrow__text">
+                <span class="plugin-toolrow__name">
+                  {{ tool.label }}
+                  <code class="plugin-toolrow__code">{{ tool.name }}</code>
+                </span>
+                <span class="plugin-toolrow__desc">{{ tool.description }}</span>
+              </span>
+              <input
+                type="checkbox"
+                class="plugin-toolrow__switch"
+                :checked="toolOn[tool.name]"
+                :aria-label="`开启${tool.label}`"
+                @change="onToggleTool(tool.name, $event.target.checked)"
+              />
+            </label>
+          </div>
+          <p class="plugin-tool-list__note">
+            一轮提问里最多连续调用 {{ MAX_TOOL_ROUNDS }} 轮工具；到上限后模型会直接拿已有信息作答。
+            部分模型或网关不支持工具调用，遇到「模型没有返回内容」时可先关掉工具再试。
+          </p>
+        </div>
+      </section>
+
+      <!-- 03 服务商 -->
+      <section class="plugin-sec">
+        <div class="plugin-sec__meta">
+          <p class="plugin-sec__kicker">03 · 连接管理</p>
           <h2 class="plugin-sec__title">服务商</h2>
           <p class="plugin-sec__desc">管理接口地址、密钥和模型。密钥仅在保存后显示末四位。</p>
         </div>
@@ -336,10 +397,10 @@ async function runTest(provider) {
         </div>
       </section>
 
-      <!-- 03 添加服务商 -->
+      <!-- 04 添加服务商 -->
       <section class="plugin-sec">
         <div class="plugin-sec__meta">
-          <p class="plugin-sec__kicker">03 · 快速接入</p>
+          <p class="plugin-sec__kicker">04 · 快速接入</p>
           <h2 class="plugin-sec__title">添加服务商</h2>
           <p class="plugin-sec__desc">从模板开始,或接入任意兼容网关。</p>
         </div>
@@ -609,6 +670,111 @@ async function runTest(provider) {
   background: var(--tz-panel);
   box-shadow: var(--tz-shadow-card);
   transform: translateY(-50%);
+}
+
+/* ---------- 内置工具开关 ---------- */
+.plugin-tool-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.plugin-toolrow {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--tz-border-soft);
+  background: var(--tz-card-55);
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+}
+.plugin-toolrow:hover {
+  border-color: var(--tz-primary-50);
+}
+.plugin-toolrow--on {
+  border-color: var(--tz-primary-40);
+  background: var(--tz-card-70);
+}
+.plugin-toolrow__icon {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  background: var(--tz-primary-15);
+  font-size: 15px;
+  line-height: 1;
+}
+.plugin-toolrow__text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.plugin-toolrow__name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 7px;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+.plugin-toolrow__code {
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--tz-muted-40);
+  color: var(--tz-text-2);
+  font-family: Consolas, 'Cascadia Code', Menlo, monospace;
+  font-size: 11px;
+  font-weight: 400;
+}
+.plugin-toolrow__desc {
+  color: var(--tz-text-2);
+  font-size: 11.5px;
+  line-height: 1.65;
+}
+/* 开关本身：用原生 checkbox 加 appearance 收成滑块，省得再写一个组件 */
+.plugin-toolrow__switch {
+  flex: none;
+  align-self: center;
+  appearance: none;
+  position: relative;
+  width: 38px;
+  height: 22px;
+  margin: 0;
+  border-radius: 999px;
+  border: 1px solid var(--tz-border);
+  background: var(--tz-panel-2);
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s;
+}
+.plugin-toolrow__switch::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--tz-panel);
+  box-shadow: var(--tz-shadow-sm);
+  transition: transform 0.15s;
+}
+.plugin-toolrow__switch:checked {
+  background: var(--tz-accent);
+  border-color: var(--tz-accent);
+}
+.plugin-toolrow__switch:checked::after {
+  transform: translateX(16px);
+}
+.plugin-tool-list__note {
+  margin: 12px 0 0;
+  color: var(--tz-text-2);
+  font-size: 11.5px;
+  line-height: 1.7;
 }
 
 /* ---------- 服务商卡 ---------- */
