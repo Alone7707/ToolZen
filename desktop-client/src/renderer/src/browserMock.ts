@@ -1222,8 +1222,8 @@ function createBrowserApi(): ToolZenApi {
     setClipboardInspectEnabled: async (enabled) => enabled,
     holdWindowBlurVisible: async (held) => held,
     // 浏览器里没有窗口可拖，三个都是空实现：插件工具栏照样能收到双击。
-    beginWindowDrag: () => {},
-    updateWindowDrag: () => {},
+    beginWindowDrag: (point?: { x: number; y: number }) => { void point },
+    updateWindowDrag: (point?: { x: number; y: number }) => { void point },
     endWindowDrag: () => {},
     minimizeWindow: async () => undefined,
     closeWindow: async () => undefined

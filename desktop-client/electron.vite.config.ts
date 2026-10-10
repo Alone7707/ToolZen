@@ -17,7 +17,24 @@ export default defineConfig({
   main: {
     build: {
       rollupOptions: {
-        input: resolve(rootPath, 'src/main/index.ts')
+        input: resolve(rootPath, 'src/main/index.ts'),
+        /*
+         * 把 dbus-next 里那句用不到的 `require('x11')` 换成本地替身。
+         *
+         * dbus-next 的 lib/address-x11.js 有个从不被调用的函数里写着 require('x11')，
+         * rollup 会把它提升到 chunk 顶层——于是模块一加载就 MODULE_NOT_FOUND，
+         * 而 portal 注册整体在 try/catch 里，快捷键会**静默地修不好**。
+         * 详见 src/main/x11Unavailable.ts。
+         */
+        external: [],
+        plugins: [
+          {
+            name: 'toolzen-replace-dbus-x11',
+            resolveId(source: string) {
+              return source === 'x11' ? resolve(rootPath, 'src/main/x11Unavailable.ts') : null
+            }
+          }
+        ]
       }
     }
   },

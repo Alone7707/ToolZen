@@ -26,6 +26,7 @@
   },
   "dependencies": {
     "dayjs": "^1.11.13",
+    "dbus-next": "0.10.2",
     "electron-store": "^8.2.0",
     "jszip": "^3.10.1",
     "lucide-vue-next": "^0.468.0",
@@ -73,7 +74,7 @@
       "artifactName": "ToolZen-${version}-${arch}.${ext}"
     },
     "linux": {
-      "icon": "build/icon.png",
+      "icon": "build/icons",
       "target": [
         "AppImage",
         "deb"

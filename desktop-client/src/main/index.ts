@@ -34,6 +34,8 @@ import {
   readCachedApplicationIcon,
   type ApplicationIconSource
 } from './appIcons'
+// Linux 上用 xdg-desktop-portal 注册全局快捷键：X11 后端下 globalShortcut 依赖窗口焦点，主窗体一藏就失灵。
+import { PortalShortcutBinding, isSamePortalTrigger, portalTriggerFromGtk, portalTriggerToGtk, shouldUsePortalShortcut, toPortalTrigger } from './portalShortcut'
 // 子进程收尾：Windows 上必须杀进程树，child.kill() 会留下孤儿 PowerShell。
 import { killProcessTree } from './childProcess'
 /*
@@ -77,56 +79,167 @@ mkdirSync(toolZenUserDataPath, { recursive: true })
 }
 
 /**
- * 决定 Linux 上要不要强制走 X11（XWayland）。纯函数，便于烟测直接验。
+ * 判断用户是否在命令行上显式传过 `--ozone-platform`。
  *
- * **这是「Ubuntu 上悬浮球拖不动」的根因修复。**
- *
- * Wayland 出于安全设计，禁止客户端「读全局光标位置」和「自己移动窗口」，
- * Electron 自己的类型定义把这几条限制写得很直白：
- *   - `screen.getCursorScreenPoint()` → Not supported on Wayland (Linux)
- *   - `win.setPosition()`             → Not supported on Wayland (Linux)
- *   - `win.setBounds()`               → 与 setSize / setPosition 同限制
- *   - `win.getBounds()`               → 在 Wayland 上恒返回 `{ x: 0, y: 0, ... }`
- *   - `win.showInactive()`            → Not supported on Wayland (Linux)
- *
- * 而本应用的悬浮球、悬浮图片、区域选区覆盖层、独立窗口定位**全都建立在
- * 「读光标 + setBounds」之上**（单 index.ts 里就有 17 处 getCursorScreenPoint、
- * 15 处 setBounds、39 处 getBounds）。在 Wayland 上一个都动不了。
- *
- * 悬浮球拖拽的表现正是这条链路的必然结果：`getCursorScreenPoint()` 拿不到真实坐标，
- * 位移恒为 0，永远越不过 FLOAT_BALL_DRAG_THRESHOLD（4px），
- * 于是**每一次拖动都被判成单击**——球看得见、点得动，就是拖不走。
- * Ubuntu 22.04 起 GNOME 默认就是 Wayland，所以这在 Ubuntu 上是必踩的。
- *
- * Chromium 支持 `--ozone-platform=x11` 退回 XWayland，那条路径下上述 API 全部正常。
- * 两个前提都满足才切：
- *   1. `DISPLAY` 有值——说明这台机器上有 X 服务。没有（纯 Wayland、没装 XWayland）时
- *      强切过去会连窗口都建不出来，比拖不动更糟，所以宁可不切；
- *   2. 用户没在命令行显式指定过 `--ozone-platform`——显式选择优先级最高。
- * 另外留一个逃生舱 `TOOLZEN_OZONE_PLATFORM`，便于不改代码就切回去验证。
+ * **不能看 `app.commandLine.getSwitchValue`。** Chromium 在 C++ 侧有个
+ * `ui::SetOzonePlatformForLinuxIfNeeded()`（由 Electron 的 `ElectronMainDelegate::PreSandboxStartup`
+ * 调用），它在 **JS 跑起来之前**就按 `XDG_SESSION_TYPE` / `WAYLAND_DISPLAY` 把
+ * `--ozone-platform=wayland` 追加进命令行。于是 Wayland 会话里 `getSwitchValue('ozone-platform')`
+ * 恒为 `'wayland'`，**哪怕用户一个字都没传**——「用户没指定」永远判不出来。
+ * 只有 `process.argv` 里出现过才算数。`--ozone-platform=x11` 与 `--ozone-platform x11` 都要认。
  */
-function resolveOzonePlatform(options: { platform: string; display: string; switchValue: string; envValue: string }): string {
-  // 只管 Linux：Windows / macOS 没有这套平台分歧。
-  if (options.platform !== 'linux') return ''
-  // 命令行显式指定过就原样尊重，不再插手。
-  if (options.switchValue.trim()) return ''
-  // 逃生舱：设了就用它（允许 x11 / wayland）。
-  const fromEnv = options.envValue.trim()
-  if (fromEnv) return fromEnv
-  // 没有 X 服务就别切：纯 Wayland 上强切会让窗口一个都建不出来。
-  if (!options.display.trim()) return ''
-  return 'x11'
+function hasExplicitOzonePlatformSwitch(argv: string[]): boolean {
+  return argv.some((arg) => arg === '--ozone-platform' || arg.startsWith('--ozone-platform='))
 }
 
-// 与上面那条一样，必须在 app ready 之前追加：Chromium 只在初始化窗口系统时读一次。
+/**
+ * 判断当前是不是 Wayland 会话。
+ *
+ * 优先看 `XDG_SESSION_TYPE`；它缺失时（老会话、某些登录管理器）退回看 `WAYLAND_DISPLAY`。
+ * 明确是 `x11` 时一律返回 false——X11 会话本来就在 X11 上，不需要折腾。
+ */
+function isWaylandSession(options: { sessionType: string; waylandDisplay: string }): boolean {
+  const sessionType = options.sessionType.trim().toLowerCase()
+  if (sessionType === 'x11') return false
+  if (sessionType === 'wayland') return true
+  return Boolean(options.waylandDisplay.trim())
+}
+
+/**
+ * 决定要不要在启动前带上 `--ozone-platform=x11` **重新拉起自己**。纯函数，便于烟测直接验。
+ *
+ * **这是「Ubuntu 上悬浮球不置顶 + 拖不动」的根因修复。**
+ *
+ * Wayland 出于安全设计有两处硬限制，而这个应用的悬浮球全踩在上面：
+ *   - **不置顶**：Chromium 的 Wayland 后端里 `SetZOrderLevel()` 是空操作，
+ *     源码里带着 `TODO(crbug.com/374244479): Linux/Wayland doesn't support zorder level.`，
+ *     它只把值存进成员变量，从不通知合成器。于是 `setAlwaysOnTop` 完全无效。
+ *   - **拖不动**：`screen.getCursorScreenPoint()` 与 `win.setBounds()` 在 Wayland 上都不支持
+ *     （electron.d.ts 逐条标着 `Not supported on Wayland (Linux)`）。位移恒为 0，
+ *     永远越不过 FLOAT_BALL_DRAG_THRESHOLD（4px），每次拖动都被判成单击。
+ *
+ * **为什么必须「重启」而不是 `app.commandLine.appendSwitch`：**
+ * ozone 平台在 C++ 的 `PreSandboxStartup()` 阶段就已选定，**早于任何 JS**，
+ * JS 里补开关根本来不及；更糟的是那个开关会**被子进程继承**，于是浏览器进程留在 Wayland、
+ * 渲染进程跑到 X11，两边对不上，**一个窗口都建不出来**（实测：主窗体与悬浮球一起消失）。
+ * 唯一可靠的办法是在启动前就把参数放进命令行——所以这里用 `app.relaunch` 重新拉起。
+ *
+ * 实测（Electron 43.4.1 / Ubuntu 26.04，同一份代码）：
+ *   Wayland：native handle `0x1`（假句柄），`getCursorScreenPoint()` → `{x:0,y:0}`
+ *   X11    ：native handle `0x600004`，    `getCursorScreenPoint()` → `{x:953,y:516}`
+ * 且 X11 下悬浮球始终压在普通窗口之上（连对方也 setAlwaysOnTop 时仍在上面）。
+ *
+ * 几个必须守住的边界见下面各条注释。
+ */
+function resolveOzoneRelaunch(options: {
+  platform: string
+  display: string
+  sessionType: string
+  waylandDisplay: string
+  argv: string[]
+  appImagePath: string
+  execPath: string
+  packaged: boolean
+  smoke: boolean
+}): { execPath: string; args: string[] } | null {
+  // 只管 Linux：Windows / macOS 没有这套平台分歧。
+  if (options.platform !== 'linux') return null
+  /*
+   * 只对打包版生效。
+   *
+   * 开发态是 electron-vite 拉起来的子进程，重启一次就脱离它，主进程热重载随之失效；
+   * 而这条路径没法在非 Linux 上验，宁可不做。开发时想验这个行为，自己带上
+   * `--ozone-platform=x11` 启动即可。
+   */
+  if (!options.packaged) return null
+  /*
+   * 烟测下不能重启。
+   *
+   * Electron 的 Linux relauncher 会把新进程的 stdout/stderr 都接到 `/dev/null`
+   * （relauncher_linux.cc 里显式 `fds_to_remap` 到 STDERR_FILENO / STDOUT_FILENO），
+   * 而烟测正是靠读 stdout 里的状态行取结果——重启一次状态行就永远等不到了。
+   */
+  if (options.smoke) return null
+  // 用户在命令行显式指定过就原样尊重，一个字都不加（含显式要 wayland 的情况）。
+  if (hasExplicitOzonePlatformSwitch(options.argv)) return null
+  // 不是 Wayland 会话就不用切：X11 会话本来就在 X11 上，白重启一次。
+  if (!isWaylandSession(options)) return null
+  // 没有 X 服务（纯 Wayland、没装 XWayland）不能切：切过去连窗口都建不出来，比不置顶更糟。
+  if (!options.display.trim()) return null
+  /*
+   * AppImage 的 execPath 指向临时挂载点（`/tmp/.mount_ToolZenXXXX/...`），
+   * 而 relauncher 是**等父进程退出之后**才拉起新实例的——那时挂载点已经没了，重启必然失败。
+   * 真实文件路径只在 APPIMAGE 环境变量里（与本文件 resolveAutoLaunchExecutablePath 同一件事）。
+   * 相对路径不可信，退回 execPath。
+   */
+  const appImagePath = options.appImagePath.trim()
+  const execPath = appImagePath && isAbsolute(appImagePath) ? appImagePath : options.execPath
+  // 参数照抄原有那些（别丢掉 --user-data-dir 之类），末尾追加平台开关。
+  // 追加之后子进程 argv 里就带上了它，hasExplicitOzonePlatformSwitch 会拦住二次重启，不会死循环。
+  return { execPath, args: [...options.argv.slice(1), '--ozone-platform=x11'] }
+}
+
+/*
+ * 判定要重启就立刻重启：必须赶在 app ready、窗口建出来之前，否则白建一轮窗口再退，
+ * 用户会看到闪一下。这里只登记重启并退出，由 Electron 的 relauncher 等本进程退干净再拉起新实例。
+ */
 {
-  const ozonePlatform = resolveOzonePlatform({
+  const ozoneRelaunch = resolveOzoneRelaunch({
     platform: process.platform,
     display: process.env.DISPLAY || '',
-    switchValue: app.commandLine.getSwitchValue('ozone-platform'),
-    envValue: process.env.TOOLZEN_OZONE_PLATFORM || ''
+    sessionType: process.env.XDG_SESSION_TYPE || '',
+    waylandDisplay: process.env.WAYLAND_DISPLAY || '',
+    argv: process.argv,
+    appImagePath: process.env.APPIMAGE || '',
+    execPath: process.execPath,
+    packaged: app.isPackaged,
+    smoke: process.env.TOOLZEN_SMOKE === '1'
   })
-  if (ozonePlatform) app.commandLine.appendSwitch('ozone-platform', ozonePlatform)
+  if (ozoneRelaunch) {
+    app.relaunch(ozoneRelaunch)
+    app.exit(0)
+  }
+}
+
+/**
+ * 需要从系统任务栏隐藏的窗口在 Linux 上该用的 `type` 值；其它平台返回 undefined（不插手）。
+ *
+ * `skipTaskbar` 在 Linux 上是空操作：Electron 的 `NativeWindowViews::SetSkipTaskbar`
+ * 整个函数体包在 `#if BUILDFLAG(IS_WIN)` 里，Linux 下调它什么都不做（electron.d.ts 也把
+ * `skipTaskbar` 标成 `@platform darwin,win32`）。X11 下真正决定任务栏去留的是
+ * `_NET_WM_STATE_SKIP_TASKBAR`，而 Chromium 只在窗口**不可激活**（`focusable: false`）时
+ * 才顺手补上这个状态。主窗体与各覆盖层都必须能拿焦点，于是它们就稳稳地留在任务栏上
+ * ——Windows 与 macOS 没有这个问题。
+ *
+ * 取值必须是 `utility`，不是直觉上的 `toolbar`。
+ *
+ * mutter 的 `meta_window_recalc_skip_features` 对 TOOLBAR / UTILITY / DOCK / MENU 一样强制
+ * `skip_taskbar = TRUE`，所以单看「进不进任务栏」，toolbar 与 utility 没有区别，这也正是
+ * 这轮之前选 toolbar 的原因。区别在 `_NET_WM_ALLOWED_ACTIONS`：mutter 给 TOOLBAR 报的集合里
+ * **没有 `_NET_WM_ACTION_MOVE`**（实测 Ubuntu 26.04 / mutter，X11：
+ * TOOLBAR = CHANGE_DESKTOP, ABOVE, BELOW），而 Chromium 的原生拖动区
+ * （`-webkit-app-region: drag`）就是靠 `_NET_WM_MOVERESIZE` 走这条 action 的。窗口类型一旦
+ * 是 toolbar，主窗体标题栏从此彻底拖不动，且**不报任何错**——XTest 实测按住标题栏拖 300px，
+ * 普通窗口 `(100,100) → (375,284)`，同一份代码换成 toolbar 则停在 `(700,100)` 一动不动。
+ * UTILITY 的集合里 MOVE / RESIZE / CLOSE 都在，同时照样带 SKIP_TASKBAR + SKIP_PAGER，
+ * 「不进任务栏」与「拖得动」只有 utility 能同时满足。
+ *
+ * `type` 不影响聚焦：这两个类型都只在「映射那一刻」不被自动聚焦（window_state_on_map 里
+ * `*takes_focus = FALSE`），应用随后显式 `focus()` 走的是 meta_window_focus，不受这条限制。
+ * 实测（Ubuntu 26.04 / mutter，X11）：utility + focusable: true 的窗口反复 hide/show 后
+ * 仍能 isFocused、`document.hasFocus()` 为真，键盘输入照常进得去输入框，且照样排在
+ * 普通窗口之上。
+ *
+ * 代价是这类窗口会一并离开 Alt+Tab（GNOME 的 altTab.js 与 Ubuntu Dock 的
+ * getInterestingWindows 都按 `!w.skip_taskbar` 过滤）。这是 toolbar 时期就有的行为，
+ * 这轮没有改变它；对不参与 Alt+Tab 的主窗体、悬浮球、覆盖层正合适。
+ *
+ * 只认 linux：Windows 的主窗体靠 `skipTaskbar` 就够了，而给它加 `type`
+ * 会顺手打上 WS_EX_TOOLWINDOW、把它从 Alt+Tab 里也摘掉——那是另一处行为变更，
+ * 不该在这轮里顺手改掉。macOS 的 `type` 是另一套取值（desktop/textured/panel），更不碰。
+ */
+function resolveTaskbarHiddenWindowType(platform: string): string | undefined {
+  return platform === 'linux' ? 'utility' : undefined
 }
 
 type UserRecord = { id: number; username: string; nickname: string; email?: string; avatar?: string; /** 服务端角色。个人中心据此决定显示「申请插件开发者」还是「开发者专区」。 */ role?: UserRole; createdAt: string; lastLoginAt?: string }
@@ -463,6 +576,9 @@ let applicationUpdateDownloadTask: Promise<boolean> | null = null
 // 正在执行的安装包下载与启动任务，避免重复点击并发下载。
 let applicationUpdateAbortController: AbortController | null = null
 // 当前下载的中止句柄，供渲染层「取消下载」使用；只在下载阶段有效。
+let applicationUpdateInstallerRunning = false
+// 提权安装子进程是否还在跑。pkexec 给子进程设了 PR_SET_PDEATHSIG=SIGTERM，
+// 本进程一退，正在装的 apt 会被内核杀掉、dpkg 可能停在半途，所以这段时间必须挡住退出。
 const applicationUpdateIntervalMs = 24 * 60 * 60 * 1000
 // 静默更新检查周期：24 小时。
 const applicationUpdateStartupDelayMs = 6000
@@ -3808,6 +3924,9 @@ async function createScreenPickOverlay(display: Display): Promise<BrowserWindow>
     transparent: true,
     backgroundColor: '#00000000',
     skipTaskbar: true,
+    // Linux 上 skipTaskbar 是空操作，覆盖层能拿焦点所以也不会自动带上 SKIP_TASKBAR，
+    // 得靠 type 让 mutter 排除它（见 resolveTaskbarHiddenWindowType）。
+    type: resolveTaskbarHiddenWindowType(process.platform),
     resizable: false,
     movable: false,
     minimizable: false,
@@ -3881,10 +4000,45 @@ function warmScreenPickOverlays(): void {
 }
 
 /**
+ * 决定要不要「预暖」屏幕捕获后端。纯函数，便于烟测直接验。
+ *
+ * **这是「Ubuntu 上每次启动都弹共享屏幕授权框」的根因修复。**
+ *
+ * 在 Wayland 会话里，`desktopCapturer.getSources()` 没有直接抓屏能力，只能走
+ * xdg-desktop-portal 的 ScreenCast 接口，而 portal **每次调用都会新建一个会话并弹一次
+ * 「共享屏幕」授权框**——实测连调 3 次 getSources 就产生 3 次 `CreateSession`。
+ *
+ * **关键：触发条件是「会话是 Wayland」，不是「图形后端是 Wayland」。** 实测对照：
+ *   - `XDG_SESSION_TYPE=wayland` + `--ozone-platform=x11` → 走 portal（CreateSession=1，等授权 14s）
+ *   - `XDG_SESSION_TYPE=x11`、无 `WAYLAND_DISPLAY`        → 不走 portal（直接抓屏，19ms）
+ * 所以「切到 X11 就不弹框」是不成立的，必须单独判掉。
+ *
+ * 于是启动时那次预热在 Wayland 上是**净亏**：用户可能整场都不用取色，却每次开应用都被弹一次框。
+ * 更糟的是首次真正取色还会弹**第二个**——`captureScreenPickSources()` 先
+ * `ensureScreenPickCaptureWarm()` 再 `getSources()`，两次调用就是两个框。
+ *
+ * 这里对**所有 Linux** 都不预热（而不是只判 Wayland 会话）：X11 会话下预热只省下
+ * 实测约 19ms 的冷启动，收益可以忽略；而万一会话类型判错（环境变量缺失等），
+ * 代价是用户每次启动都被弹框。用「省 19ms」换「可能每次弹框」不划算，索性一刀切。
+ * 真正取色时那次初始化保留——那时弹框正是用户预期的，因为他刚点了取色。
+ *
+ * Windows 上 `getSources` 走 DXGI/GDI，没有授权框，预热照旧（省掉首次取色的冷启动）。
+ * macOS 由 `scheduleStartupWarmups()` 单独延迟处理，不在这里判。
+ */
+function shouldPreWarmScreenCapture(options: { platform: string }): boolean {
+  return options.platform !== 'linux'
+}
+
+/**
  * 使用最小缩略图初始化系统屏幕捕获后端，避免首次正式抓屏承担冷启动开销。
  */
 async function ensureScreenPickCaptureWarm(): Promise<void> {
   if (screenPickCapturePrimed) return
+  /*
+   * Linux 上这个「预热」只会白弹一个授权框，而且首次取色时还会再弹一个
+   * （见 shouldPreWarmScreenCapture）。直接跳过，把这次初始化让给真正的抓取。
+   */
+  if (!shouldPreWarmScreenCapture({ platform: process.platform })) return
   if (!screenPickCaptureWarmup) {
     screenPickCaptureWarmup = desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 1, height: 1 } }).then(() => {
       screenPickCapturePrimed = true
@@ -3909,12 +4063,15 @@ function warmScreenPickCapture(): void {
 }
 
 /**
- * 调度非关键启动预热；macOS 延迟覆盖窗口，并把屏幕捕获留到首次真正取色时初始化。
+ * 调度非关键启动预热；macOS 延迟覆盖窗口，Linux 完全不预热屏幕捕获
+ * （每次 getSources 都会弹一次共享屏幕授权框，见 shouldPreWarmScreenCapture），
+ * 把屏幕捕获留到首次真正取色时初始化。
  */
 function scheduleStartupWarmups(): void {
   if (process.platform !== 'darwin') {
     warmScreenPickOverlays()
-    warmScreenPickCapture()
+    // Linux 上这次预热只会白弹一个授权框，跳过（Windows 走 DXGI，没有框，照旧预热）。
+    if (shouldPreWarmScreenCapture({ platform: process.platform })) warmScreenPickCapture()
     return
   }
   if (startupWarmupTimer) clearTimeout(startupWarmupTimer)
@@ -4217,7 +4374,7 @@ function buildFloatImageHtml(): string {
     'event.preventDefault();',
     'dragPointer=event.pointerId;',
     'document.body.setPointerCapture(event.pointerId);',
-    'window.toolzen.beginFloatImageDrag(mode);',
+    'window.toolzen.beginFloatImageDrag(mode,{x:Math.round(event.screenX),y:Math.round(event.screenY)});',
     '}',
     'function endDrag(event){',
     'if(dragPointer!==event.pointerId)return;',
@@ -4226,7 +4383,7 @@ function buildFloatImageHtml(): string {
     'window.toolzen.endFloatImageDrag();',
     '}',
     "document.body.addEventListener('pointerdown',(event)=>startDrag('move',event));",
-    "document.body.addEventListener('pointermove',(event)=>{if(dragPointer===event.pointerId)window.toolzen.updateFloatImageDrag();});",
+    "document.body.addEventListener('pointermove',(event)=>{if(dragPointer===event.pointerId)window.toolzen.updateFloatImageDrag({x:Math.round(event.screenX),y:Math.round(event.screenY)});});",
     "document.body.addEventListener('pointerup',endDrag);",
     "document.body.addEventListener('pointercancel',endDrag);",
     "document.body.addEventListener('lostpointercapture',endDrag);",
@@ -4303,6 +4460,9 @@ function showFloatImageWindow(dataUrl: string): boolean {
     frame: false,
     show: false,
     skipTaskbar: true,
+    // Linux 上 skipTaskbar 是空操作，而这个窗口要能聚焦（用户得拖它、改大小），
+    // 靠 type 才能既留住焦点又不进任务栏（见 resolveTaskbarHiddenWindowType）。
+    type: resolveTaskbarHiddenWindowType(process.platform),
     resizable: true,
     minimizable: false,
     maximizable: false,
@@ -4439,7 +4599,7 @@ function showFloatImageMenu(contentsId: number): void {
  * 记录一次拖拽（移动 / 缩放）的起点（窗口边界 + 光标位置）。
  * 后续位移全部在主进程按屏幕坐标计算，避免渲染层缩放倍率带来的偏差。
  */
-function beginFloatImageDrag(contentsId: number, mode: unknown): void {
+function beginFloatImageDrag(contentsId: number, mode: unknown, point?: unknown): void {
   const floatWindow = findFloatImageWindow(contentsId)
   // 请求拖拽的悬浮图片窗口。
   if (!floatWindow) return
@@ -4447,7 +4607,8 @@ function beginFloatImageDrag(contentsId: number, mode: unknown): void {
   floatImageResizeSessions.set(contentsId, {
     mode: mode as FloatImageDragMode,
     startBounds: floatWindow.getBounds(),
-    startCursor: screen.getCursorScreenPoint()
+    // 优先用渲染层给的屏幕坐标：主进程的 getCursorScreenPoint 在 XWayland 下会变陈旧（见 resolveDragCursor）。
+    startCursor: resolveDragCursor(point)
   })
 }
 
@@ -4456,13 +4617,13 @@ function beginFloatImageDrag(contentsId: number, mode: unknown): void {
  * 拖角以变化更大的一边为准并固定对角；拖边由该方向推导另一方向，
  * 未拖拽方向保持中心不动。
  */
-function updateFloatImageDrag(contentsId: number): void {
+function updateFloatImageDrag(contentsId: number, point?: unknown): void {
   const session = floatImageResizeSessions.get(contentsId)
   // 当前拖拽会话。
   const floatWindow = findFloatImageWindow(contentsId)
   // 请求拖拽的悬浮图片窗口。
   if (!session || !floatWindow) return
-  const cursor = screen.getCursorScreenPoint()
+  const cursor = resolveDragCursor(point)
   // 当前光标屏幕坐标。
   const start = session.startBounds
   // 按下瞬间的窗口边界。
@@ -4763,8 +4924,9 @@ function createFloatBallWindow(): void {
   if (floatBallWindow && !floatBallWindow.isDestroyed()) return
   const position = clampFloatBallPosition(readFloatBallPosition() || getDefaultFloatBallPosition())
   // 上次记住的落点，没有就用默认位置；两种都要夹一遍，显示器可能已经换了。
-  const windowType = process.platform === 'win32' ? 'toolbar' : undefined
-  // Windows 工具窗口类型；别的平台不传，交给 Electron 走默认。为什么要它见下面 skipTaskbar 那段。
+  const windowType = resolveTaskbarHiddenWindowType(process.platform)
+  // 工具窗口类型：Windows 打 WS_EX_TOOLWINDOW，Linux 打 _NET_WM_WINDOW_TYPE_UTILITY。
+  // 为什么要它见下面 skipTaskbar 那段（以及 resolveTaskbarHiddenWindowType 的注释）。
   floatBallWindow = new BrowserWindow({
     x: position.x,
     y: position.y,
@@ -4783,8 +4945,12 @@ function createFloatBallWindow(): void {
     // 不是窗口样式；而右键菜单那条兼容路径要 setFocusable(true) + focus()（见 showFloatBallMenu），
     // 改完扩展样式再激活窗口，shell 会重新评估这个 HWND：顶层、无 owner、可激活，于是当场补一个
     // 任务栏按钮出来（开发态下取的是宿主 electron.exe 的图标，冒出来一个原子标）。
-    // type: 'toolbar' 打的是 WS_EX_TOOLWINDOW，持久样式位，shell 从此不再考虑它，
+    // Windows 那边 type 打的是 WS_EX_TOOLWINDOW，持久样式位，shell 从此不再考虑它，
     // 顺带也从 Alt+Tab 里消失——对悬浮球正合适。
+    // Linux 上这条同样是必需的：X11 下 skipTaskbar 什么也不做（见
+    // resolveTaskbarHiddenWindowType），球之所以本来就不在任务栏上，靠的是它
+    // focusable: false 让 Chromium 顺手打了 _NET_WM_STATE_SKIP_TASKBAR；
+    // 这里补 type 是为了和主窗体统一走同一条明确的路，不再依赖那个副作用。
     type: windowType,
     hasShadow: false,
     roundedCorners: false,
@@ -4988,7 +5154,7 @@ function buildFloatBallMenuTemplate(): Electron.MenuItemConstructorOptions[] {
  * macOS 与 Linux 不需要这层处理，强制聚焦反而会让透明窗口被系统重新绘制成白底。
  *
  * 借焦点这一下会顺手把球送进任务栏：setFocusable 动了扩展样式、focus() 又把窗口激活，
- * shell 就按可激活的顶层窗口给它补了个按钮。根治靠建窗时的 type: 'toolbar'，
+ * shell 就按可激活的顶层窗口给它补了个按钮。根治靠建窗时的 type（仅 Linux），
  * 这里菜单收场时再删一次按钮兜底，免得哪天那个样式位没拦住就一路漏到界面上。
  */
 function showFloatBallMenu(contentsId: number): Menu | null {
@@ -5032,6 +5198,43 @@ let independentWindowDragSession: { window: BrowserWindow; startBounds: Rectangl
 // 独立插件窗口、开发者专区与个人中心标题栏的拖动会话。
 
 /**
+ * 取本次拖动事件对应的屏幕光标位置。
+ *
+ * 优先用渲染层随事件带上来的坐标：那是指针事件自己的 `screenX/screenY`，每帧都是新的。
+ * 主进程的 `screen.getCursorScreenPoint()` 在 XWayland 下会**变陈旧**——实测连续把指针移到
+ * 900,400 → 1100,600 → 700,300 → 1300,800，它读回来始终是第一个 (900,400)，窗口于是一动不动，
+ * 这就是「悬浮球能拖、主窗体和独立窗口拖不动」的直接原因（悬浮球的位移由渲染层自己算，
+ * 不经过这个缓存）。渲染层给不出坐标时才回落到它。
+ */
+function resolveDragCursor(point: unknown): Electron.Point {
+  if (point && typeof point === 'object') {
+    const rawX = (point as { x?: unknown }).x
+    const rawY = (point as { y?: unknown }).y
+    // 只认真正的数字：IPC 来的可能是字符串（'30' 会被 Number 悄悄转成 30），
+    // 而 NaN / Infinity 会让窗口跳到屏幕外，这些一律回落到系统读数。
+    if (typeof rawX === 'number' && typeof rawY === 'number' && Number.isFinite(rawX) && Number.isFinite(rawY)) {
+      return { x: rawX, y: rawY }
+    }
+  }
+  return readSystemCursorPoint()
+}
+
+/**
+ * 读系统光标位置；`getCursorScreenPoint` 在部分平台上会抛，读不到就退回上一次的位置。
+ */
+function readSystemCursorPoint(): Electron.Point {
+  try {
+    lastKnownCursorPoint = screen.getCursorScreenPoint()
+  } catch {
+    // 读不到就沿用上一次的值，总比把窗口甩到屏幕外好。
+  }
+  return lastKnownCursorPoint
+}
+
+/** 最近一次成功读到的系统光标位置，作为极端情况下的兜底。 */
+let lastKnownCursorPoint: Electron.Point = { x: 0, y: 0 }
+
+/**
  * 查找允许使用自绘标题栏拖动的独立窗口。
  * 按渲染进程标识校验，避免一个窗口借 IPC 移动另一个窗口。
  */
@@ -5050,11 +5253,13 @@ function findIndependentWindowForDrag(senderId: number): BrowserWindow | null {
  * 记录主窗体或独立窗口一次拖动的起点。
  * 位移在主进程按屏幕光标算，不用渲染层的事件坐标：那份坐标会被页面缩放倍率带偏。
  */
-function beginMainWindowDrag(contentsId: number): void {
+function beginMainWindowDrag(contentsId: number, point?: unknown): void {
+  const startCursor = resolveDragCursor(point)
+  // 按下瞬间的光标屏幕坐标，优先取渲染层那份（理由见 resolveDragCursor）。
   if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents.id === contentsId) {
     const bounds = mainWindow.getBounds()
     // 按下瞬间的窗口边界，只取位置；尺寸走 readMainWindowSize 的记账值。
-    mainWindowDragSession = { startPosition: { x: bounds.x, y: bounds.y }, startCursor: screen.getCursorScreenPoint() }
+    mainWindowDragSession = { startPosition: { x: bounds.x, y: bounds.y }, startCursor }
     independentWindowDragSession = null
     return
   }
@@ -5065,7 +5270,7 @@ function beginMainWindowDrag(contentsId: number): void {
     window: target,
     startBounds: { ...getIndependentWindowState(target).bounds },
     // 按下瞬间独立窗口的边界，取应用侧记账而不是向系统读，理由见 applyIndependentWindowBounds。
-    startCursor: screen.getCursorScreenPoint(),
+    startCursor,
     senderId: contentsId
   }
   mainWindowDragSession = null
@@ -5080,9 +5285,9 @@ function beginMainWindowDrag(contentsId: number): void {
  * 缩放下实测每帧宽高各涨约 1px，一边拖一边变宽。setPosition 正是这个毛病——它内部就是把当前尺寸
  * 读出来再写回去，所以这里一律走 applyIndependentWindowBounds。
  */
-function updateMainWindowDrag(contentsId: number): void {
+function updateMainWindowDrag(contentsId: number, point?: unknown): void {
   if (mainWindowDragSession && mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents.id === contentsId) {
-    const cursor = screen.getCursorScreenPoint()
+    const cursor = resolveDragCursor(point)
     // 当前光标屏幕坐标。
     const size = readMainWindowSize()
     // 应用侧认定的窗口尺寸。
@@ -5100,7 +5305,7 @@ function updateMainWindowDrag(contentsId: number): void {
   const target = independentWindowDragSession.window
   // 当前拖动的独立窗口。
   if (target.isDestroyed() || getIndependentWindowState(target).maximized) return
-  const cursor = screen.getCursorScreenPoint()
+  const cursor = resolveDragCursor(point)
   // 当前光标屏幕坐标。
   const start = independentWindowDragSession.startBounds
   // 按下瞬间的窗口边界，整条拖动都用它当基准：位置在它上面加光标位移，尺寸原样写回去。
@@ -6221,6 +6426,8 @@ async function selectScreenRegion(): Promise<PluginScreenRect | null> {
         transparent: true,
         backgroundColor: '#00000000',
         skipTaskbar: true,
+        // 同取色覆盖层：Linux 靠 type 进不了任务栏（见 resolveTaskbarHiddenWindowType）。
+        type: resolveTaskbarHiddenWindowType(process.platform),
         resizable: false,
         movable: false,
         minimizable: false,
@@ -6781,7 +6988,11 @@ function disableWindowReloadShortcuts(window: BrowserWindow): void {
  */
 function createWindow(): void {
   // backgroundThrottling 必须关闭：主窗口原生隐藏时，重置计时仍需准时执行。
-  mainWindow = new BrowserWindow({ width: mainWindowWidth, height: mainWindowInitialHeight, minWidth: mainWindowMinimumWidth, minHeight: mainWindowMinimumHeight, resizable: false, maximizable: false, show: false, skipTaskbar: mainWindowSkipsTaskbar, frame: false, transparent: true, roundedCorners: false, title: 'ToolZen', icon: applicationIconPath, backgroundColor: '#00000000', webPreferences: { preload: join(__dirname, '../preload/index.js'), contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } })
+  mainWindow = new BrowserWindow({ width: mainWindowWidth, height: mainWindowInitialHeight, minWidth: mainWindowMinimumWidth, minHeight: mainWindowMinimumHeight, resizable: false, maximizable: false, show: false, skipTaskbar: mainWindowSkipsTaskbar, type: resolveTaskbarHiddenWindowType(process.platform), frame: false, transparent: true, roundedCorners: false, title: 'ToolZen', icon: applicationIconPath, backgroundColor: '#00000000', webPreferences: { preload: join(__dirname, '../preload/index.js'), contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } })
+  // type 只在 Linux 上有值（见 resolveTaskbarHiddenWindowType）：X11 下 skipTaskbar 是空操作，
+  // 主窗体又必须可聚焦，只能靠 _NET_WM_WINDOW_TYPE_UTILITY 让 mutter 把它排除出任务栏
+  // （为什么不是 toolbar：那个类型会被 mutter 收走 _NET_WM_ACTION_MOVE，标题栏就拖不动了）。
+  // Windows 上主窗体有 skipTaskbar 就够，不传 type 以保持 Alt+Tab 行为不变。
   const initialBounds = mainWindow.getBounds()
   // 构造函数给的宽高在非整数缩放下不作数：缩放 175% 时 860 会被算成 862（包住取整，见
   // mainWindowAppliedSize 那段），窗口横着宽出 2px。而 readMainWindowSize 首次开账取的正是
@@ -7440,7 +7651,7 @@ function sendToPluginHostWindow(pluginCode: string, payload: unknown): void {
  *  ① `setAlwaysOnTop(true, 'screen-saver')` —— 「浮在顶层」是需求本身；
  *  ② `setContentProtection(true)` —— **排除自身采集**。漏了它，用户录完会发现录像里
  *     有一条控制条在飘，而且永久留在成品里；
- *  ③ `type: 'toolbar'`（Windows）—— 光靠 skipTaskbar 按不住，右键菜单那条路径会补一个
+ *  ③ Linux 的 type（见 resolveTaskbarHiddenWindowType）与 Windows 的 WS_EX_TOOLWINDOW —— 光靠 skipTaskbar 按不住，右键菜单那条路径会补一个
  *     按钮回来，悬浮球窗口踩过这个坑；
  *  ④ `showInactive()` —— 弹出控制器不该抢走用户手上正在操作的窗口焦点。
  */
@@ -7501,8 +7712,9 @@ function openPluginFloatWindow(senderId: number, payload: unknown): boolean {
     maximizable: false,
     fullscreenable: false,
     skipTaskbar: true,
-    // Windows 上打 WS_EX_TOOLWINDOW：既不进任务栏也不进 Alt+Tab。
-    type: process.platform === 'win32' ? 'toolbar' : undefined,
+    // Windows 上打 WS_EX_TOOLWINDOW、Linux 上打 _NET_WM_WINDOW_TYPE_UTILITY：
+    // 既不进任务栏也不进 Alt+Tab（见 resolveTaskbarHiddenWindowType）。
+    type: resolveTaskbarHiddenWindowType(process.platform),
     // 不抢焦点：弹出控制器不该打断用户手上正在做的事。
     focusable: false,
     show: false,
@@ -8026,6 +8238,10 @@ function resolveDevPluginDirectory(target: string): string {
 
 /**
  * 注册全局快捷键。
+ *
+ * X11 后端下 `globalShortcut` 只在「有 X11 窗口持焦」时才收得到按键，而本应用主窗体隐藏、
+ * 悬浮球不可聚焦，等于没有任何窗口持焦——快捷键会整体失灵。所以这条路径上改用 portal
+ * （与焦点无关），失败再回落到 `globalShortcut`。判定与原理见 portalShortcut.ts。
  */
 function registerShortcut(): void {
   const data = readData()
@@ -8035,6 +8251,15 @@ function registerShortcut(): void {
   globalShortcut.unregisterAll()
   windowSystemMenuShortcutRegistered = false
   shortcutRecordingCaptureRegistered = false
+  shortcutRegistered = false
+  activeRegisteredShortcut = ''
+  /*
+   * 先用 globalShortcut 占一次键位。
+   *
+   * 两个作用：一是 portal 那条路走不通时它就是要用的回落；二是它能在 X11 上抢到 grab，
+   * 避免系统里别的程序把同一个组合键吃掉（portal 是合成器层注册，不依赖这个 grab）。
+   * 注意 portal 绑成功后**不能**把它留着——否则 X11 焦点在时两个来源会各触发一次。
+   */
   try {
     shortcutRegistered = globalShortcut.register(shortcut, handleRegisteredGlobalShortcut)
     activeRegisteredShortcut = shortcutRegistered ? shortcut : ''
@@ -8042,12 +8267,74 @@ function registerShortcut(): void {
     shortcutRegistered = false
     activeRegisteredShortcut = ''
   }
+  // 存下这次 portal 注册的结果：`settings:save` 要等它才能判断「真的绑上了没有」。
+  portalShortcutApply = applyPortalShortcut(shortcut).catch(() => false)
   syncWindowSystemMenuShortcut()
   // 取色快捷键是用户在面板里自己配的，先让它占住键位，插件临时登记的同名组合键由下面的回收负责摘掉。
   registerColorPickerShortcut()
   // 上面那次 unregisterAll 把插件快捷键一起抹掉了，这里补回来。
   reclaimPluginShortcuts()
 }
+
+/**
+ * portal 快捷键单例。
+ *
+ * 只在 Linux + x11 后端下真正用起来；其它平台留着对象也不会有副作用（注册时不连接总线）。
+ */
+const portalShortcut = new PortalShortcutBinding()
+
+/**
+ * 让 portal 接管主快捷键，接管成功就摘掉 X11 那份 grab 以免按键触发两次。
+ *
+ * 刻意做成异步：`registerShortcut()` 在启动路径上被同步调用，而 D-Bus 往返要几十毫秒，
+ * 所以启动时不等它（结果存进 `portalShortcutApply`）；但 `settings:save` 会 await 这个结果——
+ * 不然在 x11 后端下 `globalShortcut.isRegistered` 恒为 true，portal 明明没绑上也会被当成保存成功
+ * （实测就是这么骗过面板的：显示「快捷键已生效」，按键却毫无反应）。
+ *
+ * 返回值语义：`false` 只在「portal 本该接管、但没能绑上」时出现；
+ * portal 不适用（非 Linux / 原生 Wayland / 真 X11 会话 / 烟测）时返回 `true`，
+ * 免得把不归它管的情况当成失败去回滚用户的设置。
+ */
+async function applyPortalShortcut(shortcut: string): Promise<boolean> {
+  if (process.env.TOOLZEN_SMOKE === '1') return true
+  const enabled = shouldUsePortalShortcut({
+    platform: process.platform,
+    // 用 app.commandLine 而不是 argv：Electron 会把用户传的开关归一到这里，
+    // 两种写法（`--ozone-platform=x11` 与 `--ozone-platform x11`）都能取到。
+    ozonePlatform: app.commandLine.getSwitchValue('ozone-platform'),
+    waylandSession: isWaylandSession({ sessionType: process.env.XDG_SESSION_TYPE || '', waylandDisplay: process.env.WAYLAND_DISPLAY || '' })
+  })
+  if (!enabled) return true
+  /*
+   * 用户把快捷键清空时，必须把 portal 那份也摘掉。
+   *
+   * 只靠 `globalShortcut.unregisterAll()` 是摘不掉 portal 的——它注册在合成器上，
+   * 不摘的话「清空快捷键」之后按键照样会呼出主窗体，用户会觉得清了个寂寞。
+   */
+  if (!shortcut.trim()) {
+    await portalShortcut.unregister()
+    return true
+  }
+  const claimed = await portalShortcut.register(shortcut, handleRegisteredGlobalShortcut)
+  if (!claimed) return false
+  // portal 已经绑上了，把 X11 的 grab 摘掉，否则焦点在 X11 窗口上时会触发两次。
+  try {
+    globalShortcut.unregister(shortcut)
+  } catch {
+    // 摘不掉也不致命：最坏情况是焦点在 X11 窗口上时切两次（净效果仍是切换一次）。
+  }
+  // 状态按「已注册」呈现给面板：portal 这条路是有效的，不该显示成注册失败。
+  shortcutRegistered = true
+  activeRegisteredShortcut = shortcut
+  return true
+}
+
+/**
+ * 最近一次 `applyPortalShortcut` 的结果，供 `settings:save` 等待与判定。
+ *
+ * 默认 resolved `true`：没触发过 portal 的调用方（启动早期、非 Linux）不该被它挡住。
+ */
+let portalShortcutApply: Promise<boolean> = Promise.resolve(true)
 
 /**
  * 处理已注册的主快捷键，录制期间转发组合键，否则切换窗口。
@@ -8905,39 +9192,335 @@ function runAutoLaunchPathSmoke(): Record<string, unknown> {
 }
 
 /**
- * 图形后端选择的烟测（纯逻辑，不依赖真的跑在 Linux 上）。
+ * 验证「任务栏隐藏用的窗口类型」只在 Linux 上给值。
  *
- * 要防的是「Ubuntu 上悬浮球拖不动」那类回归：Wayland 禁止读全局光标、禁止程序化移动窗口，
- * 而这个应用的悬浮球／悬浮图片／区域选区／独立窗口定位全都建立在这两件事上。
- * 判定错一次的后果是整条交互链路静默失效（球还在、点也点得动，就是拖不走），
- * 所以必须钉住。
+ * 要防的是「Ubuntu 上主窗体与悬浮球又回到任务栏」那类回归。这条判定错一次的后果是
+ * 界面症状而不是崩溃：X11 下 skipTaskbar 是空操作（Electron 的 SetSkipTaskbar 整段
+ * 包在 IS_WIN 里），能聚焦的窗口就必然留在任务栏上。反过来，在 Windows 上多给一个
+ * type 会顺手把主窗体从 Alt+Tab 里摘掉——那是另一处行为变更，也不该发生。
+ *
+ * 取值本身也是被钉住的一环：只有 utility 同时满足「带 SKIP_TASKBAR」和
+ * 「_NET_WM_ALLOWED_ACTIONS 里留得住 _NET_WM_ACTION_MOVE」。直觉上的 toolbar 两条只占前一条，
+ * 换过去主窗体标题栏就再也拖不动了（详见 resolveTaskbarHiddenWindowType 的注释）。
  */
-function runOzonePlatformSmoke(): Record<string, unknown> {
-  const cases: Array<{ label: string; input: { platform: string; display: string; switchValue: string; envValue: string }; expected: string }> = [
-    // 核心用例：Linux + 有 X 服务 + 没被显式指定 → 强制走 X11。
-    { label: 'linux+display->x11', input: { platform: 'linux', display: ':0', switchValue: '', envValue: '' }, expected: 'x11' },
-    // 纯 Wayland（没有 DISPLAY，即没装 XWayland）：不能切，切了连窗口都建不出来。
-    { label: 'linux-no-display', input: { platform: 'linux', display: '', switchValue: '', envValue: '' }, expected: '' },
-    { label: 'linux-blank-display', input: { platform: 'linux', display: '   ', switchValue: '', envValue: '' }, expected: '' },
-    // 命令行显式指定过：原样尊重，一个字都不加。
-    { label: 'linux-explicit-switch', input: { platform: 'linux', display: ':0', switchValue: 'wayland', envValue: '' }, expected: '' },
-    { label: 'linux-explicit-switch-x11', input: { platform: 'linux', display: ':0', switchValue: 'x11', envValue: '' }, expected: '' },
-    // 逃生舱优先级高于自动判定：设了就用它（便于不改代码切回去验证）。
-    { label: 'linux-env-override-wayland', input: { platform: 'linux', display: ':0', switchValue: '', envValue: 'wayland' }, expected: 'wayland' },
-    { label: 'linux-env-override-x11', input: { platform: 'linux', display: '', switchValue: '', envValue: 'x11' }, expected: 'x11' },
-    // 其它平台一律不插手。
-    { label: 'win32-untouched', input: { platform: 'win32', display: '', switchValue: '', envValue: '' }, expected: '' },
-    { label: 'darwin-untouched', input: { platform: 'darwin', display: ':0', switchValue: '', envValue: '' }, expected: '' }
+function runTaskbarWindowTypeSmoke(): Record<string, unknown> {
+  const cases: Array<{ label: string; platform: string; expected: string | undefined }> = [
+    // 核心用例：Linux 必须给 utility —— 进不了任务栏，且窗口还拖得动。
+    { label: 'linux->utility', platform: 'linux', expected: 'utility' },
+    // 其它平台一律不给：Windows 靠 skipTaskbar 就够，给了反而会改掉 Alt+Tab 行为。
+    { label: 'win32->undefined', platform: 'win32', expected: undefined },
+    { label: 'darwin->undefined', platform: 'darwin', expected: undefined },
+    // 未知平台也不插手。
+    { label: 'freebsd->undefined', platform: 'freebsd', expected: undefined }
   ]
   const checks: Record<string, boolean> = {}
   // 逐项结果。
   const failed: string[] = []
   // 没通过的用例名。
   for (const item of cases) {
-    const actual = resolveOzonePlatform(item.input)
+    const actual = resolveTaskbarHiddenWindowType(item.platform)
     const ok = actual === item.expected
     checks[item.label] = ok
     if (!ok) failed.push(`${item.label}（期望 ${JSON.stringify(item.expected)}，实际 ${JSON.stringify(actual)}）`)
+  }
+  return { passed: failed.length === 0, failed, checks }
+}
+
+/**
+ * 验证拖动坐标的取用规则。
+ *
+ * 要防的是「窗口拖不动」那类回归：主进程的 `screen.getCursorScreenPoint()` 在 XWayland 下会
+ * 变陈旧，一旦拖动位移又只认它，主窗体与独立窗口就会一动不动——而悬浮球能拖（它自己算位移），
+ * 症状因此看着像「只有悬浮球能拖」。规则是渲染层给了合法坐标就一律用它。
+ */
+function runDragCursorSmoke(): Record<string, unknown> {
+  const fallback = readSystemCursorPoint()
+  // 当前系统光标位置，用作回落基准。
+  const cases: Array<{ label: string; input: unknown; expected: Electron.Point }> = [
+    // 渲染层正常给坐标：必须原样采用，绝不能被陈旧的系统读数盖掉。
+    { label: 'point-used', input: { x: 123, y: 456 }, expected: { x: 123, y: 456 } },
+    { label: 'zero-point-used', input: { x: 0, y: 0 }, expected: { x: 0, y: 0 } },
+    // 负数在双屏左侧布局下是合法的，也要照用。
+    { label: 'negative-used', input: { x: -500, y: -20 }, expected: { x: -500, y: -20 } },
+    // 给不出坐标 / 给了非法值就回落到系统读数，不能把窗口甩到屏幕外。
+    { label: 'undefined-fallback', input: undefined, expected: fallback },
+    { label: 'null-fallback', input: null, expected: fallback },
+    { label: 'nan-fallback', input: { x: Number.NaN, y: 10 }, expected: fallback },
+    { label: 'infinity-fallback', input: { x: Number.POSITIVE_INFINITY, y: 10 }, expected: fallback },
+    { label: 'string-fallback', input: { x: '30', y: '40' }, expected: fallback }
+  ]
+  const checks: Record<string, boolean> = {}
+  const failed: string[] = []
+  for (const item of cases) {
+    const actual = resolveDragCursor(item.input)
+    const ok = actual.x === item.expected.x && actual.y === item.expected.y
+    checks[item.label] = ok
+    if (!ok) failed.push(`${item.label}（期望 ${JSON.stringify(item.expected)}，实际 ${JSON.stringify(actual)}）`)
+  }
+  return { passed: failed.length === 0, failed, checks }
+}
+
+/**
+ * 验证 portal 全局快捷键的判定（纯逻辑，不连 D-Bus）。
+ *
+ * 要防的是「Ubuntu 上快捷键呼不出主窗体」那类回归：X11 后端下 `globalShortcut` 依赖 X11 焦点，
+ * 而主窗体隐藏、悬浮球不可聚焦，等于没有窗口持焦，按键永远进不来
+ * （`isRegistered()` 还照样返回 true，所以从状态上完全看不出来）。修法是把这条路径交给 portal。
+ *
+ * 这里钉住两件事：
+ *   - **接管范围必须足够窄**：只在「Linux + Wayland 会话 + x11 后端」接管。
+ *     多接管会撞掉 Electron 自己那份（原生 Wayland 后端本来就走 portal）；少接管则快捷键继续失灵。
+ *   - **加速键必须能转成 portal 的写法**：转不出来的键要老实返回 null 去回落，
+ *     绝不能送一个 portal 解析不了的串（那会把快捷键绑到别的东西上，或直接失败）。
+ */
+function runPortalShortcutSmoke(): Record<string, unknown> {
+  // 该接管的基准：Wayland 会话里被重启到 x11 后端（正是悬浮球修复生效的那种运行环境）。
+  const base = { platform: 'linux', ozonePlatform: 'x11', waylandSession: true }
+  const scopeCases: Array<{ label: string; input: typeof base; expected: boolean }> = [
+    { label: 'linux+wayland+x11->portal', input: base, expected: true },
+    // 显式写成大写、带空格也要认（用户可能自己传 --ozone-platform=X11）。
+    { label: 'ozone-uppercase', input: { ...base, ozonePlatform: 'X11 ' }, expected: true },
+    // 真正的 X11 会话：XGrabKey 本来就正常，不该绕 portal。
+    { label: 'native-x11-session->no', input: { ...base, waylandSession: false }, expected: false },
+    // 原生 Wayland 后端：Electron 自己已走 portal，再接一份会撞键位。
+    { label: 'wayland-backend->no', input: { ...base, ozonePlatform: 'wayland' }, expected: false },
+    { label: 'ozone-empty->no', input: { ...base, ozonePlatform: '' }, expected: false },
+    // 非 Linux 一律不接管。
+    { label: 'win32->no', input: { ...base, platform: 'win32' }, expected: false },
+    { label: 'darwin->no', input: { ...base, platform: 'darwin' }, expected: false }
+  ]
+  const checks: Record<string, boolean> = {}
+  const failed: string[] = []
+  for (const item of scopeCases) {
+    const actual = shouldUsePortalShortcut(item.input)
+    const ok = actual === item.expected
+    checks[item.label] = ok
+    if (!ok) failed.push(`${item.label}（期望 ${item.expected}，实际 ${actual}）`)
+  }
+  // 加速键转换：左侧是 Electron 写法，右侧是期望的 portal 写法（null = 转不出来要回落）。
+  const triggerCases: Array<{ label: string; input: string; expected: string | null }> = [
+    // 默认快捷键，也是用户当前配的那个。
+    { label: 'control+alt+space', input: 'Control+Alt+Space', expected: 'CTRL+ALT+space' },
+    { label: 'commandorcontrol+space', input: 'CommandOrControl+Space', expected: 'CTRL+space' },
+    { label: 'alt+space', input: 'Alt+Space', expected: 'ALT+space' },
+    { label: 'super+shift+k', input: 'Super+Shift+K', expected: 'LOGO+SHIFT+k' },
+    { label: 'control+alt+comma', input: 'Control+Alt+,', expected: 'CTRL+ALT+comma' },
+    { label: 'function-key', input: 'Control+Alt+F5', expected: 'CTRL+ALT+F5' },
+    // 键名大小写不敏感，输出统一成小写 keysym。
+    { label: 'lowercase-input', input: 'control+alt+k', expected: 'CTRL+ALT+k' },
+    // 重复修饰键只留一个，否则 portal 语法会重复。
+    { label: 'duplicate-modifier', input: 'Control+Control+Alt+K', expected: 'CTRL+ALT+k' },
+    // 以下都必须返回 null（回落），不能瞎猜。
+    { label: 'no-modifier->null', input: 'Space', expected: null },
+    { label: 'only-modifier->null', input: 'Control+Alt', expected: null },
+    { label: 'two-keys->null', input: 'Control+A+B', expected: null },
+    { label: 'empty->null', input: '', expected: null },
+    // MediaPlayPause 之类没有对应 keysym，老实回落。
+    { label: 'unknown-key->null', input: 'Control+Alt+MediaPlayPause', expected: null }
+  ]
+  for (const item of triggerCases) {
+    const actual = toPortalTrigger(item.input)
+    const ok = actual === item.expected
+    checks[item.label] = ok
+    if (!ok) failed.push(`${item.label}（期望 ${JSON.stringify(item.expected)}，实际 ${JSON.stringify(actual)}）`)
+  }
+  /*
+   * 与 GNOME 的两种写法互转。
+   *
+   * 这两个方向都要对，否则「改键自愈」会静默失效：
+   *   - `portalTriggerFromGtk` 用来判断 GNOME **实际**给的键是不是我们要的（判错就永远发现不了改键没生效）；
+   *   - `portalTriggerToGtk` 用来把我们想要的键写进 dconf（写错就把用户的键写坏）。
+   * 右侧是 GNOME 在中文环境下真实回的 `trigger_description` 文本。
+   */
+  const gtkCases: Array<{ label: string; description: string; expected: string }> = [
+    { label: 'gtk-control-alt-space', description: '按 <Control><Alt>space', expected: 'CTRL+ALT+space' },
+    { label: 'gtk-control-space', description: '按 <Control>space', expected: 'CTRL+space' },
+    { label: 'gtk-control-alt-k', description: '按 <Control><Alt>k', expected: 'CTRL+ALT+k' },
+    // 英文环境（描述文本不同，但加速键部分一样）。
+    { label: 'gtk-english-text', description: 'Press <Control><Alt>j', expected: 'CTRL+ALT+j' },
+    { label: 'gtk-super-shift', description: 'Press <Super><Shift>k', expected: 'LOGO+SHIFT+k' },
+    // 认不出来的一律返回空串（调用方据此跳过自愈，不要瞎写）。
+    { label: 'gtk-no-accelerator', description: '按一下就行', expected: '' },
+    { label: 'gtk-no-modifier', description: '按 space', expected: '' }
+  ]
+  for (const item of gtkCases) {
+    const actual = portalTriggerFromGtk(item.description)
+    const ok = actual === item.expected
+    checks[item.label] = ok
+    if (!ok) failed.push(`${item.label}（期望 ${JSON.stringify(item.expected)}，实际 ${JSON.stringify(actual)}）`)
+  }
+  // 反方向：portal → GTK（写 dconf 用）。
+  const toGtkCases: Array<{ label: string; trigger: string; expected: string }> = [
+    { label: 'to-gtk-space', trigger: 'CTRL+ALT+space', expected: '<Control><Alt>space' },
+    { label: 'to-gtk-single-mod', trigger: 'CTRL+space', expected: '<Control>space' },
+    { label: 'to-gtk-super', trigger: 'LOGO+SHIFT+k', expected: '<Super><Shift>k' },
+    { label: 'to-gtk-bad', trigger: 'space', expected: '' }
+  ]
+  for (const item of toGtkCases) {
+    const actual = portalTriggerToGtk(item.trigger)
+    const ok = actual === item.expected
+    checks[item.label] = ok
+    if (!ok) failed.push(`${item.label}（期望 ${JSON.stringify(item.expected)}，实际 ${JSON.stringify(actual)}）`)
+  }
+  // 往返一致：我们写进 dconf 的写法，必须能被自己解析回原样（否则自愈会反复触发）。
+  for (const trigger of ['CTRL+ALT+space', 'CTRL+space', 'LOGO+SHIFT+k', 'CTRL+ALT+F5']) {
+    const roundTrip = portalTriggerFromGtk(portalTriggerToGtk(trigger))
+    const ok = roundTrip === trigger
+    checks[`roundtrip-${trigger}`] = ok
+    if (!ok) failed.push(`往返 ${trigger}（写出去再解析回来得到 ${JSON.stringify(roundTrip)}）`)
+  }
+  /*
+   * 「同一个组合键」的判定必须**与修饰键顺序无关**。
+   *
+   * 要防的是「改带多个修饰键的快捷键一律失败」那类回归：GNOME 会按自己的顺序回
+   * `trigger_description`（实测请求 `ALT+SHIFT+space` 回 `SHIFT+ALT+space`），
+   * 字面比较会把已经绑好的键判成不一致，重绑一次仍「不一致」，最后回滚用户的设置并报
+   * 「重绑后 GNOME 仍给 SHIFT+ALT+space」——明明键是对的。
+   */
+  const sameTriggerCases: Array<{ label: string; left: string; right: string; expected: boolean }> = [
+    { label: 'same-exact', left: 'CTRL+ALT+space', right: 'CTRL+ALT+space', expected: true },
+    { label: 'same-reordered', left: 'SHIFT+ALT+space', right: 'ALT+SHIFT+space', expected: true },
+    { label: 'same-reordered-3', left: 'SHIFT+CTRL+ALT+k', right: 'CTRL+ALT+SHIFT+k', expected: true },
+    { label: 'different-key', left: 'CTRL+ALT+space', right: 'CTRL+ALT+k', expected: false },
+    { label: 'different-modifier', left: 'CTRL+ALT+space', right: 'CTRL+SHIFT+space', expected: false },
+    { label: 'subset-modifier', left: 'CTRL+space', right: 'CTRL+ALT+space', expected: false },
+    { label: 'empty-vs-real', left: '', right: 'CTRL+ALT+space', expected: false }
+  ]
+  for (const item of sameTriggerCases) {
+    const actual = isSamePortalTrigger(item.left, item.right)
+    const ok = actual === item.expected
+    checks[item.label] = ok
+    if (!ok) failed.push(`${item.label}（isSamePortalTrigger(${JSON.stringify(item.left)}, ${JSON.stringify(item.right)}) 期望 ${item.expected}，实际 ${actual}）`)
+  }
+  return { passed: failed.length === 0, failed, checks }
+}
+
+/**
+ * 验证「要不要重启到 X11」的判定（纯逻辑，不依赖真的跑在 Linux 上）。
+ *
+ * 要防的是「Ubuntu 上悬浮球不置顶 + 拖不动」那类回归。这条判定错一次的后果是
+ * 整条交互链路静默失效（球看得见、点得动，就是不置顶、拖不走），
+ * 而它只在 Linux 上才暴露——CI 的 Linux job 只打包、不跑这套桌面烟测。
+ *
+ * 同时也钉住几条**必须不重启**的边界，重启错了同样致命：
+ *   - 用户在命令行显式指定过 → 尊重用户，不能抢；
+ *   - 不是 Wayland 会话 → 白重启一次；
+ *   - 没有 DISPLAY（纯 Wayland）→ 切过去连窗口都建不出来，比不置顶更糟；
+ *   - 烟测模式 → relauncher 会把 stdout 接到 /dev/null，状态行再也读不到；
+ *   - 开发态 → 重启后脱离 electron-vite，热重载失效。
+ */
+function runOzoneRelaunchSmoke(): Record<string, unknown> {
+  // 一份「该重启」的基准输入，各用例只改其中一两项。
+  const base = {
+    platform: 'linux',
+    display: ':0',
+    sessionType: 'wayland',
+    waylandDisplay: 'wayland-0',
+    argv: ['/opt/ToolZen/toolzen'],
+    appImagePath: '',
+    execPath: '/opt/ToolZen/toolzen',
+    packaged: true,
+    smoke: false
+  }
+  const cases: Array<{ label: string; input: typeof base; expectArgs: string[] | null }> = [
+    // 核心用例：Linux + Wayland 会话 + 有 X 服务 + 打包版 → 必须重启到 X11。
+    { label: 'wayland+display->relaunch-x11', input: base, expectArgs: ['--ozone-platform=x11'] },
+    // XDG_SESSION_TYPE 缺失时靠 WAYLAND_DISPLAY 兜底判成 Wayland。
+    { label: 'sessionType-empty+waylandDisplay', input: { ...base, sessionType: '' }, expectArgs: ['--ozone-platform=x11'] },
+    // 显式 x11 会话不折腾。
+    { label: 'sessionType-x11->no', input: { ...base, sessionType: 'x11', waylandDisplay: '' }, expectArgs: null },
+    // 没有 X 服务（纯 Wayland）：不能切，切了连窗口都建不出来。
+    { label: 'no-display->no', input: { ...base, display: '' }, expectArgs: null },
+    { label: 'blank-display->no', input: { ...base, display: '   ' }, expectArgs: null },
+    // 用户显式指定过：一律不插手（包括显式要 wayland 的情况）。
+    { label: 'argv-equals->no', input: { ...base, argv: ['/opt/ToolZen/toolzen', '--ozone-platform=x11'] }, expectArgs: null },
+    { label: 'argv-space->no', input: { ...base, argv: ['/opt/ToolZen/toolzen', '--ozone-platform', 'x11'] }, expectArgs: null },
+    { label: 'argv-wayland->no', input: { ...base, argv: ['/opt/ToolZen/toolzen', '--ozone-platform=wayland'] }, expectArgs: null },
+    // 其它平台不插手。
+    { label: 'win32->no', input: { ...base, platform: 'win32', display: '' }, expectArgs: null },
+    { label: 'darwin->no', input: { ...base, platform: 'darwin' }, expectArgs: null },
+    // 烟测与开发态都不重启（relauncher 会吞掉 stdout / 破坏热重载）。
+    { label: 'smoke->no', input: { ...base, smoke: true }, expectArgs: null },
+    { label: 'dev-unpackaged->no', input: { ...base, packaged: false }, expectArgs: null }
+  ]
+  const checks: Record<string, boolean> = {}
+  // 逐项结果。
+  const failed: string[] = []
+  // 没通过的用例名。
+  for (const item of cases) {
+    const actual = resolveOzoneRelaunch(item.input)
+    const actualArgs = actual ? actual.args : null
+    const ok = JSON.stringify(actualArgs) === JSON.stringify(item.expectArgs)
+    checks[item.label] = ok
+    if (!ok) failed.push(`${item.label}（期望 ${JSON.stringify(item.expectArgs)}，实际 ${JSON.stringify(actualArgs)}）`)
+  }
+  /*
+   * 原有参数必须原样保留：`--user-data-dir`、`--no-sandbox` 这类开关丢一个都可能让
+   * 新实例行为不同（用户数据目录一变，等于换了个应用）。
+   */
+  const keepArgs = resolveOzoneRelaunch({
+    ...base,
+    argv: ['/opt/ToolZen/toolzen', '--no-sandbox', '--user-data-dir=/tmp/x']
+  })
+  const keepsOriginalArgs = JSON.stringify(keepArgs?.args) ===
+    JSON.stringify(['--no-sandbox', '--user-data-dir=/tmp/x', '--ozone-platform=x11'])
+  checks['keeps-original-args'] = keepsOriginalArgs
+  if (!keepsOriginalArgs) failed.push(`原有参数没保留（实际 ${JSON.stringify(keepArgs?.args)}）`)
+  /*
+   * 重启后 argv 里就带上了 `--ozone-platform=x11`，判定必须就此收手——
+   * 否则新实例又要重启，无限套娃。
+   */
+  const secondPass = resolveOzoneRelaunch({ ...base, argv: keepArgs?.args ? ['/opt/ToolZen/toolzen', ...keepArgs.args] : [] })
+  const stopsAfterRelaunch = secondPass === null
+  checks['no-infinite-relaunch'] = stopsAfterRelaunch
+  if (!stopsAfterRelaunch) failed.push('重启后没有收手，会无限重启')
+  /*
+   * AppImage 必须用 APPIMAGE（真实文件路径），不能用 execPath——后者指向临时挂载点，
+   * 而 relauncher 是等父进程退出后才拉起的，那时挂载点已经没了，重启必然失败。
+   */
+  const appImage = resolveOzoneRelaunch({
+    ...base,
+    appImagePath: '/home/alone/下载/ToolZen-0.0.34-x86_64.AppImage',
+    execPath: '/tmp/.mount_ToolZenAbCd/toolzen'
+  })
+  const usesAppImagePath = appImage?.execPath === '/home/alone/下载/ToolZen-0.0.34-x86_64.AppImage'
+  checks['appimage-uses-APPIMAGE'] = usesAppImagePath
+  if (!usesAppImagePath) failed.push(`AppImage 没取 APPIMAGE（实际 ${JSON.stringify(appImage?.execPath)}）`)
+  // APPIMAGE 是相对路径时不可信，退回 execPath。
+  const appImageRelative = resolveOzoneRelaunch({ ...base, appImagePath: 'ToolZen.AppImage', execPath: '/opt/ToolZen/toolzen' })
+  const fallsBackToExecPath = appImageRelative?.execPath === '/opt/ToolZen/toolzen'
+  checks['appimage-relative-fallback'] = fallsBackToExecPath
+  if (!fallsBackToExecPath) failed.push(`APPIMAGE 相对路径没退回 execPath（实际 ${JSON.stringify(appImageRelative?.execPath)}）`)
+  return { passed: failed.length === 0, failed, checks }
+}
+
+/**
+ * 验证「要不要在启动时预热屏幕捕获」的平台判定。
+ *
+ * 要防的是「Ubuntu 上每次启动都弹共享屏幕授权框」那类回归：Wayland 会话里
+ * `desktopCapturer.getSources()` 每次调用都会经 xdg-desktop-portal 弹一次授权框，
+ * 而启动预热对用户是净亏（他可能整场都不取色）。
+ */
+function runScreenCaptureWarmupSmoke(): Record<string, unknown> {
+  const cases: Array<{ label: string; platform: string; expected: boolean }> = [
+    // 核心用例：Linux 上不预热（Wayland 会弹框；X11 预热只省约 19ms，不值得冒判错的风险）。
+    { label: 'linux->no-prewarm', platform: 'linux', expected: false },
+    // Windows 走 DXGI/GDI，没有授权框，预热照旧。
+    { label: 'win32->prewarm', platform: 'win32', expected: true },
+    // macOS 由 scheduleStartupWarmups 单独延迟，这里不拦。
+    { label: 'darwin->prewarm', platform: 'darwin', expected: true },
+    // 未知平台按预热处理（与 Windows/macOS 同档，不影响 Linux 那条核心用例）。
+    { label: 'freebsd->prewarm', platform: 'freebsd', expected: true }
+  ]
+  const checks: Record<string, boolean> = {}
+  // 逐项结果。
+  const failed: string[] = []
+  // 没通过的用例名。
+  for (const item of cases) {
+    const actual = shouldPreWarmScreenCapture({ platform: item.platform })
+    const ok = actual === item.expected
+    checks[item.label] = ok
+    if (!ok) failed.push(`${item.label}（期望 ${item.expected}，实际 ${actual}）`)
   }
   return { passed: failed.length === 0, failed, checks }
 }
@@ -9176,7 +9759,7 @@ async function runFloatBallSmoke(): Promise<{
   // 球从此呼不出窗口），锁也得回到弹之前的数量（漏一把等于失焦隐藏彻底失效）。
   const menuKeepsTaskbarClean = skipTaskbarCalls.length > 0 && skipTaskbarCalls.every((skip) => skip)
   // 菜单收场时还得把任务栏按钮再删一次。借焦点那一下动了窗口扩展样式又激活了窗口，
-  // shell 会当场给球补一个任务栏按钮；建窗时的 type: 'toolbar' 是拦它的正主，这一刀是兜底。
+  // shell 会当场给球补一个任务栏按钮；建窗时的 type 是拦它的正主，这一刀是兜底。
   // 两道都没有的话，右键一次任务栏上就多一个图标，菜单关了它也不走。
 
   const floatBallMenuLabels = buildFloatBallMenuTemplate()
@@ -10253,8 +10836,15 @@ async function emitSmokeStatus(): Promise<void> {
   const pluginFrameMeasure = process.env.TOOLZEN_SMOKE_MEASURE_FRAME === '1' ? await measurePluginFrame() : undefined
   // 开机自启路径判定（纯逻辑，每次都跑：它便宜，而且错一次就是静默失效）。
   const autoLaunchPathSmoke = runAutoLaunchPathSmoke()
-  // 图形后端选择判定（纯逻辑，同上：Wayland 上判错一次，悬浮球就再也拖不动）。
-  const ozonePlatformSmoke = runOzonePlatformSmoke()
+  // 任务栏隐藏用的窗口类型判定（纯逻辑，同上：Linux 上判错一次，窗口就回到任务栏）。
+  const taskbarWindowTypeSmoke = runTaskbarWindowTypeSmoke()
+  const dragCursorSmoke = runDragCursorSmoke()
+  const portalShortcutSmoke = runPortalShortcutSmoke()
+  // 拖动坐标取用规则（XWayland 下系统光标会变陈旧，必须优先用渲染层给的那份）。
+  // 重启到 X11 的判定（纯逻辑，同上：Wayland 上判错一次，悬浮球就不置顶、拖不动）。
+  const ozoneRelaunchSmoke = runOzoneRelaunchSmoke()
+  // 屏幕捕获启动预热的判定（纯逻辑，同上：Linux 上判错一次，每次启动都弹授权框）。
+  const screenCaptureWarmupSmoke = runScreenCaptureWarmupSmoke()
   const shortcutClipboardSearchSmoke = await runShortcutClipboardSearchSmoke()
   const shortcutClipboardImageHintSmoke = await runShortcutClipboardImageHintSmoke()
   const pluginActiveWindowSmoke = await runPluginActiveWindowSmoke()
@@ -10331,7 +10921,7 @@ async function emitSmokeStatus(): Promise<void> {
   const applicationIconSize = nativeImage.createFromPath(applicationIconPath).getSize()
   // 打包运行时实际解出的应用图标尺寸。图标资源没进 files 白名单、或者导出成了 Electron 解不了的
   // 格式时，这里会是 0×0——那时任务栏和托盘都会退回宿主 exe 的图标，界面上看不出报错。
-  const status = { appUserModelId: process.platform === 'win32' ? applicationUserModelId : '', applicationIconSize, windowVisible: isMainWindowPresented(), windowBounds, windowVerticalCenterOffset, windowTopOffset, expectedWindowTopOffset, taskbarHidden: mainWindowSkipsTaskbar, configuredShortcut, windowToggleSmoke, shortcutClipboardSearchSmoke, shortcutClipboardImageHintSmoke, pluginActiveWindowSmoke, pluginShortcutSmoke, pluginFileApiSmoke, pluginNetworkFetchSmoke, hostScreenCaptureSmoke, pluginFloatWindowSmoke, regionOverlaySmoke, colorPickerShortcutSmoke, pluginFixedHeightSmoke, applicationLaunchHideSmoke, windowRecallAfterBlurSmoke, trayClickToggleSmoke, floatBallSmoke, nativeDialogVisibilitySmoke, restoreVisibilitySmoke, updateDialogVisibilitySmoke, updateVisibilityHandoffSmoke, trayReady: Boolean(tray), trayMenuLabels, shortcutRegistered, applicationCount: applications.length, applicationIconCount, qqApplicationCount, qqApplicationIconCount, qqApplicationPngIconCount, uninstallApplicationCount, rendererSmoke, localDataSmoke, lanFileApiVerify, pluginFrameMeasure, autoLaunchPathSmoke, ozonePlatformSmoke }
+  const status = { appUserModelId: process.platform === 'win32' ? applicationUserModelId : '', applicationIconSize, windowVisible: isMainWindowPresented(), windowBounds, windowVerticalCenterOffset, windowTopOffset, expectedWindowTopOffset, taskbarHidden: mainWindowSkipsTaskbar, configuredShortcut, windowToggleSmoke, shortcutClipboardSearchSmoke, shortcutClipboardImageHintSmoke, pluginActiveWindowSmoke, pluginShortcutSmoke, pluginFileApiSmoke, pluginNetworkFetchSmoke, hostScreenCaptureSmoke, pluginFloatWindowSmoke, regionOverlaySmoke, colorPickerShortcutSmoke, pluginFixedHeightSmoke, applicationLaunchHideSmoke, windowRecallAfterBlurSmoke, trayClickToggleSmoke, floatBallSmoke, nativeDialogVisibilitySmoke, restoreVisibilitySmoke, updateDialogVisibilitySmoke, updateVisibilityHandoffSmoke, trayReady: Boolean(tray), trayMenuLabels, shortcutRegistered, applicationCount: applications.length, applicationIconCount, qqApplicationCount, qqApplicationIconCount, qqApplicationPngIconCount, uninstallApplicationCount, rendererSmoke, localDataSmoke, lanFileApiVerify, pluginFrameMeasure, autoLaunchPathSmoke, taskbarWindowTypeSmoke, ozoneRelaunchSmoke, screenCaptureWarmupSmoke, dragCursorSmoke, portalShortcutSmoke }
   // 桌面烟测状态。
   const serializedStatus = JSON.stringify(status)
   // 序列化后的烟测状态。
@@ -11343,10 +11933,119 @@ function resolveApplicationUpdateUrl(settings: Settings, downloadPath: string): 
   return downloadUrl.toString()
 }
 
+/**
+ * Linux 上直接安装已下载的 .deb，绕开系统的「应用中心」。
+ *
+ * **为什么不走 `shell.openPath`。** 那条路在 Ubuntu 上会落到 App Center（snap `snap-store`），
+ * 而它的本地 deb 页面有两个改不掉的问题（都在它自己那边，deb 里怎么写都影响不到）：
+ *
+ * 1. 描述里的非 ASCII 字符全变 `?`。App Center 用 PackageKit 的 `GetDetailsLocal` 取包信息，
+ *    而 canonical 的 packagekit.dart 没给事务带 `locale` 提示，packagekitd 就按 `C` locale
+ *    处理控制文件（canonical/packagekit.dart#30）。本机复现过：同一个包，事务带
+ *    `locale=zh_CN.UTF-8` 取回正常中文，不带就是 `?`。上游 ubuntu/app-center#1923。
+ * 2. 只要**包名**装过任何版本，按钮就永远是灰的「已安装」，哪怕本地文件版本更高
+ *    （`local_deb_model.dart` 的 `isInstalled` 只比 `info == installed`，不比版本号）。
+ *    上游 ubuntu/app-center#2190，修复 PR #2217 尚未合入。
+ *
+ * 交给 apt 就没这两个问题：apt 自己按 Debian 版本序比较，描述也由 dpkg 原样保留 UTF-8。
+ *
+ * **提权用 pkexec。** 它经由 polkit 认证，GNOME 会话里由 gnome-shell 提供认证代理，
+ * 用户会看到系统原生的密码框——和 App Center 自己弹的是同一个。用 `apt-get install`
+ * 而不是 `dpkg -i`：前者会把依赖一起补齐，后者缺依赖就留个烂摊子。
+ *
+ * **必须等 apt 跑完再退出。** pkexec 会给子进程设 `PR_SET_PDEATHSIG=SIGTERM`，这个属性
+ * 跨 execve 保留，所以父进程一退，正在跑的 apt 会被内核直接杀掉、装到一半。原先那条
+ * 「拉起安装器 300ms 后就 app.quit()」在 Windows 上没问题（NSIS 是独立进程），在这里
+ * 却会把安装打断，所以这条分支要等子进程收尾。
+ */
+async function installDebPackage(filePath: string): Promise<void> {
+  applicationUpdateInstallerRunning = true
+  // 先立旗再 spawn：before-quit 的拦截窗口必须从进程存在的那一刻起就生效。
+  try {
+    const child = spawn(
+      'pkexec',
+      [
+        'apt-get',
+        // 装 100MB 的包要十几秒，界面上那条「正在启动安装程序」会一直挂着，说清楚它在干什么。
+        // 顺带把 dpkg 锁的等待限成 60 秒：apt 默认会无限期排队等锁（比如撞上 unattended-upgrades），
+        // 而这段时间 before-quit 正挡着退出——不设上限就成了「点了退出没反应」。
+        // 超时让 apt 自己报错退出，比挂在那里强。
+        '-o', 'DPKG::Lock::Timeout=60',
+        'install', '-y', filePath
+      ],
+      {
+        stdio: ['ignore', 'ignore', 'pipe'],
+        windowsHide: false,
+        // 任何 debconf 交互都走默认值，别在无终端的情况下把安装卡住。
+        env: { ...process.env, DEBIAN_FRONTEND: 'noninteractive' }
+      }
+    )
+    // 提权安装子进程；stderr 留着，授权失败之类的原因只能从这里拿到。
+    const stderrChunks: Buffer[] = []
+    child.stderr?.on('data', (chunk: Buffer) => {
+      if (stderrChunks.length < 20) stderrChunks.push(chunk)
+    })
+    await new Promise<void>((resolvePromise, rejectPromise) => {
+      child.once('spawn', resolvePromise)
+      child.once('error', rejectPromise)
+    })
+    const exitCode = await new Promise<number | null>((resolvePromise) => {
+      child.once('close', (code) => resolvePromise(code))
+    })
+    // 安装结果退出码；被信号杀掉时为 null。
+    if (exitCode !== 0) {
+      const detail = Buffer.concat(stderrChunks).toString('utf8').trim().split('\n').slice(-3).join('；')
+      // pkexec / apt 自己报的原因，取末尾几行够定位即可。
+      const reason = exitCode === null ? '安装被中断' : exitCode === 126 ? '授权被取消' : `安装程序退出码 ${exitCode}`
+      throw new Error(detail ? `${reason}：${detail}` : reason)
+    }
+  } finally {
+    applicationUpdateInstallerRunning = false
+  }
+}
+
+/**
+ * 在 PATH 里找一个可执行文件，返回绝对路径；找不到返回 null。
+ *
+ * 用来判断能不能走 pkexec 提权那条路。不能只信 `which` 命令：那要先 spawn 一个进程，
+ * 而这里只需要一个「有没有」的答案。
+ */
+function resolveExecutableOnPath(name: string): string | null {
+  for (const directory of (process.env.PATH || '').split(delimiter)) {
+    if (!directory) continue
+    const candidate = join(directory, name)
+    // PATH 里的候选路径。
+    try {
+      if (existsSync(candidate) && statSync(candidate).isFile()) return candidate
+    } catch {
+      // 权限或竞态读不到就跳过，继续看下一段。
+    }
+  }
+  return null
+}
+
 /** 启动已下载的安装包，并在安装器成功拉起后退出当前应用。 */
 async function launchApplicationInstaller(filePath: string): Promise<void> {
   const extension = extname(filePath).toLowerCase()
   // 安装包扩展名。
+  if (process.platform === 'linux' && extension === '.deb' && resolveExecutableOnPath('pkexec')) {
+    /*
+     * 正在以 AppImage 运行、服务端却推来 .deb 时必须停下。
+     *
+     * 服务端对「一个平台 + 一个架构」只留一条最新发布记录，deb 与 AppImage 没法并列（见
+     * README）。装 AppImage 的用户因此可能收到 deb。以前那条路会落到应用中心、多半装不上，
+     * 现在这条路是真能装成功的——于是 /opt 下多出一份，用户同时有两个 ToolZen，
+     * 而托盘、开机自启、数据目录全都会打架。宁可明确报错，也不要悄悄装出第二份。
+     */
+    if (process.env.APPIMAGE) {
+      throw new Error(`当前是 AppImage 运行形态，而服务端提供的是 .deb 安装包；直接安装会得到两份 ToolZen。请手动执行：sudo apt install "${filePath}"`)
+    }
+    await installDebPackage(filePath)
+    setTimeout(() => app.quit(), 300)
+    return
+  }
+  // 没有 pkexec（非 polkit 的精简桌面）时退回「交给系统安装器」，虽然可能又落回应用中心，
+  // 但总比什么都不做好。
   if (process.platform === 'win32' || (process.platform === 'linux' && extension === '.appimage')) {
     if (process.platform === 'linux') chmodSync(filePath, 0o755)
     const child = spawn(filePath, [], { detached: true, stdio: 'ignore', windowsHide: false })
@@ -11512,7 +12211,11 @@ async function performApplicationUpdate(): Promise<boolean> {
       phase: 'ready',
       progress: 100,
       downloadedBytes,
-      message: `新版本 ${release.version} 已下载，正在启动安装程序`
+      // 这一步在 Linux 上要弹密码框、跑 apt，可能持续十几秒，别写成「正在启动安装程序」
+      // 让用户以为卡住了。Windows / macOS 仍然是拉起安装器就撒手。
+      message: process.platform === 'linux'
+        ? `新版本 ${release.version} 已下载，请在授权窗口确认以完成安装`
+        : `新版本 ${release.version} 已下载，正在启动安装程序`
     }
     emitApplicationUpdateState()
     await launchApplicationInstaller(installerPath)
@@ -14398,13 +15101,22 @@ function registerIpc(): void {
     syncMainWindowBackgroundColor()
     shortcutSuspendedForRecording = false
     registerShortcut()
-    if (!shortcutRegistered) {
+    /*
+     * 这里必须等 portal 那条路的结果，不能只看 `shortcutRegistered`。
+     *
+     * x11 后端下 `globalShortcut.isRegistered` 恒为 true（这正是当初要绕开它的原因），
+     * 所以 portal 没绑上时 `shortcutRegistered` 仍是 true——照旧判定「保存成功」的话，
+     * 面板会显示「快捷键已生效」而按键毫无反应。实测的根因就是同一个 portal 会话被重复绑定
+     * 遭 GNOME 拒绝（`Session already has bound shortcuts`），整条链路却一声不吭。
+     */
+    const portalOk = await portalShortcutApply
+    if (!shortcutRegistered || !portalOk) {
       data.settings = previousSettings
       writeData(data)
       mainWindowTargetOpacity = previousSettings.opacity / 100
       if (isMainWindowPresented()) mainWindow?.setOpacity(mainWindowTargetOpacity)
       registerShortcut()
-      throw new Error('快捷键已被系统或其他应用占用')
+      throw new Error(portalOk ? '快捷键已被系统或其他应用占用' : `快捷键没能注册到系统：${portalShortcut.readLastFailure() || 'portal 注册失败'}`)
     }
     // 只在「这一次真的动了取色快捷键」时才拦：别的设置项不该被一条早就失效的取色快捷键永久顶回去。
     if (data.settings.colorPickerShortcut !== previousSettings.colorPickerShortcut && data.settings.colorPickerShortcut && !colorPickerShortcutRegistered) {
@@ -14602,8 +15314,8 @@ function registerIpc(): void {
   ipcMain.handle('float-image:show', (_event, dataUrl: string) => showFloatImageWindow(dataUrl))
   ipcMain.handle('float-image:data', (event) => floatImageSources.get(event.sender.id) || '')
   ipcMain.on('float-image:resize', (event, payload: { width?: unknown; height?: unknown }) => resizeFloatImageWindow(event.sender.id, payload))
-  ipcMain.on('float-image:drag-begin', (event, mode: unknown) => beginFloatImageDrag(event.sender.id, mode))
-  ipcMain.on('float-image:drag-update', (event) => updateFloatImageDrag(event.sender.id))
+  ipcMain.on('float-image:drag-begin', (event, mode: unknown, point: unknown) => beginFloatImageDrag(event.sender.id, mode, point))
+  ipcMain.on('float-image:drag-update', (event, point: unknown) => updateFloatImageDrag(event.sender.id, point))
   ipcMain.on('float-image:drag-end', (event) => endFloatImageDrag(event.sender.id))
   ipcMain.on('float-image:menu', (event) => showFloatImageMenu(event.sender.id))
   ipcMain.on('float-image:close', (event) => findFloatImageWindow(event.sender.id)?.close())
@@ -14623,8 +15335,8 @@ function registerIpc(): void {
     return showSystemNotification(String(payload?.title || 'ToolZen'), String(payload?.body || ''))
   })
   ipcMain.handle('window:resize-height', (_event, payload: WindowHeightPayload) => resizeMainWindowHeight(payload))
-  ipcMain.on('window:drag-begin', (event) => beginMainWindowDrag(event.sender.id))
-  ipcMain.on('window:drag-update', (event) => updateMainWindowDrag(event.sender.id))
+  ipcMain.on('window:drag-begin', (event, point) => beginMainWindowDrag(event.sender.id, point))
+  ipcMain.on('window:drag-update', (event, point) => updateMainWindowDrag(event.sender.id, point))
   ipcMain.on('window:drag-end', (event) => endMainWindowDrag(event.sender.id))
   ipcMain.handle('window:hold-visible', () => acquireMainWindowVisibilityLock())
   ipcMain.handle('window:release-visible', () => releaseMainWindowVisibilityLock())
@@ -14759,4 +15471,19 @@ app.whenReady().then(async () => {
   if (process.env.TOOLZEN_SMOKE_QUIT_RACE === '1') runQuitRaceSmoke()
 })
 app.on('window-all-closed', () => { hideMainWindow() })
-app.on('will-quit', () => { globalShortcut.unregisterAll(); stopStartupWarmups(); disposeScreenPickOverlays(); stopWindowHeightAnimation(); stopApplicationUpdateScheduler(); stopFeedbackUnreadScheduler(); stopWatchingApplicationDirectories() })
+/*
+ * 提权安装期间挡住退出。
+ *
+ * pkexec 对子进程设了 PR_SET_PDEATHSIG=SIGTERM，而它 execv 之后那个进程就是 apt-get 本身，
+ * 所以本进程一退，apt 会立刻被内核杀掉。这时 dpkg 可能正停在解包/配置的中间状态，
+ * 留下一个需要 `dpkg --configure -a` 才能收拾的烂摊子——用户只是点了个退出，不该付这个代价。
+ *
+ * 装完 installDebPackage 会先清掉标志，随后那次 app.quit() 自然放行，不会被这里拦住。
+ * 进度弹窗在 'ready' 阶段一直开着（见 App.vue 的 applicationUpdateDownloadOpen），
+ * 用户能看到「正在安装」而不是一个没反应的界面。
+ */
+app.on('before-quit', (event) => {
+  if (!applicationUpdateInstallerRunning) return
+  event.preventDefault()
+})
+app.on('will-quit', () => { globalShortcut.unregisterAll(); portalShortcut.dispose(); stopStartupWarmups(); disposeScreenPickOverlays(); stopWindowHeightAnimation(); stopApplicationUpdateScheduler(); stopFeedbackUnreadScheduler(); stopWatchingApplicationDirectories() })

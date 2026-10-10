@@ -479,10 +479,10 @@ const api = {
   getFloatImageData: () => invoke('float-image:data'),
   /** 悬浮图片窗口请求等比缩放。 */
   resizeFloatImage: (size: { width: number; height: number }) => { ipcRenderer.send('float-image:resize', size) },
-  /** 悬浮图片窗口按下后开始拖拽：'move' 移动窗口，方位值为等比缩放。 */
-  beginFloatImageDrag: (mode: string) => { ipcRenderer.send('float-image:drag-begin', mode) },
-  /** 悬浮图片窗口拖拽中跟随光标移动 / 等比缩放。 */
-  updateFloatImageDrag: () => { ipcRenderer.send('float-image:drag-update') },
+  /** 悬浮图片窗口按下后开始拖拽：'move' 移动窗口，方位值为等比缩放。point 为渲染层读到的屏幕坐标。 */
+  beginFloatImageDrag: (mode: string, point?: { x: number; y: number }) => { ipcRenderer.send('float-image:drag-begin', mode, point) },
+  /** 悬浮图片窗口拖拽中跟随光标移动 / 等比缩放。point 同上（主进程的 getCursorScreenPoint 在 XWayland 下会变陈旧）。 */
+  updateFloatImageDrag: (point?: { x: number; y: number }) => { ipcRenderer.send('float-image:drag-update', point) },
   /** 悬浮图片窗口结束拖拽。 */
   endFloatImageDrag: () => { ipcRenderer.send('float-image:drag-end') },
   /** 悬浮图片窗口弹出右键菜单（复制 / 还原大小 / 关闭）。 */
@@ -687,10 +687,13 @@ const api = {
    *
    * 这条通道是给「同一片区域既要拖窗口、又要接双击」的地方用的：换成
    * -webkit-app-region: drag 的话按下就被系统当成拖原生标题栏，DOM 侧一点事件都收不到。
+   *
+   * `point` 是渲染层从指针事件里读到的屏幕坐标（`event.screenX/screenY`）。带上它是因为
+   * 主进程的 `screen.getCursorScreenPoint()` 在 XWayland 下会变陈旧，窗口会拖不动。
    */
-  beginWindowDrag: () => { ipcRenderer.send('window:drag-begin') },
-  /** 拖动中让主窗体跟上光标，位移由主进程按屏幕坐标算。 */
-  updateWindowDrag: () => { ipcRenderer.send('window:drag-update') },
+  beginWindowDrag: (point?: Electron.Point) => { ipcRenderer.send('window:drag-begin', point) },
+  /** 拖动中让主窗体跟上光标，位移按渲染层给的屏幕坐标算（理由见 beginWindowDrag）。 */
+  updateWindowDrag: (point?: Electron.Point) => { ipcRenderer.send('window:drag-update', point) },
   /** 结束主窗体拖动。 */
   endWindowDrag: () => { ipcRenderer.send('window:drag-end') },
   minimizeWindow: () => invoke('window:minimize'),

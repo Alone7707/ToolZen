@@ -1252,10 +1252,10 @@ type ToolZenApi = {
   getFloatImageData: () => Promise<string>
   /** 悬浮图片窗口请求等比缩放（仅悬浮窗使用）。 */
   resizeFloatImage: (size: { width: number; height: number }) => void
-  /** 悬浮图片窗口开始拖拽移动 / 缩放（仅悬浮窗使用）。 */
-  beginFloatImageDrag: (mode: string) => void
+  /** 悬浮图片窗口开始拖拽移动 / 缩放（仅悬浮窗使用）。point 为渲染层读到的屏幕坐标。 */
+  beginFloatImageDrag: (mode: string, point?: { x: number; y: number }) => void
   /** 悬浮图片窗口拖拽中跟随光标更新（仅悬浮窗使用）。 */
-  updateFloatImageDrag: () => void
+  updateFloatImageDrag: (point?: { x: number; y: number }) => void
   /** 悬浮图片窗口结束拖拽（仅悬浮窗使用）。 */
   endFloatImageDrag: () => void
   /** 悬浮图片窗口弹出右键菜单（仅悬浮窗使用）。 */
@@ -1367,8 +1367,10 @@ type ToolZenApi = {
   setClipboardInspectEnabled: (enabled: boolean) => Promise<boolean>
   /** 声明主窗体上有没有「用户正在办的事」（登录/注册页、待处理的更新）；按住失焦不隐藏，不强行唤出。 */
   holdWindowBlurVisible: (held: boolean) => Promise<boolean>
-  beginWindowDrag: () => void
-  updateWindowDrag: () => void
+  /** 开始拖动窗口；point 是渲染层从指针事件读到的屏幕坐标，主进程优先用它（见 useWindowDragSurface）。 */
+  beginWindowDrag: (point?: { x: number; y: number }) => void
+  /** 拖动中跟上光标；point 同上。 */
+  updateWindowDrag: (point?: { x: number; y: number }) => void
   endWindowDrag: () => void
   minimizeWindow: () => Promise<void>
   closeWindow: () => Promise<void>

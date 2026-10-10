@@ -16,6 +16,24 @@ import { onBeforeUnmount, ref, type Ref } from 'vue'
 const INTERACTIVE_SELECTOR = 'button, a, input, textarea, select, [role="button"], [contenteditable="true"]'
 // 落在这些元素上就不拖窗口，让位给它们自己的点击、划选与输入。
 
+/**
+ * 取指针事件里的屏幕坐标，交给主进程算窗口位移。
+ *
+ * 为什么不用主进程的 `screen.getCursorScreenPoint()`：那个值在 XWayland 下会**变陈旧**。
+ * 实测（Ubuntu 26.04 / mutter / `--ozone-platform=x11`）：连续把指针移到 900,400 → 1100,600
+ * → 700,300 → 1300,800，主进程读回来的始终是第一次那个 (900,400)，窗口于是一动不动；
+ * 而渲染层事件里的 `screenX/screenY` 每次都跟着走（窗口在 (474,176) 时点 (993,200)，
+ * 视口内移到 (1003,206) 就正好对应，逐帧都对得上）。窗口本就把指针位置实时送进了渲染进程，
+ * 用这份现成的数据既准确又少一次跨进程往返。
+ *
+ * `screenX/screenY` 是 CSS 像素（DIP），与 Electron 的窗口坐标同一套单位，所以缩放屏上
+ * 也不需要额外换算；项目里没有任何地方设过页面缩放（无 setZoomFactor / setZoomLevel），
+ * 不存在「视口坐标被缩放带偏」的问题。
+ */
+function readScreenPoint(event: PointerEvent): Electron.Point {
+  return { x: Math.round(event.screenX), y: Math.round(event.screenY) }
+}
+
 export interface WindowDragSurfaceHandlers {
   pointerdown: (event: PointerEvent) => void
   pointermove: (event: PointerEvent) => void
@@ -69,12 +87,12 @@ export function useWindowDragSurface(isEnabled: () => boolean = () => true): Win
     }
     activePointerId = event.pointerId
     dragging.value = true
-    window.toolzen.beginWindowDrag()
+    window.toolzen.beginWindowDrag(readScreenPoint(event))
   }
 
   function pointermove(event: PointerEvent): void {
     if (activePointerId !== event.pointerId) return
-    window.toolzen.updateWindowDrag()
+    window.toolzen.updateWindowDrag(readScreenPoint(event))
   }
 
   function pointerup(event: PointerEvent): void {

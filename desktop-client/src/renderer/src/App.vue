@@ -263,6 +263,10 @@ const isRecordingShortcut = ref(false)
 // 快捷键录制状态。
 const shortcutRecordingTarget = ref<'app' | 'color_picker'>('app')
 // 这次录的是谁的快捷键：应用自己的呼出键（app），还是取色面板的全局取色快捷键。
+/** 呼出后多久内把「无修饰键的裸主键」当成触发键泄漏（毫秒）。 */
+const shortcutLeakGuardMs = 600
+/** 泄漏防护的截止时间戳；0 表示当前不在防护期内。 */
+let shortcutLeakGuardUntil = 0
 const settings = reactive<Settings>({ shortcut: getPlatformDefaultShortcut(), colorPickerShortcut: '', theme: 'system', titleBarStyle: 'win', launcherLayout: 'grid', searchHistoryEnabled: true, maxSearchHistory: 100, opacity: 96, sessionResetSeconds: 30, autoLaunch: false, autoUpdate: true, floatBallEnabled: true, floatBallAutoStart: true, apiBaseUrl: import.meta.env.DEV ? 'http://localhost:15192' : 'https://api.toolzen.top', syncEnabled: false, serverToken: '', webdavUrl: '', webdavUsername: '', webdavPassword: '', webdavRemotePath: '/ToolZen/backups' })
 // 应用设置。首屏占位值，主进程 loadData 后会被真实设置覆盖，这里也按环境区分免得闪一下错地址。
 const defaultTitleBarStyle = ref<'mac' | 'win'>('win')
@@ -1157,6 +1161,49 @@ function formatShortcutLabel(shortcut: string): string {
 }
 
 /**
+ * 判断这次键盘事件是不是「应用自己的全局唤起键泄漏进来的」。
+ *
+ * **为什么需要这个。** 这条路径在 Linux 上由 xdg-desktop-portal 接管（见 portalShortcut.ts），
+ * 而 portal 绑成功之后代码会**主动摘掉 X11 的 grab**，免得 X11 焦点在时两个来源各触发一次。
+ * 代价是：触发键不再被 X 层吃掉，会照常投递给刚拿到焦点的窗口。
+ * 于是「按住 Ctrl+Alt+Space 呼出」时，主键 space 的**自动重复**（按住不放内核会连发）一路灌进
+ * 搜索框，表现成「一呼出就无限输入空格」——换成 Ctrl+Shift+J 就是无限 J。
+ *
+ * **判据不能只看修饰键。** 实测（uinput 合成按键 + 在渲染层挂捕获探针）泄漏进来的事件长这样：
+ * `{"key":" ","ctrl":false,"alt":false,"shift":false,"repeat":true}`——修饰键在窗口拿到焦点
+ * **之前**就已经按下了，等按键开始往窗口里投递时修饰键状态全是 false。
+ * 所以只认两件事：主键与配置一致、且没有任何修饰键按下。在这个前提下，
+ * 「自动重复」一定是触发键按住不放造成的；首次那一下则靠呼出后的短时间窗兜住。
+ *
+ * 命中后把时间窗续期，于是「一直按住」期间会一直被挡住，松开后窗口自然过期；
+ * 用户随后正常敲键盘（有修饰键、或不在窗口内）不受影响。
+ *
+ * **只在 Linux 上生效。** 这条泄漏是 portal 路径独有的：Windows 的 `RegisterHotKey`、
+ * macOS 的 Carbon hotkey 都会在系统层把触发键吃掉，按键根本到不了窗口，
+ * 不存在这个问题。别把这份「吞掉主键」的逻辑带到那两个平台上。
+ */
+function isAppGlobalShortcutEvent(event: KeyboardEvent): boolean {
+  if (getRendererPlatform() !== 'linux') return false
+  const configured = settings.shortcut
+  if (!configured) return false
+  const parts = configured.split('+').map((part) => part.trim()).filter(Boolean)
+  const configuredKey = (parts[parts.length - 1] || '').toLowerCase()
+  if (!configuredKey) return false
+  if (normalizeShortcutKey(event).toLowerCase() !== configuredKey) return false
+  // 有修饰键按下的不是这条路径（泄漏事件里修饰键状态已丢）。
+  if (event.ctrlKey || event.altKey || event.shiftKey || event.metaKey) return false
+  // 按住触发键时内核连发的那一串：主键的自动重复。
+  if (event.repeat) {
+    shortcutLeakGuardUntil = Date.now() + shortcutLeakGuardMs
+    return true
+  }
+  // 首次泄漏：窗口刚呼出的一小段窗口内出现的裸主键。
+  if (Date.now() >= shortcutLeakGuardUntil) return false
+  shortcutLeakGuardUntil = Date.now() + shortcutLeakGuardMs
+  return true
+}
+
+/**
  * 从键盘事件生成 Electron 快捷键。
  */
 function buildShortcutFromEvent(event: KeyboardEvent): string {
@@ -1509,6 +1556,11 @@ function syncSelectedLauncherIndex(): void {
 function handleGlobalKeydown(event: KeyboardEvent): void {
   if (isRecordingShortcut.value) {
     void recordShortcutFromEvent(event)
+    return
+  }
+  // 应用自己的全局唤起键不该被当成输入内容（按住时它会被内核连发，一路灌进搜索框）。
+  if (isAppGlobalShortcutEvent(event)) {
+    event.preventDefault()
     return
   }
   if (canNavigateLaunchers() && getNavigableLauncherItems().length > 0) {
@@ -2334,6 +2386,8 @@ function handleWindowSessionReset(): void {
  */
 function handleWindowShown(): void {
   clearWindowSessionResetTimer()
+  // 呼出这一刻起，短时间内出现的「无修饰键裸主键」是触发键泄漏，不是用户在打字。
+  shortcutLeakGuardUntil = Date.now() + shortcutLeakGuardMs
   focusSearchInput()
   void refreshApplicationsOnDemand()
 }
@@ -2394,6 +2448,8 @@ async function refreshApplicationsOnDemand(): Promise<void> {
  * 快捷键/托盘唤出时聚焦搜索框。
  */
 function handleWindowFocusSearch(): void {
+  // 窗口已经可见时被快捷键呼出的那条路：同样要挡住触发键的自动重复。
+  shortcutLeakGuardUntil = Date.now() + shortcutLeakGuardMs
   focusSearchInput()
   // 窗口已经可见时主进程只发这个事件，不发 window:shown，兜底刷新也得挂一份。
   void refreshApplicationsOnDemand()

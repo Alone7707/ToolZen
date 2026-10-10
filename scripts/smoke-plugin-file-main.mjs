@@ -93,14 +93,27 @@ run()
     const network = status.pluginNetworkFetchSmoke
     // 本趟的开机自启路径判定结果。
     const autoLaunch = status.autoLaunchPathSmoke
-    // 本趟的图形后端选择判定结果。
-    const ozone = status.ozonePlatformSmoke
+    // 本趟的任务栏隐藏窗口类型判定结果。
+    const taskbarWindowType = status.taskbarWindowTypeSmoke
+    // 本趟的重启到 X11 判定结果。
+    const ozoneRelaunch = status.ozoneRelaunchSmoke
+    // 本趟的屏幕捕获启动预热判定结果。
+    const screenCaptureWarmup = status.screenCaptureWarmupSmoke
+    // 本趟的拖动坐标取用规则判定结果。
+    const dragCursor = status.dragCursorSmoke
+    // 本趟的 portal 全局快捷键判定结果。
+    const portalShortcut = status.portalShortcutSmoke
+
     stop(child)
     try {
       if (result) console.log('pluginFileApiSmoke: ' + JSON.stringify(result))
       if (network) console.log('pluginNetworkFetchSmoke: ' + JSON.stringify(network))
       if (autoLaunch) console.log('autoLaunchPathSmoke: ' + JSON.stringify(autoLaunch))
-      if (ozone) console.log('ozonePlatformSmoke: ' + JSON.stringify(ozone))
+      if (taskbarWindowType) console.log('taskbarWindowTypeSmoke: ' + JSON.stringify(taskbarWindowType))
+      if (ozoneRelaunch) console.log('ozoneRelaunchSmoke: ' + JSON.stringify(ozoneRelaunch))
+      if (screenCaptureWarmup) console.log('screenCaptureWarmupSmoke: ' + JSON.stringify(screenCaptureWarmup))
+      if (dragCursor) console.log('dragCursorSmoke: ' + JSON.stringify(dragCursor))
+      if (portalShortcut) console.log('portalShortcutSmoke: ' + JSON.stringify(portalShortcut))
       assert(result, '状态行里没有 pluginFileApiSmoke（主进程烟测没被调用？）：' + JSON.stringify(Object.keys(status)))
       assert(result.passed === true, '插件文件能力烟测没通过：' + JSON.stringify(result))
       assert(network, '状态行里没有 pluginNetworkFetchSmoke：' + JSON.stringify(Object.keys(status)))
@@ -114,17 +127,55 @@ run()
       assert(autoLaunch, '状态行里没有 autoLaunchPathSmoke：' + JSON.stringify(Object.keys(status)))
       assert(autoLaunch.passed === true, '开机自启路径判定没通过：' + JSON.stringify(autoLaunch.failed))
       /*
-       * 图形后端选择判定。
+       * 任务栏隐藏用的窗口类型判定。
        *
        * 与开机自启同理：判错只在 Linux 上才暴露，而 CI 的 Linux job 只打包、不跑这套桌面烟测。
-       * 漏了这条，「Ubuntu 上悬浮球拖不动」就没有任何一道闸。
+       * 漏了这条，「Ubuntu 上窗口跑进任务栏」就没有任何一道闸。
        */
-      assert(ozone, '状态行里没有 ozonePlatformSmoke：' + JSON.stringify(Object.keys(status)))
-      assert(ozone.passed === true, '图形后端选择判定没通过：' + JSON.stringify(ozone.failed))
+      assert(taskbarWindowType, '状态行里没有 taskbarWindowTypeSmoke：' + JSON.stringify(Object.keys(status)))
+      assert(taskbarWindowType.passed === true, '任务栏隐藏窗口类型判定没通过：' + JSON.stringify(taskbarWindowType.failed))
+      /*
+       * 重启到 X11 的判定。
+       *
+       * 与开机自启同理：判错只在 Linux 上才暴露，而 CI 的 Linux job 只打包、不跑这套桌面烟测。
+       * 漏了这条，「Ubuntu 上悬浮球不置顶 + 拖不动」就没有任何一道闸；而且判反了（该重启时不重启、
+       * 或不该重启时重启）同样致命——后者会把烟测的 stdout 吞掉。
+       */
+      assert(ozoneRelaunch, '状态行里没有 ozoneRelaunchSmoke：' + JSON.stringify(Object.keys(status)))
+      assert(ozoneRelaunch.passed === true, '重启到 X11 的判定没通过：' + JSON.stringify(ozoneRelaunch.failed))
+      /*
+       * 屏幕捕获启动预热的判定。
+       *
+       * 同样只在 Linux 上暴露：判错一次，用户每次启动应用都会被弹一次「共享屏幕」授权框
+       * （Wayland 下 getSources 每次调用都会经 xdg-desktop-portal 新建会话）。
+       */
+      assert(screenCaptureWarmup, '状态行里没有 screenCaptureWarmupSmoke：' + JSON.stringify(Object.keys(status)))
+      assert(screenCaptureWarmup.passed === true, '屏幕捕获启动预热判定没通过：' + JSON.stringify(screenCaptureWarmup.failed))
+      /*
+       * 拖动坐标取用规则。
+       *
+       * 判错一次主窗体与独立窗口就拖不动（悬浮球自己算位移，照样能拖，症状很有迷惑性），
+       * 而这条只在真机交互时才暴露。
+       */
+      assert(dragCursor, '状态行里没有 dragCursorSmoke：' + JSON.stringify(Object.keys(status)))
+      assert(dragCursor.passed === true, '拖动坐标取用规则判定没通过：' + JSON.stringify(dragCursor.failed))
+      /*
+       * portal 全局快捷键。
+       *
+       * 判错一次，Ubuntu 上「快捷键呼不出主窗体」就会静默复发：
+       * globalShortcut 照样报 isRegistered=true，用户按下去却毫无反应，
+       * 而这条只在「Wayland 会话 + x11 后端」下才暴露。
+       */
+      assert(portalShortcut, '状态行里没有 portalShortcutSmoke：' + JSON.stringify(Object.keys(status)))
+      assert(portalShortcut.passed === true, 'portal 全局快捷键判定没通过：' + JSON.stringify(portalShortcut.failed))
       console.log('  ✅ 解析 / 授权 / 扫描 / 重命名判定通过' + (result.clipboardRead === 'passed' ? '，真剪贴板读取也通过' : '（剪贴板真读：' + result.clipboardRead + '）'))
       console.log('  ✅ 网络代理：头部先回 / 分块流式 / 中断 / 协议护栏 / 坏头不连累鉴权头 通过')
       console.log('  ✅ 开机自启路径：AppImage 取 APPIMAGE（不取临时挂载点）、deb 与 Win/macOS 退回 execPath 通过')
-      console.log('  ✅ 图形后端：Linux 有 X 服务时强制走 X11（Wayland 上禁用读光标与移窗）、显式指定与环境变量逃生舱通过')
+      console.log('  ✅ 任务栏隐藏：只在 Linux 上给 utility 类型（toolbar 会被 mutter 收走 _NET_WM_ACTION_MOVE、窗口拖不动；Windows/macOS 不插手）通过')
+      console.log('  ✅ 重启到 X11：Wayland 会话才重启、纯 Wayland/显式指定/烟测/开发态都不重启、AppImage 取 APPIMAGE 通过')
+      console.log('  ✅ 屏幕捕获预热：Linux 上不预热（避免每次启动弹共享屏幕框）、Windows/macOS 照旧通过')
+      console.log('  ✅ 拖动坐标：优先用渲染层给的屏幕坐标（XWayland 下主进程光标会变陈旧、窗口会拖不动），非法值才回落通过')
+      console.log('  ✅ 全局快捷键：Linux+Wayland+x11 后端才交给 portal（与焦点无关）、其余回落 globalShortcut、加速键转换与非法键回落通过')
       console.log('\nplugin file api（主进程）: 验证通过')
     } catch (error) {
       console.error('\n  ❌ ' + (error instanceof Error ? error.message : String(error)))
