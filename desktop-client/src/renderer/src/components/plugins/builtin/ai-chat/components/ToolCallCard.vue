@@ -222,6 +222,15 @@ const longResult = computed(() => String(props.call.result || '').length > 320)
   word-break: break-all;
   max-height: 220px;
   overflow: auto;
+  /*
+   * 必须显式清掉 min-height。
+   *
+   * 宿主 style.css 里有一条顶层 `pre { min-height: 160px }`（给配置编辑器那类多行输入用的）。
+   * 插件与宿主共用同一个文档，这条也落到了这里：只有三行的参数 JSON 被硬撑到 160px 高，
+   * 底下多出一大片空白（代码块那次是同一个成因）。上面只写了 max-height，没碰 min-height，
+   * 所以它一直是生效的那一份。
+   */
+  min-height: 0;
 }
 .plugin-tool__result {
   max-height: 320px;

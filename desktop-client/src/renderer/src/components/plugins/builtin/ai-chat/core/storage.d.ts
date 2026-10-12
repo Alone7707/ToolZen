@@ -9,4 +9,5 @@ export const initStorage: any
 export const loadValue: any
 export const saveValue: any
 export const removeValue: any
+export const canPersist: any
 export const KEYS: any

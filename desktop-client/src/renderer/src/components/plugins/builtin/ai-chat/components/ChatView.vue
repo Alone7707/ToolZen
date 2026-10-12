@@ -56,6 +56,38 @@ const providers = computed(() => state.settings.providers)
 const messages = computed(() => (session.value ? session.value.messages : []))
 
 /**
+ * 把消息列表折成「轮次」：用户提问各自成条，紧随其后的连续助手消息合成一轮回答。
+ *
+ * 一次带工具调用的回答在数据里是**多条**助手消息（一轮工具往返一条，见 store 的
+ * runGeneration），但它们是同一个回答的不同阶段——思考、调工具、再思考、最后作答。
+ * 界面上按多条气泡画出来，用户看到的是「同一个回答被切成了好几块」。
+ *
+ * 这里只在**渲染层**合并，数据结构一个字不动：`contextMessages` 仍按多条展开成
+ * 助手消息 + tool 结果序列，那是发给模型的顺序，改不得（见 store 里那段注释）。
+ */
+const turns = computed(() => {
+  const list = messages.value
+  const out = []
+  for (let i = 0; i < list.length; i += 1) {
+    const msg = list[i]
+    if (msg.role !== 'assistant') {
+      out.push({ kind: 'user', msg, index: i })
+      continue
+    }
+    // 助手：把紧跟其后的连续助手消息一并收进这一轮。
+    const group = [msg]
+    const indices = [i]
+    while (i + 1 < list.length && list[i + 1].role === 'assistant') {
+      i += 1
+      group.push(list[i])
+      indices.push(i)
+    }
+    out.push({ kind: 'assistant', msgs: group, indices })
+  }
+  return out
+})
+
+/**
  * 下拉里每个模型右侧那截剩余次数。
  *
  * 只有平台模型有额度：自备密钥的服务商花的是用户自己的钱，这里返回空，行里就只剩模型名。
@@ -298,6 +330,9 @@ watch(
 )
 
 // ---------- 发送 ----------
+/** 输入框里有没有待发内容(正文或附件)。 */
+const hasDraft = computed(() => Boolean(state.draftText.trim()) || state.pendingAttachments.length > 0)
+
 /**
  * 能不能提交:有内容、额度没耗尽即可。
  *
@@ -305,11 +340,20 @@ watch(
  * 结束后自动发出,顺序就是提交顺序。
  */
 const canSend = computed(() => {
-  if (!state.draftText.trim() && !state.pendingAttachments.length) return false
+  if (!hasDraft.value) return false
   // 平台服务商额度用尽时直接拦住：放行只会换来一个 429，不如在按钮上就说清楚。
   if (platformExhausted.value) return false
   return true
 })
+
+/**
+ * 右侧那一个按钮位此刻该是「停止」还是「发送」。
+ *
+ * 只有生成中**且输入框空着**时才是停止键。一旦用户开始打字（或加了附件），它就变回发送键——
+ * 这时点下去是排队，等这一轮结束再发。两种情况共用一个位置，不再并排摆两个键：
+ * 并排时用户会犹豫「哪个才是我要的」，而这两个动作本来就是互斥的（要停就别发，要发就别停）。
+ */
+const showStopButton = computed(() => state.generating && !hasDraft.value)
 
 /** 排队待发的条数。 */
 const queuedCount = computed(() => state.queue.length)
@@ -892,6 +936,67 @@ function isTurnFinal(idx) {
   return true
 }
 
+// ---------- 一轮回答（合并多条助手消息）的展示 ----------
+
+/**
+ * 这一轮里要按顺序画出来的「阶段」。
+ *
+ * 一条助手消息在界面上可能同时有思考、工具调用、正文三样，但它们的先后是有意义的：
+ * 模型先想、再决定调什么工具、拿到结果后再接着写。所以不能把它们按类型分组堆在一起
+ * （那样会变成「全部思考 → 全部工具 → 全部正文」），而要按消息逐条展开，每条内部
+ * 再按「思考 → 工具 → 正文」排——这正好是模型一轮里真实的产出顺序。
+ */
+function turnParts(msgs) {
+  const parts = []
+  msgs.forEach((msg, order) => {
+    const hasCalls = Array.isArray(msg.toolCalls) && msg.toolCalls.length > 0
+    if (msg.reasoning) parts.push({ kind: 'thinking', msg, order })
+    if (hasCalls) parts.push({ kind: 'tools', msg, order })
+    if (msg.content) parts.push({ kind: 'text', msg, order })
+  })
+  return parts
+}
+
+/** 这一轮的收尾消息：正文最后出现的那条，没有正文就用最后一条。 */
+function turnTail(msgs) {
+  for (let i = msgs.length - 1; i >= 0; i -= 1) {
+    if (String(msgs[i].content || '').trim()) return msgs[i]
+  }
+  return msgs[msgs.length - 1] || null
+}
+
+/** 这一轮的 token 合计（各条助手消息之和）。 */
+function turnTokens(msgs) {
+  let total = 0
+  for (const msg of msgs) total += tokensOf(msg).total
+  return total
+}
+
+/** 这一轮里有没有出错的消息。 */
+function turnError(msgs) {
+  for (const msg of msgs) if (msg.error) return msg.error
+  return ''
+}
+
+/** 这一轮是不是正在生成。 */
+function turnStreaming(msgs) {
+  return isGenerating(session.value ? session.value.id : '')
+}
+
+/** 这一轮里所有消息的正文拼起来，供「复制整轮」用。 */
+function turnText(msgs) {
+  return msgs.map((msg) => String(msg.content || '')).filter(Boolean).join('\n\n')
+}
+
+/**
+ * 这一轮是不是空的（还没有任何内容可看）。
+ *
+ * 生成刚开始时助手消息是空壳，这时该显示「思考中…」而不是一个空气泡。
+ */
+function turnIsBlank(msgs) {
+  return !msgs.some((msg) => msg.reasoning || msg.content || (msg.toolCalls || []).length || msg.error)
+}
+
 /**
  * 打开个人中心的账号页。
  *
@@ -1171,13 +1276,13 @@ function tokenTitle(msg) {
             @contextmenu.prevent="onMessagesContextMenu"
           >
             <div class="plugin-chat__messages">
-            <template v-for="(msg, idx) in messages" :key="`${msg.ts}-${idx}`">
+            <template v-for="(turn, ti) in turns" :key="turn.kind === 'user' ? `u-${turn.index}` : `a-${turn.indices[0]}`">
               <!-- 用户:右侧气泡 -->
-              <div v-if="msg.role === 'user'" class="plugin-msg plugin-msg--user">
+              <div v-if="turn.kind === 'user'" class="plugin-msg plugin-msg--user">
                 <div class="plugin-msg__user-stack">
                   <!-- 该条消息携带的附件 -->
-                  <div v-if="msg.attachments && msg.attachments.length" class="plugin-msg__files">
-                    <template v-for="(file, fi) in msg.attachments" :key="fi">
+                  <div v-if="turn.msg.attachments && turn.msg.attachments.length" class="plugin-msg__files">
+                    <template v-for="(file, fi) in turn.msg.attachments" :key="fi">
                       <img
                         v-if="file.kind === 'image'"
                         :src="file.dataUrl"
@@ -1190,13 +1295,13 @@ function tokenTitle(msg) {
                       </span>
                     </template>
                   </div>
-                  <div v-if="msg.content" class="plugin-msg__user-bubble">{{ msg.content }}</div>
+                  <div v-if="turn.msg.content" class="plugin-msg__user-bubble">{{ turn.msg.content }}</div>
                   <div class="plugin-msg__foot">
                     <button
-                      v-if="msg.content"
+                      v-if="turn.msg.content"
                       class="plugin-icon-btn plugin-msg__icon"
                       title="复制"
-                      @click="copyMessage(msg.content)"
+                      @click="copyMessage(turn.msg.content)"
                     >
                       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                         <rect x="9" y="9" width="11" height="11" rx="2" />
@@ -1204,82 +1309,80 @@ function tokenTitle(msg) {
                       </svg>
                     </button>
                     <span
-                      v-if="msg.from"
+                      v-if="turn.msg.from"
                       class="plugin-msg__model"
-                      :title="`本条使用模型:${msg.from}`"
-                    >{{ msg.from }}</span>
-                    <span class="plugin-msg__tokens" :title="tokenTitle(msg)">{{ tokenLabel(msg) }}</span>
-                    <span class="plugin-msg__time">{{ timeOf(msg) }}</span>
+                      :title="`本条使用模型:${turn.msg.from}`"
+                    >{{ turn.msg.from }}</span>
+                    <span class="plugin-msg__tokens" :title="tokenTitle(turn.msg)">{{ tokenLabel(turn.msg) }}</span>
+                    <span class="plugin-msg__time">{{ timeOf(turn.msg) }}</span>
                   </div>
                 </div>
               </div>
 
-              <!-- 助手 -->
+              <!--
+                助手:一轮回答合成一个气泡。
+                一轮带工具的回答在数据里是多条助手消息（思考 / 调工具 / 再作答），这里按
+                真实先后逐条铺开，用户看到的是「一个回答的几个阶段」而不是几个回答。
+              -->
               <div v-else class="plugin-msg plugin-msg--assistant">
                 <div class="plugin-msg__assistant-head">
                   <span class="plugin-msg__avatar">AI</span>
-                  <span v-if="msg.stopped" class="plugin-msg__state">已停止</span>
+                  <span v-if="turn.msgs.some((m) => m.stopped)" class="plugin-msg__state">已停止</span>
                 </div>
 
                 <!-- 正文气泡(与用户消息对称,缺口在左上角) -->
                 <div class="plugin-msg__bubble">
-                  <template v-if="msg.error">
+                  <template
+                    v-for="(part, pi) in turnParts(turn.msgs)"
+                    :key="`${part.order}-${part.kind}-${pi}`"
+                  >
+                    <!-- 思考 -->
                     <ThinkingBlock
-                      v-if="msg.reasoning"
-                      :text="msg.reasoning"
-                      :streaming="false"
+                      v-if="part.kind === 'thinking'"
+                      :text="part.msg.reasoning"
+                      :streaming="turnStreaming(turn.msgs) && !part.msg.content && !(part.msg.toolCalls || []).length"
                     />
-                    <!-- 出错前调过的工具也要看得见：不然用户不知道模型到底干了什么 -->
-                    <ToolCallCard
-                      v-for="call in (msg.toolCalls || [])"
-                      :key="call.id"
-                      :call="call"
-                      :streaming="false"
-                    />
-                    <div class="plugin-msg__error">{{ msg.error }}</div>
-                  </template>
-                  <template v-else>
-                    <ThinkingBlock
-                      v-if="msg.reasoning"
-                      :text="msg.reasoning"
-                      :streaming="isGenerating(session ? session.id : '') && !msg.content"
-                    />
-                    <!-- 工具调用排在正文之前：模型是先说要调什么，拿到结果之后才接着写 -->
-                    <ToolCallCard
-                      v-for="call in (msg.toolCalls || [])"
-                      :key="call.id"
-                      :call="call"
-                      :streaming="isGenerating(session ? session.id : '')"
-                    />
+                    <!-- 工具调用 -->
+                    <template v-else-if="part.kind === 'tools'">
+                      <ToolCallCard
+                        v-for="call in part.msg.toolCalls"
+                        :key="call.id"
+                        :call="call"
+                        :streaming="turnStreaming(turn.msgs) && call.status === 'running'"
+                      />
+                    </template>
+                    <!-- 正文 -->
                     <div
-                      v-if="msg.content"
+                      v-else
                       class="plugin-md plugin-msg__content"
-                      v-html="renderMarkdown(msg.content)"
+                      v-html="renderMarkdown(part.msg.content)"
                     />
-                    <div
-                      v-else-if="isGenerating(session ? session.id : '') && !msg.reasoning && !(msg.toolCalls || []).length"
-                      class="plugin-msg__typing"
-                    >
-                      <span class="plugin-spin" />思考中…
-                    </div>
                   </template>
+
+                  <!-- 出错：把错误接在已有内容之后，用户能看到模型做到哪一步才断的 -->
+                  <div v-if="turnError(turn.msgs)" class="plugin-msg__error">{{ turnError(turn.msgs) }}</div>
+
+                  <!-- 空壳：生成刚开始，还什么都没有 -->
+                  <div v-if="turnIsBlank(turn.msgs)" class="plugin-msg__typing">
+                    <span class="plugin-spin" />思考中…
+                  </div>
                 </div>
 
                 <div class="plugin-msg__foot">
-                  <span class="plugin-msg__time">{{ timeOf(msg) }}</span>
+                  <span class="plugin-msg__time">{{ timeOf(turn.msgs[0]) }}</span>
                   <span
-                    v-if="msg.from"
+                    v-if="turnTail(turn.msgs) && turnTail(turn.msgs).from"
                     class="plugin-msg__model"
-                    :title="`本条使用模型:${msg.from}`"
-                  >{{ msg.from }}</span>
-                  <span class="plugin-msg__tokens" :title="tokenTitle(msg)">{{ tokenLabel(msg) }}</span>
-                  <span v-if="msg.truncated" class="plugin-msg__truncated" title="输出达到上限被截断,可点「重新生成」或换个模型">已截断</span>
+                    :title="`本条使用模型:${turnTail(turn.msgs).from}`"
+                  >{{ turnTail(turn.msgs).from }}</span>
+                  <span class="plugin-msg__tokens" :title="`本轮各段合计 ≈ ${turnTokens(turn.msgs)} token`">≈ {{ turnTokens(turn.msgs) }} token</span>
+                  <span v-if="turn.msgs.some((m) => m.truncated)" class="plugin-msg__truncated" title="输出达到上限被截断,可点「重新生成」或换个模型">已截断</span>
                   <div class="plugin-msg__foot-actions">
                     <button
-                      v-if="msg.content && !isGenerating(session ? session.id : '')"
+                      v-if="turnText(turn.msgs) && !turnStreaming(turn.msgs)"
                       class="plugin-icon-btn plugin-msg__icon"
-                      title="复制"
-                      @click="copyMessage(msg.content)"
+                      title="复制这一轮回答"
+                      @click="copyMessage(turnText(turn.msgs))"
                     >
                       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                         <rect x="9" y="9" width="11" height="11" rx="2" />
@@ -1287,10 +1390,10 @@ function tokenTitle(msg) {
                       </svg>
                     </button>
                     <button
-                      v-if="isTurnFinal(idx) && !isGenerating(session ? session.id : '')"
+                      v-if="isTurnFinal(turn.indices[turn.indices.length - 1]) && !turnStreaming(turn.msgs)"
                       class="plugin-icon-btn plugin-msg__icon"
                       title="重新生成"
-                      @click="regenerate(idx)"
+                      @click="regenerate(turn.indices[turn.indices.length - 1])"
                     >
                       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                         <path d="M21 12a9 9 0 1 1-2.64-6.36" />
@@ -1469,8 +1572,15 @@ function tokenTitle(msg) {
                 :message-tokens="contextUsage.messageTokens"
                 :message-count="contextUsage.messageCount"
               />
+              <!--
+                一个按钮位，按状态换角色：
+                  · 生成中且输入框空着 → 停止
+                  · 生成中但有内容     → 排队发送
+                  · 没在生成           → 发送
+                并排摆两个键会让人犹豫点哪个，而这两个动作本就互斥。
+              -->
               <button
-                v-if="state.generating"
+                v-if="showStopButton"
                 class="plugin-send plugin-send--stop"
                 title="停止生成"
                 @click="stopGenerating()"
@@ -1479,8 +1589,8 @@ function tokenTitle(msg) {
                   <rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor" />
                 </svg>
               </button>
-              <!-- 生成中这个键是「排队」：内容照样立刻收走,等当前这轮结束后自动发出 -->
               <button
+                v-else
                 class="plugin-send"
                 :class="{ 'plugin-send--queue': state.generating }"
                 :disabled="!canSend"
