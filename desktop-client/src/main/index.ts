@@ -4901,6 +4901,38 @@ function buildFloatBallHtml(): string {
     `#ball:hover{opacity:1;transform:scale(${FLOAT_BALL_HOVER_SCALE});}`,
     '#ball:active{transform:scale(0.96);}',
     '#ball.fallback{background:#111;}',
+    // 玻璃扫光覆盖层：悬停时一道斜光从圆上掠过，并浮出镜面高光。
+    // 单独起一层而不是给 #ball 加 overflow:hidden——球不能裁自己，右上那颗更新角标
+    // 的方框四角本来就伸在圆外，一裁就被削掉一块。这一层 pointer-events:none，
+    // 球的拖动、单击、右键照旧落在 #ball 上。
+    '#sheen{position:absolute;inset:0;border-radius:50%;overflow:hidden;pointer-events:none;',
+    'opacity:0;transition:opacity 160ms ease;}',
+    '#ball:hover #sheen{opacity:1;}',
+    // 常驻高光：左上一点镜面反射，外缘一圈内收的亮边。两者都画在圆内、不外扩——
+    // 窗口边缘是硬裁剪线，往外发光会被切出一道直边（同悬停放大那条约束）。
+    // 左上那点压得很淡（.18）：它只是让黑 logo 读起来像玻璃而不是一块死黑，
+    // 真正要看见的「光」是下面那条会动的亮带，不能让它抢成一颗静止的亮点。
+    "#sheen::before{content:'';position:absolute;inset:0;border-radius:50%;",
+    'background:radial-gradient(circle at 34% 28%,rgba(255,255,255,.18),rgba(255,255,255,0) 42%),',
+    'radial-gradient(circle at 50% 50%,rgba(255,255,255,0) 76%,rgba(255,255,255,.42) 94%,rgba(255,255,255,0));}',
+    // 扫光本体：一条斜向亮带，静止时停在圆的左下角外。
+    // 中段最亮、两侧渐隐，加上 blur 就是一道掠过的光，而不是一条硬边白杠。
+    "#sheen::after{content:'';position:absolute;top:-60%;left:-70%;width:46%;height:220%;",
+    'transform:rotate(18deg);filter:blur(2px);opacity:0;',
+    'background:linear-gradient(90deg,rgba(255,255,255,0),rgba(255,255,255,.5) 34%,rgba(255,255,255,.95) 50%,rgba(255,255,255,.5) 66%,rgba(255,255,255,0));}',
+    // 悬停期间**反复**扫过：一趟走完停一拍再来。用 infinite 而不是单次——
+    // 单次动画跑完光带就归位（opacity:0），屏幕上只剩那点静态高光，
+    // 看起来就是「一个不动的亮点」，正是这一版要修掉的观感。
+    '#ball:hover #sheen::after{animation:float-ball-sheen 1.6s ease-in-out infinite;}',
+    '@keyframes float-ball-sheen{0%{transform:translateX(0) rotate(18deg);opacity:0;}',
+    '6%{opacity:1;}34%{opacity:1;}',
+    '46%{transform:translateX(360%) rotate(18deg);opacity:0;}',
+    '100%{transform:translateX(360%) rotate(18deg);opacity:0;}}',
+    // 这里**故意不**接 prefers-reduced-motion。
+    // 本机实测（Windows「动画效果」关掉 → SPI_GETCLIENTAREAANIMATION=0）Chromium 会把
+    // prefers-reduced-motion 报成 reduce，一旦按它把 animation 关掉，用户看到的就是
+    // 「不动的亮点」——效果等于没有。这一条是 44px 球上的悬停微动效，不承担可访问性
+    // 意义上的动效职责，所以让它无条件跑；项目里其它大段过渡照旧尊重该系统设置。
     // logo 占圆的比例。build/float-ball-icon.png 已裁成满幅（黑圆顶到图片四边），
     // 所以这个百分比就是实际的：白圈厚度 = 44 ×（1 - 0.79）÷ 2 ≈ 4.6px。
     // 图标以前自带一圈 22% 的透明边，两层留白叠起来，白圈实际有 10px 宽——
@@ -4910,7 +4942,7 @@ function buildFloatBallHtml(): string {
     '#dot{position:absolute;top:4px;right:4px;width:9px;height:9px;border-radius:50%;',
     'background:#ff4d4f;border:2px solid rgba(255,255,255,0.95);display:none;pointer-events:none;}',
     '</style></head><body>',
-    '<div id="ball" title="ToolZen：单击呼出主窗体，右键更多操作"><img id="logo" alt="" /><span id="dot"></span></div>',
+    '<div id="ball" title="ToolZen：单击呼出主窗体，右键更多操作"><img id="logo" alt="" /><span id="sheen"></span><span id="dot"></span></div>',
     `<script>${script}</script></body></html>`
   ].join('')
 }
