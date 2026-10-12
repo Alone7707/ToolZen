@@ -6200,6 +6200,61 @@ async function discoverLanService(payload: unknown): Promise<Record<string, unkn
   return { ok: true, peers }
 }
 
+/** 本机网卡地址条目。 */
+type LocalAddressEntry = {
+  interface: string
+  address: string
+  family: 'IPv4' | 'IPv6'
+  internal: boolean
+  /** 是否承担默认路由，即「路由器所在的那块网卡」。探不到时一律 false。 */
+  primary: boolean
+}
+
+/**
+ * 探测默认路由会用哪块网卡，返回它在本机的源地址。
+ *
+ * 做法是对着一个公网地址调 UDP `connect()`——**不发任何包**，只让内核按路由表
+ * 查出源地址，再用 `address()` 读回来。判断「路由器在哪块网卡上」这件事，
+ * 没有比它更准的办法：纯靠网卡名或地址段猜都不可靠，VPN、WSL、Hyper-V、Docker
+ * 都会造出额外的私有网段，而它们偏偏常排在真正联网的那块网卡前面。
+ *
+ * 探不到时（没有默认路由、纯离线、策略限制）回空串，调用方据此不标 primary。
+ */
+async function findDefaultRouteAddress(): Promise<string> {
+  // 多个目标只为容错：某个地址被本地策略挡下时换一个再试。
+  const probes = ['1.1.1.1', '8.8.8.8', '223.5.5.5']
+  for (const host of probes) {
+    const socket = createSocket({ type: 'udp4' })
+    try {
+      const address = await new Promise<string>((resolve) => {
+        /** 一次性收尾：connect 回调与超时可能竞争，只认第一个结果。 */
+        let settled = false
+        const finish = (value: string): void => {
+          if (settled) return
+          settled = true
+          resolve(value)
+        }
+        socket.on('error', () => finish(''))
+        socket.connect(53, host, () => {
+          try {
+            finish(socket.address().address)
+          } catch {
+            finish('')
+          }
+        })
+        // 兜底：某些环境下 connect 回调迟迟不来，别让插件调用一直挂着。
+        setTimeout(() => finish(''), 500).unref?.()
+      })
+      if (address) return address
+    } catch {
+      // 这个目标探不通，换下一个。
+    } finally {
+      try { socket.close() } catch { /* 已经关了 */ }
+    }
+  }
+  return ''
+}
+
 /**
  * 列出本机网卡地址。
  *
@@ -6207,19 +6262,32 @@ async function discoverLanService(payload: unknown): Promise<Record<string, unkn
  * 用户对一眼就知道该连哪个。**不需要权限**——这些地址在同网段本来就是公开的，
  * 而且它只读不写。仍登记为能力（lan:discover），让老宿主能被 requires 拦下。
  */
-function listLocalAddresses(): Array<{ interface: string; address: string; family: 'IPv4' | 'IPv6'; internal: boolean }> {
-  const result: Array<{ interface: string; address: string; family: 'IPv4' | 'IPv6'; internal: boolean }> = []
+async function listLocalAddresses(): Promise<LocalAddressEntry[]> {
+  const result: LocalAddressEntry[] = []
   try {
     const interfaces = networkInterfaces()
     for (const [name, entries] of Object.entries(interfaces)) {
       for (const entry of entries || []) {
         // family 在旧版本 Node 上是字符串，新版本可能给数字，两种都收下。
         const family = String(entry.family) === 'IPv6' || (entry.family as unknown as number) === 6 ? 'IPv6' : 'IPv4'
-        result.push({ interface: name, address: entry.address, family, internal: Boolean(entry.internal) })
+        result.push({ interface: name, address: entry.address, family, internal: Boolean(entry.internal), primary: false })
       }
     }
   } catch {
     // 拿不到网卡信息时回空数组，插件据此显示「读取失败」，不必抛。
+  }
+  /*
+   * 标出承担默认路由的那一条。
+   *
+   * 顺序不可靠：`networkInterfaces()` 的枚举顺序既不是路由优先级，也不是接口优先级，
+   * 插件若直接取第一条，多网卡机器上就会显示成 VPN / 虚拟交换机的地址，用户以为
+   * 插件读错了网卡。这里把「内核实际会用哪块」直接算好交给插件。
+   */
+  const routeAddress = await findDefaultRouteAddress()
+  if (routeAddress) {
+    for (const item of result) {
+      if (item.family === 'IPv4' && item.address === routeAddress) item.primary = true
+    }
   }
   return result
 }
@@ -10503,11 +10571,14 @@ async function runPluginFileApiSmoke(): Promise<Record<string, unknown>> {
     }
 
     // 网卡地址：至少要有回环，且字段形状齐全。
-    const addresses = listLocalAddresses()
+    const addresses = await listLocalAddresses()
     const addressChecks = {
       shape: addresses.every((item) => typeof item.interface === 'string' && typeof item.address === 'string' && (item.family === 'IPv4' || item.family === 'IPv6') && typeof item.internal === 'boolean'),
       // 回环地址任何机器上都有；一条都没有说明 networkInterfaces 挂了。
-      hasLoopback: addresses.some((item) => item.internal === true)
+      hasLoopback: addresses.some((item) => item.internal === true),
+      // primary 字段每条都在，且最多只有一条为真（回环不该被标成主用）。
+      primaryFlag: addresses.every((item) => typeof item.primary === 'boolean') && addresses.filter((item) => item.primary).length <= 1,
+      primaryNotInternal: addresses.every((item) => !item.primary || item.internal === false)
     }
 
     // 二维码：前缀、尺寸收窄、空文本拒绝、超长文本如实报错。
@@ -10666,12 +10737,22 @@ async function runLanFileApiVerify(): Promise<Record<string, unknown>> {
         appendKeepsPrefix: tail.ok === true && toText(appended) === '12345678'
       }
 
-      // ---- 3. 网卡地址：数组、字段齐全、含回环 ----
+      // ---- 3. 网卡地址：数组、字段齐全、含回环、主用网卡标记正确 ----
       const addresses = await bridge.getLocalAddresses()
       result.addresses = {
         isArray: Array.isArray(addresses),
         hasLoopback: Array.isArray(addresses) && addresses.some((item) => item.internal === true),
-        shape: Array.isArray(addresses) && addresses.every((item) => typeof item.interface === 'string' && typeof item.address === 'string')
+        shape: Array.isArray(addresses) && addresses.every((item) => typeof item.interface === 'string' && typeof item.address === 'string'),
+        /*
+         * primary 标记：字段必须在，且最多一条为真。
+         *
+         * 插件顶栏显示的就是这一条——networkInterfaces 的顺序既不是路由优先级也不是接口
+         * 优先级，多网卡机器上第一条常是 VPN / 虚拟交换机。这里同时卡住「标记多于一真」
+         * （说明匹配逻辑写宽了）与「标在了回环上」（回环永远不是默认路由，标错会显示 127.0.0.1）。
+         */
+        primaryShape: Array.isArray(addresses) && addresses.every((item) => typeof item.primary === 'boolean'),
+        primarySingle: Array.isArray(addresses) && addresses.filter((item) => item.primary === true).length <= 1,
+        primaryNotLoopback: Array.isArray(addresses) && addresses.every((item) => !item.primary || item.internal === false)
       }
 
       // ---- 4. 二维码：真实 PNG Data URL、尺寸收窄、空文本拒绝 ----

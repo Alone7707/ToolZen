@@ -457,6 +457,15 @@ type PluginLocalAddress = {
   family: 'IPv4' | 'IPv6'
   /** 回环地址（127.0.0.1 / ::1）。 */
   internal: boolean
+  /**
+   * 是否承担默认路由，即「路由器所在的那块网卡」。
+   *
+   * `networkInterfaces()` 的枚举顺序既不是路由优先级也不是接口优先级，多网卡机器上
+   * （VPN / WSL / Hyper-V / Docker 都会加网卡）第一条常常不是真正联网的那块。
+   * 插件要显示「本机地址」时应当优先取这一条，而不是取数组第一条。
+   * 探不到默认路由（纯离线等）时全部为 false。
+   */
+  primary: boolean
 }
 
 /** 生成二维码的请求。 */
