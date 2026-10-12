@@ -10,4 +10,9 @@ allowBuilds:
   # electron-winstaller 由 electron-builder 26 的 squirrel-windows 对等依赖带进来，只服务 Squirrel.Windows 目标；本项目 Windows 出 nsis，不需要它的构建脚本。
   electron-winstaller: false
   esbuild: true
+  # usocket 由 dbus-next 的可选依赖带进来，只在 unix 套接字传文件描述符时才需要，
+  # 而它编的是 POSIX 专用的 src/uwrap.cc（sys/socket.h、sys/un.h、unistd.h），Windows 上根本编不出来。
+  # 本项目 portal 只用 GlobalShortcuts，不传 fd；dbus-next 的 unix:path 分支 require 失败会回退到
+  # net.createConnection，所以关掉它的构建脚本。
+  usocket: false
   vue-demi: true
