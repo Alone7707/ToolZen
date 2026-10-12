@@ -96,6 +96,144 @@ export const TOOL_DEFINITIONS = [
       properties: {},
       required: []
     }
+  },
+  {
+    name: 'encode_text',
+    label: '编解码',
+    icon: '🔤',
+    description:
+      '对文本做编码或解码,支持 base64 / url / html / unicode 四种。' +
+      '遇到一串 Base64、被百分号转义的网址、&amp;#xxx; 形式的 HTML 实体或 \\uXXXX 转义时用它还原,不要自己逐字推。',
+    parameters: {
+      type: 'object',
+      properties: {
+        mode: {
+          type: 'string',
+          enum: [
+            'base64_encode',
+            'base64_decode',
+            'url_encode',
+            'url_decode',
+            'html_encode',
+            'html_decode',
+            'unicode_encode',
+            'unicode_decode'
+          ],
+          description: '做哪一种:base64 / url / html / unicode 各带 _encode 与 _decode 两个方向'
+        },
+        text: { type: 'string', description: '要处理的原文' }
+      },
+      required: ['mode', 'text']
+    }
+  },
+  {
+    name: 'hash_text',
+    label: '哈希',
+    icon: '#️⃣',
+    description:
+      '计算一段文本的哈希值,返回十六进制字符串,支持 md5 / sha1 / sha224 / sha256 / sha384 / sha512。' +
+      '比对摘要、校验和时使用,不要凭记忆写出一串哈希。',
+    parameters: {
+      type: 'object',
+      properties: {
+        text: { type: 'string', description: '要计算哈希的原文' },
+        algorithm: {
+          type: 'string',
+          enum: ['md5', 'sha1', 'sha224', 'sha256', 'sha384', 'sha512'],
+          description: '哈希算法,默认 sha256'
+        }
+      },
+      required: ['text']
+    }
+  },
+  {
+    name: 'format_json',
+    label: 'JSON 工具',
+    icon: '🧩',
+    description:
+      '校验、格式化或压缩一段 JSON。格式化会按缩进重排并保留字段原有顺序;' +
+      '语法出错时会指出出错的行列,便于定位。用户贴来一段接口返回、配置或日志时使用。',
+    parameters: {
+      type: 'object',
+      properties: {
+        text: { type: 'string', description: 'JSON 文本' },
+        mode: {
+          type: 'string',
+          enum: ['format', 'minify', 'validate'],
+          description: 'format 缩进美化(默认)、minify 压成一行、validate 只校验不改动'
+        },
+        indent: { type: 'integer', description: '缩进空格数,默认 2,范围 0-8' }
+      },
+      required: ['text']
+    }
+  },
+  {
+    name: 'convert_timestamp',
+    label: '时间戳转换',
+    icon: '⏱',
+    description:
+      '在 Unix 时间戳与日期时间之间互转。给数字会按秒或毫秒自动识别并换算成日期,同时给出 UTC 与本机时间;' +
+      '给日期时间字符串则反过来算出时间戳。用户问「这个时间戳是什么时候」「某时刻的时间戳是多少」时使用。',
+    parameters: {
+      type: 'object',
+      properties: {
+        value: {
+          type: 'string',
+          description: '时间戳(如 1700000000 或 1700000000000)或日期时间字符串(如 2024-01-01 08:00:00)'
+        },
+        timezone: {
+          type: 'string',
+          description: '按哪个时区解释与输出,IANA 名,如 Asia/Shanghai;不填用本机时区'
+        }
+      },
+      required: ['value']
+    }
+  },
+  {
+    name: 'generate_uuid',
+    label: '随机标识',
+    icon: '🎲',
+    description:
+      '生成 UUID(v4)或指定长度的随机字符串。需要造测试数据、占位 ID、随机串时使用——' +
+      '不要凭想象编一个,那样既不唯一也不随机。',
+    parameters: {
+      type: 'object',
+      properties: {
+        count: { type: 'integer', description: '生成几个,默认 1,上限 50' },
+        kind: {
+          type: 'string',
+          enum: ['uuid', 'hex', 'alnum'],
+          description: 'uuid 为标准 UUID v4(默认);hex 为十六进制随机串;alnum 为字母数字随机串'
+        },
+        length: { type: 'integer', description: 'kind 为 hex / alnum 时的长度,默认 32,范围 4-256' }
+      },
+      required: []
+    }
+  },
+  {
+    name: 'text_lines',
+    label: '行处理',
+    icon: '📑',
+    description:
+      '按行处理文本:去重、排序、去空行、修剪首尾空白、倒序、加行号,并给出字符/单词/行数统计。' +
+      '清理清单、日志、导出的列表时使用。',
+    parameters: {
+      type: 'object',
+      properties: {
+        text: { type: 'string', description: '要处理的文本' },
+        operations: {
+          type: 'array',
+          items: {
+            type: 'string',
+            enum: ['trim', 'dedupe', 'sort', 'sort-desc', 'remove-empty', 'reverse', 'number']
+          },
+          description:
+            '按给定顺序依次执行:trim 去每行首尾空白、dedupe 去重(保留首次出现)、sort 升序、sort-desc 降序、' +
+            'remove-empty 去掉空行、reverse 倒序、number 加行号'
+        }
+      },
+      required: ['text']
+    }
   }
 ]
 
@@ -654,11 +792,354 @@ async function runReadClipboard(_args, _signal, context) {
   }
 }
 
+// ---------------- 编解码 ----------------
+
+/** 文本回给模型的长度上限,防止一份大文件把上下文挤爆。 */
+const TRANSFORM_MAX_CHARS = 20000
+
+/** 截断一段要回给模型的文本,并在尾部如实说明。 */
+function clipForModel(text, limit = TRANSFORM_MAX_CHARS) {
+  const value = String(text ?? '')
+  if (value.length <= limit) return value
+  return `${value.slice(0, limit)}\n\n[内容过长,已截断到 ${limit} 字符]`
+}
+
+/**
+ * URL 编码。
+ *
+ * 用 encodeURIComponent 而不是 encodeURI:这里处理的是一段「值」,分隔符该一并转义;
+ * 空格转成 %20 而不是 +,因为 + 只在表单编码里代表空格,放在路径或查询值里是字面量加号,
+ * 还原时容易出错。
+ */
+function urlEncode(text) {
+  return encodeURIComponent(String(text ?? ''))
+}
+
+/** URL 解码;非法百分号序列会抛错,交给调用方报给模型。 */
+function urlDecode(text) {
+  return decodeURIComponent(String(text ?? ''))
+}
+
+/** HTML 实体编码:只转义会改变结构的五个字符,其余原样保留。 */
+const ESCAPES_FOR_HTML = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }
+
+function htmlEncode(text) {
+  return String(text ?? '').replace(/[&<>"']/g, (c) => ESCAPES_FOR_HTML[c])
+}
+
+/** HTML 实体解码,复用抓网页那套(支持命名实体与数字实体)。 */
+function htmlDecode(text) {
+  return decodeEntities(text)
+}
+
+/** 把非 ASCII 字符转成 \uXXXX;ASCII 原样保留。 */
+function unicodeEncode(text) {
+  let out = ''
+  for (const char of String(text ?? '')) {
+    const code = char.codePointAt(0)
+    if (code < 0x80) {
+      out += char
+    } else if (code > 0xffff) {
+      // 辅助平面要写成代理对,单个 \u{...} 不是所有语言都认。
+      const high = Math.floor((code - 0x10000) / 0x400) + 0xd800
+      const low = ((code - 0x10000) % 0x400) + 0xdc00
+      out += `\\u${high.toString(16).padStart(4, '0')}\\u${low.toString(16).padStart(4, '0')}`
+    } else {
+      out += `\\u${code.toString(16).padStart(4, '0')}`
+    }
+  }
+  return out
+}
+
+/** 还原 \uXXXX(含代理对)。 */
+function unicodeDecode(text) {
+  return String(text ?? '')
+    .replace(/\\u\{([0-9a-fA-F]+)\}/g, (_m, hex) => {
+      const code = Number.parseInt(hex, 16)
+      return Number.isFinite(code) && code <= 0x10ffff ? String.fromCodePoint(code) : _m
+    })
+    .replace(/\\u([0-9a-fA-F]{4})/g, (_m, hex) => String.fromCharCode(Number.parseInt(hex, 16)))
+}
+
+/** base64 编码:先按 UTF-8 转字节再编码,否则中文会直接抛错。 */
+function base64Encode(text) {
+  const bytes = new TextEncoder().encode(String(text ?? ''))
+  let binary = ''
+  for (const byte of bytes) binary += String.fromCharCode(byte)
+  return btoa(binary)
+}
+
+/** base64 解码:解出来按 UTF-8 解释,中文才不会变成乱码。 */
+function base64Decode(text) {
+  const cleaned = String(text ?? '').replace(/\s+/g, '').replace(/-/g, '+').replace(/_/g, '/')
+  const binary = atob(cleaned)
+  const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0))
+  return new TextDecoder('utf-8').decode(bytes)
+}
+
+/** encode_text 的实现。 */
+function runEncodeText(args) {
+  const mode = String(args.mode || '').trim().toLowerCase()
+  const text = String(args.text ?? '')
+  if (!text) return { ok: false, text: '没有给出要处理的文本。' }
+  const handlers = {
+    base64_encode: base64Encode,
+    base64_decode: base64Decode,
+    url_encode: urlEncode,
+    url_decode: urlDecode,
+    html_encode: htmlEncode,
+    html_decode: htmlDecode,
+    unicode_encode: unicodeEncode,
+    unicode_decode: unicodeDecode
+  }
+  const handler = handlers[mode]
+  if (!handler) {
+    return { ok: false, text: `不支持的编码方式「${mode}」,可选:${Object.keys(handlers).join(' / ')}。` }
+  }
+  try {
+    const result = handler(text)
+    return { ok: true, text: clipForModel(result) }
+  } catch (error) {
+    // 解码失败通常就是输入不是合法的编码串,如实说一句比抛栈有用。
+    return { ok: false, text: `${mode} 处理失败:${error && error.message ? error.message : String(error)}` }
+  }
+}
+
+// ---------------- 哈希 ----------------
+
+/** hash_text 的实现。走宿主的 node:crypto,渲染层拿不到同步的哈希。 */
+async function runHashText(args, _signal, context) {
+  const text = String(args.text ?? '')
+  if (!text) return { ok: false, text: '没有给出要计算哈希的文本。' }
+  const algorithm = String(args.algorithm || 'sha256').trim().toLowerCase()
+  const supported = ['md5', 'sha1', 'sha224', 'sha256', 'sha384', 'sha512']
+  if (!supported.includes(algorithm)) {
+    return { ok: false, text: `不支持的哈希算法「${algorithm}」,可选:${supported.join(' / ')}。` }
+  }
+  const api = context && context.api
+  const bridge = api && typeof api.hashText === 'function' ? api : (typeof window !== 'undefined' ? window.toolzen : null)
+  if (!bridge || typeof bridge.hashText !== 'function') {
+    return { ok: false, text: '当前环境拿不到哈希能力。' }
+  }
+  try {
+    const digest = String((await bridge.hashText({ algorithm, text })) || '')
+    if (!digest) return { ok: false, text: '哈希计算没有返回结果。' }
+    return { ok: true, text: `${algorithm}(${text.length} 字符) = ${digest}` }
+  } catch (error) {
+    return { ok: false, text: `哈希计算失败:${error && error.message ? error.message : String(error)}` }
+  }
+}
+
+// ---------------- JSON ----------------
+
+/** 把 JSON.parse 的位置换算成行列,便于用户定位。 */
+function jsonErrorPosition(text, error) {
+  const message = String((error && error.message) || '')
+  // 各家引擎的说法不一,但基本都带 "position N"。
+  const match = /position\s+(\d+)/i.exec(message)
+  if (!match) return ''
+  const offset = Number(match[1])
+  if (!Number.isFinite(offset) || offset < 0) return ''
+  const before = text.slice(0, offset)
+  const line = before.split('\n').length
+  const column = offset - before.lastIndexOf('\n')
+  return `(第 ${line} 行第 ${column} 列)`
+}
+
+/** format_json 的实现。 */
+function runFormatJson(args) {
+  const text = String(args.text ?? '')
+  if (!text.trim()) return { ok: false, text: '没有给出 JSON 文本。' }
+  const mode = String(args.mode || 'format').trim().toLowerCase()
+  const requested = Number(args.indent)
+  const indent = Number.isFinite(requested) ? Math.min(Math.max(Math.floor(requested), 0), 8) : 2
+
+  let parsed
+  try {
+    parsed = JSON.parse(text)
+  } catch (error) {
+    const where = jsonErrorPosition(text, error)
+    return { ok: false, text: `JSON 解析失败${where}:${error && error.message ? error.message : String(error)}` }
+  }
+
+  if (mode === 'validate') {
+    const kind = Array.isArray(parsed) ? `数组,${parsed.length} 项` : parsed === null ? 'null' : typeof parsed === 'object' ? `对象,${Object.keys(parsed).length} 个字段` : typeof parsed
+    return { ok: true, text: `JSON 合法:顶层是${kind}。` }
+  }
+  const output = mode === 'minify' ? JSON.stringify(parsed) : JSON.stringify(parsed, null, indent)
+  return { ok: true, text: clipForModel(output) }
+}
+
+// ---------------- 时间戳 ----------------
+
+/** 把 Date 按指定时区格式化成可读串;时区非法时回退本机。 */
+function formatInZone(date, timezone) {
+  if (timezone) {
+    try {
+      return new Intl.DateTimeFormat('zh-CN', {
+        timeZone: timezone,
+        dateStyle: 'full',
+        timeStyle: 'medium'
+      }).format(date)
+    } catch {
+      /* 时区名不合法,走下面的本机格式 */
+    }
+  }
+  const pad = (n) => String(n).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
+}
+
+/** convert_timestamp 的实现。 */
+function runConvertTimestamp(args) {
+  const raw = String(args.value ?? '').trim()
+  if (!raw) return { ok: false, text: '没有给出要转换的时间戳或日期时间。' }
+  const timezone = String(args.timezone || '').trim()
+
+  // 纯数字(可带正负号)按时间戳处理:10 位附近当秒,13 位附近当毫秒。
+  if (/^-?\d+(\.\d+)?$/.test(raw)) {
+    const numeric = Number(raw)
+    if (!Number.isFinite(numeric)) return { ok: false, text: `「${raw}」不是有效数字。` }
+    // 秒级时间戳约 1e9,毫秒级约 1e12;取中间量级判断,并允许小数秒。
+    const milliseconds = Math.abs(numeric) >= 1e11 ? numeric : numeric * 1000
+    const date = new Date(milliseconds)
+    if (Number.isNaN(date.getTime())) return { ok: false, text: `时间戳「${raw}」超出可表示范围。` }
+    const unit = Math.abs(numeric) >= 1e11 ? '毫秒' : '秒'
+    return {
+      ok: true,
+      text: [
+        `输入:${raw}(${unit}级)`,
+        `UTC:${date.toISOString()}`,
+        `本机:${formatInZone(date, '')}`,
+        timezone ? `${timezone}:${formatInZone(date, timezone)}` : ''
+      ].filter(Boolean).join('\n')
+    }
+  }
+
+  // 非纯数字:当日期时间字符串解析。
+  const parsed = new Date(raw)
+  if (Number.isNaN(parsed.getTime())) {
+    return { ok: false, text: `无法把「${raw}」解析成日期时间。可用形如 2024-01-01 08:00:00 或 2024-01-01T08:00:00Z 的写法。` }
+  }
+  return {
+    ok: true,
+    text: [
+      `输入:${raw}`,
+      `UTC:${parsed.toISOString()}`,
+      `秒级时间戳:${Math.floor(parsed.getTime() / 1000)}`,
+      `毫秒级时间戳:${parsed.getTime()}`,
+      timezone ? `${timezone}:${formatInZone(parsed, timezone)}` : ''
+    ].filter(Boolean).join('\n')
+  }
+}
+
+// ---------------- 随机标识 ----------------
+
+/** 取一个密码学安全的随机源;拿不到就退回 Math.random(仅用于造测试数据)。 */
+function randomBytes(length) {
+  const bytes = new Uint8Array(length)
+  const cryptoObj = typeof globalThis !== 'undefined' ? globalThis.crypto : null
+  if (cryptoObj && typeof cryptoObj.getRandomValues === 'function') {
+    cryptoObj.getRandomValues(bytes)
+    return bytes
+  }
+  for (let i = 0; i < length; i += 1) bytes[i] = Math.floor(Math.random() * 256)
+  return bytes
+}
+
+/** 生成一个 UUID v4。 */
+function uuidV4() {
+  const cryptoObj = typeof globalThis !== 'undefined' ? globalThis.crypto : null
+  if (cryptoObj && typeof cryptoObj.randomUUID === 'function') return cryptoObj.randomUUID()
+  const bytes = randomBytes(16)
+  // 版本位与变体位按 RFC 4122 打上。
+  bytes[6] = (bytes[6] & 0x0f) | 0x40
+  bytes[8] = (bytes[8] & 0x3f) | 0x80
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+}
+
+const RANDOM_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
+
+/** generate_uuid 的实现。 */
+function runGenerateUuid(args) {
+  const requestedCount = Number(args.count)
+  const count = Number.isFinite(requestedCount) ? Math.min(Math.max(Math.floor(requestedCount), 1), 50) : 1
+  const kind = String(args.kind || 'uuid').trim().toLowerCase()
+  const requestedLength = Number(args.length)
+  const length = Number.isFinite(requestedLength) ? Math.min(Math.max(Math.floor(requestedLength), 4), 256) : 32
+
+  const make = () => {
+    if (kind === 'uuid') return uuidV4()
+    if (kind === 'hex') {
+      return Array.from(randomBytes(Math.ceil(length / 2)), (b) => b.toString(16).padStart(2, '0')).join('').slice(0, length)
+    }
+    if (kind === 'alnum') {
+      const bytes = randomBytes(length)
+      // 取模会带来极轻微的偏置;这里只用于造测试数据,不追求均匀性。
+      return Array.from(bytes, (b) => RANDOM_ALPHABET[b % RANDOM_ALPHABET.length]).join('')
+    }
+    return ''
+  }
+
+  if (!make()) {
+    return { ok: false, text: `不支持的类型「${kind}」,可选:uuid / hex / alnum。` }
+  }
+  const list = Array.from({ length: count }, make)
+  return { ok: true, text: list.join('\n') }
+}
+
+// ---------------- 行处理 ----------------
+
+/** text_lines 的实现。 */
+function runTextLines(args) {
+  const text = String(args.text ?? '')
+  if (!text) return { ok: false, text: '没有给出要处理的文本。' }
+  const operations = Array.isArray(args.operations) ? args.operations.map((item) => String(item || '').trim()) : []
+  const supported = ['trim', 'dedupe', 'sort', 'sort-desc', 'remove-empty', 'reverse', 'number']
+
+  let lines = text.split(/\r?\n/)
+  const applied = []
+  // 加行号是最后一道「装饰」,统计词数时要把编号前缀摘掉,否则 1. 2. 会被当成词。
+  let numbering = false
+  for (const operation of operations) {
+    if (!supported.includes(operation)) {
+      return { ok: false, text: `不支持的操作「${operation}」,可选:${supported.join(' / ')}。` }
+    }
+    if (operation === 'trim') lines = lines.map((line) => line.trim())
+    else if (operation === 'remove-empty') lines = lines.filter((line) => line.trim() !== '')
+    else if (operation === 'dedupe') lines = Array.from(new Set(lines))
+    else if (operation === 'sort') lines = [...lines].sort((a, b) => a.localeCompare(b, 'zh'))
+    else if (operation === 'sort-desc') lines = [...lines].sort((a, b) => b.localeCompare(a, 'zh'))
+    else if (operation === 'reverse') lines = [...lines].reverse()
+    else if (operation === 'number') {
+      const width = String(lines.length).length
+      lines = lines.map((line, index) => `${String(index + 1).padStart(width, ' ')}. ${line}`)
+      numbering = true
+    }
+    applied.push(operation)
+  }
+
+  const joined = lines.join('\n')
+  // 统计口径:行数与字符数按最终结果(用户看到的就是这个),词数按去掉行号前缀的内容。
+  const counted = numbering ? lines.map((line) => line.replace(/^\s*\d+\.\s?/, '')) : lines
+  const nonEmpty = counted.filter((line) => line.trim() !== '')
+  const words = nonEmpty.reduce((total, line) => total + line.split(/\s+/).filter(Boolean).length, 0)
+  const stats = `共 ${lines.length} 行(${nonEmpty.length} 行非空)· ${joined.length} 字符 · ${words} 个词`
+  const head = applied.length ? `已执行:${applied.join(' → ')}\n${stats}` : stats
+  return { ok: true, text: `${head}\n\n${clipForModel(joined)}` }
+}
+
 const EXECUTORS = {
   fetch_url: runFetchUrl,
   get_current_time: runCurrentTime,
   calculate: runCalculate,
-  read_clipboard: runReadClipboard
+  read_clipboard: runReadClipboard,
+  encode_text: runEncodeText,
+  hash_text: runHashText,
+  format_json: runFormatJson,
+  convert_timestamp: runConvertTimestamp,
+  generate_uuid: runGenerateUuid,
+  text_lines: runTextLines
 }
 
 /**
@@ -697,6 +1178,26 @@ export function describeToolCall(name, args) {
   if (name === 'get_current_time') return String(params.timezone || '本机时区')
   if (name === 'calculate') return String(params.expression || '')
   if (name === 'read_clipboard') return '系统剪贴板'
+  if (name === 'encode_text') return `${String(params.mode || '')} · ${previewText(params.text)}`
+  if (name === 'hash_text') return `${String(params.algorithm || 'sha256')} · ${previewText(params.text)}`
+  if (name === 'format_json') return `${String(params.mode || 'format')} · ${previewText(params.text)}`
+  if (name === 'convert_timestamp') return String(params.value || '')
+  if (name === 'generate_uuid') {
+    const kind = String(params.kind || 'uuid')
+    const count = Number(params.count)
+    return Number.isFinite(count) && count > 1 ? `${kind} × ${count}` : kind
+  }
+  if (name === 'text_lines') {
+    const ops = Array.isArray(params.operations) ? params.operations.join(' → ') : ''
+    return ops || previewText(params.text)
+  }
   const first = Object.values(params)[0]
   return first === undefined ? '' : String(first)
+}
+
+/** 副标题里露一小截正文,让用户知道模型把什么喂进了工具;太长就截断。 */
+function previewText(value) {
+  const text = String(value ?? '').replace(/\s+/g, ' ').trim()
+  if (!text) return ''
+  return text.length > 40 ? `${text.slice(0, 40)}…` : text
 }

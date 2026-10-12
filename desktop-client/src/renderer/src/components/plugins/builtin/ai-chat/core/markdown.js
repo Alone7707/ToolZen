@@ -10,6 +10,10 @@ function escapeHtml(value) {
   return String(value).replace(/[&<>"']/g, (c) => ESCAPES[c])
 }
 
+// 代码块右上角那颗复制按钮的图标,与消息级复制按钮同一个图形,读起来才是同一件事。
+const COPY_ICON =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2" /><path d="M5 15V5a2 2 0 0 1 2-2h10" /></svg>'
+
 // 占位符用两个控制字符区分:代码块(整体保护)与行内代码。
 const BLOCK_MARK = String.fromCharCode(1)
 const INLINE_MARK = String.fromCharCode(2)
@@ -50,8 +54,15 @@ export function renderMarkdown(source) {
       const safeLang = String(lang || '')
         .replace(/[^a-zA-Z0-9_-]/g, '')
         .slice(0, 24)
+      // 去掉首尾空行:模型常在围栏内侧留一行空,渲染出来就是顶上多一条空白。
+      const trimmed = String(code).replace(/^\s*\n/, '').replace(/\s+$/, '')
+      // 外层套一个定位容器,复制按钮才有个角可钉。按钮不带内容,点击时从兄弟 code 读文本,
+      // 免得把代码再转义一遍塞进 data 属性。
       stored.push(
-        `<pre class="tz-md-code"><code${safeLang ? ` class="tz-md-lang-${safeLang}"` : ''}>${code.replace(/\s+$/, '')}\n</code></pre>`
+        '<div class="tz-md-codeblock">' +
+          `<pre class="tz-md-code"><code${safeLang ? ` class="tz-md-lang-${safeLang}"` : ''}>${trimmed}</code></pre>` +
+          `<button type="button" class="tz-md-copy" title="复制代码" aria-label="复制代码">${COPY_ICON}</button>` +
+          '</div>'
       )
       return BLOCK_MARK + String(stored.length - 1) + BLOCK_MARK
     }

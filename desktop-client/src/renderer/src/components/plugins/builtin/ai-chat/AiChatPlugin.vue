@@ -515,13 +515,28 @@ onBeforeUnmount(() => {
     font-size: 0.92em;
     word-break: break-all;
   }
-  .plugin-md pre.tz-md-code {
+  /* 代码块外层:定位容器,复制按钮钉在它的右上角。 */
+  .plugin-md .tz-md-codeblock {
+    position: relative;
     margin: 8px 0;
+  }
+  .plugin-md pre.tz-md-code {
+    margin: 0;
     padding: 10px 12px;
     overflow-x: auto;
     border-radius: 8px;
     background: var(--tz-code-bg);
     border: 1px solid var(--tz-border);
+    /*
+     * 必须显式清掉 min-height。
+     *
+     * 宿主 style.css 里有一条顶层 `pre { min-height: 160px }`(那是给配置编辑器那类多行
+     * 输入用的)。本文件是非 scoped 样式,插件的 markdown 又和宿主共用同一个文档,于是这条
+     * 也落到了这里的代码块上:短代码块被硬撑到 160px 高,底下多出大片空白——就是用户看到的
+     * 「代码块不是自适应内容」。上面那些声明只改了 margin/padding/背景,唯独没碰 min-height,
+     * 所以它一直是生效的那一份。归零之后高度才真正跟着代码走。
+     */
+    min-height: 0;
   }
   .plugin-md pre.tz-md-code code {
     display: block;
@@ -529,6 +544,43 @@ onBeforeUnmount(() => {
     font-size: 12px;
     line-height: 1.6;
     white-space: pre;
+  }
+  /* 复制按钮:平时藏着,鼠标移到代码块上才浮出来,免得每块代码顶上都挂个图标。 */
+  .plugin-md .tz-md-copy {
+    position: absolute;
+    top: 6px;
+    right: 6px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    border-radius: 6px;
+    border: 1px solid var(--tz-border);
+    background: var(--tz-panel);
+    color: var(--tz-text-2);
+    opacity: 0;
+    cursor: pointer;
+    transition: opacity 0.15s, color 0.15s, background 0.15s;
+  }
+  .plugin-md .tz-md-copy svg {
+    width: 14px;
+    height: 14px;
+  }
+  .plugin-md .tz-md-codeblock:hover .tz-md-copy,
+  .plugin-md .tz-md-copy:focus-visible {
+    opacity: 1;
+  }
+  .plugin-md .tz-md-copy:hover {
+    background: var(--tz-panel-2);
+    color: var(--tz-text);
+  }
+  /* 复制成功后就地给个反馈,不再另弹 toast——手指正停在按钮上,眼睛也在那儿。 */
+  .plugin-md .tz-md-copy.is-copied {
+    opacity: 1;
+    color: var(--tz-success);
+    border-color: var(--tz-success);
   }
   .plugin-md blockquote.tz-md-quote {
     margin: 7px 0;

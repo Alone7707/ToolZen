@@ -38,6 +38,7 @@ import ThinkingBlock from './ThinkingBlock.vue'
 import ContextRing from './ContextRing.vue'
 import ModelSelect from './ModelSelect.vue'
 import ToolCallCard from './ToolCallCard.vue'
+import TextContextMenu from './TextContextMenu.vue'
 
 defineOptions({ name: 'ChatView' })
 
@@ -620,24 +621,251 @@ async function onComposerPaste(event) {
   }
 }
 
-async function copyMessage(content) {
+/** 复制纯文本,成功返回 true。不弹提示——调用方自己决定怎么反馈。 */
+async function copyText(text) {
   const api = state.api
   if (api && typeof api.copyText === 'function') {
     try {
-      if (await api.copyText(content)) {
-        toast('已复制到剪贴板')
-        return
-      }
+      if (await api.copyText(text)) return true
     } catch {
       /* 落到浏览器剪贴板 */
     }
   }
   try {
-    await navigator.clipboard.writeText(content)
-    toast('已复制到剪贴板')
+    await navigator.clipboard.writeText(text)
+    return true
   } catch {
-    toast('复制失败,请重试')
+    return false
   }
+}
+
+async function copyMessage(content) {
+  toast((await copyText(content)) ? '已复制到剪贴板' : '复制失败,请重试')
+}
+
+/**
+ * 代码块右上角复制按钮:事件委托。
+ *
+ * 消息正文是 renderMarkdown 的产物经 v-html 插进来的,流式刷新时整块换掉,
+ * 逐个给按钮挂监听既挂不过来也留不住;委托到滚动容器上,只认按钮那一颗。
+ */
+async function onMessagesClick(event) {
+  const target = event.target
+  const btn = target && target.closest ? target.closest('.tz-md-copy') : null
+  if (!btn) return
+  const block = btn.closest('.tz-md-codeblock')
+  const code = block ? block.querySelector('code') : null
+  const text = code ? code.textContent || '' : ''
+  if (!text) return
+  // 先写剪贴板再反馈:失败了就不该亮成「已复制」。
+  if (!(await copyText(text))) {
+    toast('复制失败,请重试')
+    return
+  }
+  btn.classList.add('is-copied')
+  // 计时器记在按钮自己的 dataset 上:连点两次时后一个要能顶掉前一个,
+  // 否则先前那个会先把「已复制」提前抹掉。节点被重渲染换掉也无所谓,计时器自然失效。
+  const previous = Number(btn.dataset.copyTimer || 0)
+  if (previous) clearTimeout(previous)
+  btn.dataset.copyTimer = String(
+    setTimeout(() => {
+      btn.classList.remove('is-copied')
+      delete btn.dataset.copyTimer
+    }, 1400)
+  )
+}
+
+// ---------- 右键菜单 ----------
+// 对话区与输入框各有一套：对话区是只读的，只有复制与全选；输入框可编辑，才谈得上剪切粘贴。
+const menuVisible = ref(false)
+const menuX = ref(0)
+const menuY = ref(0)
+const menuTarget = ref('messages')
+// 这次右键落在哪一区：'messages' 或 'composer'。
+
+/** 输入框里当前有没有选中的文本。 */
+function composerHasSelection() {
+  const el = composerEl.value
+  return Boolean(el && el.selectionStart !== el.selectionEnd)
+}
+
+/** 对话区里当前有没有选中的文本。 */
+function messagesHasSelection() {
+  const selection = window.getSelection()
+  return Boolean(selection && selection.toString())
+}
+
+/**
+ * 当前这一份菜单项。
+ *
+ * 刻意用普通 ref 而不是 computed：菜单项的禁用态取决于「此刻有没有选中文本」，而选区
+ * 既不是响应式数据、也不在 Vue 的依赖图里（window.getSelection 与 textarea 的
+ * selectionStart 都是裸 DOM 状态）。写成 computed 的话，它只会在 menuTarget 变化时重算，
+ * 于是第一次右键算出的禁用态会被一直缓存下去——用户选中文字后再右键，菜单里「复制」照样
+ * 是灰的（menuTarget 仍是 'messages'，赋值同值不触发响应式）。所以这里在**打开菜单的那一刻**
+ * 同步读一次选区，把结果定格成这一份菜单项。
+ */
+const menuItems = ref([])
+
+/** 按落点区域与当下的选区，生成这一份菜单项。 */
+function buildMenuItems(target) {
+  if (target === 'composer') {
+    // 输入框可编辑，才有剪切与粘贴；剪切要求有选中内容。
+    const hasSelection = composerHasSelection()
+    return [
+      { key: 'cut', label: '剪切', disabled: !hasSelection },
+      { key: 'copy', label: '复制', disabled: !hasSelection },
+      { key: 'paste', label: '粘贴', disabled: false },
+      { key: 'select-all', label: '全选', disabled: false }
+    ]
+  }
+  // 对话区是只读的：只能复制选中内容或全选，谈不上剪切粘贴。
+  return [
+    { key: 'copy', label: '复制', disabled: !messagesHasSelection() },
+    { key: 'select-all', label: '全选', disabled: false }
+  ]
+}
+
+/**
+ * 打开菜单。
+ *
+ * 位置、目标区域与菜单项都在这里一次定下来。选区必须在这一刻同步读完：右键落在选区内时
+ * 浏览器会保留选区，落在选区外则先清掉它，所以此刻读到的就是用户看到的那份选区。
+ */
+function openMenu(event, target) {
+  menuTarget.value = target
+  menuX.value = event.clientX
+  menuY.value = event.clientY
+  menuItems.value = buildMenuItems(target)
+  menuVisible.value = true
+}
+
+function onMessagesContextMenu(event) {
+  openMenu(event, 'messages')
+}
+
+function onComposerContextMenu(event) {
+  openMenu(event, 'composer')
+}
+
+/** 读剪贴板文本，优先走宿主桥（插件的 clipboard:read 权限），退化到浏览器 API。 */
+async function readClipboard() {
+  const api = state.api
+  if (api && typeof api.readClipboardText === 'function') {
+    try {
+      return String((await api.readClipboardText()) || '')
+    } catch {
+      /* 落到浏览器剪贴板 */
+    }
+  }
+  try {
+    return String((await navigator.clipboard.readText()) || '')
+  } catch {
+    return ''
+  }
+}
+
+/**
+ * 往输入框的光标处插入文本，并把光标移到插入内容之后。
+ *
+ * 直接改 state.draftText 而不是操作 DOM：v-model 才是这条数据的源头，绕开它写 DOM
+ * 会在下一次渲染时被覆盖回去。改完等一帧让 textarea 的 value 跟上，再摆光标。
+ */
+async function insertIntoComposer(text) {
+  const el = composerEl.value
+  if (!el || !text) return
+  const start = typeof el.selectionStart === 'number' ? el.selectionStart : (state.draftText || '').length
+  const end = typeof el.selectionEnd === 'number' ? el.selectionEnd : start
+  const value = state.draftText || ''
+  state.draftText = value.slice(0, start) + text + value.slice(end)
+  await nextTick()
+  const caret = start + text.length
+  try {
+    el.setSelectionRange(caret, caret)
+  } catch {
+    /* 拿不到选区就算了，内容已经进去了 */
+  }
+  autoGrow()
+}
+
+/** 取输入框当前选中的文本。 */
+function composerSelection() {
+  const el = composerEl.value
+  if (!el) return ''
+  const start = el.selectionStart
+  const end = el.selectionEnd
+  if (typeof start !== 'number' || typeof end !== 'number' || start === end) return ''
+  return el.value.slice(start, end)
+}
+
+/** 把对话区里的全部文字选中，方便一次性复制。 */
+function selectMessages() {
+  const el = scrollEl.value
+  if (!el) return
+  try {
+    const range = document.createRange()
+    range.selectNodeContents(el)
+    const selection = window.getSelection()
+    if (!selection) return
+    selection.removeAllRanges()
+    selection.addRange(range)
+  } catch {
+    /* 选不了就算了，不弹错误打断用户 */
+  }
+}
+
+async function onMenuSelect(key) {
+  menuVisible.value = false
+  if (menuTarget.value === 'composer') {
+    if (key === 'cut') {
+      const text = composerSelection()
+      if (!text) return
+      if (!(await copyText(text))) {
+        toast('剪切失败,请重试')
+        return
+      }
+      const el = composerEl.value
+      const start = el.selectionStart
+      const end = el.selectionEnd
+      state.draftText = el.value.slice(0, start) + el.value.slice(end)
+      await nextTick()
+      try {
+        el.setSelectionRange(start, start)
+      } catch {
+        /* 忽略 */
+      }
+      autoGrow()
+      return
+    }
+    if (key === 'copy') {
+      const text = composerSelection()
+      if (text) toast((await copyText(text)) ? '已复制到剪贴板' : '复制失败,请重试')
+      return
+    }
+    if (key === 'paste') {
+      const text = await readClipboard()
+      if (!text) {
+        toast('剪贴板里没有文本')
+        return
+      }
+      await insertIntoComposer(text)
+      return
+    }
+    if (key === 'select-all') {
+      const el = composerEl.value
+      if (el && typeof el.select === 'function') el.select()
+    }
+    return
+  }
+
+  // 对话区（只读）
+  if (key === 'copy') {
+    const selection = window.getSelection()
+    const text = selection ? selection.toString() : ''
+    if (text) toast((await copyText(text)) ? '已复制到剪贴板' : '复制失败,请重试')
+    return
+  }
+  if (key === 'select-all') selectMessages()
 }
 
 function regenerate(idx) {
@@ -935,7 +1163,13 @@ function tokenTitle(msg) {
 
         <!-- 消息列表 -->
         <div v-else class="plugin-chat__scroll-wrap">
-          <div ref="scrollEl" class="plugin-chat__scroll plugin-scroll" @scroll.passive="onScroll">
+          <div
+            ref="scrollEl"
+            class="plugin-chat__scroll plugin-scroll"
+            @scroll.passive="onScroll"
+            @click="onMessagesClick"
+            @contextmenu.prevent="onMessagesContextMenu"
+          >
             <div class="plugin-chat__messages">
             <template v-for="(msg, idx) in messages" :key="`${msg.ts}-${idx}`">
               <!-- 用户:右侧气泡 -->
@@ -1186,6 +1420,7 @@ function tokenTitle(msg) {
             @keydown="onComposerKeydown"
             @input="autoGrow"
             @paste="onComposerPaste"
+            @contextmenu.prevent="onComposerContextMenu"
           />
           <div class="plugin-composer__foot">
             <div class="plugin-composer__left">
@@ -1262,6 +1497,16 @@ function tokenTitle(msg) {
         </div>
       </template>
     </section>
+
+    <!-- 右键菜单:对话区与输入框共用一套，项按落点区分 -->
+    <TextContextMenu
+      :visible="menuVisible"
+      :x="menuX"
+      :y="menuY"
+      :items="menuItems"
+      @select="onMenuSelect"
+      @close="menuVisible = false"
+    />
   </div>
 </template>
 

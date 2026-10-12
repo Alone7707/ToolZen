@@ -23,17 +23,37 @@ const editingId = ref(null)
 const editingTitle = ref('')
 const confirmRemove = ref(null)
 
+/**
+ * 被折叠起来的分组标签。
+ *
+ * 只活在组件内:折叠是一次「先把旧会话收起来」的临时动作，不该跨重启记成偏好——
+ * 真记下来的话，下次打开插件发现某个日期分组是空着的，用户多半已经忘了自己折过。
+ */
+const collapsedGroups = ref(new Set())
+
+function toggleGroup(label) {
+  // 换一个新 Set 而不是原地改：Set 的增删不触发响应式，模板里那次 has() 不会重算。
+  const next = new Set(collapsedGroups.value)
+  if (next.has(label)) next.delete(label)
+  else next.add(label)
+  collapsedGroups.value = next
+}
+
 // 按日期分组的列表行(分组标题 + 会话项)
 const rows = computed(() => {
   const out = []
   let lastGroup = ''
+  let groupIndex = -1
   for (const session of state.sessions) {
     const group = dateGroupLabel(session.updatedAt)
     if (group !== lastGroup) {
-      out.push({ type: 'group', label: group })
+      out.push({ type: 'group', label: group, count: 0 })
+      groupIndex = out.length - 1
       lastGroup = group
     }
-    out.push({ type: 'item', session })
+    // 折叠起来之后标题上要能看出这组里压着几条。
+    out[groupIndex].count += 1
+    out.push({ type: 'item', session, group })
   }
   return out
 })
@@ -112,10 +132,24 @@ function onRemove(session) {
     <nav class="plugin-sessions__list plugin-scroll">
       <template v-if="rows.length">
         <template v-for="(row, idx) in rows" :key="row.type + ':' + (row.session ? row.session.id : row.label + idx)">
-          <div v-if="row.type === 'group'" class="plugin-sessions__group">{{ row.label }}</div>
+          <button
+            v-if="row.type === 'group'"
+            type="button"
+            class="plugin-sessions__group"
+            :class="{ collapsed: collapsedGroups.has(row.label) }"
+            :title="collapsedGroups.has(row.label) ? '展开该分组' : '折叠该分组'"
+            @click="toggleGroup(row.label)"
+          >
+            <svg class="plugin-sessions__group-caret" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                 stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M6 9l6 6 6-6" />
+            </svg>
+            <span class="plugin-sessions__group-label">{{ row.label }}</span>
+            <span v-if="collapsedGroups.has(row.label)" class="plugin-sessions__group-count">{{ row.count }}</span>
+          </button>
 
           <div
-            v-else
+            v-else-if="!collapsedGroups.has(row.group)"
             class="plugin-session"
             :class="{
               active: row.session.id === state.activeId,
@@ -300,10 +334,49 @@ function onRemove(session) {
   overflow-y: auto;
   padding: 0 10px 10px;
 }
+/* 分组头做成可点的折叠开关：整行都是热区，别只让那枚小箭头可点。 */
 .plugin-sessions__group {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
   padding: 10px 8px 4px;
   color: var(--tz-text-3);
   font-size: 12px;
+  text-align: left;
+  background: transparent;
+  cursor: pointer;
+  border-radius: 6px;
+}
+.plugin-sessions__group:hover {
+  color: var(--tz-text-2);
+}
+.plugin-sessions__group-caret {
+  width: 11px;
+  height: 11px;
+  flex: none;
+  transition: transform 0.15s;
+}
+/* 折叠时箭头转向右侧，一眼看出这组是收着的。 */
+.plugin-sessions__group.collapsed .plugin-sessions__group-caret {
+  transform: rotate(-90deg);
+}
+.plugin-sessions__group-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 折起来之后在标题右侧标出压了多少条，省得为了看一眼数量又展开。 */
+.plugin-sessions__group-count {
+  flex: none;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--tz-panel-2);
+  color: var(--tz-text-3);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
 }
 .plugin-session {
   display: flex;
