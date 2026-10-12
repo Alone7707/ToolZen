@@ -1,7 +1,7 @@
 // 内置工具:让模型能主动去取外部信息,而不是只会回一句「我看不到链接」。
 //
-// 为什么放在插件里而不是服务端:这些工具要用的东西(宿主代发的网络通道、系统剪贴板、
-// 本机时间)都在客户端这一侧,服务端拿不到。模型只负责说「我要调哪个工具、参数是什么」,
+// 为什么放在插件里而不是服务端:这些工具要用的东西(宿主代发的网络通道、文件读取桥、
+// 插件自己的存储)都在客户端这一侧,服务端拿不到。模型只负责说「我要调哪个工具、参数是什么」,
 // 真正干活的是这里。
 //
 // 一条工具调用在会话里的形状(挂在 assistant 消息的 toolCalls 上):
@@ -12,6 +12,7 @@
 // 让模型知道「这个地址打不开」比让整轮对话崩掉有用得多。
 
 import { requestViaHost } from './providers'
+import { loadValue, saveValue, canPersist } from './storage'
 
 /** 抓取网页时的等待上限。 */
 const FETCH_TIMEOUT_MS = 20000
@@ -23,11 +24,19 @@ const FETCH_MAX_BYTES = 2 * 1024 * 1024
 const FETCH_DEFAULT_CHARS = 6000
 const FETCH_MAX_CHARS = 20000
 
-/** 剪贴板回给模型的长度上限。 */
-const CLIPBOARD_MAX_CHARS = 20000
-
 /** 一个工具最多跑多久,超时就当作失败回报。 */
 const TOOL_TIMEOUT_MS = 30000
+
+/** 搜索结果默认条数与上限。 */
+const SEARCH_DEFAULT_RESULTS = 8
+const SEARCH_MAX_RESULTS = 20
+
+/** 文档转出的 Markdown 回给模型的长度上限(字符)。 */
+const DOCUMENT_MAX_CHARS = 30000
+
+/** 记忆条数与单条长度的上限,防止它被当成日志用。 */
+const MEMORY_MAX_ITEMS = 200
+const MEMORY_MAX_CHARS = 500
 
 /**
  * 内置工具清单,OpenAI 的 function 格式。
@@ -42,7 +51,8 @@ export const TOOL_DEFINITIONS = [
     icon: '🌐',
     description:
       '读取一个网页或文档链接的内容,返回页面标题与正文纯文本。当用户给出 URL、或需要查看某个在线文档/接口返回时使用。' +
-      '只支持 http/https;返回的是抽取后的正文,HTML 标签与脚本已被去掉。',
+      '只支持 http/https;返回的是抽取后的正文,HTML 标签与脚本已被去掉。' +
+      '要「搜索」而不是读某个已知地址时,用 web_search。',
     parameters: {
       type: 'object',
       properties: {
@@ -56,183 +66,66 @@ export const TOOL_DEFINITIONS = [
     }
   },
   {
-    name: 'get_current_time',
-    label: '当前时间',
-    icon: '🕒',
-    description: '获取当前日期与时间。用户问「今天几号」「现在几点」「距离某天还有多久」时使用,不要凭记忆猜。',
+    name: 'web_search',
+    label: '网页搜索',
+    icon: '🔍',
+    description:
+      '在互联网上搜索,返回若干条结果的标题、网址与摘要。' +
+      '当用户问的是「现在/最新」的信息、或你手上没有相应知识、或需要找某个资料的确切出处时使用——' +
+      '不要凭记忆编造网址。拿到结果后若要看某条详情,再用 fetch_url 读它。',
     parameters: {
       type: 'object',
       properties: {
-        timezone: {
-          type: 'string',
-          description: 'IANA 时区名,例如 Asia/Shanghai、UTC、America/New_York。不填用本机时区。'
+        query: { type: 'string', description: '搜索关键词,用自然语言或关键词都可以' },
+        max_results: {
+          type: 'integer',
+          description: `返回多少条结果,默认 ${SEARCH_DEFAULT_RESULTS},上限 ${SEARCH_MAX_RESULTS}`
         }
       },
-      required: []
+      required: ['query']
     }
   },
   {
-    name: 'calculate',
-    label: '计算器',
-    icon: '🧮',
+    name: 'read_document',
+    label: '读取文档',
+    icon: '📄',
     description:
-      '精确计算一个数学表达式,支持 + - * / % ^ 与括号,以及 sqrt/abs/round/floor/ceil/min/max/pow/log/ln/exp/sin/cos/tan 等函数和 pi/e 常量。' +
-      '涉及多位数的四则运算时用它,不要心算。',
+      '读取本机的一个文档并转成 Markdown 文本,支持 PDF、Word(docx)、PowerPoint(pptx)、Excel(xlsx/xls/ods)、' +
+      'OpenDocument(odt/odp)、EPUB、CSV、RTF 与纯文本类。' +
+      '用户给出本地文件路径、或需要分析某个文档内容时使用。**只读,不会改动原文件**。' +
+      '(老的 .doc/.ppt 二进制格式不支持,遇到时如实说明并建议另存为新格式。)',
     parameters: {
       type: 'object',
       properties: {
-        expression: { type: 'string', description: '要计算的表达式,例如 (1+2.5)*3^2 或 sqrt(144)+log(1000)' }
-      },
-      required: ['expression']
-    }
-  },
-  {
-    name: 'read_clipboard',
-    label: '读剪贴板',
-    icon: '📋',
-    description: '读取用户系统剪贴板里的纯文本。用户说「看看我复制的内容」「分析一下我刚复制的这段」时使用。',
-    parameters: {
-      type: 'object',
-      properties: {},
-      required: []
-    }
-  },
-  {
-    name: 'encode_text',
-    label: '编解码',
-    icon: '🔤',
-    description:
-      '对文本做编码或解码,支持 base64 / url / html / unicode 四种。' +
-      '遇到一串 Base64、被百分号转义的网址、&amp;#xxx; 形式的 HTML 实体或 \\uXXXX 转义时用它还原,不要自己逐字推。',
-    parameters: {
-      type: 'object',
-      properties: {
-        mode: {
-          type: 'string',
-          enum: [
-            'base64_encode',
-            'base64_decode',
-            'url_encode',
-            'url_decode',
-            'html_encode',
-            'html_decode',
-            'unicode_encode',
-            'unicode_decode'
-          ],
-          description: '做哪一种:base64 / url / html / unicode 各带 _encode 与 _decode 两个方向'
-        },
-        text: { type: 'string', description: '要处理的原文' }
-      },
-      required: ['mode', 'text']
-    }
-  },
-  {
-    name: 'hash_text',
-    label: '哈希',
-    icon: '#️⃣',
-    description:
-      '计算一段文本的哈希值,返回十六进制字符串,支持 md5 / sha1 / sha224 / sha256 / sha384 / sha512。' +
-      '比对摘要、校验和时使用,不要凭记忆写出一串哈希。',
-    parameters: {
-      type: 'object',
-      properties: {
-        text: { type: 'string', description: '要计算哈希的原文' },
-        algorithm: {
-          type: 'string',
-          enum: ['md5', 'sha1', 'sha224', 'sha256', 'sha384', 'sha512'],
-          description: '哈希算法,默认 sha256'
+        path: { type: 'string', description: '文档的绝对路径,例如 C:\\Users\\me\\报告.pdf 或 /home/me/a.docx' },
+        max_chars: {
+          type: 'integer',
+          description: `最多返回多少个字符,默认 ${DOCUMENT_MAX_CHARS},超长文档会被截断`
         }
       },
-      required: ['text']
+      required: ['path']
     }
   },
   {
-    name: 'format_json',
-    label: 'JSON 工具',
-    icon: '🧩',
+    name: 'memory',
+    label: '记忆',
+    icon: '🧠',
     description:
-      '校验、格式化或压缩一段 JSON。格式化会按缩进重排并保留字段原有顺序;' +
-      '语法出错时会指出出错的行列,便于定位。用户贴来一段接口返回、配置或日志时使用。',
+      '跨对话保存与读取稳定的事实、用户偏好与技术决策,例如「用户用 pnpm 而不是 npm」「这个项目部署在阿里云」。' +
+      '用户说「记住…」「以后都…」时用 save;回答前若可能有相关约定,用 list 或 recall 先查一遍。' +
+      '只存长期有用且不敏感的信息,不要存一次性的临时内容、密码或密钥。',
     parameters: {
       type: 'object',
       properties: {
-        text: { type: 'string', description: 'JSON 文本' },
-        mode: {
+        action: {
           type: 'string',
-          enum: ['format', 'minify', 'validate'],
-          description: 'format 缩进美化(默认)、minify 压成一行、validate 只校验不改动'
+          enum: ['save', 'list', 'recall', 'forget'],
+          description: 'save 保存一条、list 列出全部、recall 按关键词查找、forget 按关键词删除'
         },
-        indent: { type: 'integer', description: '缩进空格数,默认 2,范围 0-8' }
+        content: { type: 'string', description: 'save 时要记住的内容;尽量写成一句完整、独立的话' },
+        keyword: { type: 'string', description: 'recall / forget 时的关键词' }
       },
-      required: ['text']
-    }
-  },
-  {
-    name: 'convert_timestamp',
-    label: '时间戳转换',
-    icon: '⏱',
-    description:
-      '在 Unix 时间戳与日期时间之间互转。给数字会按秒或毫秒自动识别并换算成日期,同时给出 UTC 与本机时间;' +
-      '给日期时间字符串则反过来算出时间戳。用户问「这个时间戳是什么时候」「某时刻的时间戳是多少」时使用。',
-    parameters: {
-      type: 'object',
-      properties: {
-        value: {
-          type: 'string',
-          description: '时间戳(如 1700000000 或 1700000000000)或日期时间字符串(如 2024-01-01 08:00:00)'
-        },
-        timezone: {
-          type: 'string',
-          description: '按哪个时区解释与输出,IANA 名,如 Asia/Shanghai;不填用本机时区'
-        }
-      },
-      required: ['value']
-    }
-  },
-  {
-    name: 'generate_uuid',
-    label: '随机标识',
-    icon: '🎲',
-    description:
-      '生成 UUID(v4)或指定长度的随机字符串。需要造测试数据、占位 ID、随机串时使用——' +
-      '不要凭想象编一个,那样既不唯一也不随机。',
-    parameters: {
-      type: 'object',
-      properties: {
-        count: { type: 'integer', description: '生成几个,默认 1,上限 50' },
-        kind: {
-          type: 'string',
-          enum: ['uuid', 'hex', 'alnum'],
-          description: 'uuid 为标准 UUID v4(默认);hex 为十六进制随机串;alnum 为字母数字随机串'
-        },
-        length: { type: 'integer', description: 'kind 为 hex / alnum 时的长度,默认 32,范围 4-256' }
-      },
-      required: []
-    }
-  },
-  {
-    name: 'text_lines',
-    label: '行处理',
-    icon: '📑',
-    description:
-      '按行处理文本:去重、排序、去空行、修剪首尾空白、倒序、加行号,并给出字符/单词/行数统计。' +
-      '清理清单、日志、导出的列表时使用。',
-    parameters: {
-      type: 'object',
-      properties: {
-        text: { type: 'string', description: '要处理的文本' },
-        operations: {
-          type: 'array',
-          items: {
-            type: 'string',
-            enum: ['trim', 'dedupe', 'sort', 'sort-desc', 'remove-empty', 'reverse', 'number']
-          },
-          description:
-            '按给定顺序依次执行:trim 去每行首尾空白、dedupe 去重(保留首次出现)、sort 升序、sort-desc 降序、' +
-            'remove-empty 去掉空行、reverse 倒序、number 加行号'
-        }
-      },
-      required: ['text']
+      required: ['action']
     }
   }
 ]
@@ -541,605 +434,656 @@ async function runFetchUrl(args, signal) {
   }
 }
 
-/** get_current_time 的实现。 */
-function runCurrentTime(args) {
-  const timezone = String(args.timezone || '').trim()
-  const now = new Date()
-  const local = {
-    iso: now.toISOString(),
-    date: `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`,
-    time: `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`,
-    weekday: ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][now.getDay()],
-    offsetMinutes: -now.getTimezoneOffset()
-  }
-  const lines = [
-    `本机时间:${local.date} ${local.time} ${local.weekday}(UTC${local.offsetMinutes >= 0 ? '+' : '-'}${String(Math.floor(Math.abs(local.offsetMinutes) / 60)).padStart(2, '0')}:${String(Math.abs(local.offsetMinutes) % 60).padStart(2, '0')})`,
-    `UTC 时间:${local.iso}`
-  ]
-  if (timezone) {
-    try {
-      const formatted = new Intl.DateTimeFormat('zh-CN', {
-        timeZone: timezone,
-        dateStyle: 'full',
-        timeStyle: 'medium'
-      }).format(now)
-      lines.push(`${timezone} 时间:${formatted}`)
-    } catch {
-      lines.push(`时区「${timezone}」无法识别,只给出上面两条。`)
-    }
-  }
-  return { ok: true, text: lines.join('\n') }
-}
+// ---------------- 网页搜索 ----------------
 
-// ---------------- 表达式求值(计算器) ----------------
-// 自己写一遍而不是用 eval:模型给的表达式直接 eval 等于把执行权交出去,
-// 而且 Function 构造在不少环境里会被 CSP 拦掉。
-
-const CALC_FUNCTIONS = {
-  sqrt: Math.sqrt,
-  abs: Math.abs,
-  round: Math.round,
-  floor: Math.floor,
-  ceil: Math.ceil,
-  trunc: Math.trunc,
-  sign: Math.sign,
-  exp: Math.exp,
-  ln: Math.log,
-  log: Math.log10,
-  log2: Math.log2,
-  sin: Math.sin,
-  cos: Math.cos,
-  tan: Math.tan,
-  asin: Math.asin,
-  acos: Math.acos,
-  atan: Math.atan,
-  min: Math.min,
-  max: Math.max,
-  pow: Math.pow,
-  hypot: Math.hypot
-}
-
-const CALC_CONSTANTS = { pi: Math.PI, e: Math.E }
-
-/** 把表达式切成记号。 */
-function tokenizeExpression(source) {
-  const tokens = []
-  let index = 0
-  const text = String(source || '')
-  while (index < text.length) {
-    const char = text[index]
-    if (/\s/.test(char)) {
-      index += 1
-      continue
-    }
-    if (/[0-9.]/.test(char)) {
-      let literal = ''
-      while (index < text.length && /[0-9._]/.test(text[index])) {
-        literal += text[index]
-        index += 1
-      }
-      // 科学计数法:1e3 / 2.5E-2
-      if (index < text.length && /[eE]/.test(text[index]) && /[0-9+\-]/.test(text[index + 1] || '')) {
-        literal += text[index]
-        index += 1
-        if (/[+\-]/.test(text[index] || '')) {
-          literal += text[index]
-          index += 1
-        }
-        while (index < text.length && /[0-9]/.test(text[index])) {
-          literal += text[index]
-          index += 1
-        }
-      }
-      const value = Number(literal.replace(/_/g, ''))
-      if (!Number.isFinite(value)) throw new Error(`无法识别的数字「${literal}」`)
-      tokens.push({ type: 'number', value })
-      continue
-    }
-    if (/[a-zA-Z_]/.test(char)) {
-      let name = ''
-      while (index < text.length && /[a-zA-Z0-9_]/.test(text[index])) {
-        name += text[index]
-        index += 1
-      }
-      tokens.push({ type: 'name', value: name.toLowerCase() })
-      continue
-    }
-    if ('+-*/%^(),'.includes(char)) {
-      tokens.push({ type: 'op', value: char })
-      index += 1
-      continue
-    }
-    throw new Error(`表达式里有不认识的字符「${char}」`)
-  }
-  return tokens
-}
-
-/** 递归下降求值:expr → term → unary → power → primary。 */
-function evaluateTokens(tokens) {
-  let position = 0
-  const peek = () => tokens[position] || null
-  const eat = (value) => {
-    const token = peek()
-    if (!token || token.value !== value) throw new Error(`表达式在「${value}」处不完整`)
-    position += 1
-    return token
-  }
-
-  function parseExpression() {
-    let left = parseTerm()
-    for (;;) {
-      const token = peek()
-      if (!token || (token.value !== '+' && token.value !== '-')) return left
-      position += 1
-      const right = parseTerm()
-      left = token.value === '+' ? left + right : left - right
-    }
-  }
-
-  function parseTerm() {
-    let left = parseUnary()
-    for (;;) {
-      const token = peek()
-      if (!token || (token.value !== '*' && token.value !== '/' && token.value !== '%')) return left
-      position += 1
-      const right = parseUnary()
-      if (token.value === '*') left *= right
-      else if (token.value === '/') left /= right
-      else left %= right
-    }
-  }
-
-  function parseUnary() {
-    const token = peek()
-    if (token && token.type === 'op' && (token.value === '-' || token.value === '+')) {
-      position += 1
-      const value = parseUnary()
-      return token.value === '-' ? -value : value
-    }
-    return parsePower()
-  }
-
-  function parsePower() {
-    const base = parsePrimary()
-    const token = peek()
-    if (token && token.value === '^') {
-      position += 1
-      // 右结合,且指数允许再带一元负号:2^-1
-      return Math.pow(base, parseUnary())
-    }
-    return base
-  }
-
-  function parsePrimary() {
-    const token = peek()
-    if (!token) throw new Error('表达式不完整')
-    if (token.type === 'number') {
-      position += 1
-      return token.value
-    }
-    if (token.value === '(') {
-      position += 1
-      const value = parseExpression()
-      eat(')')
-      return value
-    }
-    if (token.type === 'name') {
-      position += 1
-      const name = token.value
-      if (peek() && peek().value === '(') {
-        position += 1
-        const callArgs = []
-        if (peek() && peek().value !== ')') {
-          callArgs.push(parseExpression())
-          while (peek() && peek().value === ',') {
-            position += 1
-            callArgs.push(parseExpression())
-          }
-        }
-        eat(')')
-        const fn = CALC_FUNCTIONS[name]
-        if (!fn) throw new Error(`不支持的函数「${name}」`)
-        return fn(...callArgs)
-      }
-      if (name in CALC_CONSTANTS) return CALC_CONSTANTS[name]
-      throw new Error(`不认识的名称「${name}」`)
-    }
-    throw new Error(`表达式在「${token.value}」处不完整`)
-  }
-
-  const result = parseExpression()
-  if (position !== tokens.length) throw new Error('表达式里有无法解析的多余内容')
-  return result
-}
-
-/** calculate 的实现。 */
-function runCalculate(args) {
-  const expression = String(args.expression || '').trim()
-  if (!expression) return { ok: false, text: '没有给出要计算的表达式。' }
-  if (expression.length > 500) return { ok: false, text: '表达式过长。' }
+/**
+ * 把 DuckDuckGo 的跳转链接还原成真实地址。
+ *
+ * 结果页里的 href 都是 `//duckduckgo.com/l/?uddg=<编码后的真实地址>&rut=...` 这种形式,
+ * 直接把它交给模型等于给了个还得再跳一次的中间地址。uddg 参数就是真实地址,
+ * 解一次 URL 编码即可;解不出来(比如是站内广告位)就原样返回。
+ */
+function unwrapDuckDuckGoLink(href) {
+  const raw = String(href || '').trim()
+  if (!raw) return ''
+  // 协议相对地址补上 https。
+  const absolute = raw.startsWith('//') ? `https:${raw}` : raw
   try {
-    const value = evaluateTokens(tokenizeExpression(expression))
-    if (!Number.isFinite(value)) {
-      return { ok: false, text: `「${expression}」算不出有限结果(除以零或溢出)。` }
-    }
-    // 浮点误差很常见(0.1+0.2),按有效数字收一下再回报。
-    const pretty = Number.isInteger(value) ? String(value) : String(Number(value.toPrecision(12)))
-    return { ok: true, text: `${expression} = ${pretty}` }
-  } catch (error) {
-    return { ok: false, text: `计算失败:${error && error.message ? error.message : String(error)}` }
+    const parsed = new URL(absolute)
+    const target = parsed.searchParams.get('uddg')
+    if (target) return target
+  } catch {
+    /* 不是合法 URL,原样交回去 */
   }
+  return absolute
 }
 
-/** read_clipboard 的实现。 */
-async function runReadClipboard(_args, _signal, context) {
-  const api = context && context.api
-  if (!api || typeof api.readClipboardText !== 'function') {
-    return { ok: false, text: '当前环境读不到系统剪贴板。' }
-  }
-  try {
-    const text = String((await api.readClipboardText()) || '')
-    if (!text.trim()) return { ok: false, text: '剪贴板里没有文本内容(可能是空的,或只有图片/文件)。' }
-    const clipped = text.length > CLIPBOARD_MAX_CHARS
-    return {
-      ok: true,
-      text: clipped
-        ? `${text.slice(0, CLIPBOARD_MAX_CHARS)}\n\n[内容过长,已截断到 ${CLIPBOARD_MAX_CHARS} 字符]`
-        : text
-    }
-  } catch (error) {
-    return { ok: false, text: `读取剪贴板失败:${error && error.message ? error.message : String(error)}` }
-  }
-}
-
-// ---------------- 编解码 ----------------
-
-/** 文本回给模型的长度上限,防止一份大文件把上下文挤爆。 */
-const TRANSFORM_MAX_CHARS = 20000
-
-/** 截断一段要回给模型的文本,并在尾部如实说明。 */
-function clipForModel(text, limit = TRANSFORM_MAX_CHARS) {
-  const value = String(text ?? '')
-  if (value.length <= limit) return value
-  return `${value.slice(0, limit)}\n\n[内容过长,已截断到 ${limit} 字符]`
+/** 从一段 HTML 里取某个 class 的第一个匹配内容。 */
+function firstMatch(html, regex) {
+  const match = regex.exec(html)
+  return match ? match[1] : ''
 }
 
 /**
- * URL 编码。
+ * 解析 DuckDuckGo 的 HTML 结果页。
  *
- * 用 encodeURIComponent 而不是 encodeURI:这里处理的是一段「值」,分隔符该一并转义;
- * 空格转成 %20 而不是 +,因为 + 只在表单编码里代表空格,放在路径或查询值里是字面量加号,
- * 还原时容易出错。
+ * 结构是稳定的三段:每条结果一个 <div class="result">,里面 result__a 是标题链接、
+ * result__snippet 是摘要。这里按结果块切分后再取,避免跨结果串味。
+ * 页面改版时这里会取不到东西——那时如实回报「没有解析到结果」,而不是编几条出来。
  */
-function urlEncode(text) {
-  return encodeURIComponent(String(text ?? ''))
+export function parseDuckDuckGoResults(html, limit) {
+  const source = String(html || '')
+  const results = []
+  // 按 result__a 出现的位置切块:每块从当前标题起、到下一个标题前为止。
+  const titleRe = /<a\b[^>]*class="[^"]*result__a[^"]*"[^>]*href="([^"]*)"[^>]*>([\s\S]*?)<\/a>/gi
+  const blocks = []
+  let match
+  while ((match = titleRe.exec(source)) !== null) {
+    blocks.push({ href: match[1], titleHtml: match[2], start: match.index })
+  }
+  for (let i = 0; i < blocks.length && results.length < limit; i += 1) {
+    const block = blocks[i]
+    const end = i + 1 < blocks.length ? blocks[i + 1].start : source.length
+    const segment = source.slice(block.start, end)
+    const snippet = firstMatch(segment, /class="[^"]*result__snippet[^"]*"[^>]*>([\s\S]*?)<\/a>/i)
+    const url = unwrapDuckDuckGoLink(decodeEntities(block.href))
+    const title = htmlToText(decodeEntities(block.titleHtml)).replace(/\s+/g, ' ').trim()
+    if (!title && !url) continue
+    results.push({
+      title: title || '(无标题)',
+      url,
+      snippet: htmlToText(decodeEntities(snippet)).replace(/\s+/g, ' ').trim()
+    })
+  }
+  return results
 }
 
-/** URL 解码;非法百分号序列会抛错,交给调用方报给模型。 */
-function urlDecode(text) {
-  return decodeURIComponent(String(text ?? ''))
+/** web_search 的实现:抓 DuckDuckGo 的结果页。 */
+async function runWebSearch(args, signal) {
+  const query = String(args.query || '').trim()
+  if (!query) return { ok: false, text: '没有给出搜索关键词。' }
+  const requested = Number(args.max_results)
+  const limit = Number.isFinite(requested) && requested > 0
+    ? Math.min(Math.floor(requested), SEARCH_MAX_RESULTS)
+    : SEARCH_DEFAULT_RESULTS
+
+  const endpoint = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS)
+  const onAbort = () => controller.abort()
+  if (signal) {
+    if (signal.aborted) {
+      clearTimeout(timer)
+      return { ok: false, text: '搜索已取消。' }
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+  }
+  try {
+    const response = await requestViaHost(endpoint, {
+      method: 'GET',
+      headers: {
+        // 不带 UA 会被直接回一个空壳页;Accept-Language 影响结果语言。
+        Accept: 'text/html,application/xhtml+xml',
+        'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36'
+      },
+      signal: controller.signal
+    })
+    if (!response.ok) {
+      return { ok: false, text: `搜索失败:服务返回 HTTP ${response.status}。可以改用 fetch_url 直接读已知网址。` }
+    }
+    const { text: html } = await readCapped(response, FETCH_MAX_BYTES)
+    const results = parseDuckDuckGoResults(html, limit)
+    if (!results.length) {
+      return {
+        ok: false,
+        text:
+          '搜索没有返回可解析的结果。可能是关键词太生僻、触发了搜索服务的频率限制,或结果页结构变了。' +
+          '可以换个说法再搜,或直接用 fetch_url 读已知网址。'
+      }
+    }
+    const lines = results.map((item, index) => {
+      const head = `${index + 1}. ${item.title}`
+      const url = `   ${item.url}`
+      const snippet = item.snippet ? `   ${item.snippet}` : ''
+      return [head, url, snippet].filter(Boolean).join('\n')
+    })
+    return {
+      ok: true,
+      text: `搜索「${query}」得到 ${results.length} 条结果:\n\n${lines.join('\n\n')}\n\n要看某条的正文,用 fetch_url 读它的网址。`
+    }
+  } catch (error) {
+    if (error && error.name === 'AbortError') return { ok: false, text: '搜索超时或被取消。' }
+    const message = error && error.message ? error.message : String(error)
+    return { ok: false, text: `搜索失败:${message}` }
+  } finally {
+    clearTimeout(timer)
+    if (signal) signal.removeEventListener('abort', onAbort)
+  }
 }
 
-/** HTML 实体编码:只转义会改变结构的五个字符,其余原样保留。 */
-const ESCAPES_FOR_HTML = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }
+// ---------------- 文档转 Markdown ----------------
 
-function htmlEncode(text) {
-  return String(text ?? '').replace(/[&<>"']/g, (c) => ESCAPES_FOR_HTML[c])
+/** 按扩展名判断文档类型;认不出时按二进制处理。 */
+function documentKind(path) {
+  const name = String(path || '').toLowerCase()
+  const match = /\.([a-z0-9]+)$/.exec(name)
+  const ext = match ? match[1] : ''
+  if (ext === 'pdf') return 'pdf'
+  if (ext === 'docx') return 'docx'
+  if (ext === 'xlsx' || ext === 'xls' || ext === 'ods') return 'sheet'
+  if (ext === 'pptx') return 'pptx'
+  if (ext === 'odp') return 'slides'
+  if (ext === 'csv' || ext === 'tsv') return 'csv'
+  if (ext === 'rtf') return 'rtf'
+  if (ext === 'epub') return 'epub'
+  if (ext === 'odt') return 'odt'
+  if (ext === 'txt' || ext === 'md' || ext === 'markdown' || ext === 'json' || ext === 'log') return 'text'
+  return ''
 }
 
-/** HTML 实体解码,复用抓网页那套(支持命名实体与数字实体)。 */
-function htmlDecode(text) {
-  return decodeEntities(text)
+/** 把字节读成一个 UTF-8 字符串。 */
+function bytesToText(buffer) {
+  return new TextDecoder('utf-8').decode(new Uint8Array(buffer))
 }
 
-/** 把非 ASCII 字符转成 \uXXXX;ASCII 原样保留。 */
-function unicodeEncode(text) {
-  let out = ''
-  for (const char of String(text ?? '')) {
-    const code = char.codePointAt(0)
-    if (code < 0x80) {
-      out += char
-    } else if (code > 0xffff) {
-      // 辅助平面要写成代理对,单个 \u{...} 不是所有语言都认。
-      const high = Math.floor((code - 0x10000) / 0x400) + 0xd800
-      const low = ((code - 0x10000) % 0x400) + 0xdc00
-      out += `\\u${high.toString(16).padStart(4, '0')}\\u${low.toString(16).padStart(4, '0')}`
-    } else {
-      out += `\\u${code.toString(16).padStart(4, '0')}`
+/**
+ * 从宿主桥里取「读文件内容」与「登记授权」两个方法。
+ *
+ * 内置插件拿到的是原始的 window.toolzen（扁平方法 fileGrant / readFileContent），
+ * 远程插件拿到的是 pluginApi 封装过的 api.file.grant / api.file.read（嵌套对象）。
+ * 这个插件两种形态都可能跑（同一份代码既作内置、也能被当远程插件加载），所以两处都要认。
+ */
+function resolveFileBridge(api) {
+  if (!api) return null
+  const grant = typeof api.fileGrant === 'function'
+    ? (paths) => api.fileGrant(paths)
+    : api.file && typeof api.file.grant === 'function'
+      ? (paths) => api.file.grant(paths)
+      : null
+  const read = typeof api.readFileContent === 'function'
+    ? (request) => api.readFileContent(request)
+    : api.file && typeof api.file.read === 'function'
+      ? (request) => api.file.read(request)
+      : null
+  if (!read) return null
+  return { grant, read }
+}
+
+/**
+ * 完整读一个文件。
+ *
+ * 单次读取有上限,所以按 size/eof 循环读满。返回拼好的 ArrayBuffer——
+ * PDF 这类解析器要整份字节,不能只给一段。
+ */
+async function readWholeFile(bridge, path) {
+  const chunks = []
+  let offset = 0
+  let size = 0
+  for (;;) {
+    const chunk = await bridge.read({ path, offset, length: 8 * 1024 * 1024 })
+    if (!chunk || !chunk.ok) {
+      return { ok: false, message: (chunk && chunk.message) || '读取失败', code: chunk && chunk.code }
+    }
+    if (typeof chunk.size === 'number') size = chunk.size
+    const data = chunk.data
+    if (data && data.byteLength) {
+      chunks.push(new Uint8Array(data))
+      offset += data.byteLength
+    }
+    if (chunk.eof) break
+    // 没到末尾又没读到字节:防死循环。
+    if (!data || !data.byteLength) break
+  }
+  const total = chunks.reduce((sum, item) => sum + item.byteLength, 0)
+  const merged = new Uint8Array(total)
+  let cursor = 0
+  for (const item of chunks) {
+    merged.set(item, cursor)
+    cursor += item.byteLength
+  }
+  return { ok: true, buffer: merged.buffer, size: size || total }
+}
+
+/**
+ * PDF → 文本。逐页抽取,页间用标题隔开,便于模型定位。
+ *
+ * worker 必须在解析之前指好:pdfjs 默认会去猜一个 worker 地址,猜不到就抛
+ * 「No GlobalWorkerOptions.workerSrc specified」。这里用 `?url` 让打包器把 worker 文件
+ * 一并产出并给出真实地址——比手写路径可靠,换打包布局也不会失效。
+ */
+let pdfWorkerReady = null
+async function ensurePdfWorker(pdfjs) {
+  if (pdfWorkerReady) return pdfWorkerReady
+  pdfWorkerReady = (async () => {
+    try {
+      const workerUrl = (await import('pdfjs-dist/legacy/build/pdf.worker.min.mjs?url')).default
+      pdfjs.GlobalWorkerOptions.workerSrc = workerUrl
+    } catch {
+      // 拿不到 worker 就退回在主线程里跑:慢一些,但能用。
+      pdfjs.GlobalWorkerOptions.workerSrc = ''
+    }
+  })()
+  return pdfWorkerReady
+}
+
+async function documentFromPdf(buffer) {
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs')
+  await ensurePdfWorker(pdfjs)
+  const doc = await pdfjs.getDocument({
+    data: new Uint8Array(buffer),
+    // 文档是用户本机的文件,不是远程内容;关掉 eval 相关的动态求值更稳妥。
+    isEvalSupported: false
+  }).promise
+  const parts = []
+  for (let pageNo = 1; pageNo <= doc.numPages; pageNo += 1) {
+    const page = await doc.getPage(pageNo)
+    const content = await page.getTextContent()
+    // 按 item 的 Y 坐标分行:不分组的话整页会挤成一行,表格与列表全糊在一起。
+    const rows = []
+    let currentY = null
+    let currentLine = []
+    for (const item of content.items) {
+      if (!item || typeof item.str !== 'string') continue
+      const y = item.transform ? Math.round(item.transform[5]) : null
+      if (currentY === null || y === null || Math.abs(y - currentY) <= 2) {
+        currentLine.push(item.str)
+        if (y !== null) currentY = y
+      } else {
+        rows.push(currentLine.join(''))
+        currentLine = [item.str]
+        currentY = y
+      }
+    }
+    if (currentLine.length) rows.push(currentLine.join(''))
+    const text = rows.join('\n').replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim()
+    parts.push(`## 第 ${pageNo} 页\n\n${text || '(本页没有可抽取的文字)'}`)
+  }
+  return { text: parts.join('\n\n'), meta: `${doc.numPages} 页` }
+}
+
+/** docx → Markdown。mammoth 直接产出 Markdown,省一层转换。 */
+async function documentFromDocx(buffer) {
+  const mammoth = await import('mammoth')
+  const result = await mammoth.convertToMarkdown({ arrayBuffer: buffer })
+  return { text: String(result.value || ''), meta: '' }
+}
+
+/** 表格(xlsx/xls/ods/csv)→ Markdown 表格。 */
+async function documentFromSheet(buffer, kind, path) {
+  const XLSX = await import('xlsx')
+  const data = new Uint8Array(buffer)
+  // CSV 走 read 更省事;二进制表格走 read(array)。
+  const book = kind === 'csv'
+    ? XLSX.read(bytesToText(buffer), { type: 'string' })
+    : XLSX.read(data, { type: 'array' })
+  const parts = []
+  const names = book.SheetNames || []
+  for (const name of names) {
+    const sheet = book.Sheets[name]
+    if (!sheet) continue
+    // 转成 Markdown 表格;空表就跳过,免得刷一屏表头。
+    const markdown = XLSX.utils.sheet_to_json(sheet, { header: 1, blankrows: false })
+    if (!markdown.length) continue
+    const rows = markdown.slice(0, 200).map((row) => (Array.isArray(row) ? row : []))
+    const header = rows[0].map((cell) => String(cell === undefined || cell === null ? '' : cell))
+    const body = rows.slice(1)
+    const lines = [
+      `### ${name}`,
+      '',
+      `| ${header.map((cell) => cell.replace(/\|/g, '\\|') || ' ').join(' | ')} |`,
+      `| ${header.map(() => '---').join(' | ')} |`
+    ]
+    for (const row of body) {
+      const cells = header.map((_h, index) => {
+        const value = row[index]
+        return String(value === undefined || value === null ? '' : value).replace(/\|/g, '\\|').replace(/\n/g, ' ')
+      })
+      lines.push(`| ${cells.join(' | ')} |`)
+    }
+    if (markdown.length > 200) lines.push('', `(本表共 ${markdown.length} 行,只列出前 200 行)`)
+    parts.push(lines.join('\n'))
+  }
+  return { text: parts.join('\n\n'), meta: `${names.length} 个工作表` }
+}
+
+/** 纯文本类:直接读,不做转换。 */
+function documentFromText(buffer) {
+  return { text: bytesToText(buffer), meta: '' }
+}
+
+// ---- zip 容器类(pptx / odt / odp / epub)----
+//
+// 这几种格式本质上都是 zip 里装若干 XML,只有取文本这件事要做,
+// 没必要为它们各引一个解析库——项目里本来就有 jszip。
+
+/** 从一段 XML 里取所有 <tag> 的纯文本。 */
+function xmlTexts(xml, tag) {
+  const re = new RegExp(`<${tag}\\b[^>]*>([\\s\\S]*?)</${tag}>`, 'gi')
+  const out = []
+  let match
+  while ((match = re.exec(xml)) !== null) out.push(match[1])
+  return out
+}
+
+/** XML 片段 → 纯文本:去标签、解实体、收敛空白。 */
+function xmlToPlain(fragment) {
+  return decodeEntities(String(fragment || '').replace(/<[^>]*>/g, ''))
+    .replace(/[ \t]+/g, ' ')
+    .trim()
+}
+
+/** 顺序读 zip 里的一批条目,返回能读到的文本。 */
+async function readZipEntries(zip, names) {
+  const out = []
+  for (const name of names) {
+    const entry = zip.file(name)
+    if (!entry) continue
+    try {
+      out.push({ name, text: await entry.async('string') })
+    } catch {
+      /* 单个条目读不动就跳过,别让整份文档失败 */
     }
   }
   return out
 }
 
-/** 还原 \uXXXX(含代理对)。 */
-function unicodeDecode(text) {
-  return String(text ?? '')
-    .replace(/\\u\{([0-9a-fA-F]+)\}/g, (_m, hex) => {
-      const code = Number.parseInt(hex, 16)
-      return Number.isFinite(code) && code <= 0x10ffff ? String.fromCodePoint(code) : _m
+/**
+ * 载入 jszip 并打开一份 zip。
+ *
+ * jszip 是 CJS 包，`module.exports` 直接就是构造函数，**没有 .default**；
+ * 但打包器在处理 ESM 互操作时可能把 default 指向它、也可能不指。两种都认，
+ * 否则会拿到 undefined 再报一句莫名其妙的 "reading 'loadAsync'"。
+ */
+async function openZip(buffer) {
+  const mod = await import('jszip')
+  const JSZip = mod && typeof mod.default === 'function' ? mod.default : (typeof mod === 'function' ? mod : mod && mod.JSZip)
+  if (typeof JSZip !== 'function') throw new Error('zip 解析器不可用')
+  return JSZip.loadAsync(new Uint8Array(buffer))
+}
+
+/** pptx → Markdown：按幻灯片顺序取每页的文字。 */
+async function documentFromPptx(buffer) {
+  const zip = await openZip(buffer)
+  // 幻灯片文件名形如 ppt/slides/slide1.xml,按数字排序才是真实页序
+  // (字典序会把 slide10 排到 slide2 前面)。
+  const slideNames = Object.keys(zip.files)
+    .filter((name) => /^ppt\/slides\/slide\d+\.xml$/.test(name))
+    .sort((a, b) => {
+      const na = Number(/(\d+)/.exec(a)?.[1] || 0)
+      const nb = Number(/(\d+)/.exec(b)?.[1] || 0)
+      return na - nb
     })
-    .replace(/\\u([0-9a-fA-F]{4})/g, (_m, hex) => String.fromCharCode(Number.parseInt(hex, 16)))
+  if (!slideNames.length) return { text: '', meta: '' }
+  const entries = await readZipEntries(zip, slideNames)
+  const parts = entries.map((entry, index) => {
+    const texts = xmlTexts(entry.text, 'a:t').map(xmlToPlain).filter(Boolean)
+    return `## 第 ${index + 1} 页\n\n${texts.join('\n') || '(本页没有文字)'}`
+  })
+  return { text: parts.join('\n\n'), meta: `${slideNames.length} 页` }
 }
 
-/** base64 编码:先按 UTF-8 转字节再编码,否则中文会直接抛错。 */
-function base64Encode(text) {
-  const bytes = new TextEncoder().encode(String(text ?? ''))
-  let binary = ''
-  for (const byte of bytes) binary += String.fromCharCode(byte)
-  return btoa(binary)
+/** odt / odp → Markdown：OpenDocument 的正文都在 content.xml 里。 */
+async function documentFromOpenDocument(buffer, kind) {
+  const zip = await openZip(buffer)
+  const entry = zip.file('content.xml')
+  if (!entry) return { text: '', meta: '' }
+  const xml = await entry.async('string')
+  // 段落与标题:odt 用 text:p / text:h,odp 用 draw:page 分页。
+  if (kind === 'slides') {
+    const pages = xmlTexts(xml, 'draw:page')
+    const parts = pages.map((page, index) => {
+      const texts = xmlTexts(page, 'text:p').map(xmlToPlain).filter(Boolean)
+      return `## 第 ${index + 1} 页\n\n${texts.join('\n') || '(本页没有文字)'}`
+    })
+    return { text: parts.join('\n\n'), meta: `${pages.length} 页` }
+  }
+  const blocks = []
+  // 标题单独成行,正文按段落。按出现顺序拼,不排序,保留原文结构。
+  const re = /<(text:h|text:p)\b[^>]*>([\s\S]*?)<\/\1>/gi
+  let match
+  while ((match = re.exec(xml)) !== null) {
+    const text = xmlToPlain(match[2])
+    if (!text) continue
+    blocks.push(match[1].toLowerCase() === 'text:h' ? `## ${text}` : text)
+  }
+  return { text: blocks.join('\n\n'), meta: '' }
 }
 
-/** base64 解码:解出来按 UTF-8 解释,中文才不会变成乱码。 */
-function base64Decode(text) {
-  const cleaned = String(text ?? '').replace(/\s+/g, '').replace(/-/g, '+').replace(/_/g, '/')
-  const binary = atob(cleaned)
-  const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0))
-  return new TextDecoder('utf-8').decode(bytes)
+/** epub → Markdown：按 spine 顺序取各章 HTML,转成纯文本。 */
+async function documentFromEpub(buffer) {
+  const zip = await openZip(buffer)
+  // 优先按 OPF 里的 spine 顺序排;取不到就退回文件名排序。
+  const opfName = Object.keys(zip.files).find((name) => /\.opf$/i.test(name))
+  let order = []
+  if (opfName) {
+    const opfEntry = zip.file(opfName)
+    if (opfEntry) {
+      const opf = await opfEntry.async('string')
+      const base = opfName.includes('/') ? opfName.slice(0, opfName.lastIndexOf('/') + 1) : ''
+      order = xmlTexts(opf, 'itemref')
+        .map((frag) => /idref\s*=\s*"([^"]+)"/i.exec(frag)?.[1] || '')
+        .filter(Boolean)
+    }
+  }
+  const htmlNames = Object.keys(zip.files)
+    .filter((name) => /\.(x?html?|htm)$/i.test(name))
+    .sort()
+  // spine 只给了 id,还要从 manifest 找出对应的 href;这里做个简化映射:
+  // 有 spine 就尽量按它排,没有就按文件名顺序。
+  const manifest = {}
+  if (opfName) {
+    const opfEntry = zip.file(opfName)
+    if (opfEntry) {
+      const opf = await opfEntry.async('string')
+      const base = opfName.includes('/') ? opfName.slice(0, opfName.lastIndexOf('/') + 1) : ''
+      for (const item of xmlTexts(opf, 'item')) {
+        const id = /id\s*=\s*"([^"]+)"/i.exec(item)?.[1]
+        const href = /href\s*=\s*"([^"]+)"/i.exec(item)?.[1]
+        if (id && href) manifest[id] = base + href
+      }
+    }
+  }
+  const ordered = order.map((id) => manifest[id]).filter((name) => name && zip.file(name))
+  const targets = ordered.length ? ordered : htmlNames
+  const entries = await readZipEntries(zip, targets)
+  const parts = []
+  for (const entry of entries) {
+    const text = htmlToText(entry.text)
+    if (text) parts.push(text)
+  }
+  return { text: parts.join('\n\n'), meta: `${parts.length} 章` }
 }
 
-/** encode_text 的实现。 */
-function runEncodeText(args) {
-  const mode = String(args.mode || '').trim().toLowerCase()
-  const text = String(args.text ?? '')
-  if (!text) return { ok: false, text: '没有给出要处理的文本。' }
-  const handlers = {
-    base64_encode: base64Encode,
-    base64_decode: base64Decode,
-    url_encode: urlEncode,
-    url_decode: urlDecode,
-    html_encode: htmlEncode,
-    html_decode: htmlDecode,
-    unicode_encode: unicodeEncode,
-    unicode_decode: unicodeDecode
-  }
-  const handler = handlers[mode]
-  if (!handler) {
-    return { ok: false, text: `不支持的编码方式「${mode}」,可选:${Object.keys(handlers).join(' / ')}。` }
-  }
-  try {
-    const result = handler(text)
-    return { ok: true, text: clipForModel(result) }
-  } catch (error) {
-    // 解码失败通常就是输入不是合法的编码串,如实说一句比抛栈有用。
-    return { ok: false, text: `${mode} 处理失败:${error && error.message ? error.message : String(error)}` }
-  }
+/** RTF:剥掉控制字与分组,留下可读文字。 */
+function documentFromRtf(buffer) {
+  const raw = bytesToText(buffer)
+  let text = raw
+    // 十六进制转义 \'xx 按字节还原(这里按 latin1 近似,够读)。
+    .replace(/\\'([0-9a-fA-F]{2})/g, (_m, hex) => String.fromCharCode(Number.parseInt(hex, 16)))
+    // 分组与控制字。
+    .replace(/\\[a-zA-Z]+-?\d* ?/g, ' ')
+    .replace(/[{}]/g, ' ')
+    .replace(/\\\*/g, ' ')
+  text = text.replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim()
+  return { text, meta: '' }
 }
 
-// ---------------- 哈希 ----------------
-
-/** hash_text 的实现。走宿主的 node:crypto,渲染层拿不到同步的哈希。 */
-async function runHashText(args, _signal, context) {
-  const text = String(args.text ?? '')
-  if (!text) return { ok: false, text: '没有给出要计算哈希的文本。' }
-  const algorithm = String(args.algorithm || 'sha256').trim().toLowerCase()
-  const supported = ['md5', 'sha1', 'sha224', 'sha256', 'sha384', 'sha512']
-  if (!supported.includes(algorithm)) {
-    return { ok: false, text: `不支持的哈希算法「${algorithm}」,可选:${supported.join(' / ')}。` }
-  }
+/** read_document 的实现。 */
+async function runReadDocument(args, signal, context) {
+  const path = String(args.path || '').trim()
+  if (!path) return { ok: false, text: '没有给出文档路径。' }
   const api = context && context.api
-  const bridge = api && typeof api.hashText === 'function' ? api : (typeof window !== 'undefined' ? window.toolzen : null)
-  if (!bridge || typeof bridge.hashText !== 'function') {
-    return { ok: false, text: '当前环境拿不到哈希能力。' }
+  const bridge = resolveFileBridge(api)
+  if (!bridge) {
+    return { ok: false, text: '当前环境读不了本机文件。' }
   }
-  try {
-    const digest = String((await bridge.hashText({ algorithm, text })) || '')
-    if (!digest) return { ok: false, text: '哈希计算没有返回结果。' }
-    return { ok: true, text: `${algorithm}(${text.length} 字符) = ${digest}` }
-  } catch (error) {
-    return { ok: false, text: `哈希计算失败:${error && error.message ? error.message : String(error)}` }
-  }
-}
-
-// ---------------- JSON ----------------
-
-/** 把 JSON.parse 的位置换算成行列,便于用户定位。 */
-function jsonErrorPosition(text, error) {
-  const message = String((error && error.message) || '')
-  // 各家引擎的说法不一,但基本都带 "position N"。
-  const match = /position\s+(\d+)/i.exec(message)
-  if (!match) return ''
-  const offset = Number(match[1])
-  if (!Number.isFinite(offset) || offset < 0) return ''
-  const before = text.slice(0, offset)
-  const line = before.split('\n').length
-  const column = offset - before.lastIndexOf('\n')
-  return `(第 ${line} 行第 ${column} 列)`
-}
-
-/** format_json 的实现。 */
-function runFormatJson(args) {
-  const text = String(args.text ?? '')
-  if (!text.trim()) return { ok: false, text: '没有给出 JSON 文本。' }
-  const mode = String(args.mode || 'format').trim().toLowerCase()
-  const requested = Number(args.indent)
-  const indent = Number.isFinite(requested) ? Math.min(Math.max(Math.floor(requested), 0), 8) : 2
-
-  let parsed
-  try {
-    parsed = JSON.parse(text)
-  } catch (error) {
-    const where = jsonErrorPosition(text, error)
-    return { ok: false, text: `JSON 解析失败${where}:${error && error.message ? error.message : String(error)}` }
-  }
-
-  if (mode === 'validate') {
-    const kind = Array.isArray(parsed) ? `数组,${parsed.length} 项` : parsed === null ? 'null' : typeof parsed === 'object' ? `对象,${Object.keys(parsed).length} 个字段` : typeof parsed
-    return { ok: true, text: `JSON 合法:顶层是${kind}。` }
-  }
-  const output = mode === 'minify' ? JSON.stringify(parsed) : JSON.stringify(parsed, null, indent)
-  return { ok: true, text: clipForModel(output) }
-}
-
-// ---------------- 时间戳 ----------------
-
-/** 把 Date 按指定时区格式化成可读串;时区非法时回退本机。 */
-function formatInZone(date, timezone) {
-  if (timezone) {
-    try {
-      return new Intl.DateTimeFormat('zh-CN', {
-        timeZone: timezone,
-        dateStyle: 'full',
-        timeStyle: 'medium'
-      }).format(date)
-    } catch {
-      /* 时区名不合法,走下面的本机格式 */
-    }
-  }
-  const pad = (n) => String(n).padStart(2, '0')
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
-}
-
-/** convert_timestamp 的实现。 */
-function runConvertTimestamp(args) {
-  const raw = String(args.value ?? '').trim()
-  if (!raw) return { ok: false, text: '没有给出要转换的时间戳或日期时间。' }
-  const timezone = String(args.timezone || '').trim()
-
-  // 纯数字(可带正负号)按时间戳处理:10 位附近当秒,13 位附近当毫秒。
-  if (/^-?\d+(\.\d+)?$/.test(raw)) {
-    const numeric = Number(raw)
-    if (!Number.isFinite(numeric)) return { ok: false, text: `「${raw}」不是有效数字。` }
-    // 秒级时间戳约 1e9,毫秒级约 1e12;取中间量级判断,并允许小数秒。
-    const milliseconds = Math.abs(numeric) >= 1e11 ? numeric : numeric * 1000
-    const date = new Date(milliseconds)
-    if (Number.isNaN(date.getTime())) return { ok: false, text: `时间戳「${raw}」超出可表示范围。` }
-    const unit = Math.abs(numeric) >= 1e11 ? '毫秒' : '秒'
+  const kind = documentKind(path)
+  if (!kind) {
     return {
-      ok: true,
-      text: [
-        `输入:${raw}(${unit}级)`,
-        `UTC:${date.toISOString()}`,
-        `本机:${formatInZone(date, '')}`,
-        timezone ? `${timezone}:${formatInZone(date, timezone)}` : ''
-      ].filter(Boolean).join('\n')
+      ok: false,
+      text: `认不出「${path}」的格式。已支持:PDF、docx、pptx、xlsx/xls/ods、odt、odp、epub、rtf、csv、txt/md/json。`
+    }
+  }
+  if (signal && signal.aborted) return { ok: false, text: '已取消。' }
+
+  // 先登记授权:读取只认「用户交出来过的路径」,这一步就是把它交出来。
+  try {
+    if (bridge.grant) await bridge.grant([path])
+  } catch {
+    /* grant 失败就让下面的 read 去报 not-granted,那里的错误信息更准 */
+  }
+
+  let read
+  try {
+    read = await readWholeFile(bridge, path)
+  } catch (error) {
+    return { ok: false, text: `读取失败:${error && error.message ? error.message : String(error)}` }
+  }
+  if (!read.ok) {
+    const hint = read.code === 'not-granted' ? '(该路径不在授权范围内)' : ''
+    return { ok: false, text: `读取失败:${read.message}${hint}` }
+  }
+  if (!read.size) return { ok: false, text: '这个文件是空的。' }
+
+  let converted
+  try {
+    if (kind === 'pdf') converted = await documentFromPdf(read.buffer)
+    else if (kind === 'docx') converted = await documentFromDocx(read.buffer)
+    else if (kind === 'sheet' || kind === 'csv') converted = await documentFromSheet(read.buffer, kind, path)
+    else if (kind === 'text') converted = documentFromText(read.buffer)
+    else if (kind === 'rtf') converted = documentFromRtf(read.buffer)
+    else if (kind === 'pptx') converted = await documentFromPptx(read.buffer)
+    else if (kind === 'odt' || kind === 'slides') converted = await documentFromOpenDocument(read.buffer, kind)
+    else if (kind === 'epub') converted = await documentFromEpub(read.buffer)
+    else {
+      return {
+        ok: false,
+        text: `暂不支持解析 ${kind} 格式(${path})。已支持:PDF、docx、pptx、xlsx/xls/ods、odt、odp、epub、csv、rtf、txt/md/json。`
+      }
+    }
+  } catch (error) {
+    return {
+      ok: false,
+      text: `解析失败:${error && error.message ? error.message : String(error)}。文件可能已损坏,或用了这个解析器不支持的变体。`
     }
   }
 
-  // 非纯数字:当日期时间字符串解析。
-  const parsed = new Date(raw)
-  if (Number.isNaN(parsed.getTime())) {
-    return { ok: false, text: `无法把「${raw}」解析成日期时间。可用形如 2024-01-01 08:00:00 或 2024-01-01T08:00:00Z 的写法。` }
+  const text = String((converted && converted.text) || '').trim()
+  if (!text) {
+    return { ok: false, text: `文件读出来了(${Math.round(read.size / 1024)}KB),但里面没有可抽取的文字——可能是扫描件或纯图片。` }
   }
-  return {
-    ok: true,
-    text: [
-      `输入:${raw}`,
-      `UTC:${parsed.toISOString()}`,
-      `秒级时间戳:${Math.floor(parsed.getTime() / 1000)}`,
-      `毫秒级时间戳:${parsed.getTime()}`,
-      timezone ? `${timezone}:${formatInZone(parsed, timezone)}` : ''
-    ].filter(Boolean).join('\n')
+  const requested = Number(args.max_chars)
+  const limit = Number.isFinite(requested) && requested > 0 ? Math.floor(requested) : DOCUMENT_MAX_CHARS
+  const clipped = text.length > limit
+  const head = [
+    `文件:${path}`,
+    `大小:${Math.round(read.size / 1024)}KB`,
+    converted.meta ? `概况:${converted.meta}` : ''
+  ].filter(Boolean).join('\n')
+  const tail = clipped ? `\n\n[内容过长,已截断到 ${limit} 字符]` : ''
+  return { ok: true, text: `${head}\n\n${clipFor(text, limit)}${tail}` }
+}
+
+/** 按上限裁剪一段文本。 */
+function clipFor(text, limit) {
+  const value = String(text || '')
+  return value.length > limit ? value.slice(0, limit) : value
+}
+
+// ---------------- 记忆 ----------------
+
+/** 记忆的存储键。走 storage.js 那一层,后端由它按宿主能力选。 */
+const MEMORY_KEY = 'chat_memory_v1'
+
+/** 读全部记忆。读坏了就当没有,不要因为一条脏数据让工具整个不可用。 */
+function readMemory() {
+  try {
+    const raw = loadValue(MEMORY_KEY, null)
+    const list = Array.isArray(raw) ? raw : []
+    return list.filter((item) => item && typeof item.content === 'string')
+  } catch {
+    return []
   }
 }
 
-// ---------------- 随机标识 ----------------
-
-/** 取一个密码学安全的随机源;拿不到就退回 Math.random(仅用于造测试数据)。 */
-function randomBytes(length) {
-  const bytes = new Uint8Array(length)
-  const cryptoObj = typeof globalThis !== 'undefined' ? globalThis.crypto : null
-  if (cryptoObj && typeof cryptoObj.getRandomValues === 'function') {
-    cryptoObj.getRandomValues(bytes)
-    return bytes
+/** 写回全部记忆。 */
+function writeMemory(list) {
+  try {
+    return Boolean(saveValue(MEMORY_KEY, list))
+  } catch {
+    return false
   }
-  for (let i = 0; i < length; i += 1) bytes[i] = Math.floor(Math.random() * 256)
-  return bytes
 }
 
-/** 生成一个 UUID v4。 */
-function uuidV4() {
-  const cryptoObj = typeof globalThis !== 'undefined' ? globalThis.crypto : null
-  if (cryptoObj && typeof cryptoObj.randomUUID === 'function') return cryptoObj.randomUUID()
-  const bytes = randomBytes(16)
-  // 版本位与变体位按 RFC 4122 打上。
-  bytes[6] = (bytes[6] & 0x0f) | 0x40
-  bytes[8] = (bytes[8] & 0x3f) | 0x80
-  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+/** 记忆条目的展示行。 */
+function formatMemoryItem(item, index) {
+  const when = item.savedAt ? ` (${String(item.savedAt).slice(0, 10)})` : ''
+  return `${index + 1}. ${item.content}${when}`
 }
 
-const RANDOM_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
+/** memory 的实现。 */
+function runMemory(args) {
+  const action = String(args.action || '').trim().toLowerCase()
+  const list = readMemory()
+  // 能不能写问 storage 那一层:它选中了后端才写得进去(浏览器预览退 localStorage 也算能写)。
+  const canWrite = canPersist()
 
-/** generate_uuid 的实现。 */
-function runGenerateUuid(args) {
-  const requestedCount = Number(args.count)
-  const count = Number.isFinite(requestedCount) ? Math.min(Math.max(Math.floor(requestedCount), 1), 50) : 1
-  const kind = String(args.kind || 'uuid').trim().toLowerCase()
-  const requestedLength = Number(args.length)
-  const length = Number.isFinite(requestedLength) ? Math.min(Math.max(Math.floor(requestedLength), 4), 256) : 32
-
-  const make = () => {
-    if (kind === 'uuid') return uuidV4()
-    if (kind === 'hex') {
-      return Array.from(randomBytes(Math.ceil(length / 2)), (b) => b.toString(16).padStart(2, '0')).join('').slice(0, length)
+  if (action === 'save') {
+    const content = String(args.content || '').trim()
+    if (!content) return { ok: false, text: '没有给出要记住的内容。' }
+    if (!canWrite) return { ok: false, text: '当前环境存不了记忆。' }
+    if (content.length > MEMORY_MAX_CHARS) {
+      return { ok: false, text: `这条太长(${content.length} 字),请压缩到 ${MEMORY_MAX_CHARS} 字以内再存。` }
     }
-    if (kind === 'alnum') {
-      const bytes = randomBytes(length)
-      // 取模会带来极轻微的偏置;这里只用于造测试数据,不追求均匀性。
-      return Array.from(bytes, (b) => RANDOM_ALPHABET[b % RANDOM_ALPHABET.length]).join('')
+    // 同一条内容不重复存;已存在就只刷新时间。
+    const existing = list.find((item) => item.content === content)
+    if (existing) {
+      existing.savedAt = new Date().toISOString()
+      writeMemory(list)
+      return { ok: true, text: `这条已经记过了,共 ${list.length} 条。` }
     }
-    return ''
+    if (list.length >= MEMORY_MAX_ITEMS) {
+      return { ok: false, text: `记忆已经有 ${list.length} 条,到上限了。先用 forget 删掉不再适用的再存。` }
+    }
+    list.push({ content, savedAt: new Date().toISOString() })
+    if (!writeMemory(list)) return { ok: false, text: '写入记忆失败。' }
+    return { ok: true, text: `已记住(共 ${list.length} 条):${content}` }
   }
 
-  if (!make()) {
-    return { ok: false, text: `不支持的类型「${kind}」,可选:uuid / hex / alnum。` }
-  }
-  const list = Array.from({ length: count }, make)
-  return { ok: true, text: list.join('\n') }
-}
-
-// ---------------- 行处理 ----------------
-
-/** text_lines 的实现。 */
-function runTextLines(args) {
-  const text = String(args.text ?? '')
-  if (!text) return { ok: false, text: '没有给出要处理的文本。' }
-  const operations = Array.isArray(args.operations) ? args.operations.map((item) => String(item || '').trim()) : []
-  const supported = ['trim', 'dedupe', 'sort', 'sort-desc', 'remove-empty', 'reverse', 'number']
-
-  let lines = text.split(/\r?\n/)
-  const applied = []
-  // 加行号是最后一道「装饰」,统计词数时要把编号前缀摘掉,否则 1. 2. 会被当成词。
-  let numbering = false
-  for (const operation of operations) {
-    if (!supported.includes(operation)) {
-      return { ok: false, text: `不支持的操作「${operation}」,可选:${supported.join(' / ')}。` }
-    }
-    if (operation === 'trim') lines = lines.map((line) => line.trim())
-    else if (operation === 'remove-empty') lines = lines.filter((line) => line.trim() !== '')
-    else if (operation === 'dedupe') lines = Array.from(new Set(lines))
-    else if (operation === 'sort') lines = [...lines].sort((a, b) => a.localeCompare(b, 'zh'))
-    else if (operation === 'sort-desc') lines = [...lines].sort((a, b) => b.localeCompare(a, 'zh'))
-    else if (operation === 'reverse') lines = [...lines].reverse()
-    else if (operation === 'number') {
-      const width = String(lines.length).length
-      lines = lines.map((line, index) => `${String(index + 1).padStart(width, ' ')}. ${line}`)
-      numbering = true
-    }
-    applied.push(operation)
+  if (action === 'list') {
+    if (!list.length) return { ok: true, text: '目前没有存过任何记忆。' }
+    return { ok: true, text: `共 ${list.length} 条记忆:\n\n${list.map(formatMemoryItem).join('\n')}` }
   }
 
-  const joined = lines.join('\n')
-  // 统计口径:行数与字符数按最终结果(用户看到的就是这个),词数按去掉行号前缀的内容。
-  const counted = numbering ? lines.map((line) => line.replace(/^\s*\d+\.\s?/, '')) : lines
-  const nonEmpty = counted.filter((line) => line.trim() !== '')
-  const words = nonEmpty.reduce((total, line) => total + line.split(/\s+/).filter(Boolean).length, 0)
-  const stats = `共 ${lines.length} 行(${nonEmpty.length} 行非空)· ${joined.length} 字符 · ${words} 个词`
-  const head = applied.length ? `已执行:${applied.join(' → ')}\n${stats}` : stats
-  return { ok: true, text: `${head}\n\n${clipForModel(joined)}` }
+  if (action === 'recall') {
+    const keyword = String(args.keyword || '').trim().toLowerCase()
+    if (!keyword) return { ok: false, text: 'recall 需要给出 keyword。' }
+    const hits = list.filter((item) => item.content.toLowerCase().includes(keyword))
+    if (!hits.length) return { ok: true, text: `没有和「${keyword}」相关的记忆。` }
+    return { ok: true, text: `找到 ${hits.length} 条和「${keyword}」相关的记忆:\n\n${hits.map(formatMemoryItem).join('\n')}` }
+  }
+
+  if (action === 'forget') {
+    const keyword = String(args.keyword || '').trim().toLowerCase()
+    if (!keyword) return { ok: false, text: 'forget 需要给出 keyword。' }
+    if (!canWrite) return { ok: false, text: '当前环境改不了记忆。' }
+    const kept = list.filter((item) => !item.content.toLowerCase().includes(keyword))
+    const removed = list.length - kept.length
+    if (!removed) return { ok: true, text: `没有和「${keyword}」相关的记忆,什么都没删。` }
+    if (!writeMemory(kept)) return { ok: false, text: '删除记忆失败。' }
+    return { ok: true, text: `删掉了 ${removed} 条和「${keyword}」相关的记忆,还剩 ${kept.length} 条。` }
+  }
+
+  return { ok: false, text: `不支持的 action「${action}」,可选:save / list / recall / forget。` }
 }
 
 const EXECUTORS = {
   fetch_url: runFetchUrl,
-  get_current_time: runCurrentTime,
-  calculate: runCalculate,
-  read_clipboard: runReadClipboard,
-  encode_text: runEncodeText,
-  hash_text: runHashText,
-  format_json: runFormatJson,
-  convert_timestamp: runConvertTimestamp,
-  generate_uuid: runGenerateUuid,
-  text_lines: runTextLines
+  web_search: runWebSearch,
+  read_document: runReadDocument,
+  memory: runMemory
 }
 
 /**
@@ -1160,7 +1104,9 @@ export async function executeTool(name, args, options = {}) {
   try {
     const run = executor(args || {}, options.signal, options)
     // 带超时跑:执行器内部各自也有超时,这里是兜底。
-    return await withTimeout(Promise.resolve(run), TOOL_TIMEOUT_MS, `工具「${toolLabel(name)}」执行超时`)
+    // 文档解析要读整份文件再转换,比别的工具慢,给它更长的窗口。
+    const timeout = name === 'read_document' ? TOOL_TIMEOUT_MS * 3 : TOOL_TIMEOUT_MS
+    return await withTimeout(Promise.resolve(run), timeout, `工具「${toolLabel(name)}」执行超时`)
   } catch (error) {
     if (error && error.name === 'AbortError') return { ok: false, text: '已取消。' }
     return { ok: false, text: `工具执行出错:${error && error.message ? error.message : String(error)}` }
@@ -1175,21 +1121,12 @@ export async function executeTool(name, args, options = {}) {
 export function describeToolCall(name, args) {
   const params = args && typeof args === 'object' ? args : {}
   if (name === 'fetch_url') return String(params.url || '')
-  if (name === 'get_current_time') return String(params.timezone || '本机时区')
-  if (name === 'calculate') return String(params.expression || '')
-  if (name === 'read_clipboard') return '系统剪贴板'
-  if (name === 'encode_text') return `${String(params.mode || '')} · ${previewText(params.text)}`
-  if (name === 'hash_text') return `${String(params.algorithm || 'sha256')} · ${previewText(params.text)}`
-  if (name === 'format_json') return `${String(params.mode || 'format')} · ${previewText(params.text)}`
-  if (name === 'convert_timestamp') return String(params.value || '')
-  if (name === 'generate_uuid') {
-    const kind = String(params.kind || 'uuid')
-    const count = Number(params.count)
-    return Number.isFinite(count) && count > 1 ? `${kind} × ${count}` : kind
-  }
-  if (name === 'text_lines') {
-    const ops = Array.isArray(params.operations) ? params.operations.join(' → ') : ''
-    return ops || previewText(params.text)
+  if (name === 'web_search') return String(params.query || '')
+  if (name === 'read_document') return String(params.path || '')
+  if (name === 'memory') {
+    const action = String(params.action || '')
+    const detail = params.content || params.keyword || ''
+    return detail ? `${action} · ${previewText(detail)}` : action
   }
   const first = Object.values(params)[0]
   return first === undefined ? '' : String(first)

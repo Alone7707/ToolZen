@@ -1360,7 +1360,9 @@ const officialBuiltinPluginSeeds: OfficialBuiltinPluginSeed[] = [
     author: 'ToolZen Official',
     icon: '💬',
     tone: 'violet',
-    permissions: ['network:fetch', 'clipboard:write'],
+    // file:read-content 是「读取文档」工具要用的：它要按路径读 PDF/Word 等文件的内容。
+    // 这项权限比 file:read（只给元信息）更高一级，所以在这里显式声明，用户在商店里能看到这次授权。
+    permissions: ['network:fetch', 'clipboard:write', 'file:read-content'],
     features: [
       { name: 'AI 对话', description: '与平台内置模型或自备服务商的模型对话', code: 'main', cmds: ['AI对话', 'AI助手', 'AI聊天', 'AI chat', '对话', 'chat'] },
       { name: '流式回答', description: '回答逐字返回，生成过程中可随时停止' },

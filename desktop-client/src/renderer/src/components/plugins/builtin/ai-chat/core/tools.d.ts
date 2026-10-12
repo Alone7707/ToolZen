@@ -15,3 +15,4 @@ export const parseToolArguments: any
 export const executeTool: any
 export const describeToolCall: any
 export const htmlToText: any
+export const parseDuckDuckGoResults: any
