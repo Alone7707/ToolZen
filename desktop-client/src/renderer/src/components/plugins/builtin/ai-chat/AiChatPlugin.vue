@@ -593,6 +593,56 @@ onBeforeUnmount(() => {
     border: 0;
     border-top: 1px solid var(--tz-border);
   }
+  /*
+   * 表格。
+   *
+   * 外层那个 wrap 负责横向滚动:模型给的表格列数不定,窄窗口下宁可让表格自己滚,
+   * 也不要把整个气泡撑宽(气泡一宽,整段对话的排版都跟着乱)。
+   * 圆角与边框画在 wrap 上、表格本身 border-collapse:separate + 0 间距,
+   * 否则 collapse 会把外框吃掉一半,圆角就看不出来。
+   */
+  .plugin-md .tz-md-table-wrap {
+    margin: 8px 0;
+    overflow-x: auto;
+    border: 1px solid var(--tz-border);
+    border-radius: 8px;
+  }
+  .plugin-md table.tz-md-table {
+    width: 100%;
+    border-collapse: separate;
+    border-spacing: 0;
+    font-size: 13px;
+    line-height: 1.6;
+  }
+  .plugin-md table.tz-md-table th,
+  .plugin-md table.tz-md-table td {
+    padding: 7px 12px;
+    text-align: left;
+    vertical-align: top;
+    /* 单元格之间用细线分隔;外框由 wrap 提供,所以这里只画内侧。 */
+    border-bottom: 1px solid var(--tz-border);
+    border-right: 1px solid var(--tz-border);
+  }
+  .plugin-md table.tz-md-table th:last-child,
+  .plugin-md table.tz-md-table td:last-child {
+    border-right: 0;
+  }
+  .plugin-md table.tz-md-table tbody tr:last-child td {
+    border-bottom: 0;
+  }
+  .plugin-md table.tz-md-table thead th {
+    background: var(--tz-panel-2);
+    color: var(--tz-text);
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .plugin-md table.tz-md-table tbody tr:nth-child(even) {
+    background: var(--tz-panel-3);
+  }
+  /* 单元格里的行内代码别把行撑高。 */
+  .plugin-md table.tz-md-table code.tz-md-inline {
+    padding: 0 4px;
+  }
   .plugin-md a.tz-md-link {
     color: var(--tz-accent);
     text-decoration: none;

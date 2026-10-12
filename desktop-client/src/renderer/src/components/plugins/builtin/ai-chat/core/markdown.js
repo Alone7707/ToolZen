@@ -38,9 +38,107 @@ function inline(value) {
   return s
 }
 
+// ---------------- 表格 ----------------
+// GFM 表格:表头行 + 分隔行(| --- | :-: |)+ 若干数据行。
+//
+// 注意这里处理的是**已经整体 HTML 转义过**的文本(见 renderMarkdown 第一步),所以
+// 单元格里的 & 已经是 &amp;、| 仍是字面量竖线。解析时不用再考虑注入。
+
+/** 一行是不是表格的分隔行,如 | --- | :---: | ---: |。 */
+function isTableDelimiter(line) {
+  const cells = splitTableRow(line)
+  if (!cells.length) return false
+  // 每个单元格必须是 :?-{1,}:? 的形状(GFM 允许一个以上的短横)。
+  return cells.every((cell) => /^:?-+:?$/.test(cell.trim()))
+}
+
+/**
+ * 把一行表格按未转义的竖线切开。
+ *
+ * 行首行尾那个可选的竖线要丢掉,否则会切出两个空单元格——模型两种写法都会用
+ * (| a | b | 和 a | b)。
+ */
+function splitTableRow(line) {
+  let text = String(line).trim()
+  if (text.startsWith('|')) text = text.slice(1)
+  if (text.endsWith('|')) text = text.slice(0, -1)
+  return text.split('|').map((cell) => cell.trim())
+}
+
+/** 从分隔行里读出每列的对齐方式:left / center / right / 空。 */
+function tableAlignments(delimiterLine) {
+  return splitTableRow(delimiterLine).map((cell) => {
+    const value = cell.trim()
+    const left = value.startsWith(':')
+    const right = value.endsWith(':')
+    if (left && right) return 'center'
+    if (right) return 'right'
+    if (left) return 'left'
+    return ''
+  })
+}
+
+/**
+ * 试着从 lines[start] 起解析一张表。
+ *
+ * 返回 null 表示这里不是表格(那就交回给普通的逐行解析)。判据很硬:第一行必须含竖线、
+ * 第二行必须是分隔行——只靠「有竖线」会把正文里随手打的 a | b 也吃成表格。
+ */
+function parseTable(lines, start) {
+  const headerLine = lines[start]
+  const delimiterLine = lines[start + 1]
+  if (headerLine === undefined || delimiterLine === undefined) return null
+  if (!headerLine.includes('|') || !isTableDelimiter(delimiterLine)) return null
+
+  const headers = splitTableRow(headerLine)
+  const aligns = tableAlignments(delimiterLine)
+  // 以表头列数为准:分隔行列数对不上时按表头截断/补齐(GFM 也是这么办的)。
+  const columnCount = headers.length
+  if (!columnCount) return null
+
+  const rows = []
+  let i = start + 2
+  while (i < lines.length) {
+    const line = lines[i]
+    if (!line.trim() || !line.includes('|')) break
+    rows.push(splitTableRow(line))
+    i += 1
+  }
+
+  return { headers, aligns, rows, columnCount, next: i }
+}
+
+/** 把一张表渲染成 <table>。单元格内容仍走行内格式(粗体 / 链接 / 行内代码)。 */
+function renderTable(table) {
+  const { headers, aligns, rows, columnCount } = table
+  const alignAttr = (index) => {
+    const align = aligns[index]
+    return align ? ` style="text-align:${align}"` : ''
+  }
+  const head = headers
+    .map((cell, index) => `<th${alignAttr(index)}>${inline(cell)}</th>`)
+    .join('')
+  const body = rows
+    .map((row) => {
+      // 行里的列数与表头不一致时补齐,免得表格塌掉。
+      const cells = []
+      for (let index = 0; index < columnCount; index += 1) {
+        cells.push(`<td${alignAttr(index)}>${inline(row[index] === undefined ? '' : row[index])}</td>`)
+      }
+      return `<tr>${cells.join('')}</tr>`
+    })
+    .join('')
+  return (
+    '<div class="tz-md-table-wrap"><table class="tz-md-table">' +
+    `<thead><tr>${head}</tr></thead>` +
+    (body ? `<tbody>${body}</tbody>` : '') +
+    '</table></div>'
+  )
+}
+
 /**
  * 把模型输出的 Markdown 安全渲染为 HTML 片段(用于 v-html)。
- * 不支持的能力(表格/嵌套列表/数学公式等)会以文本形式保留,不会损坏内容。
+ * 不支持的能力(嵌套列表/数学公式等)会以文本形式保留,不会损坏内容。
  */
 export function renderMarkdown(source) {
   if (!source) return ''
@@ -128,6 +226,17 @@ export function renderMarkdown(source) {
       continue
     }
 
+    // 表格:必须在段落与列表之前判,否则表头那行会先被当成普通文字收进段落。
+    // (分割线那条不冲突:它的正则要求整行只有短横,而分隔行含竖线。)
+    const table = parseTable(lines, i)
+    if (table) {
+      flushParagraph()
+      flushList()
+      push({ type: 'table', html: renderTable(table) })
+      i = table.next
+      continue
+    }
+
     // 分割线
     if (/^ {0,3}(?:-{3,}|\*{3,}|_{3,})[ \t]*$/.test(line)) {
       flushParagraph()
@@ -181,6 +290,8 @@ export function renderMarkdown(source) {
   let html = ''
   for (const block of blocks) {
     if (block.type === 'code') {
+      html += block.html
+    } else if (block.type === 'table') {
       html += block.html
     } else if (block.type === 'hr') {
       html += '<hr class="tz-md-hr">'
