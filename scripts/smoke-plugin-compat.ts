@@ -99,45 +99,57 @@ async function run(): Promise<void> {
     assert(capabilityApiLevel('clipboard:read') === 1, '剪贴板读取应当登记在第 1 级')
     assert(capabilityApiLevel('file:read-content') === 3, '读取文件内容应当登记在第 3 级')
     assert(capabilityApiLevel('lan:discover') === 3, '局域网发现应当登记在第 3 级')
+    assert(capabilityApiLevel('lan:scan') === 4, '网段扫描应当登记在第 4 级')
     assert(capabilityApiLevel('不存在的能力') === 0, '未登记能力级别应当是 0')
     assert(hostSupportsCapability('screen:capture'), '本客户端应当支持屏幕采集')
     assert(hostSupportsCapability('lan:discover'), '本客户端应当支持局域网发现')
+    assert(hostSupportsCapability('lan:scan'), '本客户端应当支持网段扫描')
     assert(!hostSupportsCapability(''), '空能力名必须判为不支持')
 
     const all = listHostCapabilities()
-    assert(all.length === 10, `能力清单应当是 10 项：${all.length}`)
+    assert(all.length === 11, `能力清单应当是 11 项：${all.length}`)
     // 稳定顺序：按首次出现的级别升序，插件文档与商店展示都依赖它。
-    assert(all[0] === 'clipboard:read' && all[all.length - 1] === 'qrcode:render', `能力清单应当按级别升序：${JSON.stringify(all)}`)
+    assert(all[0] === 'clipboard:read' && all[all.length - 1] === 'lan:scan', `能力清单应当按级别升序：${JSON.stringify(all)}`)
     // 同级内部的顺序也必须稳定：同一个进程里两次调用不能给出不同顺序。
     assert(JSON.stringify(listHostCapabilities()) === JSON.stringify(all), `能力清单顺序必须稳定：${JSON.stringify(listHostCapabilities())}`)
 
     assert(describeCapability('screen:capture') === '屏幕采集', '已登记能力应当有中文名')
     assert(describeCapability('lan:discover') === '局域网发现', '新增能力应当有中文名')
+    // 两项 lan 能力是分开的两件事：名字分开、级别分开，一个有中文名不等于另一个也有。
+    assert(describeCapability('lan:scan') === '网段设备扫描', '网段扫描应当有中文名')
     assert(describeCapability('future:telepathy') === 'future:telepathy', '未登记能力的中文名应当退回原名')
     checks.push('能力清单登记完整、顺序稳定，中文名对未登记能力安全退回')
   }
 
-  // ---- 7. 3 级客户端：屏幕采集插件与局域网插件都直接放行 ----
+  // ---- 7. 当前客户端：屏幕采集、局域网发现、网段扫描插件都直接放行 ----
   {
     const result = evaluatePluginCompatibility({ minApiLevel: 2, requires: ['screen:capture'] }, HOST_API_LEVEL)
-    assert(result.ok, `3 级客户端跑屏幕采集插件应当放行：${result.reason}`)
+    assert(result.ok, `当前客户端跑屏幕采集插件应当放行：${result.reason}`)
     assert(result.apiLevel === HOST_API_LEVEL, `结果里应当带上客户端自身级别：${result.apiLevel}`)
 
     const lan = evaluatePluginCompatibility({ minApiLevel: 3, requires: ['lan:discover'] }, HOST_API_LEVEL)
-    assert(lan.ok, `3 级客户端跑局域网插件应当放行：${lan.reason}`)
+    assert(lan.ok, `当前客户端跑局域网发现插件应当放行：${lan.reason}`)
+
+    const scan = evaluatePluginCompatibility({ minApiLevel: 4, requires: ['lan:scan'] }, HOST_API_LEVEL)
+    assert(scan.ok, `当前客户端跑网段扫描插件应当放行：${scan.reason}`)
     checks.push('能力齐备时放行，并把客户端级别一并回报（商店可据此展示）')
   }
 
-  // ---- 7.1 2 级客户端遇到 3 级能力：必须被拦下，而不是放进去炸 ----
+  // ---- 7.1 2/3 级客户端遇到更高级能力：必须被拦下，而不是放进去炸 ----
   {
-    // 这正是加这一档能力要防的场景：老客户端能力表里没有 file:read-content，
-    // 插件一旦进去就会拿到一个不存在的 api.file.read，报出与真正原因无关的 TypeError。
+    // 这正是加这一档能力要防的场景：老客户端能力表里没有 file:read-content / lan:scan，
+    // 插件一旦进去就会拿到一个不存在的 api.file.read、api.lan.scan，报出与真正原因无关的 TypeError。
     for (const capability of ['file:read-content', 'lan:discover', 'qrcode:render']) {
       const result = evaluatePluginCompatibility({ requires: [capability] }, 2, (name) => capabilityApiLevel(name) === 1 || capabilityApiLevel(name) === 2)
       assert(!result.ok, `2 级客户端遇到 ${capability} 时必须拦下`)
       assert(result.missingRequired.includes(capability), `缺失清单里应当点名 ${capability}：${JSON.stringify(result.missingRequired)}`)
     }
-    checks.push('2 级客户端遇到 3 级能力时拦下并点名（老客户端不会带着不存在的 API 跑起来）')
+    // 3 级客户端（有 lan:discover、没有 lan:scan）遇到扫描插件：同样要拦。
+    // 这一条是两项 lan 能力分开的直接收益：老客户端不会因为「也有个叫 lan 的能力」就被放进去。
+    const scanOnLevel3 = evaluatePluginCompatibility({ requires: ['lan:scan'] }, 3, (name) => capabilityApiLevel(name) <= 3)
+    assert(!scanOnLevel3.ok, '3 级客户端遇到 lan:scan 时必须拦下，不能靠同名的 lan:discover 混过去')
+    assert(scanOnLevel3.missingRequired.includes('lan:scan'), `缺失清单里应当点名 lan:scan：${JSON.stringify(scanOnLevel3.missingRequired)}`)
+    checks.push('2 级客户端遇到 3 级能力、3 级客户端遇到 lan:scan 时一律拦下并点名')
   }
 
   // ---- 8. 宿主当前级别必须是已登记的最高级别：加能力时忘了改，这条会响 ----

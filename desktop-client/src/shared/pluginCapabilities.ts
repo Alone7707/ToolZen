@@ -19,7 +19,7 @@
  * 老客户端上跑新插件时，这个数是旧的——`evaluatePluginCompatibility` 据此在加载前
  * 拦下插件并给出可解释的提示，而不是让它加载到一半炸出 TypeError。
  */
-export const HOST_API_LEVEL = 3
+export const HOST_API_LEVEL = 4
 
 /**
  * 宿主能力清单：能力名 → 首次出现的 apiLevel。
@@ -49,7 +49,14 @@ export const HOST_CAPABILITY_LEVELS: Readonly<Record<string, number>> = {
   'file:read-content': 3,
   'lan:discover': 3,
   // 纯计算能力，不需要任何权限（见下面的说明），登记它只为让老宿主能被 requires 拦下。
-  'qrcode:render': 3
+  'qrcode:render': 3,
+  // level 4：网段扫描（枚举可扫网卡、扫一轮网段、取消扫描）。
+  //
+  // 与同样叫 lan 的 `lan:discover` 是两件事，所以是**两个名字**而不是一个：后者是
+  // 「让同网段的 ToolZen 看见我 / 我去找它们」，报文只在自己人之间往来，两端都装了客户端
+  // 才会有结果；这一项会把连接真的发到网段里每一台机器上，对方装没装 ToolZen 都无所谓。
+  // 并成一个名字，已发布的插件就会静默获得扫全网段的能力——用户当初同意的是「参与局域网发现」。
+  'lan:scan': 4
 }
 
 /** 能力的中文名：只用于给用户看的提示页与商店标注，不参与任何判定。 */
@@ -63,7 +70,8 @@ export const HOST_CAPABILITY_LABELS: Readonly<Record<string, string>> = {
   'screen:capture': '屏幕采集',
   'file:read-content': '读取文件内容',
   'lan:discover': '局域网发现',
-  'qrcode:render': '生成二维码'
+  'qrcode:render': '生成二维码',
+  'lan:scan': '网段设备扫描'
 }
 
 /**

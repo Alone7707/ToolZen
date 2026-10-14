@@ -93,6 +93,19 @@ const FILE_READ_CONTENT_PERMISSION = 'file:read-content'
 /** 局域网发现权限：播报与搜索都归它管。 */
 const LAN_DISCOVER_PERMISSION = 'lan:discover'
 
+/**
+ * 网段扫描权限。
+ *
+ * 刻意与 `lan:discover` 分开，两者是**不同的事**：`lan:discover` 是「让同网段的 ToolZen
+ * 看见我 / 我去找它们」，两端都装了客户端才有可能有结果，报文只在自己人之间往来；
+ * 扫描是「把这一个网段上有哪些设备问一遍」，对方装没装 ToolZen 都无所谓，会真的朝
+ * 网段里每一台机器发起连接。
+ *
+ * 若并进同一个权限名，已发布的插件会静默获得扫全网段的能力——用户当初同意的是
+ * 「参与局域网发现」，不是「用我的电脑去探测整个网段」。加一个名字，商店与用户才看得到这次授权升级。
+ */
+const LAN_SCAN_PERMISSION = 'lan:scan'
+
 // 能力清单与兼容性判定原样转出（实现在 shared/pluginCapabilities），插件与既有调用方
 // 不用改导入路径。
 export {
@@ -266,6 +279,44 @@ export type ToolZenPluginApi = {
     discover: (request: PluginLanDiscoverRequest) => Promise<PluginLanDiscoverResult>
     /** 停止播报；不传 id 时停掉本插件在当前窗口登记的全部广告。 */
     stop: (id?: string) => Promise<boolean>
+    /**
+     * 列出当前可扫的网卡与网段（IPv4、不含回环）。需要 `lan:scan`。
+     *
+     * 每一项带 `networkId`（如 `192.168.1.0/24`）与 `isDefault`。**选网段用 `networkId`，
+     * 不要用地址**：换网之后地址可能还落在同一段里，而网段标识是识别「换网了」的可靠依据。
+     * 多网卡机器上优先展示 `isDefault` 为 true 的那条——它才是路由器所在的那块网卡，
+     * VPN / WSL / Hyper-V / Docker 都会造出额外的私有网段，还常常排在最前面。
+     *
+     * `kind` 是启发式判定的类型（虚拟网卡优先于有线，因为 `vEthernet` 里也含 `ethernet`），
+     * 只用于显示，别拿它做逻辑判断。
+     */
+    getInterfaces: () => Promise<PluginLanInterface[]>
+    /**
+     * 扫一轮指定网段。需要 `lan:scan`。
+     *
+     * 语义与 `discover` 一致：**扫一轮、等一会儿、把这一轮的结果给你**，不是持续订阅。
+     * `interfaceId` 与 `networkId` 都取自 `getInterfaces()`，且 `networkId` 必须逐字命中
+     * 本机某块网卡**当前**的网段——插件能扫的范围，与这台电脑此刻所在的网络完全重合。
+     *
+     * 结果里每台设备都带**本轮的响应证据**（`evidence`）：要么某个端口完成了 TCP 握手
+     * （`port-open`），要么对方回了 RST（`host-rejected`，端口没开但这个 RST 是对方亲自回的）。
+     * 两种都代表这一轮真的收到了对方的报文，**不会**拿系统 ARP 缓存里的旧条目充数——
+     * 关机的机器在 ARP 表里能躺很久。`mac` 是在确认在线**之后**从邻居表补的，读不到就是空串。
+     *
+     * 超时（`code: 'timeout'`）时 `devices` 是**已经扫到的那部分**，不是空的：大网段上
+     * 时间不够是常态，把扫到的一半丢掉才是真的浪费。插件应当照常展示，并提示结果可能不全。
+     */
+    scan: (request: PluginLanScanRequest) => Promise<PluginLanScanResult>
+    /**
+     * 取消一轮还在跑的扫描，成功返回 true。需要 `lan:scan`。
+     *
+     * **只取消得动本插件实例发起的那些**：同一个窗口里另一个插件、或者别的窗口，
+     * 拿了 `requestId` 也停不了。插件退出（组件卸载、窗口关闭）时宿主会自动收掉
+     * 它名下所有还在跑的扫描，插件不必在 `onPluginOut` 里额外收尾。
+     *
+     * 找不到就返回 false——已经跑完、已经被取消过、或者压根不是自己发起的，都算找不到。
+     */
+    cancelScan: (requestId: string) => Promise<boolean>
   }
   /**
    * 读取本机网卡地址。**不需要权限**（只读、不含用户数据）。
@@ -694,6 +745,12 @@ export function createPluginApiContext(options: {
   // 插件当前主题。
   let detachPayloadProvider: PluginDetachPayloadProvider | null = null
   // 插件注册的分离载荷提供者。
+  const activeLanScans = new Map<string, symbol>()
+  // 这个插件实例正在跑的网段扫描：requestId → 这一次调用的令牌。
+  //
+  // 用 Map 而不是 Set，是因为**同一个 requestId 可以先后跑两次**：插件取消一轮之后立刻用
+  // 同一个 id 重开是常见写法。用 Set 时，第一次调用的 finally 会在第二次已经登记之后执行，
+  // 把第二次的登记一起删掉——插件退出时那一轮就漏掉不取消了。令牌让每次收尾只摘自己那一次。
 
   /** 判断插件是否声明了指定权限。 */
   function hasPermission(permission: string): boolean {
@@ -932,6 +989,72 @@ export function createPluginApiContext(options: {
         if (!hasPermission(LAN_DISCOVER_PERMISSION) || !window.toolzen?.stopLanService) return false
         const result = await window.toolzen.stopLanService(id != null && String(id).trim() ? { id: String(id).trim() } : {})
         return Boolean(result?.ok)
+      },
+      getInterfaces: async () => {
+        // 没权限 / 老宿主没有这条接口时回空数组，插件据此走「读不到」的降级分支，不必抛。
+        if (!hasPermission(LAN_SCAN_PERMISSION) || !window.toolzen?.getLanInterfaces) return []
+        try {
+          const result = await window.toolzen.getLanInterfaces()
+          return Array.isArray(result) ? result : []
+        } catch {
+          return []
+        }
+      },
+      scan: async (request) => {
+        const requestId = String(request?.requestId || '').trim()
+        // 本轮扫描的标识。
+        const interfaceId = String(request?.interfaceId || '').trim()
+        // 目标网卡。
+        const networkId = String(request?.networkId || '').trim()
+        // 目标网段。
+        // 形状不对的在渲染层就挡掉，别让主进程去猜一个半成品请求。
+        const empty = (code: string, message: string): PluginLanScanResult => ({
+          ok: false,
+          requestId,
+          devices: [],
+          scannedAt: Date.now(),
+          coverage: { interfaceId, networkId, total: 0, probed: 0, truncated: false, elapsedMs: 0 },
+          code,
+          message
+        })
+        if (!requestId || !interfaceId || !networkId) return empty('invalid', '需要 requestId、interfaceId 与 networkId')
+        if (!hasPermission(LAN_SCAN_PERMISSION) || !window.toolzen?.scanLan) {
+          return empty('invalid', '需要声明 lan:scan 权限')
+        }
+        const timeout = request?.timeoutMs == null ? undefined : Number(request.timeoutMs)
+        // 时长上限。
+        // 登记进本实例的在跑表：插件被卸载时（emitOut）要按它逐个取消。
+        const token = Symbol('lan-scan:' + requestId)
+        activeLanScans.set(requestId, token)
+        try {
+          const result = await window.toolzen.scanLan({
+            requestId,
+            interfaceId,
+            networkId,
+            timeoutMs: timeout !== undefined && Number.isFinite(timeout) && timeout > 0 ? Math.floor(timeout) : undefined,
+            // 身份由宿主注入，插件伪造不了：主进程按它归属扫描，取消时才分得清是谁的。
+            pluginCode
+          } as PluginLanScanRequest)
+          if (!result || typeof result !== 'object') return empty('failed', '扫描失败')
+          // 设备清单必须是数组：主进程回错形状时退回空，插件不必自己判类型。
+          return { ...result, devices: Array.isArray(result.devices) ? result.devices : [] }
+        } finally {
+          // 只摘自己那一次：同一个 requestId 可能已经被下一次调用重新登记了。
+          if (activeLanScans.get(requestId) === token) activeLanScans.delete(requestId)
+        }
+      },
+      cancelScan: async (requestId) => {
+        const target = String(requestId || '').trim()
+        // 要取消的扫描标识。
+        if (!target || !hasPermission(LAN_SCAN_PERMISSION) || !window.toolzen?.cancelLanScan) return false
+        try {
+          const cancelled = Boolean(await window.toolzen.cancelLanScan({ requestId: target, pluginCode } as { requestId: string }))
+          // 取消成功就把它从登记表里摘掉——emitOut 不必再为一个已经停掉的扫描走一趟 IPC。
+          if (cancelled) activeLanScans.delete(target)
+          return cancelled
+        } catch {
+          return false
+        }
       }
     },
     getLocalAddresses: async () => {
@@ -1392,6 +1515,24 @@ export function createPluginApiContext(options: {
       for (const cleanup of bridgeCleanupCallbacks) cleanup()
       bridgeCleanupCallbacks.clear()
       detachPayloadProvider = null
+      /*
+       * 插件退出了，它名下还在跑的网段扫描要一起收掉。
+       *
+       * 扫描是主进程在等网络，用的是**这个窗口**的连接：插件页被卸载之后已经没有代码
+       * 在等结果了，那些连接不该继续朝网段里发。主进程在 webContents 销毁时也兜了一层，
+       * 但那条只在窗口关掉时触发——用户切到别的插件时窗口还在，这里才是主要的那道。
+       */
+      if (activeLanScans.size) {
+        const scans = [...activeLanScans.keys()]
+        activeLanScans.clear()
+        for (const scanRequestId of scans) {
+          try {
+            void window.toolzen?.cancelLanScan?.({ requestId: scanRequestId, pluginCode } as { requestId: string })
+          } catch {
+            // 取消不出去就算了：主进程那边仍会随窗口销毁兜底。
+          }
+        }
+      }
       // 插件退出了，它占着的会话持有要还回去。
       // 不还的话：插件 A hold 之后用户切到插件 B，主窗口那个 webContents 是复用的，
       // 持有会一直挂在上面，会话从此再也不重置——只能重启客户端。

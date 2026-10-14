@@ -1015,6 +1015,30 @@ function createBrowserApi(): ToolZenApi {
     /** 浏览器里拿不到网卡地址，如实回空数组。 */
     getLocalAddresses: async () => [],
     /**
+     * 网段扫描同样没有：浏览器预览读不到网卡，也发不出原始 TCP 连接。
+     *
+     * 三条一起如实回「不可用」，插件据此走「这台机器扫不了」的降级分支。
+     * 空接口列表 + 直接失败的扫描，比回一个假的 127.0.0.1 网段诚实。
+     */
+    getLanInterfaces: async () => [],
+    scanLan: async (payload: { requestId?: string; interfaceId?: string; networkId?: string }) => ({
+      ok: false,
+      requestId: String(payload?.requestId || ''),
+      devices: [],
+      scannedAt: Date.now(),
+      coverage: {
+        interfaceId: String(payload?.interfaceId || ''),
+        networkId: String(payload?.networkId || ''),
+        total: 0,
+        probed: 0,
+        truncated: false,
+        elapsedMs: 0
+      },
+      code: 'unavailable' as const,
+      message: '浏览器预览不支持网段扫描'
+    }),
+    cancelLanScan: async () => false,
+    /**
      * 二维码是纯计算，浏览器预览里**真渲染**，与宿主返回同一种东西（PNG Data URL）。
      *
      * 这里不用假图糊弄：预览的作用就是让人看清真实布局与真实内容，

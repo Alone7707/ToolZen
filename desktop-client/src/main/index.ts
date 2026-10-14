@@ -39,6 +39,14 @@ import { PortalShortcutBinding, isSamePortalTrigger, portalTriggerFromGtk, porta
 // 子进程收尾：Windows 上必须杀进程树，child.kill() 会留下孤儿 PowerShell。
 import { killProcessTree } from './childProcess'
 /*
+ * IPv4 网段扫描与网卡枚举。
+ *
+ * findDefaultRouteAddress 也在这里，本文件的 listLocalAddresses 用的就是它——两处都要
+ * 「路由器在哪块网卡上」这一个判断，各写一份迟早会漂：「默认网卡」在插件界面上是一个标，
+ * 在两个接口里必须指的是同一条。
+ */
+import { cancelLanScan, cancelLanScansForSender, findDefaultRouteAddress, listLanInterfaces, startLanScan } from './lanScan'
+/*
  * 二维码只取 qrcode 的两条深路径，不走它的主入口。
  *
  * 主入口（qrcode/lib/index.js → server.js）会连带 require 浏览器 canvas 渲染器与文件写盘分支，
@@ -6014,6 +6022,8 @@ let lanAnnounceTimer: NodeJS.Timeout | null = null
 const lanLocalAdvertisements = new Map<string, { ownerId: number; service: string; name: string; payload: string }>()
 /** 已经挂过 destroyed 清理的窗口，避免重复监听。 */
 const lanAdvertisementCleanupHooked = new Set<number>()
+/** 已经挂过网段扫描清理的窗口，避免重复监听。两张表分开：广告与扫描的收摊逻辑互不相干。 */
+const lanScanOwnerCleanupHooked = new Set<number>()
 /** 发现到的对端，按 `service + id` 索引。 */
 const lanPeers = new Map<string, LanPeer>()
 
@@ -6173,6 +6183,29 @@ function syncLanAnnounceTimer(): void {
 }
 
 /**
+ * 读出一轮网段扫描的归属：发起调用的窗口 + 插件实例。
+ *
+ * 插件实例的 code 是**宿主渲染层注进载荷里的**（见 pluginApi 的 api.lan.scan），
+ * 不是插件自己能说了算的字段；转发时让注入的那个值优先，插件改不动自己的身份。
+ *
+ * 归属决定了两件事：取消只认自己那一条，插件之间不能互相打断；
+ * 窗口销毁时按 senderId 一网打尽，插件被卸载后不会有连接还挂在那儿打网络。
+ */
+function readLanScanOwner(sender: WebContents, payload: unknown): { senderId: number; pluginCode: string } {
+  const body = (payload && typeof payload === 'object' ? payload : {}) as { pluginCode?: unknown }
+  const senderId = sender.id
+  // 发起调用的窗口标识。
+  if (!lanScanOwnerCleanupHooked.has(senderId)) {
+    lanScanOwnerCleanupHooked.add(senderId)
+    sender.once('destroyed', () => {
+      lanScanOwnerCleanupHooked.delete(senderId)
+      cancelLanScansForSender(senderId)
+    })
+  }
+  return { senderId, pluginCode: typeof body.pluginCode === 'string' ? body.pluginCode.slice(0, 80) : '' }
+}
+
+/**
  * 开始播报自己的存在（插件侧由 lan:discover 权限拦截）。
  *
  * 返回的 id 用于 stop；插件卸载时宿主会自动收摊，插件不必额外收尾。
@@ -6266,51 +6299,6 @@ type LocalAddressEntry = {
   internal: boolean
   /** 是否承担默认路由，即「路由器所在的那块网卡」。探不到时一律 false。 */
   primary: boolean
-}
-
-/**
- * 探测默认路由会用哪块网卡，返回它在本机的源地址。
- *
- * 做法是对着一个公网地址调 UDP `connect()`——**不发任何包**，只让内核按路由表
- * 查出源地址，再用 `address()` 读回来。判断「路由器在哪块网卡上」这件事，
- * 没有比它更准的办法：纯靠网卡名或地址段猜都不可靠，VPN、WSL、Hyper-V、Docker
- * 都会造出额外的私有网段，而它们偏偏常排在真正联网的那块网卡前面。
- *
- * 探不到时（没有默认路由、纯离线、策略限制）回空串，调用方据此不标 primary。
- */
-async function findDefaultRouteAddress(): Promise<string> {
-  // 多个目标只为容错：某个地址被本地策略挡下时换一个再试。
-  const probes = ['1.1.1.1', '8.8.8.8', '223.5.5.5']
-  for (const host of probes) {
-    const socket = createSocket({ type: 'udp4' })
-    try {
-      const address = await new Promise<string>((resolve) => {
-        /** 一次性收尾：connect 回调与超时可能竞争，只认第一个结果。 */
-        let settled = false
-        const finish = (value: string): void => {
-          if (settled) return
-          settled = true
-          resolve(value)
-        }
-        socket.on('error', () => finish(''))
-        socket.connect(53, host, () => {
-          try {
-            finish(socket.address().address)
-          } catch {
-            finish('')
-          }
-        })
-        // 兜底：某些环境下 connect 回调迟迟不来，别让插件调用一直挂着。
-        setTimeout(() => finish(''), 500).unref?.()
-      })
-      if (address) return address
-    } catch {
-      // 这个目标探不通，换下一个。
-    } finally {
-      try { socket.close() } catch { /* 已经关了 */ }
-    }
-  }
-  return ''
 }
 
 /**
@@ -10866,6 +10854,63 @@ async function runLanFileApiVerify(): Promise<Record<string, unknown>> {
        */
       result.lanAddressSeen = Boolean(external) ? external.address : '(没搜到对端)'
 
+      /*
+       * ---- 5.1 网段扫描：老接口之后的第 4 级能力 ----
+       *
+       * 与上面那组 lan 的差别就在这里：组播那组要**另一个进程**配合才验得了「搜到人」，
+       * 而扫描不需要任何配合——本机地址一定在网段里，扫它必然拿到一个明确信号
+       * （端口握手成功，或者由本机 TCP 栈回的 RST）。所以这一组能自证。
+       *
+       * 更关键的是它验的是**判定依据**：结果里的每一台设备都必须带 evidence，
+       * 而 evidence 只有「收到了对方的报文」才可能产生。ARP 缓存那种「上次见过」的
+       * 旧条目在这里是绝不会出现的——那正是这套接口最容易被写错的地方。
+       */
+      const lanInterfaces = await bridge.getLanInterfaces()
+      const targetInterface = Array.isArray(lanInterfaces)
+        ? (lanInterfaces.find((item) => item.isDefault === true) || lanInterfaces[0] || null)
+        : null
+      const scanRequestId = 'verify-' + String(Date.now())
+      const scanResult = targetInterface
+        ? await bridge.scanLan({
+            requestId: scanRequestId,
+            interfaceId: targetInterface.id,
+            networkId: targetInterface.networkId,
+            timeoutMs: 8000
+          })
+        : null
+      // 结果里的设备清单（拿不到时给空数组，下面的谓词各自判断，不在这里抛）。
+      const scanDevices = scanResult && Array.isArray(scanResult.devices) ? scanResult.devices : []
+      // 本机那一条。
+      const selfDevice = scanDevices.find((device) => device.address === targetInterface?.address)
+      result.lanScan = {
+        // 网卡清单：非空时字段必须齐全，且绝不能含回环（扫自己那条没有意义）。
+        interfacesShape: Array.isArray(lanInterfaces) && lanInterfaces.every((item) =>
+          typeof item.id === 'string' && typeof item.networkId === 'string' && typeof item.isDefault === 'boolean' && item.kind !== 'loopback'),
+        // 没有可扫网卡时（纯离线）不算失败，与上面组播那条同样的口径。
+        interfacesPresent: Array.isArray(lanInterfaces) && lanInterfaces.length > 0,
+        // 完整跑完一轮：ok 且不是被拒的状态码。
+        scanned: Boolean(scanResult) && scanResult.ok === true && (scanResult.code === 'ok' || scanResult.code === 'timeout'),
+        // 覆盖范围如实回报，且真的探测过地址。
+        coverage: Boolean(scanResult) && scanResult.coverage.interfaceId === targetInterface?.id
+          && scanResult.coverage.networkId === targetInterface?.networkId
+          && scanResult.coverage.probed > 0,
+        // 每台设备都带证据，且证据与开放端口的组合自洽（port-open 必有端口、host-rejected 必无）。
+        devicesEvidenced: scanDevices.every((device) =>
+          (device.evidence === 'port-open' ? Array.isArray(device.openPorts) && device.openPorts.length > 0 : device.openPorts.length === 0)),
+        // 本机一定被扫到：这是「证据判定确实在工作」最硬的一条。
+        selfFound: Boolean(selfDevice) && selfDevice.self === true,
+        // 取消：这一轮已经跑完，取消它必须回 false（不是「成功取消了一个早已结束的东西」）。
+        cancelAfterDone: (await bridge.cancelLanScan({ requestId: scanRequestId })) === false
+      }
+      // 诊断值：给人看的，不参与布尔断言（否则会凭空多一条永远失败的检查项）。
+      result.lanScanInterfacesSeen = Array.isArray(lanInterfaces)
+        ? lanInterfaces.map((item) => item.networkId + (item.isDefault ? '（默认）' : '')).join('、') || '(无)'
+        : '(读不到)'
+      // 注意用字符串拼接而不是模板串：这段代码整体是外层模板串的内容，模板里的插值会被外层先吃掉。
+      result.lanScanDevicesSeen = scanResult
+        ? '命中 ' + scanDevices.length + ' 台 / 探测 ' + scanResult.coverage.probed + ' 个地址'
+        : '(没扫成)'
+
       // ---- 6. 旧通道没被改坏：fileScan / fileExists 照常 ----
       const scanned = await bridge.fileScan({ paths: [sourcePath] })
       const exists = await bridge.fileExists([sourcePath, 'C:\\\\Windows\\\\notepad.exe'])
@@ -10877,7 +10922,7 @@ async function runLanFileApiVerify(): Promise<Record<string, unknown>> {
       return result
     })()`, true)
     // 渲染层带回来的各组结果。
-    const groups = raw as Record<string, Record<string, boolean>> & { lanAddressSeen?: string }
+    const groups = raw as Record<string, Record<string, boolean>> & { lanAddressSeen?: string; lanScanInterfacesSeen?: string; lanScanDevicesSeen?: string }
     // 拍平成「检查项 → 是否通过」。
     const checks: Record<string, boolean> = {}
     // 挂掉的检查项。
@@ -10895,6 +10940,18 @@ async function runLanFileApiVerify(): Promise<Record<string, unknown>> {
     if (!lanAvailable) {
       // 组播不可用：把依赖它的检查从失败清单里摘掉，并单独记下原因。
       for (const name of ['lan.advertised', 'lan.externalPeerFound', 'lan.externalPeerAddress', 'lan.stopped']) {
+        const index = failed.indexOf(name)
+        if (index >= 0) failed.splice(index, 1)
+      }
+    }
+    /*
+     * 网段扫描同理：**没有可扫的网卡时（纯离线、只有回环）整组跳过**，而不是判失败。
+     * 一台没联网的机器上，这一组本来就无从验证；把它记成失败，等于让这条验证在离线环境下
+     * 永远红着——久而久之就没人看它了。
+     */
+    if (checks['lanScan.interfacesPresent'] !== true) {
+      for (const name of Object.keys(checks)) {
+        if (!name.startsWith('lanScan.')) continue
         const index = failed.indexOf(name)
         if (index >= 0) failed.splice(index, 1)
       }
@@ -10927,6 +10984,9 @@ async function runLanFileApiVerify(): Promise<Record<string, unknown>> {
         const discovered = await bridge.discoverLanService({ service: 'lan-verify' })
         const stopped = await bridge.stopLanService({ id: 'x' })
         const addresses = await bridge.getLocalAddresses()
+        const lanInterfaces = await bridge.getLanInterfaces()
+        const lanScan = await bridge.scanLan({ requestId: 'preview-1', interfaceId: 'WLAN', networkId: '192.168.1.0/24' })
+        const lanCancelled = await bridge.cancelLanScan({ requestId: 'preview-1' })
         const qr = await bridge.renderQrCode({ text: 'TZLAN1:browser-preview', size: 256 })
         const qrEmpty = await bridge.renderQrCode({ text: '' })
         return {
@@ -10938,6 +10998,16 @@ async function runLanFileApiVerify(): Promise<Record<string, unknown>> {
             && Array.isArray(discovered.peers) && discovered.peers.length === 0,
           // 注意 stop 回的是 { ok } 对象，与真实 bridge 同一形状（api.lan.stop 内部才取 Boolean）。
           lanStopped: stopped && stopped.ok === false,
+          /*
+           * 网段扫描：浏览器里读不到网卡也发不出原始连接，三条一起如实回「不支持」。
+           * 空接口清单 + 形状齐全的失败结果 + 取消回 false——插件据此走「这台机器扫不了」，
+           * 而不是拿到一个假的 127.0.0.1 网段去展示。
+           */
+          lanScanUnavailable: Array.isArray(lanInterfaces) && lanInterfaces.length === 0
+            && lanScan.ok === false && lanScan.code === 'unavailable'
+            && Array.isArray(lanScan.devices) && lanScan.devices.length === 0
+            && lanScan.coverage && typeof lanScan.coverage.probed === 'number',
+          lanScanCancelDenied: lanCancelled === false,
           // 网卡地址：空数组，不是 undefined。
           addressesEmpty: Array.isArray(addresses) && addresses.length === 0,
           // 二维码：真 PNG Data URL（含 PNG magic 的 base64 前缀），不是占位图。
@@ -10961,6 +11031,9 @@ async function runLanFileApiVerify(): Promise<Record<string, unknown>> {
       checks: { ...checks, ...previewChecks },
       // 对端地址的诊断值：externalPeerAddress 挂掉时靠它一眼看出拿到的是什么。
       externalPeerAddressSeen: groups?.lanAddressSeen || '',
+      // 网段扫描的两个诊断值：lanScan 挂掉时靠它们一眼看出拿到的是什么。
+      lanScanInterfacesSeen: groups?.lanScanInterfacesSeen || '',
+      lanScanDevicesSeen: groups?.lanScanDevicesSeen || '',
       lanAvailable,
       // 组播可用但没搜到对端进程，才是真问题（验证脚本会另起一个进程当对端）。
       lanNote: lanAvailable ? '组播可用，已搜到外部对端进程' : '组播不可用（网络屏蔽或端口占用），局域网四项按跳过处理'
@@ -14585,6 +14658,23 @@ function registerIpc(): void {
   ipcMain.handle('lan:stop', (event, payload: unknown) => stopLanService(event, payload))
   /** 列出本机网卡地址，供插件提示「两台电脑是否在同一网段」。不需要权限。 */
   ipcMain.handle('system:local-addresses', () => listLocalAddresses())
+  /*
+   * IPv4 网段扫描（插件侧由 lan:scan 权限拦截）。
+   *
+   * 三条通道与上面那组 lan:* 共用一套归属规则：owner 是「发起调用的窗口 + 插件实例」，
+   * 取消只认自己的那一条。窗口销毁时把它名下所有扫描一起收掉——插件在跑扫描的过程中
+   * 被卸载，它已经没有代码在等结果了，连接不该还挂在那儿打网络。
+   */
+  ipcMain.handle('lan:interfaces', () => listLanInterfaces())
+  ipcMain.handle('lan:scan', (event, payload: unknown) => startLanScan(readLanScanOwner(event.sender, payload), payload))
+  ipcMain.handle('lan:scan-cancel', (event, payload: unknown) => {
+    const owner = readLanScanOwner(event.sender, payload)
+    const requestId = typeof (payload as { requestId?: unknown })?.requestId === 'string'
+      ? String((payload as { requestId?: unknown }).requestId).trim()
+      : ''
+    if (!requestId) return false
+    return cancelLanScan(owner, requestId)
+  })
   /** 把文本渲染成二维码 PNG Data URL；不需要权限（纯计算，不碰用户数据）。 */
   ipcMain.handle('qrcode:render', (_event, payload: unknown) => renderQrCodeDataUrl(payload))
   /** 插件在录制期间要求「别做会话重置」，避免插件页被卸载导致录制中断。 */

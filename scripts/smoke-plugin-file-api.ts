@@ -35,6 +35,20 @@ let qrResult: unknown = { ok: true, dataUrl: 'data:image/png;base64,AAAA', size:
 // 宿主对下一次 renderQrCode 的回答。
 let clipboardFileResult: unknown = []
 // 宿主对下一次 readClipboardFiles 的回答。
+let lanInterfacesResult: unknown = [
+  { id: 'WLAN', name: 'WLAN', address: '192.168.1.5', prefixLength: 24, netmask: '255.255.255.0', kind: 'wifi', isDefault: true, networkId: '192.168.1.0/24', mac: 'aa:bb:cc:dd:ee:ff' }
+]
+// 宿主对下一次 getLanInterfaces 的回答。
+let lanScanResult: unknown = {
+  ok: true,
+  requestId: 'scan-1',
+  devices: [{ address: '192.168.1.9', mac: '11:22:33:44:55:66', hostname: 'nas-01', hostnameSource: 'netbios', evidence: 'port-open', openPorts: [445], self: false }],
+  scannedAt: 0,
+  coverage: { interfaceId: 'WLAN', networkId: '192.168.1.0/24', total: 254, probed: 254, truncated: false, elapsedMs: 1200 }
+}
+// 宿主对下一次 scanLan 的回答。
+let lanCancelResult = true
+// 宿主对下一次 cancelLanScan 的回答。
 
 /** 记一次宿主调用并回一个预设结果。 */
 function record(name: string, payload?: unknown): void {
@@ -103,6 +117,18 @@ const bridge = {
   renderQrCode: async (payload: unknown) => {
     record('renderQrCode', payload)
     return qrResult
+  },
+  getLanInterfaces: async () => {
+    record('getLanInterfaces')
+    return lanInterfacesResult
+  },
+  scanLan: async (payload: unknown) => {
+    record('scanLan', payload)
+    return lanScanResult
+  },
+  cancelLanScan: async (payload: unknown) => {
+    record('cancelLanScan', payload)
+    return lanCancelResult
   }
 }
 // 被替换成 bridge 的那部分 window.toolzen。
@@ -401,6 +427,115 @@ async function run(): Promise<void> {
     assert(calls[0] === `stopLanService:${JSON.stringify({ id: 'peer-1' })}`, `带 id 的停止应当原样转发：${calls[0]}`)
     assert(calls[1] === `stopLanService:${JSON.stringify({})}`, `不带 id 的停止应当传空对象（停全部）：${calls[1]}`)
     checks.push('lan.advertise / discover / stop 由 lan:discover 把门，转发形状正确，对端清单与不可用状态都如实交回')
+  }
+
+  // ---- 9.2 网段扫描：另一项权限（lan:scan），与 lan:discover 互不顶替 ----
+  {
+    /*
+     * 这是两项能力分开的核心断言：**拿 lan:discover 的插件不该因此拿到扫描**。
+     * 反过来也一样（下面第二条）。若哪天有人把它们并成一个权限名，这一对会立刻响。
+     */
+    calls.length = 0
+    const discoverOnly = createPluginApiContext({
+      pluginCode: 'lan_discover_smoke',
+      pluginName: '只声明发现',
+      permissions: ['lan:discover'],
+      getEnterAction: () => ({ code: 'main', type: 'open', payload: '' })
+    })
+    const interfacesDenied = await discoverOnly.api.lan.getInterfaces()
+    const scanDenied = await discoverOnly.api.lan.scan({ requestId: 'scan-1', interfaceId: 'WLAN', networkId: '192.168.1.0/24' })
+    const cancelDenied = await discoverOnly.api.lan.cancelScan('scan-1')
+    assert(Array.isArray(interfacesDenied) && interfacesDenied.length === 0, `只有 lan:discover 时不该拿到网卡清单：${JSON.stringify(interfacesDenied)}`)
+    assert(scanDenied.ok === false && scanDenied.code === 'invalid' && scanDenied.devices.length === 0, `只有 lan:discover 时扫描应当被拦下：${JSON.stringify(scanDenied)}`)
+    assert(cancelDenied === false, '只有 lan:discover 时取消应当回 false')
+    assert(calls.length === 0, `没有 lan:scan 时不该打扰宿主：${JSON.stringify(calls)}`)
+
+    // 只声明 lan:scan 的插件：扫描能用，但播报/发现/停止仍然被 lan:discover 挡着。
+    const scanOnly = createPluginApiContext({
+      pluginCode: 'lan_scan_smoke',
+      pluginName: '只声明扫描',
+      permissions: ['lan:scan'],
+      getEnterAction: () => ({ code: 'main', type: 'open', payload: '' })
+    })
+    calls.length = 0
+    const advertisedDenied = await scanOnly.api.lan.advertise({ service: 'lan-scan' })
+    const discoveredDenied = await scanOnly.api.lan.discover({ service: 'lan-scan' })
+    assert(advertisedDenied.ok === false && discoveredDenied.ok === false && discoveredDenied.peers.length === 0, `只有 lan:scan 时播报与发现应当被拦下：${JSON.stringify({ advertisedDenied, discoveredDenied })}`)
+    assert(calls.length === 0, `只有 lan:scan 时不该打扰宿主：${JSON.stringify(calls)}`)
+
+    // 网卡清单：原样交回。
+    calls.length = 0
+    const interfaces = await scanOnly.api.lan.getInterfaces()
+    assert(interfaces.length === 1 && interfaces[0].networkId === '192.168.1.0/24' && interfaces[0].isDefault === true, `网卡清单应当原样交回：${JSON.stringify(interfaces)}`)
+    assert(calls[0] === 'getLanInterfaces', `网卡清单应当转发：${calls[0]}`)
+
+    // 扫描：三个字段必须原样转发，并且**带上宿主注入的 pluginCode**（主进程按它归属）。
+    calls.length = 0
+    const scanned = await scanOnly.api.lan.scan({ requestId: 'scan-1', interfaceId: 'WLAN', networkId: '192.168.1.0/24', timeoutMs: 5000 })
+    assert(scanned.ok === true && scanned.devices.length === 1 && scanned.devices[0].evidence === 'port-open', `扫描结果应当原样交回：${JSON.stringify(scanned)}`)
+    // 名字与来源是「原样交回」的一部分：渲染层不该动宿主给的字段，插件读到什么就是宿主给的什么。
+    assert(scanned.devices[0].hostname === 'nas-01' && scanned.devices[0].hostnameSource === 'netbios',
+      `设备名与来源应当原样交回：${JSON.stringify(scanned.devices[0])}`)
+    assert(calls[0] === `scanLan:${JSON.stringify({ requestId: 'scan-1', interfaceId: 'WLAN', networkId: '192.168.1.0/24', timeoutMs: 5000, pluginCode: 'lan_scan_smoke' })}`, `扫描应当原样转发并带上注入的 pluginCode：${calls[0]}`)
+
+    // 非法时长（NaN / 0 / 负数）不转发，交给主进程走默认值。
+    calls.length = 0
+    await scanOnly.api.lan.scan({ requestId: 'scan-2', interfaceId: 'WLAN', networkId: '192.168.1.0/24', timeoutMs: Number.NaN })
+    await scanOnly.api.lan.scan({ requestId: 'scan-3', interfaceId: 'WLAN', networkId: '192.168.1.0/24', timeoutMs: -1 })
+    assert(calls[0] === `scanLan:${JSON.stringify({ requestId: 'scan-2', interfaceId: 'WLAN', networkId: '192.168.1.0/24', pluginCode: 'lan_scan_smoke' })}`, `非法 timeoutMs 应当被丢掉：${calls[0]}`)
+    assert(calls[1] === `scanLan:${JSON.stringify({ requestId: 'scan-3', interfaceId: 'WLAN', networkId: '192.168.1.0/24', pluginCode: 'lan_scan_smoke' })}`, `非正 timeoutMs 应当被丢掉：${calls[1]}`)
+
+    // 形状不全的请求在渲染层就挡掉。
+    calls.length = 0
+    const missing = await scanOnly.api.lan.scan({ requestId: '', interfaceId: 'WLAN', networkId: '192.168.1.0/24' })
+    assert(missing.ok === false && missing.code === 'invalid' && missing.devices.length === 0, `缺 requestId 应当回 invalid：${JSON.stringify(missing)}`)
+    const partial = await scanOnly.api.lan.scan({ requestId: 'scan-4', interfaceId: '', networkId: '' })
+    assert(partial.ok === false && partial.code === 'invalid', `缺网段字段应当回 invalid：${JSON.stringify(partial)}`)
+    assert(calls.length === 0, `形状不全的请求不该打扰宿主：${JSON.stringify(calls)}`)
+
+    // 宿主回错形状（devices 不是数组）时退化成空，不让插件拿到 undefined 去 .length。
+    lanScanResult = { ok: true, requestId: 'scan-5', scannedAt: 0, coverage: {} }
+    const malformedScan = await scanOnly.api.lan.scan({ requestId: 'scan-5', interfaceId: 'WLAN', networkId: '192.168.1.0/24' })
+    assert(Array.isArray(malformedScan.devices) && malformedScan.devices.length === 0, `宿主回的 devices 不是数组时应当退化成空：${JSON.stringify(malformedScan)}`)
+
+    // 取消：成功回 true，带上注入的 pluginCode；失败回 false。
+    calls.length = 0
+    lanCancelResult = true
+    const cancelled = await scanOnly.api.lan.cancelScan('scan-1')
+    assert(cancelled === true, '取消成功应当回 true')
+    assert(calls[0] === `cancelLanScan:${JSON.stringify({ requestId: 'scan-1', pluginCode: 'lan_scan_smoke' })}`, `取消应当原样转发并带上注入的 pluginCode：${calls[0]}`)
+    lanCancelResult = false
+    const notFound = await scanOnly.api.lan.cancelScan('scan-404')
+    assert(notFound === false, '取消不存在的扫描应当回 false')
+
+    // 空 requestId 在渲染层短路。
+    calls.length = 0
+    assert(await scanOnly.api.lan.cancelScan('   ') === false, '空 requestId 应当回 false')
+    assert(calls.length === 0, `空 requestId 不该打扰宿主：${JSON.stringify(calls)}`)
+
+    // 老宿主：没有这三条通道时安全降级（空清单 / invalid / false），而不是抛。
+    lanScanResult = { ok: true, requestId: 'scan-1', devices: [], scannedAt: 0, coverage: {} }
+    const legacy = {
+      toolzen: { ...bridge, getLanInterfaces: undefined, scanLan: undefined, cancelLanScan: undefined },
+      matchMedia: () => ({ matches: false }),
+      dispatchEvent: () => true
+    }
+    ;(globalThis as unknown as { window: unknown }).window = legacy
+    const legacyApi = createPluginApiContext({
+      pluginCode: 'legacy_host',
+      pluginName: '老宿主',
+      permissions: ['lan:scan'],
+      getEnterAction: () => ({ code: 'main', type: 'open', payload: '' })
+    })
+    const legacyInterfaces = await legacyApi.api.lan.getInterfaces()
+    const legacyScan = await legacyApi.api.lan.scan({ requestId: 'scan-1', interfaceId: 'WLAN', networkId: '192.168.1.0/24' })
+    const legacyCancel = await legacyApi.api.lan.cancelScan('scan-1')
+    assert(Array.isArray(legacyInterfaces) && legacyInterfaces.length === 0, '老宿主应当回空网卡清单')
+    assert(legacyScan.ok === false && legacyScan.code === 'invalid' && Array.isArray(legacyScan.devices), `老宿主上扫描应当安全拒掉：${JSON.stringify(legacyScan)}`)
+    assert(legacyCancel === false, '老宿主上取消应当回 false')
+    ;(globalThis as unknown as { window: unknown }).window = windowStub
+
+    checks.push('lan.getInterfaces / scan / cancelScan 由 lan:scan 把门，与 lan:discover 互不顶替，转发形状与降级路径都正确')
   }
 
   // ---- 9.1 getLocalAddresses / renderQrCode：不需要权限，老宿主缺接口时安全降级 ----

@@ -59,6 +59,7 @@
     "smoke:plugin-screen-capture": "tsx scripts/smoke-plugin-screen-capture.ts",
     "smoke:plugin-session-hold": "tsx scripts/smoke-plugin-session-hold.ts",
     "smoke:plugin-compat": "tsx scripts/smoke-plugin-compat.ts",
+    "smoke:lan-scan": "tsx scripts/smoke-lan-scan.ts",
     "smoke:version-gate-adversarial": "tsx scripts/smoke-version-gate-adversarial.ts",
     "smoke:version-gate-server-edge": "tsx scripts/smoke-version-gate-server-edge.ts",
     "smoke:clipboard-read-dedupe": "tsx scripts/smoke-clipboard-read-dedupe.ts",

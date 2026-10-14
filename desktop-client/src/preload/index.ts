@@ -440,6 +440,17 @@ const api = {
   stopLanService: (payload?: unknown) => invoke('lan:stop', payload || {}),
   /** 列出本机网卡地址（含回环），用于排查两台电脑是否在同一网段。 */
   getLocalAddresses: () => invoke('system:local-addresses'),
+  /**
+   * 列出当前已连接的网卡（只含 IPv4、不含回环）。
+   *
+   * 与 getLocalAddresses 的区别：那个是「这台机器有哪些地址」的老接口，含回环、含 IPv6；
+   * 这个只列**可扫的网段**，每条都带 networkId 与 isDefault，插件据此选网段并识别换网。
+   */
+  getLanInterfaces: () => invoke('lan:interfaces'),
+  /** 扫一轮指定网段；等这一轮结束（或超时、或被取消）后返回结果。 */
+  scanLan: (payload: unknown) => invoke('lan:scan', payload),
+  /** 取消一轮还在跑的扫描；只取消得动本窗口里本插件实例发起的那些。 */
+  cancelLanScan: (payload: unknown) => invoke('lan:scan-cancel', payload),
   /** 把文本渲染成二维码 PNG Data URL，可直接喂给 copyClipboardImage 或 <img src>。 */
   renderQrCode: (payload: unknown) => invoke('qrcode:render', payload),
   /** 要求宿主在录制期间不要做会话重置（避免插件页被卸载导致录制中断）。 */

@@ -468,6 +468,80 @@ type PluginLocalAddress = {
   primary: boolean
 }
 
+/** 一块当前可扫的网卡（IPv4）。 */
+type PluginLanInterface = {
+  /** 网卡标识（系统里的网卡名）。选网段真正用的是 networkId，这个只是「哪块网卡」的标签。 */
+  id: string
+  /** 网卡名，如 'WLAN' / '以太网' / 'en0'。 */
+  name: string
+  address: string
+  prefixLength: number
+  netmask: string
+  /** 网卡类型；启发式判定，只用于显示。 */
+  kind: 'wifi' | 'ethernet' | 'virtual' | 'loopback' | 'unknown'
+  /** 是否承担默认路由，即「路由器所在的那块网卡」。 */
+  isDefault: boolean
+  /** 网段标识，如 '192.168.1.0/24'。插件识别「换网了」看的就是它。 */
+  networkId: string
+  /** 网卡硬件地址；读不到时是空串。 */
+  mac: string
+}
+
+/** 一轮网段扫描的请求。 */
+type PluginLanScanRequest = {
+  /** 本轮扫描的标识，由插件自己生成；取消时用它。 */
+  requestId: string
+  /** 要扫的网卡标识，取自 getInterfaces()。 */
+  interfaceId: string
+  /** 要扫的网段，取自 getInterfaces() 的 networkId；必须逐字命中本机某块网卡的当前网段。 */
+  networkId: string
+  /** 时长上限（毫秒），默认 20000，范围 1000–120000。 */
+  timeoutMs?: number
+}
+
+/** 一台被判定在线的设备。 */
+type PluginLanDevice = {
+  address: string
+  /** MAC 地址：ARP 探测到的必然有值；其余来源是扫完后从系统邻居表补的，读不到时是空串。 */
+  mac: string
+  /** 设备名：确认在线后尽力解析的本地名称。解析不到是空串（与 mac 同一约定），设备不会因此消失。 */
+  hostname: string
+  /** 名字的来源；与 hostname 同时给出，没有名字时两者都是空串。 */
+  hostnameSource: 'mdns' | 'netbios' | 'llmnr' | 'ssdp' | 'dns' | ''
+  /** 判定依据，三种都代表本轮真的收到了对方的报文。 */
+  evidence: 'port-open' | 'host-rejected' | 'arp-reply'
+  /** 探测到的开放端口；evidence 不是 'port-open' 时是空数组。 */
+  openPorts: number[]
+  /** 是否就是本机地址。 */
+  self: boolean
+}
+
+/** 这一轮扫描的覆盖范围与耗时。 */
+type PluginLanScanCoverage = {
+  interfaceId: string
+  networkId: string
+  /** 网段内的主机总数（截断前）。 */
+  total: number
+  /** 本轮真正探测过的地址数量。 */
+  probed: number
+  /** 是否因为网段太大只扫了其中一段。 */
+  truncated: boolean
+  elapsedMs: number
+}
+
+/** 扫描结果。被取消时 ok 为 false 且 devices 为空。 */
+type PluginLanScanResult = {
+  ok: boolean
+  requestId: string
+  devices: PluginLanDevice[]
+  /** 本轮结束时刻（epoch 毫秒）。 */
+  scannedAt: number
+  coverage: PluginLanScanCoverage
+  /** 'ok' | 'timeout'（超时截断，结果不完整但可用）| 'cancelled' | 'invalid' | 'too-many'。 */
+  code?: string
+  message?: string
+}
+
 /** 生成二维码的请求。 */
 type PluginQrCodeRequest = {
   text: string
@@ -1198,6 +1272,12 @@ type ToolZenApi = {
   stopLanService: (payload?: { id?: string }) => Promise<{ ok: boolean }>
   /** 列出本机网卡地址（含回环），用于排查两台电脑是否在同一网段。 */
   getLocalAddresses: () => Promise<PluginLocalAddress[]>
+  /** 列出当前可扫的网卡与网段（IPv4、不含回环）。 */
+  getLanInterfaces: () => Promise<PluginLanInterface[]>
+  /** 扫一轮指定网段。 */
+  scanLan: (payload: PluginLanScanRequest) => Promise<PluginLanScanResult>
+  /** 取消一轮还在跑的扫描。 */
+  cancelLanScan: (payload: { requestId: string }) => Promise<boolean>
   /** 把文本渲染成二维码 PNG Data URL。 */
   renderQrCode: (payload: PluginQrCodeRequest) => Promise<PluginQrCodeResult>
   /** 要求宿主在录制等长任务期间不要做会话重置，避免插件页被卸载导致任务中断。 */
