@@ -287,6 +287,7 @@ async function run() {
           assert(status.floatBallSmoke?.snappedToEdge === true, 'float ball did not snap to the screen edge: ' + JSON.stringify(status.floatBallSmoke))
           assert(status.floatBallSmoke?.menuFocusHandoff === true, 'float ball did not borrow focus while its context menu was open, so clicking outside the app never dismisses the menu: ' + JSON.stringify(status.floatBallSmoke))
           assert(status.floatBallSmoke?.menuKeepsTaskbarClean === true, 'float ball context menu did not re-drop its taskbar button, so borrowing focus leaves a stray taskbar icon behind: ' + JSON.stringify(status.floatBallSmoke))
+          assert(status.floatBallSmoke?.floatBallTypeIsSticky === true, 'float ball window type is not the one that sets a persistent WS_EX_TOOLWINDOW style bit, so the shell re-adds a taskbar button whenever the ball borrows focus: ' + JSON.stringify(status.floatBallSmoke))
           assert(status.floatBallSmoke?.menuOffersRestart === true, 'float ball or tray menu is missing the restart item: ' + JSON.stringify(status.floatBallSmoke))
           assert(status.floatBallSmoke?.menuRestartRelaunches === true, 'restart menu item does not relaunch the process (it only reloads the renderer, which looks almost the same on screen): ' + JSON.stringify(status.floatBallSmoke))
           assert(status.floatBallSmoke?.hiddenByMenu === true, 'float ball right-click hide did not close the ball: ' + JSON.stringify(status.floatBallSmoke))

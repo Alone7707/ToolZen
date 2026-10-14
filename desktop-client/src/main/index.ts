@@ -242,6 +242,28 @@ function resolveTaskbarHiddenWindowType(platform: string): string | undefined {
   return platform === 'linux' ? 'utility' : undefined
 }
 
+/**
+ * 悬浮球窗口的类型，**Windows 与 Linux 都要一个真值**。
+ *
+ * 不能用上面那个 resolveTaskbarHiddenWindowType：它刻意在 Windows 返回 undefined
+ * （给主窗体用，主窗体需要留在 Alt+Tab 里）。悬浮球恰好相反——它本就不该出现在
+ * 任务栏与 Alt+Tab 里，这是它的设计目标，不是顺带的副作用。
+ *
+ * **Windows 上的坑（实测）**：`skipTaskbar` 是 ITaskbarList::DeleteTab，只是「一次性把
+ * 按钮摘掉」，不是窗口样式；而右键菜单要借焦点（setFocusable(true) + focus()，见
+ * showFloatBallMenu），改完扩展样式再激活窗口，shell 会重新评估这个 HWND——顶层、
+ * 无 owner、可激活，于是当场补一个任务栏按钮出来，菜单关掉它也不走。
+ * 实测各取值的 GWL_EXSTYLE：
+ *   type: undefined → 0x8000100（无 WS_EX_TOOLWINDOW，会被补按钮）
+ *   type: 'toolbar' → 0x8000180（有 WS_EX_TOOLWINDOW=0x80，shell 从此不考虑它）
+ *   type: 'utility' → 0x8000100（Windows 不认这个值）
+ * 所以 Windows 必须传 'toolbar'；它是持久样式位，比事后补一刀可靠。
+ */
+function resolveFloatBallWindowType(platform: string): string {
+  if (platform === 'win32') return 'toolbar'
+  return resolveTaskbarHiddenWindowType(platform) || 'utility'
+}
+
 type UserRecord = { id: number; username: string; nickname: string; email?: string; avatar?: string; /** 服务端角色。个人中心据此决定显示「申请插件开发者」还是「开发者专区」。 */ role?: UserRole; createdAt: string; lastLoginAt?: string }
 // 服务端账号的本地缓存。账号与密码由服务端权威保管，这里只留展示用的资料，绝不存任何凭据。
 type UserRole = 'user' | 'developer' | 'admin' | 'founder'
@@ -4958,9 +4980,10 @@ function createFloatBallWindow(): void {
   if (floatBallWindow && !floatBallWindow.isDestroyed()) return
   const position = clampFloatBallPosition(readFloatBallPosition() || getDefaultFloatBallPosition())
   // 上次记住的落点，没有就用默认位置；两种都要夹一遍，显示器可能已经换了。
-  const windowType = resolveTaskbarHiddenWindowType(process.platform)
-  // 工具窗口类型：Windows 打 WS_EX_TOOLWINDOW，Linux 打 _NET_WM_WINDOW_TYPE_UTILITY。
-  // 为什么要它见下面 skipTaskbar 那段（以及 resolveTaskbarHiddenWindowType 的注释）。
+  const windowType = resolveFloatBallWindowType(process.platform)
+  // 工具窗口类型：Windows 打 WS_EX_TOOLWINDOW（type: 'toolbar'），Linux 打
+  // _NET_WM_WINDOW_TYPE_UTILITY。为什么悬浮球必须两种平台都要它，见
+  // resolveFloatBallWindowType 的注释。
   floatBallWindow = new BrowserWindow({
     x: position.x,
     y: position.y,
@@ -4979,7 +5002,8 @@ function createFloatBallWindow(): void {
     // 不是窗口样式；而右键菜单那条兼容路径要 setFocusable(true) + focus()（见 showFloatBallMenu），
     // 改完扩展样式再激活窗口，shell 会重新评估这个 HWND：顶层、无 owner、可激活，于是当场补一个
     // 任务栏按钮出来（开发态下取的是宿主 electron.exe 的图标，冒出来一个原子标）。
-    // Windows 那边 type 打的是 WS_EX_TOOLWINDOW，持久样式位，shell 从此不再考虑它，
+    // 所以必须靠 type 打上持久样式位 WS_EX_TOOLWINDOW（Windows 传 'toolbar' 才有，
+    // 实测见 resolveFloatBallWindowType），让 shell 从此不再考虑这个窗口；
     // 顺带也从 Alt+Tab 里消失——对悬浮球正合适。
     // Linux 上这条同样是必需的：X11 下 skipTaskbar 什么也不做（见
     // resolveTaskbarHiddenWindowType），球之所以本来就不在任务栏上，靠的是它
@@ -9748,6 +9772,7 @@ async function runFloatBallSmoke(): Promise<{
   snappedToEdge: boolean
   menuFocusHandoff: boolean
   menuKeepsTaskbarClean: boolean
+  floatBallTypeIsSticky: boolean
   menuOffersRestart: boolean
   menuRestartRelaunches: boolean
   hiddenByMenu: boolean
@@ -9756,7 +9781,7 @@ async function runFloatBallSmoke(): Promise<{
   autoStartPersisted: boolean
   passed: boolean
 }> {
-  const failed = { visible: false, round: false, iconLoaded: false, logoCoverage: 0, dotVisible: false, hoverFits: false, hiddenBeforeClick: false, clickShownWindow: false, offscreenClamped: false, snappedToEdge: false, menuFocusHandoff: false, menuKeepsTaskbarClean: false, menuOffersRestart: false, menuRestartRelaunches: false, hiddenByMenu: false, restoredByTray: false, trayLabelFollowsState: false, autoStartPersisted: false, passed: false }
+  const failed = { visible: false, round: false, iconLoaded: false, logoCoverage: 0, dotVisible: false, hoverFits: false, hiddenBeforeClick: false, clickShownWindow: false, offscreenClamped: false, snappedToEdge: false, menuFocusHandoff: false, menuKeepsTaskbarClean: false, floatBallTypeIsSticky: false, menuOffersRestart: false, menuRestartRelaunches: false, hiddenByMenu: false, restoredByTray: false, trayLabelFollowsState: false, autoStartPersisted: false, passed: false }
   // 悬浮球或主窗口缺失时的失败态。
   if (!floatBallWindow || floatBallWindow.isDestroyed() || !mainWindow) return failed
   const ballWindow = floatBallWindow
@@ -9863,6 +9888,13 @@ async function runFloatBallSmoke(): Promise<{
   // 菜单收场时还得把任务栏按钮再删一次。借焦点那一下动了窗口扩展样式又激活了窗口，
   // shell 会当场给球补一个任务栏按钮；建窗时的 type 是拦它的正主，这一刀是兜底。
   // 两道都没有的话，右键一次任务栏上就多一个图标，菜单关了它也不走。
+  const floatBallTypeIsSticky = resolveFloatBallWindowType('win32') === 'toolbar'
+    && Boolean(resolveFloatBallWindowType('linux'))
+  // 悬浮球建窗时那个 type 必须是「打持久样式位」的那一档。
+  // 这一条是上面两句的前提：光有兜底那一刀不够——它是 ITaskbarList::DeleteTab，只摘一次；
+  // 真正让 shell 从此不考虑这个窗口的是 WS_EX_TOOLWINDOW（Windows 传 'toolbar' 才有，
+  // 实测 type: undefined 拿不到这个位）。曾经这里传的是 undefined，
+  // 症状就是「右键一次，任务栏上冒出应用图标，菜单关了也不走」。
 
   const floatBallMenuLabels = buildFloatBallMenuTemplate()
     .map((item) => item.label || '')
@@ -9933,13 +9965,14 @@ async function runFloatBallSmoke(): Promise<{
     snappedToEdge,
     menuFocusHandoff,
     menuKeepsTaskbarClean,
+    floatBallTypeIsSticky,
     menuOffersRestart,
     menuRestartRelaunches,
     hiddenByMenu,
     restoredByTray,
     trayLabelFollowsState,
     autoStartPersisted,
-    passed: visible && round && Boolean(painted?.icon) && Boolean(painted?.dot) && Boolean(painted?.fits) && clickShownWindow && offscreenClamped && snappedToEdge && menuFocusHandoff && menuKeepsTaskbarClean && menuOffersRestart && menuRestartRelaunches && hiddenByMenu && restoredByTray && trayLabelFollowsState && autoStartPersisted
+    passed: visible && round && Boolean(painted?.icon) && Boolean(painted?.dot) && Boolean(painted?.fits) && clickShownWindow && offscreenClamped && snappedToEdge && menuFocusHandoff && menuKeepsTaskbarClean && floatBallTypeIsSticky && menuOffersRestart && menuRestartRelaunches && hiddenByMenu && restoredByTray && trayLabelFollowsState && autoStartPersisted
   }
 }
 
