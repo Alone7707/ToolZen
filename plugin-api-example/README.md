@@ -62,6 +62,7 @@ plugin-api-example/
 - `readClipboardImage`
 - `clearClipboard`
 - `copyClipboardImage`
+- `copyFile`（需要 `clipboard:write-files`）
 
 ### 输入与动态指令
 
@@ -69,6 +70,7 @@ plugin-api-example/
 - `enterAction`
 - `features[].cmds`：字符串、`regex`、`over`、`img`
 - `clipboardRules`：`json`、`regex`、`url`、`timestamp`、`color`、`image`
+- `setFeature` / `getFeatures` / `removeFeature`（需要 `feature:dynamic`）
 
 ### 系统
 
@@ -86,6 +88,36 @@ plugin-api-example/
 - `isWindows`
 - `isLinux`
 
+### 系统外壳（需要 `system:shell`）
+
+- `shellOpenPath`
+- `shellTrashItem`
+- `getFileIcon`
+
+### 设备与目录（不需要权限）
+
+- `getNativeId`
+- `getPluginLocalDataPath`
+- `getPluginTempPath`
+- `getStandardPaths`
+
+### 能力协商
+
+- `getApiLevel`
+- `hasCapability`
+- `getCapabilities`
+
+### 网络与二维码
+
+- `network.fetch`（需要 `network:fetch`）
+- `renderQrCode`
+- `getLocalAddresses`
+
+### 局域网
+
+- `lan.advertise` / `lan.discover` / `lan.stop`（需要 `lan:discover`）
+- `lan.getInterfaces` / `lan.scan` / `lan.cancelScan`（需要 `lan:scan`）
+
 ### 屏幕
 
 - `screenColorPick`
@@ -99,11 +131,22 @@ plugin-api-example/
 - `screenToDipRect`
 - `dipToScreenRect`
 
+### 屏幕采集与悬浮窗（需要 `screen:capture`）
+
+- `desktopCapturer.getSources`
+- `capture.getStream`
+- `systemPreferences.getMediaAccessStatus`
+- `overlay.selectRegion`
+- `floatWindow.open` / `close` / `resize`
+- `postFloatMessage` / `onFloatMessage`
+
 ### 插件身份
 
 - `pluginCode`
 - `getPluginInfo`
 - `getPluginConfig`
+- `getWindowType`
+- `isWindowActive`
 
 ### 文件
 
@@ -114,6 +157,8 @@ plugin-api-example/
 - `file.grant`
 - `file.rename`
 - `file.reveal`
+- `file.read`（需要 `file:read-content`）
+- `file.write`（需要 `file:write`）
 
 第三方插件不开放用户账号、令牌或个人资料读取能力。
 
@@ -126,7 +171,52 @@ plugin-api-example/
 - `dbStorage.setItem`
 - `dbStorage.removeItem`
 
-剪贴板读写需要 `clipboard:read` / `clipboard:write`，文件对话框需要 `file:dialog`；
-文件信息与重命名需要 `file:read` / `file:write`（重命名只肯动用户交给插件的路径）。模板已在 Manifest 中声明这些权限。
+### 定时任务（需要 `schedule:request`）
+
+- `requestSchedule`
+- `getSchedules`
+- `removeSchedule`
+- `onScheduleTrigger`
+
+### 搜索框集成
+
+- `onMainPush`（需要 `feature:mainpush`，且功能上声明 `mainPush: true`）
+- `onPluginReady`（不需要权限）
+
+### AI 能力
+
+- `allAiModels`（不需要权限）
+- `ai`（需要 `ai:chat`）
+- `registerTool`（需要 `ai:tools`）
+
+## 权限
+
+模板声明了全部 17 项权限——它要演示每一项能力，缺一项那个按钮就只会拿到空值。
+
+| 权限 | 用于 |
+| --- | --- |
+| `clipboard:read` / `clipboard:write` / `clipboard:write-files` | 剪贴板读写（文本 / 图片 / 文件） |
+| `file:dialog` | 系统文件对话框 |
+| `file:read` / `file:read-content` / `file:write` | 文件信息 / 内容 / 写入 |
+| `network:fetch` | 宿主代发网络请求 |
+| `lan:discover` / `lan:scan` | 局域网发现 / 网段扫描 |
+| `screen:capture` | 屏幕采集、区域选区、置顶悬浮窗 |
+| `system:shell` | 打开路径、移入回收站、取文件图标 |
+| `schedule:request` | 定时任务 |
+| `feature:dynamic` / `feature:mainpush` | 动态搜索入口 / 搜索框推送 |
+| `ai:chat` / `ai:tools` | 调用平台 AI / 注册 AI 工具 |
+
+`renderQrCode`、`getLocalAddresses`、`getNativeId`、插件目录、`holdSessionReset`、`onPluginReady`
+**不需要权限**，但仍登记在能力清单里（便于老客户端被 `requires` 拦下）。
+
+## 验证
+
+```bash
+npx tsx scripts/verify-plugin-api-example.ts
+```
+
+它会：校验 manifest → 起本地托管服务取回入口 → 按宿主的方式加载模块 → SSR 渲染两条路径
+（`api=null` 与 `api` 齐全）→ 检查顶栏契约 → **逐个调用全部示例**（确保没有哪个按钮点下去会崩）
+→ 反向检查有没有漏掉某个 API。
 
 完整说明：[ToolZen 插件开发文档](https://docs.toolzen.top/)

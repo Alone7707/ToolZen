@@ -10,6 +10,22 @@ const REDIRECT_PLUGIN_CODE = 'encoding_assistant'
 
 defineOptions({ name: 'ToolZenPluginApiExample' })
 
+/*
+ * 把示例清单暴露给外部，**只为让验证脚本能真的调用每一个示例**。
+ *
+ * 为什么需要它：`<script setup>` 编译后 setup 返回的是渲染函数，内部状态被闭包封死；
+ * 而模板里只用到 `groups` 的渲染结果，实例的 setupState 是空的（编译器 tree-shaking）。
+ * 于是「这个模板里每个按钮点了都不会崩」这件事从外部根本没法验证——
+ * 之前只能验到「渲染出来了」，而那测不出「点下去 is not a function」。
+ *
+ * `defineExpose` 是 Vue 提供的正规出口，宿主不会读它（插件只从 `api` prop 拿东西），
+ * 所以对运行时没有任何影响。
+ */
+defineExpose({
+  /** 全部示例分组；验证脚本按它逐个调用。 */
+  getExampleGroups: () => groups.value
+})
+
 const props = defineProps({
   /** Manifest 配置副本。 */
   config: { type: Object, default: () => ({}) },
@@ -209,6 +225,367 @@ function bindEvent(name, register, callback) {
   if (typeof cleanup === 'function') cleanupCallbacks.push(cleanup)
 }
 
+/* ==================== 第 5-8 批能力：状态与辅助函数 ==================== */
+
+const nativeId = ref('')
+// 最近读取到的设备标识。
+const pluginPaths = ref(null)
+// 最近读取到的插件数据目录与临时目录。
+const standardPaths = ref(null)
+// 最近读取到的系统标准目录。
+const clipboardFileCount = ref(0)
+// 最近一次写入剪贴板的文件数量，供结果展示。
+const lanAdvertiseId = ref('')
+// 当前正在跑的局域网播报 id；为空表示没在播报。
+const lanInterfaces = ref([])
+// 最近枚举到的可扫网段。
+const lanScanRequestId = ref('')
+// 当前正在跑的扫描 id。
+const captureSources = ref([])
+// 最近枚举到的采集源。
+const captureStream = ref(null)
+// 当前打开的采集流（示例里只保持引用，便于停止轨道）。
+const floatWindowOpen = ref(false)
+// 置顶悬浮窗是否已打开。
+const scheduleCode = ref('api-example-demo')
+// 定时任务示例使用的任务编码。
+const scheduleList = ref([])
+// 最近一次列出的定时任务。
+const dynamicFeatureCode = ref('api-example-dynamic')
+// 动态入口示例使用的编码。
+const aiModels = ref([])
+// 最近一次读到的可用模型清单。
+const aiAnswer = ref('')
+// 最近一次 AI 对话的回复文本。
+const aiToolRounds = ref([])
+// 最近一次带工具调用的对话轮次记录。
+
+/** 读取设备标识。 */
+async function readNativeId() {
+  nativeId.value = await props.api.getNativeId()
+  return nativeId.value || '(宿主未返回设备标识)'
+}
+
+/** 读取本插件的专属目录。 */
+async function readPluginPaths() {
+  const [data, temp] = await Promise.all([
+    props.api.getPluginLocalDataPath(),
+    props.api.getPluginTempPath()
+  ])
+  pluginPaths.value = { data, temp }
+  return pluginPaths.value
+}
+
+/** 读取系统标准目录。 */
+async function readStandardPaths() {
+  standardPaths.value = await props.api.getStandardPaths()
+  return standardPaths.value
+}
+
+/** 用系统默认程序打开第一个示例文件。 */
+async function openSamplePath() {
+  const paths = await resolveSampleFiles()
+  if (!paths.length) return '没有可打开的路径：先复制几个文件再呼出插件'
+  return props.api.shellOpenPath(paths[0])
+}
+
+/**
+ * 把第一个示例文件移入回收站。
+ *
+ * **示例里刻意不真删**：这是破坏性操作，用户点一下按钮就少一个文件太粗暴。
+ * 这里只做参数校验并说明该怎么做，真正的调用留给读者照着写。
+ */
+async function trashSamplePath() {
+  const paths = await resolveSampleFiles()
+  if (!paths.length) return '没有可移入回收站的路径：先复制几个文件再呼出插件'
+  return `示例不执行真实删除。要真的移入回收站，取消这行注释即可：\nawait api.shellTrashItem(${JSON.stringify(paths[0])})`
+}
+
+/** 取第一个示例文件（或 .txt 扩展名）的系统图标。 */
+async function readSampleFileIcon() {
+  const paths = await resolveSampleFiles()
+  const icon = await props.api.getFileIcon(paths.length ? paths[0] : '.txt')
+  return icon ? `已取到图标 Data URL，长度 ${icon.length}` : '(拿不到图标：macOS 上只支持 .app 应用包)'
+}
+
+/** 把示例文件路径写进剪贴板。 */
+async function copySampleFiles() {
+  const paths = await resolveSampleFiles()
+  if (!paths.length) return '没有可复制的文件：先复制几个文件再呼出插件'
+  const ok = await props.api.copyFile(paths)
+  clipboardFileCount.value = ok ? paths.length : 0
+  return ok ? `已把 ${paths.length} 个文件路径写入剪贴板，去资源管理器粘贴看看` : '写入剪贴板失败'
+}
+
+/** 读取示例文件的**内容**（需要 file:read-content）。 */
+async function readSampleFileContent() {
+  const paths = await resolveSampleFiles()
+  if (!paths.length) return '没有可读取的文件：先复制几个文件再呼出插件'
+  const chunk = await props.api.file.read({ path: paths[0], offset: 0, length: 512 })
+  if (!chunk.ok) return `读取失败：${chunk.message || chunk.code}`
+  return `已读取前 ${chunk.data.byteLength} 字节（eof=${chunk.eof}）`
+}
+
+/**
+ * 写入一个新文件。
+ *
+ * 与 shellTrashItem 不同，这个**真的会写**——但它只往用户已经交出来的目录里写一个
+ * 明显是示例的文件名，不会覆盖任何东西。
+ */
+async function writeSampleFile() {
+  const paths = await resolveSampleFiles()
+  if (!paths.length) return '需要先有一个授权路径：先复制几个文件再呼出插件'
+  // 用第一个示例文件的父目录，拼一个不会撞名的示例文件名。
+  const parent = paths[0].replace(/[\\/][^\\/]*$/, '')
+  const target = `${parent}${parent.includes('\\') ? '\\' : '/'}api-example-${Date.now()}.txt`
+  const data = new TextEncoder().encode('ToolZen 插件 API 示例写入的内容')
+  const result = await props.api.file.write({ path: target, data })
+  return result.ok ? `已写入：${result.path}` : `写入失败：${result.message || result.code}`
+}
+
+/** 用宿主代发一次网络请求（不受 CORS 限制）。 */
+async function fetchViaHost() {
+  const response = await props.api.network.fetch('https://toolzen.top/', { method: 'GET' })
+  return `HTTP ${response.status} ${response.statusText}（由宿主主进程代发，不受同源策略约束）`
+}
+
+/** 读一次本机网卡地址。 */
+async function readLocalAddresses() {
+  const addresses = await props.api.getLocalAddresses()
+  return addresses.length ? addresses : '(未读到网卡地址)'
+}
+
+/** 生成一张二维码。 */
+async function renderSampleQrCode() {
+  const result = await props.api.renderQrCode({ text: sampleText.value, size: 240 })
+  if (!result.ok) return `生成失败：${result.message || result.code}`
+  // 顺手塞进剪贴板，演示两个 API 串联。
+  await props.api.copyClipboardImage(result.dataUrl)
+  return `已生成二维码（${result.dataUrl.length} 字符）并复制到剪贴板`
+}
+
+/** 开始在同网段播报自己。 */
+async function startLanAdvertise() {
+  const result = await props.api.lan.advertise({ service: 'api-example', name: 'API 示例', payload: 'hello' })
+  if (!result.ok) return `播报失败：${result.message || result.code}（组播可能被网络屏蔽）`
+  lanAdvertiseId.value = String(result.id || '')
+  return `正在播报，id=${lanAdvertiseId.value}`
+}
+
+/** 搜一轮同网段的对端。 */
+async function discoverLanPeers() {
+  const result = await props.api.lan.discover({ service: 'api-example', timeoutMs: 1500 })
+  if (!result.ok) return `搜索失败：${result.message || result.code}（组播可能被网络屏蔽）`
+  return result.peers?.length ? result.peers : '(这一轮没听到别的 ToolZen)'
+}
+
+/** 停止播报。 */
+async function stopLanAdvertise() {
+  const ok = await props.api.lan.stop(lanAdvertiseId.value || undefined)
+  lanAdvertiseId.value = ''
+  return ok
+}
+
+/** 列出可扫网段。 */
+async function listLanInterfaces() {
+  lanInterfaces.value = await props.api.lan.getInterfaces()
+  return lanInterfaces.value.length ? lanInterfaces.value : '(没有可扫的网段)'
+}
+
+/** 扫一轮网段（示例里限制在 2 秒，避免示例按钮卡太久）。 */
+async function scanLanNetwork() {
+  const interfaces = lanInterfaces.value.length ? lanInterfaces.value : await props.api.lan.getInterfaces()
+  if (!interfaces.length) return '没有可扫的网段'
+  // 优先扫默认网卡。
+  const target = interfaces.find((item) => item.isDefault) || interfaces[0]
+  const requestId = `example-${Date.now()}`
+  lanScanRequestId.value = requestId
+  const result = await props.api.lan.scan({ requestId, interfaceId: target.interfaceId, networkId: target.networkId, timeoutMs: 2000 })
+  lanScanRequestId.value = ''
+  return result
+}
+
+/** 取消正在跑的扫描。 */
+async function cancelLanScan() {
+  if (!lanScanRequestId.value) return '当前没有正在跑的扫描'
+  return props.api.lan.cancelScan(lanScanRequestId.value)
+}
+
+/** 枚举可录制的屏幕与窗口。 */
+async function listCaptureSources() {
+  captureSources.value = await props.api.desktopCapturer.getSources({ thumbnailSize: { width: 0, height: 0 } })
+  return captureSources.value.length ? captureSources.value.slice(0, 5) : '(没有枚举到采集源)'
+}
+
+/**
+ * 按源取流。
+ *
+ * **必须在用户手势里调用**（规范要求），所以它只能挂在按钮点击上——这正是示例的用法。
+ * 拿到流之后立刻把视频轨关掉：示例的目的是演示调用方式，不是真的录一段。
+ */
+async function startCaptureStream() {
+  const sources = captureSources.value.length ? captureSources.value : await props.api.desktopCapturer.getSources({ thumbnailSize: { width: 0, height: 0 } })
+  if (!sources.length) return '先枚举采集源'
+  const stream = await props.api.capture.getStream({ sourceId: sources[0].id, fps: 15 })
+  captureStream.value = stream
+  const tracks = stream.getVideoTracks().length
+  // 立刻停掉：示例不真的录制，避免留下一个一直在采的流。
+  stream.getTracks().forEach((track) => track.stop())
+  captureStream.value = null
+  return `已取到流（${tracks} 条视频轨），示例已立刻停止采集`
+}
+
+/** 查询系统级媒体权限状态。 */
+async function readMediaAccessStatus() {
+  const [screen, camera, mic] = await Promise.all([
+    props.api.systemPreferences.getMediaAccessStatus('screen'),
+    props.api.systemPreferences.getMediaAccessStatus('camera'),
+    props.api.systemPreferences.getMediaAccessStatus('microphone')
+  ])
+  return { screen, camera, microphone: mic }
+}
+
+/** 桌面级区域选区。 */
+async function selectScreenRegion() {
+  const rect = await props.api.overlay.selectRegion()
+  return rect ? `选中区域：${rect.width}×${rect.height} @ (${rect.x}, ${rect.y})` : '已取消选区'
+}
+
+/** 打开置顶悬浮窗。 */
+async function openFloatWindow() {
+  const ok = await props.api.floatWindow.open({ width: 220, height: 60 })
+  floatWindowOpen.value = ok
+  return ok ? '悬浮窗已打开（同一插件只留一个）' : '打开失败'
+}
+
+/** 关闭置顶悬浮窗。 */
+async function closeFloatWindow() {
+  const ok = await props.api.floatWindow.close()
+  floatWindowOpen.value = false
+  return ok
+}
+
+/** 在插件两个窗口之间发一条消息。 */
+async function postFloatMessage() {
+  return props.api.postFloatMessage({ from: 'main', text: sampleText.value, at: Date.now() })
+}
+
+/** 申请会话重置持有（后台任务型插件必用）。 */
+async function holdSession() {
+  const held = await props.api.holdSessionReset(true)
+  return held ? '已申请会话持有：主窗口收起后本页不会被卸载' : '申请失败'
+}
+
+/** 释放会话重置持有。 */
+async function releaseSession() {
+  const held = await props.api.holdSessionReset(false)
+  return held ? '仍持有' : '已释放：主窗口收起后会照常重置'
+}
+
+/** 收起主窗口但保持插件页活着。 */
+async function hideKeepAlive() {
+  props.api.hideMainWindowKeepAlive(true)
+  return '已收起主窗口并申请保持（30 秒后不会重置）'
+}
+
+/* ---- 定时任务 ---- */
+
+/** 申请一个「每分钟一次」的示例任务（不真跑，只为演示调用）。 */
+async function requestSampleSchedule() {
+  const result = await props.api.requestSchedule({
+    code: scheduleCode.value,
+    title: 'API 示例：每分钟一次',
+    trigger: { cron: '* * * * *' }
+  })
+  return result.ok ? `已申请任务 ${result.code}` : `申请失败：${result.message}`
+}
+
+/** 列出本插件的定时任务。 */
+async function listSchedules() {
+  scheduleList.value = await props.api.getSchedules()
+  return scheduleList.value.length ? scheduleList.value : '(还没有任务)'
+}
+
+/** 移除示例任务。 */
+async function removeSampleSchedule() {
+  return props.api.removeSchedule(scheduleCode.value)
+}
+
+/* ---- 动态搜索入口 ---- */
+
+/** 新增（或覆盖）一条动态搜索入口。 */
+async function setDynamicFeature() {
+  const ok = await props.api.setFeature({
+    name: 'API 示例动态入口',
+    description: '由 api.setFeature 在运行期创建',
+    code: dynamicFeatureCode.value,
+    cmds: ['api-demo', '示例入口']
+  })
+  return ok ? `已登记入口「${dynamicFeatureCode.value}」，去搜索框输入 api-demo 试试` : '登记失败'
+}
+
+/** 列出动态入口。 */
+async function listDynamicFeatures() {
+  const list = await props.api.getFeatures()
+  return list.length ? list : '(还没有动态入口)'
+}
+
+/** 移除动态入口。 */
+async function removeDynamicFeature() {
+  return props.api.removeFeature(dynamicFeatureCode.value)
+}
+
+/* ---- AI ---- */
+
+/** 读取可用模型清单。 */
+async function listAiModels() {
+  aiModels.value = await props.api.allAiModels()
+  if (!aiModels.value.length) return '(没有可用模型：可能未登录，或平台 AI 未启用)'
+  return aiModels.value
+}
+
+/** 一次性 AI 对话。 */
+async function askAi() {
+  const result = await props.api.ai({
+    messages: [
+      { role: 'system', content: '你是 ToolZen 插件 API 示例里的助手，回答保持一句话。' },
+      { role: 'user', content: '用一句话说明什么是插件 API。' }
+    ]
+  })
+  aiAnswer.value = result.content
+  return `模型 ${result.model}，${result.rounds} 轮：\n${result.content}`
+}
+
+/** 流式 AI 对话（结果通过 aiAnswer 实时刷新）。 */
+async function askAiStream() {
+  aiAnswer.value = ''
+  const call = props.api.ai(
+    { messages: [{ role: 'user', content: '用三句话介绍你自己。' }], stream: true },
+    (chunk) => { aiAnswer.value += chunk.delta }
+  )
+  const result = await call
+  return `流式结束，共 ${result.content.length} 字符（模型 ${result.model}）`
+}
+
+/** 注册一个 AI 工具，并带工具发起一次对话。 */
+async function registerAiToolAndAsk() {
+  const registered = props.api.registerTool(
+    {
+      name: 'get_example_time',
+      description: '返回当前的示例时间字符串。当用户询问时间时调用它。',
+      parameters: { type: 'object', properties: {}, required: [] }
+    },
+    () => ({ now: new Date().toISOString(), note: '由 api.registerTool 注册的工具返回' })
+  )
+  if (!registered) return '注册工具失败（检查是否声明了 ai:tools 权限）'
+  const result = await props.api.ai({
+    messages: [{ role: 'user', content: '现在几点？请调用工具查询。' }],
+    tools: ['get_example_time']
+  })
+  aiToolRounds.value = result.rounds
+  return `工具已注册；对话用了 ${result.rounds} 轮：\n${result.content}`
+}
+
 const groups = computed(() => [
   {
     title: '事件',
@@ -327,6 +704,100 @@ const groups = computed(() => [
       createAction('dbStorage.getItem', '读取字符串', () => props.api.dbStorage.getItem('api-example')),
       createAction('dbStorage.removeItem', '删除字符串', () => props.api.dbStorage.removeItem('api-example'))
     ]
+  },
+  {
+    title: '系统外壳（system:shell / clipboard:write-files）',
+    actions: [
+      createAction('shellOpenPath', '用系统默认程序打开第一个示例文件', openSamplePath),
+      createAction('shellTrashItem', '移入回收站（示例只演示，不真删）', trashSamplePath),
+      createAction('getFileIcon', '取文件或扩展名的系统图标', readSampleFileIcon),
+      createAction('copyFile', '把文件路径写进剪贴板（去资源管理器粘贴）', copySampleFiles)
+    ]
+  },
+  {
+    title: '文件内容与写入（file:read-content / file:write）',
+    actions: [
+      createAction('file.read', '按偏移读取文件内容（前 512 字节）', readSampleFileContent),
+      createAction('file.write', '往授权目录写一个新文件', writeSampleFile)
+    ]
+  },
+  {
+    title: '设备与目录',
+    actions: [
+      createAction('getNativeId', '读取设备标识（同机所有插件一致）', readNativeId),
+      createAction('getPluginLocalDataPath / getPluginTempPath', '读取本插件专属目录', readPluginPaths),
+      createAction('getStandardPaths', '读取系统标准目录（视频/下载/桌面…）', readStandardPaths)
+    ]
+  },
+  {
+    title: '能力协商',
+    actions: [
+      createAction('getApiLevel', '读取宿主 API 级别', () => props.api.getApiLevel()),
+      createAction('hasCapability', '查询宿主是否具备某项能力', () => props.api.hasCapability('ai:chat')),
+      createAction('getCapabilities', '列出宿主全部能力名', () => props.api.getCapabilities())
+    ]
+  },
+  {
+    title: '网络与二维码',
+    actions: [
+      createAction('network.fetch', '由宿主主进程代发一次请求（不受 CORS 限制）', fetchViaHost),
+      createAction('renderQrCode', '把示例文本生成二维码并复制到剪贴板', renderSampleQrCode),
+      createAction('getLocalAddresses', '读取本机网卡地址', readLocalAddresses)
+    ]
+  },
+  {
+    title: '局域网（lan:discover / lan:scan）',
+    actions: [
+      createAction('lan.advertise', '开始在同网段播报自己', startLanAdvertise),
+      createAction('lan.discover', '搜一轮同网段的其它 ToolZen', discoverLanPeers),
+      createAction('lan.stop', '停止播报', stopLanAdvertise),
+      createAction('lan.getInterfaces', '列出可扫的网卡与网段', listLanInterfaces),
+      createAction('lan.scan', '扫一轮默认网段（限 2 秒）', scanLanNetwork),
+      createAction('lan.cancelScan', '取消正在跑的扫描', cancelLanScan)
+    ]
+  },
+  {
+    title: '屏幕采集与悬浮窗（screen:capture）',
+    actions: [
+      createAction('desktopCapturer.getSources', '枚举可录制的屏幕与窗口', listCaptureSources),
+      createAction('capture.getStream', '按源取流（示例取到后立刻停止）', startCaptureStream),
+      createAction('systemPreferences.getMediaAccessStatus', '查询系统媒体权限状态', readMediaAccessStatus),
+      createAction('overlay.selectRegion', '桌面级区域选区', selectScreenRegion),
+      createAction('floatWindow.open', '打开置顶悬浮窗', openFloatWindow),
+      createAction('floatWindow.close', '关闭置顶悬浮窗', closeFloatWindow),
+      createAction('postFloatMessage', '向插件的另一个窗口发消息', postFloatMessage),
+      createAction('holdSessionReset', '申请会话持有（后台任务必用）', holdSession),
+      createAction('holdSessionReset(false)', '释放会话持有', releaseSession),
+      createAction('hideMainWindowKeepAlive', '收起主窗口但保持本页活着', hideKeepAlive)
+    ]
+  },
+  {
+    title: '定时任务（schedule:request）',
+    actions: [
+      createAction('requestSchedule', '申请一个每分钟触发的示例任务', requestSampleSchedule),
+      createAction('getSchedules', '列出本插件的定时任务', listSchedules),
+      createAction('removeSchedule', '移除示例任务', removeSampleSchedule),
+      createAction('onScheduleTrigger', '已自动注册触发事件', () => '已注册，任务到点时触发')
+    ]
+  },
+  {
+    title: '搜索框集成（feature:dynamic / feature:mainpush）',
+    actions: [
+      createAction('setFeature', '新增一条动态搜索入口', setDynamicFeature),
+      createAction('getFeatures', '列出本插件的动态入口', listDynamicFeatures),
+      createAction('removeFeature', '移除动态入口', removeDynamicFeature),
+      createAction('onMainPush', '已自动注册推送回调', () => '已注册，在搜索框输入时会推结果'),
+      createAction('onPluginReady', '已自动注册就绪回调', () => '已注册，插件代码就绪时触发')
+    ]
+  },
+  {
+    title: 'AI 能力（ai:chat / ai:tools）',
+    actions: [
+      createAction('allAiModels', '列出可用模型（不需要权限）', listAiModels),
+      createAction('ai', '一次性对话', askAi),
+      createAction('ai(stream)', '流式对话（结果实时刷新）', askAiStream),
+      createAction('registerTool + ai', '注册一个工具并带工具对话', registerAiToolAndAsk)
+    ]
   }
 ])
 // 按文档分类生成的全部公开能力示例。
@@ -339,6 +810,19 @@ onMounted(() => {
   bindEvent('onThemeChange', props.api.onThemeChange, (theme) => { isDark.value = theme === 'dark' })
   bindEvent('onWindowShow', props.api.onWindowShow, () => undefined)
   bindEvent('onWindowHide', props.api.onWindowHide, () => undefined)
+  // 定时任务触发：宿主在插件没运行时也会把插件拉起来再补发这次事件。
+  bindEvent('onScheduleTrigger', props.api.onScheduleTrigger, () => undefined)
+  // 搜索推送：用户每敲一个字都会被调用。它有两个参数（provider 与 onSelect），
+  // 不能走 bindEvent 那条单回调的路，这里单独注册。
+  // 示例里返回空数组：不往搜索框推任何东西，只演示形状与清理。
+  if (typeof props.api.onMainPush === 'function') {
+    const cleanupMainPush = props.api.onMainPush(() => [], (id) => showResult('onMainPush(onSelect)', id))
+    if (typeof cleanupMainPush === 'function') cleanupCallbacks.push(cleanupMainPush)
+  }
+  // 就绪回调：注册时若已经就绪会立刻触发一次，不必担心注册晚了。
+  bindEvent('onPluginReady', props.api.onPluginReady, () => undefined)
+  // 悬浮窗消息：另一个窗口发来的内容。
+  bindEvent('onFloatMessage', props.api.onFloatMessage, () => undefined)
   props.api.setSubtitle?.('API 示例')
   props.api.setDetachPayload?.(() => ({ initialText: sampleText.value, width: 760, height: 680 }))
 })
