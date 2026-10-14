@@ -81,7 +81,7 @@ const DEFAULT_DEVELOPER_GUIDE = [
   '| `entry` | 包内 `.js` 或 `.mjs` 相对路径，默认 `index.js` |',
   '| `runtime` | 当前固定为 `vue` |',
   '| `icon` | 三选一：不超过 8 字符的字符图标（如 `W`、`🎨`）；不超过 300 字符的 http(s) 图片地址；**包内图片的相对路径**（如 `icon.png`、`assets/logo.svg`） |',
-  '| `permissions` | 可选 `clipboard:read`、`clipboard:write`、`clipboard:write-files`、`network:fetch`、`file:dialog`、`file:read`、`file:read-content`、`file:write`、`lan:discover`、`lan:scan`、`screen:capture`、`system:shell`、`schedule:request`、`feature:dynamic`、`feature:mainpush` |',
+  '| `permissions` | 可选 `clipboard:read`、`clipboard:write`、`clipboard:write-files`、`network:fetch`、`file:dialog`、`file:read`、`file:read-content`、`file:write`、`lan:discover`、`lan:scan`、`screen:capture`、`system:shell`、`schedule:request`、`feature:dynamic`、`feature:mainpush`、`ai:chat`、`ai:tools` |',
   '',
   '### 图标',
   '',

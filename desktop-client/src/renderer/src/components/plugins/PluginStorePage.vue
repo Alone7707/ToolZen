@@ -466,7 +466,9 @@ const permissionDescriptions: Record<string, string> = {
   'system:shell': '打开文件与系统外壳操作（用默认程序打开、移入回收站、读取文件图标）',
   'schedule:request': '创建定时任务（在你没打开插件时也可能被自动唤起）',
   'feature:dynamic': '增删自己的搜索入口（会改主界面上你能看到的入口）',
-  'feature:mainpush': '在搜索结果里推送内容（输入时会实时询问该插件）'
+  'feature:mainpush': '在搜索结果里推送内容（输入时会实时询问该插件）',
+  'ai:chat': '调用平台 AI 模型（消耗平台额度，与你的对话额度分开计算）',
+  'ai:tools': '把插件的能力注册成 AI 可调用的工具'
 }
 
 /**

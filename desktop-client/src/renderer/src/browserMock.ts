@@ -314,6 +314,23 @@ function createBrowserApi(): ToolZenApi {
     readAiImage: async () => '',    onAiChatChunk: () => () => {},
     onAiChatDone: () => () => {},
     onAiChatError: () => () => {},
+    /*
+     * 插件 AI 这一组是给「界面预览」用的桩。
+     *
+     * 预览模式没有主进程，对话发不出去：startPluginAiChat 只回一个固定的假 requestId，
+     * 三个订阅也永远收不到事件，插件界面照常渲染、能看清长什么样，但不会真的聊起来。
+     * getPluginAiModels 回一条非空清单（而不是空数组）：模型选择器在预览里得有东西可选，
+     * 空数组会让整块界面只剩一句空态、截不到真实布局——同 getSchedules 的做法。
+     */
+    startPluginAiChat: async () => 'preview-ai-stream',
+    abortPluginAiChat: async () => true,
+    getPluginAiModels: async () => [
+      { id: 'preview-unlimited', label: '预览模型（不限量）', remaining: 0, unlimited: true, vision: true },
+      { id: 'preview-daily', label: '预览模型（每日额度）', remaining: 42, unlimited: false }
+    ],
+    onPluginAiChunk: () => () => {},
+    onPluginAiDone: () => () => {},
+    onPluginAiError: () => () => {},
     registerUser: async (payload) => {
       const data = readBrowserData()
       // Current preview data.

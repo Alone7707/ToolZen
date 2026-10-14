@@ -96,9 +96,28 @@ export type AiChatConfigPayload = {
    */
   models: AiChatModelStat[]
   defaultModel: string
+  /**
+   * 插件 AI 调用的今日额度（与 models 里那份对话额度是两回事）。
+   *
+   * 插件走单独一张表单独一档额度，好让循环调用的插件吃不掉用户内置对话的次数；
+   * 插件侧要显示「今天插件额度还剩几次」，就得从这条通道拿。
+   */
+  pluginQuota: AiPluginQuota
   ticket: string
   signKey: string
   expiresAt: number
+}
+
+/** 插件 AI 调用的今日额度快照。 */
+export type AiPluginQuota = {
+  /** 今天的额度上限；负数表示不限量。 */
+  dailyLimit: number
+  /** 今天所有插件加起来已经用掉的次数。 */
+  usedToday: number
+  /** 还能用几次；不限量时为 0（含义由 unlimited 决定）。 */
+  remaining: number
+  /** 是否不限量（limit < 0）。 */
+  unlimited: boolean
 }
 
 /** 后台用量表的一行。 */
@@ -733,6 +752,61 @@ async function releaseUsage(db: DbClient, userId: number, date: string, provider
   )
 }
 
+/**
+ * 原子占用一次插件额度。返回 false 表示今天已经用满。
+ *
+ * 与 reserveUsage 同一套写法与理由：带 `count < ?` 条件的原子 UPDATE 而不是「先读再写」，
+ * 后者在并发下会让多个插件请求同时看到「还剩 1 次」而一起放行。
+ * 额度按 (user_id, usage_date) 汇总、不区分模型——插件不按模型分档，见 ai_plugin_usage 表定义。
+ * limit 为负数表示不限量：照常计数（后台要看得到用量），但不设上限。
+ */
+async function reservePluginUsage(db: DbClient, userId: number, date: string, limit: number, ip: string): Promise<boolean> {
+  await db.exec(
+    `INSERT INTO ai_plugin_usage (user_id, usage_date, count, last_ip)
+     VALUES (?, ?, 0, ?)
+     ON CONFLICT(user_id, usage_date) DO NOTHING`,
+    [userId, date, ip]
+  )
+  if (limit < 0) {
+    await db.exec(
+      'UPDATE ai_plugin_usage SET count = count + 1, last_ip = ? WHERE user_id = ? AND usage_date = ?',
+      [ip, userId, date]
+    )
+    return true
+  }
+  const result = await db.exec(
+    'UPDATE ai_plugin_usage SET count = count + 1, last_ip = ? WHERE user_id = ? AND usage_date = ? AND count < ?',
+    [ip, userId, date, limit]
+  )
+  return Number(result.affectedRows || 0) > 0
+}
+
+/** 上游调用失败时把占用的插件额度退回去，避免用户为一次失败请求买单。 */
+async function releasePluginUsage(db: DbClient, userId: number, date: string): Promise<void> {
+  await db.exec(
+    'UPDATE ai_plugin_usage SET count = CASE WHEN count > 0 THEN count - 1 ELSE 0 END WHERE user_id = ? AND usage_date = ?',
+    [userId, date]
+  )
+}
+
+/** 读插件额度今天的快照，供 config 下发给插件侧显示剩余次数。 */
+async function readPluginQuota(db: DbClient, userId: number, date: string): Promise<AiPluginQuota> {
+  const rows = await db.query<{ count: number }>(
+    'SELECT count FROM ai_plugin_usage WHERE user_id = ? AND usage_date = ?',
+    [userId, date]
+  )
+  const used = Number(rows[0]?.count || 0)
+  // 今天所有插件加起来已经用掉的次数。
+  const limit = getSettingNumber('AI_PLUGIN_DAILY_FREE_LIMIT')
+  // 今天的插件额度上限；负数表示不限量。
+  return {
+    dailyLimit: limit < 0 ? -1 : limit,
+    usedToday: used,
+    remaining: limit < 0 ? 0 : Math.max(0, limit - used),
+    unlimited: limit < 0
+  }
+}
+
 /** 从请求头里取签名凭证。 */
 function readSignatureHeaders(request: Request): { ticket: string; timestamp: string; nonce: string; signature: string; bodyHash: string } {
   return {
@@ -987,12 +1061,15 @@ export function registerAiChatRoutes(app: Express, dependencies: AiChatRouteDepe
 
       const stats = await buildModelStats(db, user.id, usable, usableModels)
       // 每个模型带上它自己的额度与今日用量。
+      const pluginQuota = await readPluginQuota(db, user.id, currentUsageDate())
+      // 插件那一档的今日额度，与上面的对话额度分开算。
 
       const payload: AiChatConfigPayload = {
         enabled: false,
         reason: '',
         models: stats,
         defaultModel: readDefaultModel(chatModels),
+        pluginQuota,
         ticket: '',
         signKey: '',
         expiresAt: 0
@@ -1205,6 +1282,183 @@ export function registerAiChatRoutes(app: Express, dependencies: AiChatRouteDepe
       const aborted = abortController.signal.aborted || (error instanceof Error && error.name === 'AbortError')
       if (reserved && !response.headersSent) {
         await releaseUsage(db, ticket.userId, date, provider.id, parsedModel.modelId)
+        response.status(aborted ? 499 : 502).json({
+          code: aborted ? 499 : 502,
+          message: aborted ? '请求已取消' : '上游服务连接失败',
+          data: null
+        })
+        return
+      }
+      if (aborted) {
+        if (!response.writableEnded) response.end()
+        return
+      }
+      next(error)
+    } finally {
+      clearTimeout(timeoutTimer)
+      response.off('close', onClientClose)
+    }
+  })
+
+  /**
+   * 插件流式对话代理。
+   *
+   * 与 /api/user/ai-chat/stream 走完全相同的鉴权、模型校验、分钟限流与上游转发，
+   * 只有额度那一段换成插件那一档（ai_plugin_usage + AI_PLUGIN_DAILY_FREE_LIMIT）：
+   * 插件可以循环调用，和内置对话共用一份额度的话，一个跑飞的插件就能把用户当天的
+   * 对话次数吃光。两条通道的计数表与配额互不影响，插件额度算错也波及不到内置对话。
+   */
+  app.post('/api/user/ai-chat/plugin-stream', async (request, response, next: NextFunction) => {
+    const ticket = authenticateSignedRequest(request, response)
+    // 通过签名校验的票据；失败时响应已经写好。
+    if (!ticket) return
+
+    const body = (request.body || {}) as Record<string, unknown>
+    // 请求体。
+    const requestedModel = String(body.model || '')
+    // 客户端回传的模型标识。
+    const parsedModel = parsePublicModelId(requestedModel)
+    // 解析出的服务商与上游模型名。
+    if (!parsedModel) {
+      response.status(400).json({ code: 400, message: '请求的模型不在可选清单内', data: null })
+      return
+    }
+
+    const db = getDb()
+    // 当前数据库客户端。
+    const provider = (await readProviders(db, true)).find((item) => item.id === parsedModel.providerId)
+    // 这个模型属于哪家服务商。
+    if (!provider || !provider.baseUrl || !provider.apiKey) {
+      response.status(400).json({ code: 400, message: '请求的模型不在可选清单内', data: null })
+      return
+    }
+    if (!provider.models.some((item) => item.id === parsedModel.modelId)) {
+      response.status(400).json({ code: 400, message: '请求的模型不在可选清单内', data: null })
+      return
+    }
+
+    const messages = normalizeMessages(body.messages)
+    // 规范化后的消息数组。
+    if (!messages) {
+      response.status(400).json({ code: 400, message: '消息内容不合法', data: null })
+      return
+    }
+
+    // 客户端带来的工具清单（可为空）。工具的执行发生在客户端，服务端只把它转给上游，
+    // 上游于是会回 tool_calls；客户端执行完再把结果作为一条 role=tool 的消息发回来。
+    const rawTools = normalizeTools(body.tools)
+    if (body.tools !== undefined && body.tools !== null && !rawTools) {
+      response.status(400).json({ code: 400, message: '工具定义不合法', data: null })
+      return
+    }
+
+    const rateLimit = getSettingNumber('AI_CHAT_RATE_LIMIT_PER_MINUTE')
+    // 每分钟请求上限。
+    if (!takeMinuteSlot(ticket.userId, rateLimit)) {
+      response.status(429).json({ code: 429, message: '请求过于频繁，请稍后再试', data: null })
+      return
+    }
+
+    const date = currentUsageDate()
+    // 今天的用量日期。
+    const limit = getSettingNumber('AI_PLUGIN_DAILY_FREE_LIMIT')
+    // 插件这一档的每日上限；负数表示不限量。与对话额度（resolveDailyLimit）无关。
+    const ip = (Array.isArray(request.ips) && request.ips.length ? request.ips.join(', ') : request.ip || 'unknown').slice(0, 512)
+    // 经过代理解析后的来源地址链。
+
+    if (!(await reservePluginUsage(db, ticket.userId, date, limit, ip))) {
+      // 文案必须点明这是插件额度、且不影响内置对话——否则用户会以为自己的对话额度没了。
+      response.status(429).json({
+        code: 429,
+        message: `今日插件 AI 调用次数已用完（${limit} 次），明天恢复；内置 AI 对话的额度不受影响`,
+        data: null
+      })
+      return
+    }
+
+    const model = parsedModel.modelId
+    // 真正发给上游的模型名：对外那个复合标识到此为止，不下传给上游。
+    const endpoint = `${provider.baseUrl.replace(/\/+$/, '')}/chat/completions`
+    // 这家服务商自己的对话接口地址。
+    const apiKeys = provider.apiKeys
+    // 这家服务商自己的密钥清单（按顺序轮询/故障转移）。
+    const abortController = new AbortController()
+    // 上游请求的中断控制器。
+    // 超时与客户端断开都收敛到这一个控制器上，省得给 fetch 传两个 signal。
+    const timeoutTimer = setTimeout(() => abortController.abort(), UPSTREAM_TIMEOUT_MS)
+    // 上游超时定时器。
+    let reserved = true
+    // 是否已经占用了额度，用于失败时回滚。
+
+    // 客户端断开（用户点了停止、窗口关了）时立刻放弃上游请求，不让它在后台白跑。
+    const onClientClose = (): void => abortController.abort()
+    response.on('close', onClientClose)
+
+    try {
+      // 逐个密钥试：某个 key 被限流 / 失效（429、401、403、5xx）就换下一个，
+      // 全都不行才把最后一个的错误如实报给客户端。已经往 response 写过字节就不再换，
+      // 否则会把两段流拼在一起。
+      let upstream: Awaited<ReturnType<typeof fetch>> | null = null
+      let lastStatus = 0
+      let lastDetail = ''
+      for (const candidate of apiKeys) {
+        const attempt = await fetch(endpoint, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${candidate}`
+          },
+          body: JSON.stringify({
+            model,
+            messages,
+            stream: true,
+            ...(rawTools ? { tools: rawTools } : {}),
+            ...readSamplingParams(body)
+          }),
+          signal: abortController.signal
+        })
+        if (attempt.ok && attempt.body) {
+          upstream = attempt
+          break
+        }
+        // 记下这次的状态与正文，供全部失败时回报。
+        lastStatus = attempt.status
+        lastDetail = await attempt.text().catch(() => '')
+        // 客户端已经断开（用户点了停止）就没必要再换 key 重试了。
+        if (abortController.signal.aborted) break
+      }
+
+      if (!upstream) {
+        await releasePluginUsage(db, ticket.userId, date)
+        reserved = false
+        response.status(502).json({
+          code: 502,
+          message: `上游服务返回异常（HTTP ${lastStatus}）${lastDetail ? '：' + lastDetail.slice(0, 300) : ''}`,
+          data: null
+        })
+        return
+      }
+
+      response.status(200)
+      response.setHeader('Content-Type', 'text/event-stream; charset=utf-8')
+      response.setHeader('Cache-Control', 'no-cache, no-transform')
+      response.setHeader('Connection', 'keep-alive')
+      // 反代（nginx 之类）默认会缓冲响应，不关掉的话流式会被攒成一坨再吐出来。
+      response.setHeader('X-Accel-Buffering', 'no')
+      response.flushHeaders()
+
+      // 收成局部常量并显式判空：upstream 是 let，TS 不会把 body 的非空收窄带过 for await。
+      const upstreamBody = upstream.body
+      if (!upstreamBody) throw new Error('上游没有返回响应体')
+      for await (const chunk of upstreamBody) {
+        response.write(chunk)
+      }
+      response.end()
+    } catch (error) {
+      // 用户主动停止不算失败：上游请求已经中断，这一轮不该把额度扣掉。
+      const aborted = abortController.signal.aborted || (error instanceof Error && error.name === 'AbortError')
+      if (reserved && !response.headersSent) {
+        await releasePluginUsage(db, ticket.userId, date)
         response.status(aborted ? 499 : 502).json({
           code: aborted ? 499 : 502,
           message: aborted ? '请求已取消' : '上游服务连接失败',

@@ -596,6 +596,96 @@ type PluginScheduleInfo = {
 /** 申请 / 移除任务的结果。 */
 type PluginScheduleResult = { ok: boolean; code?: string; message?: string }
 
+/** 一条对话消息。 */
+type PluginAiMessage = {
+  role: 'system' | 'user' | 'assistant' | 'tool'
+  content: string
+  /** assistant 消息上的工具调用请求（模型要求调用工具时才有）。 */
+  toolCalls?: { id: string; name: string; arguments: string }[]
+  /** role 为 tool 时，这条结果对应哪次工具调用。 */
+  toolCallId?: string
+}
+
+/** 调用 AI 的选项。 */
+type PluginAiOptions = {
+  /** 对话消息；至少要有一条 user。 */
+  messages: PluginAiMessage[]
+  /** 模型 id（取自 allAiModels）；不传用默认模型。 */
+  model?: string
+  /** 是否流式；为真时必须传 streamCallback。 */
+  stream?: boolean
+  /** 思考强度；'none' 表示关闭思考。 */
+  reasoningEffort?: 'none' | 'low' | 'medium' | 'high'
+  /** 参与函数调用的工具（由 registerTool 注册）。 */
+  tools?: string[]
+}
+
+/** 一次对话的结果。 */
+type PluginAiResult = {
+  /** 模型的完整回复文本。 */
+  content: string
+  /** 部分模型会单独回传的思考内容。 */
+  reasoningContent?: string
+  /** 实际使用的模型 id。 */
+  model: string
+  /** 本次一共发起了几轮上游请求（有工具调用时会大于 1）。 */
+  rounds: number
+}
+
+/** 流式回调收到的分块。 */
+type PluginAiStreamChunk = {
+  /** 本次增量文本。 */
+  delta: string
+  /** 模型 id。 */
+  model: string
+}
+
+/** 一个可用模型。 */
+type PluginAiModel = {
+  id: string
+  label: string
+  /**
+   * 插件额度今天还剩几次（**与内置对话的额度分开算**，别拿它去显示对话的剩余次数）。
+   *
+   * **判「还能不能用」请用 `unlimited`，不要只看这个数**：不限量时它恒为 0，
+   * 而 0 在不限量场景下**不表示用完了**。只看 remaining 会把一个不限量的账号显示成「已用完」。
+   */
+  remaining: number
+  /** 是否不限量。为真时上面那个数字没有意义，别用它做判据。 */
+  unlimited: boolean
+  /**
+   * 是否支持图片输入。
+   *
+   * 目前**恒为 undefined**（服务端下发的模型配置里还没有这个标记）。插件不要据此
+   * 判断能不能传图，先用纯文本；等这个字段真的有了再按它构造多模态请求。
+   */
+  vision?: boolean
+}
+
+/** 注册工具时给的参数 schema。 */
+type PluginToolParameter = {
+  type: 'string' | 'number' | 'boolean' | 'integer' | 'array' | 'object'
+  description?: string
+  items?: PluginToolParameter
+  properties?: Record<string, PluginToolParameter>
+  required?: string[]
+  enum?: unknown[]
+}
+
+/** 注册工具的定义。 */
+type PluginToolDefinition = {
+  name: string
+  description: string
+  parameters?: PluginToolParameter
+}
+
+/** 工具执行时拿到的上下文。 */
+type PluginToolContext = {
+  name: string
+  arguments: Record<string, unknown>
+  sendProgress?: (progress: { progress?: number; total?: number; message?: string }) => void
+}
+
 /** 枚举屏幕 / 窗口采集源的参数。 */
 type PluginDesktopSourcesOptions = {
   /** 要枚举的类型；不传时屏幕与窗口都要。 */
@@ -1081,6 +1171,36 @@ type ToolZenApi = {
   onAiChatDone: (callback: (payload: { requestId: string; aborted: boolean }) => void) => () => void
   /** 订阅平台 AI 对话失败；返回取消订阅函数。 */
   onAiChatError: (callback: (payload: { requestId: string; message: string }) => void) => () => void
+  /**
+   * 发起一次插件侧的平台 AI 流式对话，立刻返回本次请求 id；内容通过 onPluginAiChunk 陆续推来。
+   *
+   * 走独立通道而不是复用 startAiChat：**插件额度与用户对话额度是分开的两档**，插件走单独的
+   * 额度表，一个循环调用的插件不会把用户的对话额度吃光。
+   */
+  startPluginAiChat: (payload: {
+    pluginCode: string
+    messages: PluginAiMessage[]
+    model?: string
+    /**
+     * 参与函数调用的工具，**已是 OpenAI 兼容的 tools 格式**（`{ type, function }`）。
+     *
+     * 由 pluginApi 从注册表取定义并转换后传下来：主进程只管转发，不做名字到定义的查表——
+     * 注册表在渲染进程里，主进程够不着。
+     */
+    tools?: { type: string; function: { name: string; description: string; parameters?: unknown } }[]
+    stream?: boolean
+    reasoningEffort?: 'none' | 'low' | 'medium' | 'high'
+  }) => Promise<string>
+  /** 中断一次插件侧 AI 对话；已经结束时返回 false。 */
+  abortPluginAiChat: (requestId: string) => Promise<boolean>
+  /** 读取插件可用的模型清单（每条带插件额度的剩余次数）；额度与内置对话分开算。 */
+  getPluginAiModels: () => Promise<PluginAiModel[]>
+  /** 订阅插件 AI 的流式增量；返回取消订阅函数。 */
+  onPluginAiChunk: (callback: (payload: { requestId: string; chunk: string }) => void) => () => void
+  /** 订阅插件 AI 对话结束（含用户主动中断）；返回取消订阅函数。 */
+  onPluginAiDone: (callback: (payload: { requestId: string; aborted: boolean }) => void) => () => void
+  /** 订阅插件 AI 对话失败；返回取消订阅函数。 */
+  onPluginAiError: (callback: (payload: { requestId: string; message: string }) => void) => () => void
   registerUser: (payload: { username: string; password: string; nickname?: string; email: string; emailCode: string }) => Promise<UserProfile>
   /** 注册前请求邮箱验证码，返回有效期与重发冷却（秒）。 */
   sendRegisterEmailCode: (payload: { email: string }) => Promise<{ ttlSeconds: number; resendSeconds: number; devCodeLogged: boolean }>

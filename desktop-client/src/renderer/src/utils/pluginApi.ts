@@ -31,6 +31,9 @@
  *   setFeature / getFeatures / removeFeature ← utools.setFeature 等（运行期增删搜索入口）
  *   onMainPush          ← utools.onMainPush（往主搜索框推结果）
  *   onPluginReady       ← utools.onPluginReady（插件代码就绪握手）
+ *   ai                  ← utools.ai（调平台模型，支持流式与函数调用；需 ai:chat）
+ *   allAiModels         ← 平台可用模型清单（不消耗额度、不需要权限）
+ *   registerTool        ← utools.registerTool（把插件能力交给模型调用；需 ai:tools）
  *   getPluginInfo、getPluginConfig、getWindowType、getAppVersion、isWindows/isMacOS/isLinux
  *
  * 插件在主窗体里跑的时候，标题栏（图标 / 插件名 / 返回启动器 / 拖动 / 双击分离）由宿主画，
@@ -46,6 +49,17 @@ import { peekHandoff } from './streamHandoff'
 // 「往主搜索框推结果」的注册表：注册 / 注销都走它，宿主搜索时按它取各插件的结果。
 // 注册表本身不在这里实现（见 mainPushRegistry），本模块只负责权限门、异常隔离与退出注销。
 import { registerMainPushProvider } from './mainPushRegistry'
+// AI 工具的进程内注册表：registerTool 登记、ai() 的工具循环里取出定义与执行都在这里。
+// 工具与宿主（AI 对话）跑在同一个渲染进程里，模型要调工具时宿主就在本进程内直接调 handler，
+// 跨进程走一圈纯属白等——这也是 ai() 的工具循环不经过主进程的原因。
+import {
+  executePluginTool,
+  listPluginTools,
+  registerPluginTool,
+  unregisterPluginTools,
+  type PluginToolContext,
+  type PluginToolDefinition
+} from './pluginToolRegistry'
 // 能力清单与兼容性判定的实现在 shared/：主进程发商店请求时也要用同一个 apiLevel。
 import { HOST_API_LEVEL, hostSupportsCapability, listHostCapabilities } from '../../../shared/pluginCapabilities'
 
@@ -163,6 +177,38 @@ const FEATURE_DYNAMIC_PERMISSION = 'feature:dynamic'
 const FEATURE_MAINPUSH_PERMISSION = 'feature:mainpush'
 
 /**
+ * 调用平台 AI 模型的权限。
+ *
+ * **它消耗的是平台的付费额度**，是所有插件能力里唯一「按次花钱」的一项，所以必须有自己独立的名字，
+ * 商店标注与用户授权页才看得到这次授权升级。插件走的是**单独的额度档**（服务端新表），烧光自己
+ * 那一档不会影响用户的内置对话——但仍然是真金白银，名字必须显式。
+ */
+const AI_CHAT_PERMISSION = 'ai:chat'
+
+/**
+ * 把插件能力注册成 AI 工具的权限。
+ *
+ * 与 `ai:chat` 分开：后者是「插件去调模型」，这条是「把插件的能力交给模型来调」。两件事、两个名字，
+ * 商店里分别标注——用户可能只愿意让插件问模型，而不愿意让模型反过来操作插件里的东西。
+ */
+const AI_TOOLS_PERMISSION = 'ai:tools'
+
+/**
+ * 工具循环的轮数上限。
+ *
+ * 模型调工具 → 工具结果回喂 → 模型再调……两个互相触发的工具（A 的结果让模型去调 B，B 又调回 A）
+ * 会无限循环下去，而**每一轮都是一次真金白银的上游请求**。8 轮足够覆盖「查一下 → 算一下 → 答」
+ * 这类正常的多步任务，又不至于让一次误配的插件把额度烧穿。
+ */
+const PLUGIN_AI_MAX_TOOL_ROUNDS = 8
+
+/** 合法的思考强度取值（与契约逐字对齐）。 */
+const PLUGIN_AI_REASONING_EFFORTS = ['none', 'low', 'medium', 'high'] as const
+
+/** 思考强度的合法取值类型。 */
+type PluginAiReasoningEffort = (typeof PLUGIN_AI_REASONING_EFFORTS)[number]
+
+/**
  * 插件就绪回调的能力名。
  *
  * 它**不是权限**：宿主告诉插件「你已经被挂载」而已，不读也不改用户数据，无需用户知情同意。
@@ -199,6 +245,72 @@ export {
   type PluginCompatibility,
   type PluginCompatibilityRequirement
 } from '../../../shared/pluginCapabilities'
+
+// AI 工具的类型从注册表原样转出（实现在 pluginToolRegistry）：插件写 registerTool 时拿到的形状，
+// 与注册表内部收窄用的形状必须是同一份，两处各写一份迟早会漂。
+export type { PluginToolDefinition, PluginToolParameter, PluginToolContext, PluginToolHandler } from './pluginToolRegistry'
+
+/** 一条发给模型的对话消息。 */
+export type PluginAiMessage = {
+  role: 'system' | 'user' | 'assistant' | 'tool'
+  content: string
+  /** assistant 消息上的工具调用请求（模型要求调用工具时才有）。 */
+  toolCalls?: { id: string; name: string; arguments: string }[]
+  /** role 为 tool 时，这条结果对应哪次工具调用。 */
+  toolCallId?: string
+}
+
+/** 调用平台 AI 的选项。 */
+export type PluginAiOptions = {
+  /** 对话消息；至少要有一条 user。 */
+  messages: PluginAiMessage[]
+  /** 模型 id（取自 allAiModels）；不传用平台默认模型。 */
+  model?: string
+  /** 思考强度；'none' 表示关闭思考。 */
+  reasoningEffort?: 'none' | 'low' | 'medium' | 'high'
+  /** 参与函数调用的工具名（由 registerTool 注册）；不传或空数组表示不要工具。 */
+  tools?: string[]
+}
+
+/** 一次对话的结果。 */
+export type PluginAiResult = {
+  /** 模型累计的完整回复文本。 */
+  content: string
+  /** 累计的思考内容（部分模型才单独回传）。 */
+  reasoningContent?: string
+  /** 实际使用的模型 id。 */
+  model: string
+  /** 本次一共发起了几轮上游请求（有工具调用时会大于 1）。 */
+  rounds: number
+}
+
+/** 流式回调收到的分块。 */
+export type PluginAiStreamChunk = {
+  /** 本次增量文本。 */
+  delta: string
+  /** 模型 id。 */
+  model: string
+}
+
+/** 一个可用的平台模型（额度按插件档算，与内置对话分开）。 */
+export type PluginAiModel = {
+  id: string
+  label: string
+  /** 这个模型今天还剩几次（插件额度）。 */
+  remaining: number
+  /** 是否不限量。 */
+  unlimited: boolean
+  /** 是否支持图片输入。 */
+  vision?: boolean
+}
+
+/**
+ * `api.ai()` 返回的对象：本身是 Promise（可直接 await），额外带一个 `abort()`。
+ *
+ * 与 uTools 的 `AiPromise` 同形——那里也是「一个能 await 的 Promise，上面挂一个中止方法」。
+ * 这样插件既能写 `const r = await api.ai(...)`，也能写 `const p = api.ai(...); p.abort()`。
+ */
+export type PluginAiCall = Promise<PluginAiResult> & { abort: () => void }
 
 /** 插件请求的采集流参数。 */
 export type PluginCaptureStreamOptions = {
@@ -645,6 +757,53 @@ export type ToolZenPluginApi = {
    * 老宿主没有这条接口时回一个空的取消函数（回调永不触发），插件不必自己判版本。
    */
   onPluginReady: (callback: () => void) => () => void
+  /**
+   * 调用平台 AI 模型。需要 `ai:chat`。
+   *
+   * 对齐 uTools 的 `utools.ai(options[, streamCallback])`：
+   * - 不传 `streamCallback`：一次性 resolve 成 {@link PluginAiResult}。
+   * - 传了 `streamCallback`：流式，逐块回调 {@link PluginAiStreamChunk}，最终仍 resolve 成结果。
+   *
+   * 返回的是一个**带 `abort()` 的 Promise**（同 uTools 的 AiPromise）：调用 `abort()` 中止本次对话，
+   * 那个 Promise 会以 `name === 'AbortError'` 的错误 reject（uTools 也是这么做的，插件据此区分
+   * 「用户主动停了」与「出错了」）。`abort()` 之后可以安全地重复调，不会再有副作用。
+   *
+   * **工具循环**：`options.tools` 是工具名数组（由 `registerTool` 注册）。宿主把这些工具转成模型
+   * 认识的格式随请求发出去；模型回 `tool_calls` 时宿主就地执行对应工具、把结果作为 `role: 'tool'`
+   * 的消息回喂，**循环直到模型不再要求工具**（上限 8 轮，见 PLUGIN_AI_MAX_TOOL_ROUNDS）。
+   * 返回值里的 `rounds` 是实际发起的上游请求轮数。
+   *
+   * **额度**：走的是插件自己的额度档（服务端新表），与用户的内置对话分开——插件烧光自己那档
+   * 不会影响用户的内置对话。但仍然是付费服务，别在循环或定时器里无脑调。
+   *
+   * 老宿主没有这条接口时 reject 一个说明性错误（不是回空值）：调用方需要知道失败原因，
+   * 空值没法表达「这台客户端还不支持」。没声明 `ai:chat` 时同样 reject。
+   */
+  ai: (options: PluginAiOptions, streamCallback?: (chunk: PluginAiStreamChunk) => void) => PluginAiCall
+  /**
+   * 列出平台当前可用的模型清单（每条带插件额度的剩余次数）。**不需要权限**。
+   *
+   * 不需要权限是刻意的：它只是列一下有哪些模型可用，**不消耗任何额度、不读用户数据**，
+   * 与 `getApiLevel` 同类。真正消耗额度的是 `ai()`，那一步才过权限门。
+   *
+   * 未登录时服务端回空清单，插件据此显示登录引导（`[]` 是正常结果，不是错误）。
+   * 老宿主没有这条接口、或主进程回错形状时也回 `[]`，插件不必自己判类型。
+   */
+  allAiModels: () => Promise<PluginAiModel[]>
+  /**
+   * 注册一个供模型调用的工具。需要 `ai:tools`。
+   *
+   * 签名比 uTools 的 `utools.registerTool(name, handler)` 多一个显式的**完整定义对象**
+   * （含 `name` / `description` / `parameters`）：模型靠 description 决定什么时候调这个工具，
+   * 没有描述的工具基本没用，所以把它提成必填的第一参数，而不是一个可省的第三参数。
+   *
+   * 成功回 `true`；没权限、定义不合法（name 或 description 为空）、handler 不是函数时回 `false`，
+   * 插件据此走降级分支（例如不把工具名放进 `ai()` 的 `options.tools`）。
+   *
+   * **不返回注销函数**：工具跟着插件实例走，插件退出时由 `emitOut` 统一注销（见那里的说明），
+   * 插件不必在 `onPluginOut` 里额外收尾。同名再注册就是覆盖旧实现（与 uTools 一致）。
+   */
+  registerTool: (definition: PluginToolDefinition, handler: (context: PluginToolContext) => unknown) => boolean
   /** 键值文档存储（JSON 序列化，按插件隔离）。 */
   db: {
     get: <T = unknown>(key: string) => T | null
@@ -907,6 +1066,246 @@ function removeScopedStorage(pluginCode: string, key: string): void {
 }
 
 /**
+ * 构造「对话已中止」错误。
+ *
+ * 名字取 `AbortError` 是刻意的：uTools 的 AiPromise 被 abort 后也以同名错误 reject，
+ * 插件里「catch 住 AbortError 就当用户主动停了」这段存量代码才能原样迁移过来。
+ */
+function createPluginAiAbortError(): Error {
+  const error = new Error('对话已中止')
+  error.name = 'AbortError'
+  return error
+}
+
+/**
+ * 收窄一条插件交来的对话消息。
+ *
+ * 只放行契约里的四个 role，content 一律转字符串——插件很可能把富文本、数字甚至对象塞进 content，
+ * 而这些最终要原样发到上游，形状不对的整条丢掉比发出去让上游报错更可控。
+ * toolCalls / toolCallId 只在形状对时才带上：它们是工具循环回喂给模型的消息，错一条模型就认不回。
+ */
+function sanitizeAiMessage(value: unknown): PluginAiMessage | null {
+  if (!value || typeof value !== 'object') return null
+  const source = value as Record<string, unknown>
+  const role = String(source.role || '')
+  // role 必须在四个合法值里，其余（拼错、数字、缺省）整条丢。
+  if (role !== 'system' && role !== 'user' && role !== 'assistant' && role !== 'tool') return null
+  const message: PluginAiMessage = { role, content: source.content == null ? '' : String(source.content) }
+  if (Array.isArray(source.toolCalls)) {
+    // 逐条收窄工具调用；缺 id 或 name 的整条丢，arguments 统一成字符串（上游认字符串）。
+    const calls = source.toolCalls
+      .map((item) => {
+        if (!item || typeof item !== 'object') return null
+        const call = item as Record<string, unknown>
+        const id = String(call.id || '')
+        const name = String(call.name || '')
+        if (!id || !name) return null
+        return { id, name, arguments: call.arguments == null ? '{}' : String(call.arguments) }
+      })
+      .filter((call): call is { id: string; name: string; arguments: string } => call !== null)
+    if (calls.length) message.toolCalls = calls
+  }
+  if (source.toolCallId != null) message.toolCallId = String(source.toolCallId)
+  return message
+}
+
+/**
+ * 把插件点名的工具转成主进程要的 OpenAI 兼容格式。
+ *
+ * `options.tools` 给的是**工具名数组**，真正的定义在注册表里，所以先用 `listPluginTools` 取回本插件
+ * 的全部定义再按名字筛——插件只该调到自己的工具，注册表也本就按 pluginCode 隔离。
+ * 没有 parameters 的补一个空 object schema：上游的 normalizeTools 认这个形状，缺了它有些网关会报错。
+ */
+function buildAiToolDefinitions(pluginCode: string, names: string[]): { type: 'function'; function: { name: string; description: string; parameters: unknown } }[] {
+  const available = listPluginTools(pluginCode)
+  // 本插件已注册的全部定义，按名字建索引后按插件点名的顺序取。
+  const byName = new Map(available.map((item) => [item.name, item]))
+  const result: { type: 'function'; function: { name: string; description: string; parameters: unknown } }[] = []
+  for (const name of names) {
+    const definition = byName.get(name)
+    // 点名的工具没注册过：跳过，别把空定义发给模型（模型调不动它，白占上下文）。
+    if (!definition) continue
+    result.push({
+      type: 'function',
+      function: {
+        name: definition.name,
+        description: definition.description,
+        parameters: definition.parameters ?? { type: 'object', properties: {} }
+      }
+    })
+  }
+  return result
+}
+
+/** 模型要求调用的一次工具：名字 + 原样的 JSON 参数串。 */
+type PluginAiToolCall = { id: string; name: string; arguments: string }
+
+/** OpenAI 兼容响应里的工具调用分片；流式时 arguments 逐段拼，非流式时一次给全。 */
+type PluginAiToolCallDelta = { index?: number; id?: string; function?: { name?: string; arguments?: string } }
+
+/** OpenAI 兼容响应的一条 choice；流式取 delta，非流式取 message，两者字段同名同义。 */
+type PluginAiChoice = {
+  delta?: { content?: string; reasoning_content?: string; reasoning?: string; tool_calls?: PluginAiToolCallDelta[] }
+  message?: { content?: string; reasoning_content?: string; reasoning?: string; tool_calls?: PluginAiToolCallDelta[] }
+}
+
+/**
+ * 解析插件 AI 那一侧推回来的响应文本。
+ *
+ * 为什么解析在渲染层、而不是主进程：宿主那侧（同内置对话）只把上游响应体**原样转发**，
+ * 既不知道上游是 SSE 还是一整包 JSON，也不做协议解析——把「转发」和「解析」分开，
+ * 后台把上游从 OpenAI 换成 Anthropic 时这层才不用跟着改。所以这里按 OpenAI 兼容格式收。
+ *
+ * 一个解析器只管**一轮**：它带自己的行缓冲与工具累加表，上一轮的半截数据绝不能漏进下一轮
+ * （这正是「订阅实例级、解析每轮新建」的原因）。`push` 收增量，`flush` 在一轮结束时把
+ * 残留缓冲冲出来（非流式的一整包 JSON 就在这里被解析）。
+ */
+function createPluginAiSseParser(handlers: {
+  onDelta: (text: string) => void
+  onReasoning: (text: string) => void
+  onToolCalls: (calls: PluginAiToolCall[]) => void
+  onModel: (model: string) => void
+}): { push: (text: string) => void; flush: () => void } {
+  const toolCalls = new Map<number, PluginAiToolCall>()
+  // 本轮累加到的工具调用，按出现序号索引。
+  let nextIndex = 0
+  // 没有显式 index 时（非流式）自增用的序号。
+  let buffer = ''
+  // 还没凑齐一帧的残留文本。
+  let sawEvent = false
+  // 是否见过 SSE 帧；用来判断 flush 时剩下的是尾帧还是「一整包 JSON」。
+  let finished = false
+  // 是否已经收到 [DONE]。
+
+  /** 按序号取（没有就建）一条工具调用。 */
+  function entry(key: number): PluginAiToolCall {
+    let item = toolCalls.get(key)
+    if (!item) {
+      item = { id: '', name: '', arguments: '' }
+      toolCalls.set(key, item)
+    }
+    return item
+  }
+
+  /** 解析一条 choice（流式的 delta 与非流式的 message 同构，一套逻辑吃下）。 */
+  function consumeChoice(choice: PluginAiChoice | undefined): void {
+    const piece = choice?.delta ?? choice?.message
+    if (!piece) return
+    if (typeof piece.content === 'string' && piece.content) handlers.onDelta(piece.content)
+    // reasoning_content / reasoning：DeepSeek、商汤等网关的思考字段，两种命名都兼容。
+    const reasoning = piece.reasoning_content ?? piece.reasoning
+    if (typeof reasoning === 'string' && reasoning) handlers.onReasoning(reasoning)
+    if (Array.isArray(piece.tool_calls)) {
+      for (const call of piece.tool_calls) {
+        if (!call) continue
+        const item = entry(typeof call.index === 'number' ? call.index : nextIndex++)
+        if (typeof call.id === 'string' && call.id) item.id = call.id
+        const fn = call.function
+        if (fn) {
+          if (typeof fn.name === 'string' && fn.name) item.name = fn.name
+          // arguments 是分片：流式逐段拼，非流式一次拼完。
+          if (typeof fn.arguments === 'string') item.arguments += fn.arguments
+        }
+      }
+    }
+  }
+
+  /** 解析一条 data 载荷；坏 JSON 直接跳过，不让一帧畸形数据打断整条流。 */
+  function consumePayload(payload: string): void {
+    const trimmed = payload.trim()
+    if (!trimmed) return
+    if (trimmed === '[DONE]') {
+      finished = true
+      return
+    }
+    let json: { model?: string; choices?: PluginAiChoice[] }
+    try {
+      json = JSON.parse(trimmed) as { model?: string; choices?: PluginAiChoice[] }
+    } catch {
+      return
+    }
+    // 上游每包都会带 model：用它回填实际模型（插件没指定时就是平台默认模型的那个 id）。
+    if (typeof json.model === 'string' && json.model) handlers.onModel(json.model)
+    const choices = json.choices
+    if (Array.isArray(choices)) consumeChoice(choices[0])
+  }
+
+  /** 解析一帧 SSE（可能含多行 data）。 */
+  function consumeFrame(block: string): void {
+    const parts: string[] = []
+    for (const rawLine of block.split('\n')) {
+      const matched = rawLine.match(/^data\s*:\s?(.*)$/)
+      if (matched) parts.push(matched[1])
+    }
+    if (!parts.length) return
+    sawEvent = true
+    consumePayload(parts.join('\n'))
+  }
+
+  /** 把缓冲里已经凑齐的帧都吃掉。 */
+  function drainFrames(): void {
+    let index = buffer.indexOf('\n\n')
+    while (index !== -1) {
+      const block = buffer.slice(0, index)
+      buffer = buffer.slice(index + 2)
+      consumeFrame(block)
+      index = buffer.indexOf('\n\n')
+    }
+  }
+
+  /** 交付本轮累计的工具调用（按序号排序，丢掉没名字的）。 */
+  function emitToolCalls(): void {
+    if (!toolCalls.size) return
+    const list = [...toolCalls.entries()]
+      .sort((left, right) => left[0] - right[0])
+      .map(([, item]) => item)
+      .filter((item) => item.name)
+    toolCalls.clear()
+    if (list.length) handlers.onToolCalls(list)
+  }
+
+  return {
+    push(text) {
+      if (finished) return
+      // 统一换行：CRLF 会把帧边界 \n\n 拆散。
+      buffer += String(text || '').replace(/\r/g, '')
+      drainFrames()
+    },
+    flush() {
+      const rest = buffer.trim()
+      buffer = ''
+      if (!finished && rest) {
+        if (sawEvent || rest.startsWith('data:')) {
+          // 尾帧：有些实现最后一条事件没有空行收尾。
+          consumeFrame(rest)
+        } else {
+          // 非流式的一整包 JSON。
+          consumePayload(rest)
+        }
+      }
+      emitToolCalls()
+    }
+  }
+}
+
+/**
+ * 一次在飞的插件 AI 对话（一轮上游请求）。
+ *
+ * 把桥上的 chunk / done / error 三个事件收敛成一次 Promise 结算：chunk 转交 onChunk（解析增量），
+ * done / error 调 resolve / reject。`aborted` 先置位再中止，是为了让随后到达的
+ * `done{aborted:true}` 与我们自己发起的 abort 走同一个结算分支——两边都调 settle，靠 settled 去重，
+ * 谁先到都行，绝不会结算两次。
+ */
+type PendingPluginAiRequest = {
+  requestId: string
+  settled: boolean
+  aborted: boolean
+  onChunk: (chunk: string) => void
+  resolve: () => void
+  reject: (error: Error) => void
+}
+
+/**
  * 创建一个插件实例的宿主 API 上下文。
  */
 export function createPluginApiContext(options: {
@@ -1008,6 +1407,148 @@ export function createPluginApiContext(options: {
   /** 判断插件是否声明了指定权限。 */
   function hasPermission(permission: string): boolean {
     return options.permissions?.includes(permission) ?? false
+  }
+
+  const pendingAiRequests = new Map<string, PendingPluginAiRequest>()
+  // 这个插件实例在飞的插件 AI 请求：requestId → 结算器。
+  //
+  // 按 requestId 分发是这套订阅的关键：桥把**全部**插件的 AI 事件都广播到这个窗口，本模块只认
+  // 自己名下那几个 requestId（下面 emitPluginAiChunk/Done/Error 里判）。一个插件实例同时可能跑
+  // 好几条对话（用户并发发起），各轮的 requestId 也不同，所以必须是 Map 而不是单槽。
+  //
+  // 为什么订阅挂在上下文创建时、而不是每次 ai() 调用时现挂：见 subscribePluginAiBridge 的说明。
+
+  /**
+   * 结算一条在飞的 AI 请求；返回是否真的结算了（已经结算过就回 false）。
+   *
+   * 抽出来是因为 done / error / abort 三条路都要「置 settled → 摘表 → 调 resolve 或 reject」，
+   * 谁先到谁结算，其余一律空转。**先摘表再回调**：回调里可能又发起了下一轮请求，那一刻这条
+   * 旧的登记不该还挂在表上。
+   */
+  function settlePendingAi(request: PendingPluginAiRequest, finish: (pending: PendingPluginAiRequest) => void): boolean {
+    if (request.settled) return false
+    request.settled = true
+    if (pendingAiRequests.get(request.requestId) === request) pendingAiRequests.delete(request.requestId)
+    finish(request)
+    return true
+  }
+
+  /**
+   * 桥推来一块增量：认领后交给对应的 onChunk。
+   *
+   * 只按 requestId 过滤，**不看 settled**：极端情况下最后一块可能紧跟在 done 之后到，而 onChunk
+   * 是纯累加（不结算），多收一块不会出错；反倒是在这里加 settled 判断会让「done 早于末块」时
+   * 丢掉内容。回调异常就地吞掉——插件解析增量时的 bug 不该把宿主这条广播打断。
+   */
+  function emitPluginAiChunk(payload: { requestId: string; chunk: string }): void {
+    const pending = pendingAiRequests.get(String(payload?.requestId || ''))
+    if (!pending) return
+    try {
+      pending.onChunk(String(payload?.chunk || ''))
+    } catch (error) {
+      console.error('[plugin:' + pluginCode + '] ai 流式回调异常', error)
+    }
+  }
+
+  /** 桥推来结束：正常结束就交付本轮结果；被中止则以 AbortError 收尾（与 uTools 一致）。 */
+  function emitPluginAiDone(payload: { requestId: string; aborted: boolean }): void {
+    const pending = pendingAiRequests.get(String(payload?.requestId || ''))
+    if (!pending) return
+    // 我们自己发起的中止（pending.aborted）与桥报的中止（payload.aborted）是同一件事，任一成立即算中止。
+    const aborted = pending.aborted || payload?.aborted === true
+    settlePendingAi(pending, (item) => {
+      if (aborted) item.reject(createPluginAiAbortError())
+      else item.resolve()
+    })
+  }
+
+  /** 桥推来失败：以说明性错误结算。 */
+  function emitPluginAiError(payload: { requestId: string; message: string }): void {
+    const pending = pendingAiRequests.get(String(payload?.requestId || ''))
+    if (!pending) return
+    settlePendingAi(pending, (item) => item.reject(new Error(String(payload?.message || '平台 AI 调用失败'))))
+  }
+
+  let unsubscribePluginAiBridge: (() => void) | null = null
+  // 本实例那组插件 AI 订阅的退订函数；只在第一次真正用到时挂，emitOut 时退订。
+
+  /**
+   * 挂上本插件实例的插件 AI 事件订阅（一组三条，幂等）。
+   *
+   * **必须在任何一轮请求发出之前就挂好，而且整条工具循环共用这一组**——这是本批最容易写错的地方：
+   * 若每一轮现挂现退，会出现「第一块增量比订阅先到」的竞态（桥起流后立刻推第一块，而渲染层此时
+   * 还在 await startPluginAiChat 的返回值）。改成实例级持久订阅、按 requestId 分发就没有这个窗口。
+   *
+   * 订阅跟着插件实例走：登记进 bridgeCleanupCallbacks，emitOut 时随其它清理一起退订。
+   */
+  function subscribePluginAiBridge(): void {
+    if (unsubscribePluginAiBridge) return
+    const bridge = window.toolzen
+    if (!bridge?.onPluginAiChunk || !bridge.onPluginAiDone || !bridge.onPluginAiError) return
+    const removeChunk = bridge.onPluginAiChunk(emitPluginAiChunk)
+    const removeDone = bridge.onPluginAiDone(emitPluginAiDone)
+    const removeError = bridge.onPluginAiError(emitPluginAiError)
+    unsubscribePluginAiBridge = () => {
+      removeChunk()
+      removeDone()
+      removeError()
+    }
+    bridgeCleanupCallbacks.add(unsubscribePluginAiBridge)
+  }
+
+  /**
+   * 跑一轮上游请求并等它结束。
+   *
+   * 顺序刻意是「先登记、后起流」：登记之后桥推来的任何一块都找得到归属，而 startPluginAiChat
+   * 要到 invoke 回来才有 requestId——若反过来，起流与登记之间到达的增量会因为查不到表项被丢掉。
+   * startPluginAiChat 失败（未登录、老宿主）时把登记摘掉并原样抛出。
+   */
+  async function runPluginAiRound(payload: {
+    messages: PluginAiMessage[]
+    model?: string
+    tools?: { type: 'function'; function: { name: string; description: string; parameters: unknown } }[]
+    stream: boolean
+    reasoningEffort?: PluginAiReasoningEffort
+    onChunk: (chunk: string) => void
+    /** 起流并登记之后回调一次，把这一轮的结算器交给调用方（abort() 要按它去中止上游）。 */
+    onStart: (pending: PendingPluginAiRequest) => void
+  }): Promise<void> {
+    const bridge = window.toolzen
+    // 这里再判一次是因为 subscribePluginAiBridge 可能因老宿主缺接口而没挂上——那样就不该起流。
+    if (!bridge?.startPluginAiChat) throw new Error('当前宿主版本不支持插件 AI 能力')
+    const pending: PendingPluginAiRequest = {
+      requestId: '',
+      settled: false,
+      aborted: false,
+      onChunk: payload.onChunk,
+      resolve: () => {},
+      reject: () => {}
+    }
+    const promise = new Promise<void>((resolve, reject) => {
+      pending.resolve = resolve
+      pending.reject = reject
+    })
+    const requestId = String(await bridge.startPluginAiChat({
+      pluginCode,
+      messages: payload.messages,
+      // 空模型不带上：主进程据此落回平台默认模型，带空串反而会让它去查一个不存在的 id。
+      model: payload.model,
+      tools: payload.tools,
+      stream: payload.stream,
+      reasoningEffort: payload.reasoningEffort
+    }))
+    // 宿主没回 id 就没法认领任何事件，直接失败，别让这个 Promise 永远悬着。
+    if (!requestId) throw new Error('宿主没有返回请求 id')
+    pending.requestId = requestId
+    pendingAiRequests.set(requestId, pending)
+    // 登记完成，把结算器交出去——此刻起 abort() 才找得到要中止的这一轮。
+    payload.onStart(pending)
+    try {
+      return await promise
+    } finally {
+      // 兜底摘除：正常路径上 settlePendingAi 已经摘过，这里再摘一次对空表是无害的。
+      if (pendingAiRequests.get(requestId) === pending) pendingAiRequests.delete(requestId)
+    }
   }
 
   const api: ToolZenPluginApi = {
@@ -1798,6 +2339,184 @@ export function createPluginApiContext(options: {
       }
       return () => readyCallbacks.delete(callback)
     },
+    ai: (aiOptions, streamCallback) => {
+      /*
+       * 契约：ai() 返回一个「能 await 的 Promise，上面挂一个 abort()」。
+       *
+       * 用显式的 resolve/reject 造出这个 Promise（而不是 async 函数），是因为 abort 要能从中
+       * 途把它了结掉——async 函数返回的 Promise 只能由函数体自己 resolve，外面插不进手。
+       */
+      let resolveCall: (result: PluginAiResult) => void = () => {}
+      let rejectCall: (error: Error) => void = () => {}
+      const call = new Promise<PluginAiResult>((resolve, reject) => {
+        resolveCall = resolve
+        rejectCall = reject
+      }) as PluginAiCall
+      // 本次对话当前在飞的那一轮；abort() 要按它去中止上游。
+      let activeRound: PendingPluginAiRequest | null = null
+      // 是否已经中止：置位后循环的每一轮开头都会立刻以 AbortError 收尾。
+      let aborted = false
+
+      call.abort = () => {
+        // 幂等：已经中止过就直接返回，别重复发 IPC、也别重复 reject。
+        if (aborted) return
+        aborted = true
+        // 显式标注类型：activeRound 在别处的闭包里被赋值，这里不做窄化，按声明类型处理。
+        const target: PendingPluginAiRequest | null = activeRound
+        // 先自己把这一轮结算掉，再通知上游中止：桥随后的 done{aborted:true} 会被 settled 去重，
+        // 而万一宿主那侧因为窗口销毁压根没回 done，这次结算也已经把 Promise 了结了，不会悬住。
+        if (target) settlePendingAi(target, (item) => item.reject(createPluginAiAbortError()))
+        // 在飞的请求要真的掐掉上游，否则用户以为停了、模型还在后台跑、额度还在烧。
+        if (target?.requestId) void window.toolzen?.abortPluginAiChat?.(target.requestId)
+      }
+
+      // 异步跑整条工具循环；结果通过上面的 resolve/reject 交付。
+      void (async () => {
+        try {
+          // 老宿主没有这套接口时抛说明性错误（不是回空值）：调用方需要知道「这台客户端不支持」。
+          if (!window.toolzen?.startPluginAiChat || !window.toolzen?.onPluginAiChunk || !window.toolzen?.onPluginAiDone || !window.toolzen?.onPluginAiError) {
+            throw new Error('当前宿主版本不支持插件 AI 能力')
+          }
+          // 权限门：没声明 ai:chat 直接拒。调用方必须知道失败原因，回空值没法表达「你没权限」。
+          if (!hasPermission(AI_CHAT_PERMISSION)) throw new Error('需要声明 ai:chat 权限才能调用 AI')
+
+          // 逐条收窄消息；形状不对的整条丢掉，别把半成品发到上游。
+          const messages: PluginAiMessage[] = (Array.isArray(aiOptions?.messages) ? aiOptions.messages : [])
+            .map(sanitizeAiMessage)
+            .filter((item): item is PluginAiMessage => item !== null)
+          // 一条都没有就没必要走一趟 IPC——上游对空 messages 只会报错。
+          if (!messages.length) throw new Error('messages 不能为空')
+
+          const model = typeof aiOptions?.model === 'string' ? aiOptions.model.trim() : ''
+          // 目标模型；空串交给主进程落回默认模型。
+          const stream = typeof streamCallback === 'function'
+          // 有流式回调才走流式：两者必须成对，只有回调不给 stream 上游不会逐块推。
+          const reasoningEffort = PLUGIN_AI_REASONING_EFFORTS.includes(aiOptions?.reasoningEffort as PluginAiReasoningEffort)
+            ? (aiOptions?.reasoningEffort as PluginAiReasoningEffort)
+            : undefined
+          // 只认四个合法值；其余（拼错、数字）一律不带。
+          const toolNames = (Array.isArray(aiOptions?.tools) ? aiOptions.tools : []).map((item) => String(item || '').trim()).filter(Boolean)
+          // 插件点名的工具名；空项过滤掉。
+          const toolDefinitions = toolNames.length ? buildAiToolDefinitions(pluginCode, toolNames) : []
+          // 转换后的工具定义（OpenAI 兼容格式）。
+
+          // 订阅必须在起流之前挂上（幂等）：第一块增量可能比 startPluginAiChat 的返回值先到。
+          subscribePluginAiBridge()
+
+          // 累计的正文与思考内容；每一轮的增量都往里拼，循环结束时一起交付。
+          let content = ''
+          let reasoningContent = ''
+          let usedModel = model
+          let rounds = 0
+
+          /*
+           * 工具循环：模型要调工具就执行、把结果回喂，再问一轮，直到它不再要工具。
+           *
+           * 上限 8 轮是硬约束（见 PLUGIN_AI_MAX_TOOL_ROUNDS）：两个互相触发的工具会无限循环，
+           * 而每一轮都是真金白银的上游请求。到顶就带着已经累计的正文收尾（rounds 会等于上限），
+           * 而不是继续烧下去——调用方从 rounds 看得出来这次是被上限截断的。
+           */
+          while (rounds < PLUGIN_AI_MAX_TOOL_ROUNDS) {
+            if (aborted) throw createPluginAiAbortError()
+            rounds += 1
+            // 本轮的正文 / 思考 / 工具调用三路累加器。
+            const toolCalls: PluginAiToolCall[] = []
+            /*
+             * 本轮的 SSE 解析器。
+             *
+             * 订阅是**实例级**的（上面一次挂好，按 requestId 分发），但**解析必须每一轮一个**：
+             * 桥推来的是一段段原始 SSE 文本（宿主那侧只转发不解），解析器带着自己的行缓冲，
+             * 上一轮的半截缓冲绝不能漏进下一轮。
+             */
+            const parser = createPluginAiSseParser({
+              onDelta: (text) => {
+                content += text
+                // 只有插件要了流式才逐块回调；非流式时照样累加，只是不通知。
+                if (stream) streamCallback({ delta: text, model: usedModel })
+              },
+              onReasoning: (text) => {
+                reasoningContent += text
+              },
+              onToolCalls: (calls) => {
+                // 一轮里模型要调的工具在流结束时一次性交付。
+                for (const call of calls) toolCalls.push(call)
+              },
+              onModel: (actualModel) => {
+                // 上游每包都带 model，用它回填实际用的模型（插件没指定时就是默认模型的 id）。
+                usedModel = actualModel
+              }
+            })
+            await runPluginAiRound({
+              messages,
+              model: usedModel || undefined,
+              tools: toolDefinitions.length ? toolDefinitions : undefined,
+              stream,
+              reasoningEffort,
+              onChunk: (chunk) => parser.push(chunk),
+              // 记下本轮的结算器：abort() 按它把这一轮结算掉、并按 requestId 掐掉上游。
+              onStart: (pending) => {
+                activeRound = pending
+              }
+            })
+            // 一轮结束：把残留缓冲与累计的工具调用冲出来（非流式的一整包 JSON 也在这里被解析）。
+            // 实际用的模型由解析器从响应里回填，不用在这里再取。
+            parser.flush()
+            // 这一轮已经结束，之后到来的 abort 该落到下一轮（或空转），别误结算已完成的这一轮。
+            activeRound = null
+
+            // 模型没要工具：这一轮就是最终答复，循环结束。
+            if (!toolCalls.length) break
+
+            // 把这一轮助手消息（含 tool_calls）与每条工具结果一起追加进对话，供下一轮带上。
+            messages.push({ role: 'assistant', content: '', toolCalls: toolCalls.map((item) => ({ ...item })) })
+            for (const toolCall of toolCalls) {
+              // 执行工具；executePluginTool 内部把「没这个工具 / 参数不是 JSON / handler 抛异常」
+              // 都收敛成一句给模型看的错误文本，绝不抛——模型看得到就能自己纠正重试。
+              const result = await executePluginTool(pluginCode, toolCall.name, toolCall.arguments)
+              messages.push({ role: 'tool', content: result, toolCallId: toolCall.id })
+            }
+            // 回到循环开头：再问模型一轮。
+          }
+
+          resolveCall({
+            content,
+            // 空串就整个省掉：契约里 reasoningContent 是可选的，回空串与不回是两回事。
+            reasoningContent: reasoningContent || undefined,
+            model: usedModel,
+            rounds
+          })
+        } catch (error) {
+          rejectCall(error instanceof Error ? error : new Error(String(error)))
+        }
+      })()
+
+      return call
+    },
+    allAiModels: async () => {
+      // 不需要权限：只是列一下有哪些模型可用，不消耗任何额度、不读用户数据（与 getApiLevel 同类）。
+      // 老宿主没有这条接口时回空数组，插件据此走降级分支。
+      if (!window.toolzen?.getPluginAiModels) return []
+      try {
+        const result = await window.toolzen.getPluginAiModels()
+        // 主进程回错形状时退回空数组，插件不必自己判类型。
+        return Array.isArray(result) ? result : []
+      } catch {
+        return []
+      }
+    },
+    registerTool: (definition, handler) => {
+      // 没权限 / 定义不合法 / handler 不是函数时一律回 false，插件据此走降级分支。
+      if (!hasPermission(AI_TOOLS_PERMISSION) || typeof handler !== 'function') return false
+      // 定义必须带非空的 name 与 description——模型靠描述决定何时调用，缺一个这条工具就没用。
+      const name = typeof definition?.name === 'string' ? definition.name.trim() : ''
+      // 工具名。
+      const description = typeof definition?.description === 'string' ? definition.description.trim() : ''
+      // 给模型看的说明。
+      if (!name || !description) return false
+      // 交给注册表；它内部还会再收窄一遍（三方插件的定义不可信），这里先挡一道省得白跑。
+      registerPluginTool(pluginCode, { ...definition, name, description }, handler)
+      return true
+    },
     db: {
       get: <T = unknown>(key: string): T | null => {
         try {
@@ -2037,6 +2756,14 @@ export function createPluginApiContext(options: {
        */
       unregisterMainPush?.()
       unregisterMainPush = null
+      /*
+       * 插件退出了，它注册的 AI 工具要一起注销。
+       *
+       * 不注销的后果与上面 mainPush 那条一模一样：插件页已经卸载，可它的工具还挂在注册表里，
+       * 下一次**任何**插件发起对话时，宿主会把一个已死插件的工具发给模型；模型一旦调用它，
+       * handler 引用的组件早已不在，轻则报错、重则把整轮对话打断。工具跟着插件实例走，这里统一收摊。
+       */
+      unregisterPluginTools(pluginCode)
       // 插件退出了，它占着的系统快捷键要还回去，别留一条按下去没人接的热键。
       if (shortcutHandlers.size) {
         shortcutHandlers.clear()

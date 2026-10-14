@@ -438,6 +438,25 @@ manifest 中声明、商店详情页向用户展示；未声明的能力后续�
 | `schedule:request` | 定时任务：申请 / 列举 / 移除任务并接收触发回调（`requestSchedule` 等）。**它让插件在用户没打开它的时候被系统拉起** |
 | `feature:dynamic` | 运行期增删自己的搜索入口（`setFeature` / `getFeatures` / `removeFeature`）。**它改的是用户在主界面上能看到的入口** |
 | `feature:mainpush` | 往主搜索框推送结果（`onMainPush`）。需要插件在功能上声明 `mainPush: true` 才会被调用 |
+| `ai:chat` | 调用平台 AI 模型（`ai` / `allAiModels`）。**消耗平台的付费额度**，走单独一档，不占用户的内置对话额度 |
+| `ai:tools` | 把插件能力注册成 AI 可调用的工具（`registerTool`） |
+
+### 5.1.8 AI 额度是分开的两档（`ai:chat`）
+
+平台的 AI 是付费服务。插件能调之后，**插件额度与用户的内置对话额度是两档，分别计数**：
+
+| | 内置 AI 对话 | 插件 AI 调用 |
+|---|---|---|
+| 计数表 | `ai_chat_usage`（按用户 × 日期 × 模型） | `ai_plugin_usage`（按用户 × 日期，**不分模型**） |
+| 默认额度 | 按模型各自配置 | `AI_PLUGIN_DAILY_FREE_LIMIT`（默认 50 次/天，所有插件合计） |
+| 端点 | `/api/user/ai-chat/stream` | `/api/user/ai-chat/plugin-stream` |
+
+分开的理由是成本与体验：插件可以循环调用（工具调用会一轮轮发请求），共用一个额度池时
+**一个跑飞的插件就能把用户当天的对话次数吃光**，而用户只会以为客户端坏了。
+分开之后插件额度算错也影响不到内置对话。
+
+`allAiModels()` 返回的 `remaining` 是**插件额度**的剩余次数。判定「还能不能用」要用
+`unlimited` 字段——不限量时 `remaining` 恒为 0，而 0 不代表用完了。
 
 声明白名单外的权限会被 400 拒绝。
 
@@ -467,6 +486,7 @@ manifest 中声明、商店详情页向用户展示；未声明的能力后续�
 | 5 | `system:shell` `clipboard:write-files` | 打开文件 / 移入回收站 / 取文件图标、把文件路径写入剪贴板 |
 | 6 | `schedule:request` | 定时任务（申请、列举、移除、触发回调） |
 | 7 | `feature:dynamic` `feature:mainpush` `plugin:ready` | 运行期增删搜索入口、往搜索框推结果、插件就绪回调 |
+| 8 | `ai:chat` `ai:tools` | 调用平台 AI 模型、把插件能力注册为 AI 工具 |
 
 > **为什么 `clipboard:write-files` 不并进 `clipboard:write`。** 后者自 1 级起就发给插件了，
 > 用途是「写文本」。把文件路径写进剪贴板是另一件事——用户粘到别的应用里会真的产生副本。

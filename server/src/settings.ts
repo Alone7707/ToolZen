@@ -754,6 +754,18 @@ export const SETTING_DEFINITIONS: SettingDefinition[] = [
     hint: '每个模型各算一份，按服务器本地自然日计、零点重置。服务商里给某个模型单独填了次数就以那个为准；用户管理里给某个账号单独设了上限则取更严的一个'
   },
   {
+    key: 'AI_PLUGIN_DAILY_FREE_LIMIT',
+    group: 'aiChat',
+    label: '插件每日免费次数',
+    type: 'number',
+    envKeys: ['AI_PLUGIN_DAILY_FREE_LIMIT'],
+    fallback: '50',
+    // 下限 0 与对话额度同口径：0 表示插件完全不能调用平台 AI。
+    min: 0,
+    max: 100000,
+    hint: '每个账号每天「所有插件加起来」的 AI 调用次数上限，与内置 AI 对话的额度完全分开（分开是为了让跑飞的插件吃不到用户的对话额度）。按服务器本地自然日计、零点重置，-1 表示不限量'
+  },
+  {
     key: 'AI_CHAT_RATE_LIMIT_PER_MINUTE',
     group: 'aiChat',
     label: '每分钟请求上限',

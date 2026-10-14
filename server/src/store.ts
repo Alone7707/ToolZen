@@ -239,7 +239,7 @@ export async function seedStoreCategories(db: DbClient): Promise<void> {
 }
 
 /** 允许声明的权限。 */
-export const STORE_PERMISSIONS = ['clipboard:read', 'clipboard:write', 'network:fetch', 'file:dialog', 'file:read', 'file:write', 'screen:capture', 'file:read-content', 'lan:discover', 'lan:scan', 'system:shell', 'clipboard:write-files', 'schedule:request', 'feature:dynamic', 'feature:mainpush'] as const
+export const STORE_PERMISSIONS = ['clipboard:read', 'clipboard:write', 'network:fetch', 'file:dialog', 'file:read', 'file:write', 'screen:capture', 'file:read-content', 'lan:discover', 'lan:scan', 'system:shell', 'clipboard:write-files', 'schedule:request', 'feature:dynamic', 'feature:mainpush', 'ai:chat', 'ai:tools'] as const
 
 /**
  * 宿主能力清单（与客户端 `pluginApi.ts` 的 `HOST_CAPABILITY_LEVELS` 对齐）。
@@ -253,7 +253,7 @@ export const STORE_PERMISSIONS = ['clipboard:read', 'clipboard:write', 'network:
  *
  * **只增不删**：删掉一个能力名会让已发布插件瞬间变成非法 manifest。
  */
-export const STORE_CAPABILITIES = ['clipboard:read', 'clipboard:write', 'network:fetch', 'file:dialog', 'file:read', 'file:write', 'screen:capture', 'file:read-content', 'lan:discover', 'qrcode:render', 'lan:scan', 'system:shell', 'clipboard:write-files', 'schedule:request', 'feature:dynamic', 'feature:mainpush', 'plugin:ready'] as const
+export const STORE_CAPABILITIES = ['clipboard:read', 'clipboard:write', 'network:fetch', 'file:dialog', 'file:read', 'file:write', 'screen:capture', 'file:read-content', 'lan:discover', 'qrcode:render', 'lan:scan', 'system:shell', 'clipboard:write-files', 'schedule:request', 'feature:dynamic', 'feature:mainpush', 'plugin:ready', 'ai:chat', 'ai:tools'] as const
 
 /**
  * 宿主能力 → 首次出现的 apiLevel（与客户端 `HOST_CAPABILITY_LEVELS` 逐条对齐）。
@@ -278,7 +278,9 @@ export const STORE_CAPABILITY_LEVELS: Readonly<Record<string, number>> = {
   'schedule:request': 6,
   'feature:dynamic': 7,
   'feature:mainpush': 7,
-  'plugin:ready': 7
+  'plugin:ready': 7,
+  'ai:chat': 8,
+  'ai:tools': 8
 }
 
 /**

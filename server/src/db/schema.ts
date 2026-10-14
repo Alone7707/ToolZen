@@ -316,6 +316,35 @@ const aiChatUsageTable: TableDefinition = {
   ]
 }
 
+/**
+ * 插件 AI 调用每日用量表。
+ *
+ * 与 ai_chat_usage 刻意分成两张表：插件能循环调用，记进对话那张表等于让一个跑飞的插件
+ * 把用户当天的对话额度吃光，用户打开内置对话只会以为客户端坏了。分开之后插件额度算错
+ * 也影响不到内置对话。
+ *
+ * 不按模型分，只按「用户 × 自然日」汇总——按模型分会变成「每个模型各给一份额度」，
+ * 成本不可控。唯一索引就只到 (user_id, usage_date)。
+ */
+const aiPluginUsageTable: TableDefinition = {
+  name: 'ai_plugin_usage',
+  comment: '插件 AI 调用每日用量表（按用户与日期汇总，不区分模型）',
+  columns: [
+    { name: 'id', kind: 'pk', comment: '用量记录ID' },
+    { name: 'user_id', kind: 'bigint', comment: '关联用户ID' },
+    // 与 ai_chat_usage 同口径：存 YYYY-MM-DD，让唯一索引精确表达「一个用户一天一行」，
+    // 不必在 SQL 里做时区换算。
+    { name: 'usage_date', kind: 'varchar', length: 10, comment: '用量日期，服务器本地时区的 YYYY-MM-DD' },
+    { name: 'count', kind: 'int', default: 0, comment: '当日插件 AI 调用总次数（所有插件加起来）' },
+    { name: 'last_ip', kind: 'varchar', length: 512, nullable: true, comment: '最后一次请求来源IP，用于异常排查' },
+    { name: 'updated_at', kind: 'datetime', defaultNow: true, onUpdateNow: true, comment: '最后使用时间' }
+  ],
+  indexes: [
+    { name: 'uk_ai_plugin_usage_user_date', columns: ['user_id', 'usage_date'], unique: true },
+    { name: 'idx_ai_plugin_usage_date', columns: ['usage_date'] }
+  ]
+}
+
 /** 平台 AI 服务商表。 */
 const aiChatProvidersTable: TableDefinition = {
   name: 'ai_chat_providers',
@@ -632,6 +661,7 @@ export const TABLES: TableDefinition[] = [
   feedbackRepliesTable,
   appReleasesTable,
   aiChatUsageTable,
+  aiPluginUsageTable,
   aiChatProvidersTable,
   aiChatUserModelLimitsTable
 ]

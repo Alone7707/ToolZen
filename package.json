@@ -61,6 +61,7 @@
     "smoke:plugin-compat": "tsx scripts/smoke-plugin-compat.ts",
     "smoke:plugin-schedule": "tsx scripts/smoke-plugin-schedule.ts",
     "smoke:plugin-main-push": "tsx scripts/smoke-plugin-main-push.ts",
+    "smoke:plugin-ai-tools": "tsx scripts/smoke-plugin-ai-tools.ts",
     "smoke:lan-scan": "tsx scripts/smoke-lan-scan.ts",
     "smoke:version-gate-adversarial": "tsx scripts/smoke-version-gate-adversarial.ts",
     "smoke:version-gate-server-edge": "tsx scripts/smoke-version-gate-server-edge.ts",

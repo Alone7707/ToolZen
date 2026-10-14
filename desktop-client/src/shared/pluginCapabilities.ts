@@ -19,7 +19,7 @@
  * 老客户端上跑新插件时，这个数是旧的——`evaluatePluginCompatibility` 据此在加载前
  * 拦下插件并给出可解释的提示，而不是让它加载到一半炸出 TypeError。
  */
-export const HOST_API_LEVEL = 7
+export const HOST_API_LEVEL = 8
 
 /**
  * 宿主能力清单：能力名 → 首次出现的 apiLevel。
@@ -81,7 +81,16 @@ export const HOST_CAPABILITY_LEVELS: Readonly<Record<string, number>> = {
   // 后者是「改自己的搜索入口」。两件事、两个名字。
   'feature:mainpush': 7,
   // 纯通知能力（宿主告诉插件「你已经被挂载」），不需要任何权限，登记它只为让老宿主被拦下。
-  'plugin:ready': 7
+  'plugin:ready': 7,
+  // level 8：AI 能力（调平台模型、注册给模型用的工具）。
+  //
+  // **`ai:chat` 是这一批里最需要用户知情的能力**：它消耗的是平台的付费额度，
+  // 插件每调一次都在花钱。单开一个名字、单独一档额度（见服务端的 ai_plugin_usage 表），
+  // 插件烧光自己那一档也影响不到用户的对话额度。
+  'ai:chat': 8,
+  // `ai:tools` 与 `ai:chat` 分开：前者是「把插件的能力暴露给模型调用」，
+  // 后者是「让插件调模型」。只做对话的插件不该被要求授予工具注册权。
+  'ai:tools': 8
 }
 
 /** 能力的中文名：只用于给用户看的提示页与商店标注，不参与任何判定。 */
@@ -102,7 +111,9 @@ export const HOST_CAPABILITY_LABELS: Readonly<Record<string, string>> = {
   'schedule:request': '创建定时任务',
   'feature:dynamic': '动态增删搜索入口',
   'feature:mainpush': '向搜索框推送结果',
-  'plugin:ready': '插件就绪回调'
+  'plugin:ready': '插件就绪回调',
+  'ai:chat': '调用平台 AI 模型',
+  'ai:tools': '把插件能力注册为 AI 工具'
 }
 
 /**

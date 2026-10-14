@@ -13457,6 +13457,16 @@ type AiChatPlatformConfig = {
   ticket: string
   signKey: string
   expiresAt: number
+  /**
+   * 插件 AI 调用的今日额度。
+   *
+   * **与 `models[].remaining` 是两回事**：那个是内置对话的额度（按模型算），
+   * 这个是插件共用的那一档（服务端单开一张表）。插件界面要显示的是这个。
+   *
+   * 老服务端没有这个字段，所以是可选的——读的时候要兜住 undefined，
+   * 否则插件那边会拿到 `undefined.remaining` 直接炸。
+   */
+  pluginQuota?: { dailyLimit: number; usedToday: number; remaining: number; unlimited: boolean }
 }
 
 /** 可以交给渲染层的平台 AI 配置：票据与签名密钥留在主进程，不下发。 */
@@ -13712,6 +13722,60 @@ async function runAiChatStream(sender: WebContents, requestId: string, payload: 
       return
     }
     finishPluginStream(record, 'ai:chat-error', { requestId, message: error instanceof Error ? error.message : 'AI 请求失败' })
+  } finally {
+    aiChatStreams.delete(requestId)
+  }
+}
+
+/**
+ * 插件侧的平台 AI 流式对话：与 runAiChatStream 同一套流程，只换端点。
+ *
+ * 刻意与内置那条**写成两个函数而不是加一个参数**：两者的差别不只是一个字符串——
+ * 内置那条的额度、错误文案、失败提示都挂在「你的对话额度」上，而这条挂的是「插件额度」。
+ * 合成一个函数就得在里面到处 if，而这类 if 正是以后改错的地方（比如给插件请求
+ * 套上了一句「今日免费次数已用完，可以换个模型」——那句对插件用户是没有意义的，
+ * 他能做的只有等明天）。
+ *
+ * 分块转发、票据过期重试、中断处理全部照抄既有实现——它们是同一个上游、同一种 SSE。
+ */
+async function runPluginAiChatStream(sender: WebContents, requestId: string, payload: unknown, controller: AbortController): Promise<void> {
+  const record = registerPluginStream(requestId, 'ai', sender, controller)
+  // 这条流的归属记录：分块留一份缓冲，独立窗口挂回来时靠它重放。
+  const send = (channel: string, data: unknown): void => {
+    const bytes = channel === 'ai:plugin-chunk' ? String((data as { chunk?: unknown } | null)?.chunk || '').length : 0
+    // 推给渲染层的分块长度，用来卡住重放缓冲的上限。
+    pushPluginStreamChunk(record, channel, data, bytes)
+  }
+  try {
+    let response = await postSignedAiChat('/api/user/ai-chat/plugin-stream', payload, controller.signal)
+    // 票据可能在服务端已经过期或被清理（服务端重启过），换一张重试一次就够了。
+    if (response.status === 401) {
+      await fetchAiChatPlatformConfig()
+      response = await postSignedAiChat('/api/user/ai-chat/plugin-stream', payload, controller.signal)
+    }
+    if (!response.ok || !response.body) {
+      const detail = await response.text().catch(() => '')
+      // 服务端返回的错误正文。
+      finishPluginStream(record, 'ai:plugin-error', { requestId, message: describeAiChatError(response.status, detail) })
+      return
+    }
+    const decoder = new TextDecoder('utf-8')
+    // UTF-8 流式解码器：不按流解码的话，一个汉字正好跨在两个 chunk 的边界上就会变成乱码。
+    const reader = response.body.getReader()
+    // 上游响应体的读取器。
+    for (;;) {
+      const { done, value } = await reader.read()
+      // 本次读到的分块。
+      if (done) break
+      send('ai:plugin-chunk', { requestId, chunk: decoder.decode(value, { stream: true }) })
+    }
+    finishPluginStream(record, 'ai:plugin-done', { requestId, aborted: false })
+  } catch (error) {
+    if (controller.signal.aborted) {
+      finishPluginStream(record, 'ai:plugin-done', { requestId, aborted: true })
+      return
+    }
+    finishPluginStream(record, 'ai:plugin-error', { requestId, message: error instanceof Error ? error.message : 'AI 请求失败' })
   } finally {
     aiChatStreams.delete(requestId)
   }
@@ -14831,6 +14895,63 @@ function registerIpc(): void {
     if (!controller) return false
     controller.abort()
     return true
+  })
+  /**
+   * 插件侧的平台 AI 流式对话。
+   *
+   * 与上面 `ai:chat-start` 是**两条独立的通道**，走的端点也不同：那条打
+   * `/api/user/ai-chat/stream`、扣用户的内置对话额度；这条打
+   * `/api/user/ai-chat/plugin-stream`、扣服务端单开的那一档插件额度。
+   * 分开的理由是成本与体验：插件可以循环调用（工具调用会一轮轮发请求），
+   * 共用一个额度池时一个坏插件就能把用户当天的对话次数吃光，而用户只会以为客户端坏了。
+   */
+  ipcMain.handle('ai:plugin-stream-start', async (event, payload: unknown): Promise<string> => {
+    const data = readData()
+    // 当前应用数据。
+    if (data.currentUserId == null || !data.settings.serverToken) throw new Error('请先登录账号')
+    const requestId = randomUUID()
+    // 本次流的业务 id，渲染层靠它把分块认回自己那条请求（工具循环会并发多条）。
+    const controller = new AbortController()
+    // 本次流的中断控制器。
+    aiChatStreams.set(requestId, controller)
+    // 发起它的窗口关掉时顺手掐掉上游请求。
+    event.sender.once('destroyed', () => controller.abort())
+    void runPluginAiChatStream(event.sender, requestId, payload, controller)
+    return requestId
+  })
+  /** 中断一次插件侧 AI 对话。与内置对话共用 aiChatStreams 那张表：id 是 UUID，不会撞。 */
+  ipcMain.handle('ai:plugin-stream-abort', (_event, requestId: string): boolean => {
+    const controller = aiChatStreams.get(String(requestId || ''))
+    // 目标流的中断控制器。
+    if (!controller) return false
+    controller.abort()
+    return true
+  })
+  /**
+   * 插件可用的模型清单。
+   *
+   * 复用内置对话那份配置（同一个模型清单），但**剩余次数换成插件额度**——服务端在
+   * config 的 `pluginQuota` 字段里给。插件拿到的 `remaining` 与内置对话界面上显示的
+   * 那个数字是两回事，这一点必须在这里就换对，否则插件会显示一个不属于它的余额。
+   */
+  ipcMain.handle('ai:plugin-models', async (): Promise<unknown[]> => {
+    const data = readData()
+    // 当前应用数据。
+    if (data.currentUserId == null || !data.settings.serverToken) return []
+    const config = await fetchAiChatPlatformConfig()
+    const quota = config.pluginQuota
+    // 插件额度（服务端新增的字段）；老服务端没有这一项时按「没有额度」处理。
+    return config.models
+      .filter((model) => (model.kind || 'chat') === 'chat')
+      .map((model) => ({
+        id: model.id,
+        label: model.label,
+        remaining: quota ? quota.remaining : 0,
+        unlimited: quota ? quota.unlimited : false
+      }))
+    // 说明：`vision` 这一项暂时不给。服务端下发的模型配置里还没有这个标记，
+    // 在这里凭空猜一个（比如「名字里带 vl 就算支持视觉」）会让插件拿到一个错的能力声明，
+    // 而它据此构造的多模态请求会在上游被拒。等模型配置里真的带上 vision 再加。
   })
   ipcMain.handle('ai:image', async (_event, payload: unknown): Promise<{ images: { dataUrl: string; fileUrl: string }[] }> => {
     const data = readData()

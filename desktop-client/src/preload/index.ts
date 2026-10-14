@@ -73,6 +73,39 @@ const api = {
     ipcRenderer.on('ai:chat-error', listener)
     return () => ipcRenderer.removeListener('ai:chat-error', listener)
   },
+  /**
+   * 发起一次插件侧的平台 AI 流式对话，立刻返回本次请求 id；内容通过 onPluginAiChunk 陆续推来。
+   *
+   * 走独立通道而不是复用 ai:chat-start：**插件额度与用户对话额度是分开的两档**。插件走单独的
+   * 额度表，一个循环调用的插件不会把用户的对话额度吃光——两档共用一条通道的话，主进程就没法
+   * 分辨这次请求该记在谁的账上。
+   */
+  startPluginAiChat: (payload: unknown) => invoke('ai:plugin-stream-start', payload),
+  /** 中断一次插件侧 AI 对话；已经结束时返回 false。 */
+  abortPluginAiChat: (requestId: string) => invoke('ai:plugin-stream-abort', requestId),
+  /** 读取插件可用的模型清单（每条带插件额度的剩余次数）；额度与内置对话分开算。 */
+  getPluginAiModels: () => invoke('ai:plugin-models'),
+  /** 订阅插件 AI 的流式增量；返回取消订阅函数。 */
+  onPluginAiChunk: (callback: (payload: { requestId: string; chunk: string }) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: { requestId: string; chunk: string }) => callback(payload)
+    // 主进程推来的分块内容。
+    ipcRenderer.on('ai:plugin-chunk', listener)
+    return () => ipcRenderer.removeListener('ai:plugin-chunk', listener)
+  },
+  /** 订阅插件 AI 对话结束（含用户主动中断）；返回取消订阅函数。 */
+  onPluginAiDone: (callback: (payload: { requestId: string; aborted: boolean }) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: { requestId: string; aborted: boolean }) => callback(payload)
+    // 主进程推来的结束事件。
+    ipcRenderer.on('ai:plugin-done', listener)
+    return () => ipcRenderer.removeListener('ai:plugin-done', listener)
+  },
+  /** 订阅插件 AI 对话失败；返回取消订阅函数。 */
+  onPluginAiError: (callback: (payload: { requestId: string; message: string }) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: { requestId: string; message: string }) => callback(payload)
+    // 主进程推来的失败事件。
+    ipcRenderer.on('ai:plugin-error', listener)
+    return () => ipcRenderer.removeListener('ai:plugin-error', listener)
+  },
   registerUser: (payload: unknown) => invoke('auth:register', payload),
   /** 注册前请求邮箱验证码。 */
   sendRegisterEmailCode: (payload: unknown) => invoke('auth:send-email-code', payload),
