@@ -872,6 +872,43 @@ function createBrowserApi(): ToolZenApi {
     unregisterPluginShortcut: async () => false,
     onPluginShortcutTriggered: () => () => undefined,
     onPluginShortcutReleased: () => () => undefined,
+    /*
+     * 浏览器预览里没有主进程调度器，定时任务不会真的被触发。
+     *
+     * getSchedules 回一条示例记录（而不是空数组）：任务列表页在预览里也能看出这一栏长什么样，
+     * 空数组会让整块界面只剩一句空态、截不到真实布局。申请 / 移除则按「没这一步」处理，
+     * 让插件走自己的降级分支，而不是以为任务真的登记上了。
+     */
+    requestSchedule: async () => ({ ok: false, message: '浏览器预览模式没有任务调度器，请在桌面客户端中使用' }),
+    getSchedules: async () => [{
+      code: 'preview_schedule',
+      title: '浏览器预览示例任务',
+      trigger: { cron: '0 9 * * *' },
+      successCount: 0,
+      failCount: 0,
+      lastRunAt: null,
+      lastStatus: null
+    }],
+    removeSchedule: async () => false,
+    /** 预览里没有调度器，报到与触发都没有意义：报到当作成功，触发事件永远不会来。 */
+    ackScheduleReady: async () => true,
+    onScheduleTrigger: () => () => undefined,
+    /*
+     * 浏览器预览没有主进程数据可写，动态功能只能给「界面预览」用的桩。
+     *
+     * getPluginFeatures 回一条示例功能（而不是空数组）：功能列表页在预览里也能看出这一栏长
+     * 什么样，空数组会让整块界面只剩一句空态、截不到真实布局。申请 / 移除按「没这一步」处理，
+     * 让插件走自己的降级分支，而不是以为功能真的登记上了——同 requestSchedule 的做法。
+     */
+    setPluginFeature: async () => true,
+    getPluginFeatures: async () => [{
+      name: '全屏取色',
+      description: '打开插件直接开始屏幕取色，可取任意窗口颜色',
+      code: 'preview_feature',
+      cmds: ['取色', 'color'],
+      mainPush: true
+    }],
+    removePluginFeature: async () => false,
     saveSettings: async (settings) => {
       const data = readBrowserData()
       // Current preview data.
@@ -1102,6 +1139,25 @@ function createBrowserApi(): ToolZenApi {
         return false
       }
     },
+    /*
+     * 浏览器预览里没有系统外壳，也碰不到本地文件系统：这几个能力一律回空态。
+     * 界面能照常打开、走完自己的分支，但不会假装真的复制了文件、打开了路径或删掉了东西
+     * ——尤其是 shellTrashItem，绝不能在预览里假装「删成功」。
+     */
+    copyFiles: async () => false,
+    shellOpenPath: async () => false,
+    shellTrashItem: async () => false,
+    /** 没有真图标可取，回空串，让调用方走「无图标」的回落显示。 */
+    getFileIcon: async () => '',
+    /** 设备标识在预览里固定，免得每次刷新界面都像换了台机器。 */
+    getNativeId: async () => 'browser-preview',
+    /*
+     * 预览没有真实的宿主数据目录，但插件的设置面板 / 文件列表要靠这个路径把界面渲染出来，
+     * 回空串会让它显示成一片空白。给一个形如真路径的假地址（按插件 code 拼），
+     * 只为了「有内容可看」，**不是**能真读写的路径。
+     */
+    getPluginLocalDataPath: async () => '/preview/plugins/preview_plugin',
+    getPluginTempPath: async () => '/preview/plugins/preview_plugin/temp',
     /** Browser preview has no native main window to show. */
     showMainWindow: async () => true,
     /** Browser preview application name. */

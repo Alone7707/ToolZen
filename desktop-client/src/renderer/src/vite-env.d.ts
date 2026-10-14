@@ -213,6 +213,26 @@ type PluginFeatureItem = {
   code?: string
   /** 触发指令：字符串关键字 / regex / over / img。 */
   cmds?: PluginFeatureCmd[]
+  /**
+   * 该功能是否参与「向搜索框推送结果」（uTools 的 feature.mainPush）。
+   *
+   * 只有声明为 true 的功能，宿主才会在搜索时调用插件的 onMainPush 回调。
+   * 不声明就是不参与——这是刻意的：推送回调是同步的、会在每次打字时被调用，
+   * 让所有插件都参与会拖慢搜索框。
+   */
+  mainPush?: boolean
+}
+
+/** 插件推给主搜索框的一条结果。 */
+type PluginMainPushItem = {
+  /** 该项的稳定标识；用户选中后原样回传给 onSelect。 */
+  id: string
+  /** 主标题。 */
+  title: string
+  /** 副标题 / 说明，可省。 */
+  description?: string
+  /** 图标：http(s) 地址、data URL，或单个字符。可省。 */
+  icon?: string
 }
 
 /** 插件打开时的进入动作（对齐 uTools onPluginEnter 参数）。 */
@@ -556,6 +576,26 @@ type PluginQrCodeRequest = {
 /** 生成二维码的结果；dataUrl 是 PNG 的 Data URL。 */
 type PluginQrCodeResult = { ok: boolean; dataUrl?: string; size?: number; code?: string; message?: string }
 
+/** 定时任务的触发规则：毫秒时间戳（一次性）或 cron 对象。 */
+type PluginScheduleTrigger = number | { cron: string; startTime?: number; endTime?: number }
+
+/** 插件提交的定时任务申请。 */
+type PluginScheduleRequest = { code: string; title?: string; trigger: PluginScheduleTrigger }
+
+/** 返回给插件的任务信息。 */
+type PluginScheduleInfo = {
+  code: string
+  title: string
+  trigger: PluginScheduleTrigger
+  successCount: number
+  failCount: number
+  lastRunAt: number | null
+  lastStatus: 'success' | 'failed' | null
+}
+
+/** 申请 / 移除任务的结果。 */
+type PluginScheduleResult = { ok: boolean; code?: string; message?: string }
+
 /** 枚举屏幕 / 窗口采集源的参数。 */
 type PluginDesktopSourcesOptions = {
   /** 要枚举的类型；不传时屏幕与窗口都要。 */
@@ -717,6 +757,14 @@ type PluginRecord = {
   clipboardRules?: PluginClipboardRule[]
   /** 功能点与触发指令（安装自商店时写入）。 */
   features?: PluginFeatureItem[]
+  /**
+   * 插件在运行期通过 `setFeature` 增删的搜索入口。
+   *
+   * 与 `features` 分开存：后者来自 manifest / 商店，每次同步插件表都会被整体重写；
+   * 这一份是插件跑出来的本地状态，合并进同一个数组会在下次同步时被冲掉。
+   * 搜索时两份都要看（见 App.vue 的 buildFeatureCmdMatches）。
+   */
+  dynamicFeatures?: PluginFeatureItem[]
   /** 官方标记；仅 pluginType=builtin 的插件随客户端交付且不可卸载。 */
   official?: boolean
 }
@@ -1335,6 +1383,55 @@ type ToolZenApi = {
   shellBeep: () => Promise<boolean>
   /** 使用系统默认浏览器打开 HTTP(S) 链接。 */
   shellOpenExternal: (url: string) => Promise<boolean>
+  /**
+   * 把一批本地文件放进系统剪贴板（是「复制」不是「移动」）。
+   *
+   * 与 copyClipboard 的区别：那个进的是文本，这个进的是文件——用户在资源管理器里 Ctrl+V
+   * 能直接粘出这些文件的副本。路径由插件提供、宿主不校验归属，插件别拿用户没给过的路径来调。
+   */
+  copyFiles: (paths: string[]) => Promise<boolean>
+  /**
+   * 用系统默认程序打开一个本地路径（文件或目录）。
+   *
+   * 与 shellOpenExternal 的区别：那个只认 http(s) 链接、固定走浏览器，这个交给系统 shell 按
+   * 文件关联决定用什么打开——打开 .pdf 就是 PDF 阅读器，打开目录就是文件管理器。
+   */
+  shellOpenPath: (path: string) => Promise<boolean>
+  /**
+   * 把一个文件或目录移进系统回收站。
+   *
+   * **有破坏性**：这是用户可见的删除动作（进回收站，不是永久删除），插件不要在用户没点确认的
+   * 情况下自己调。路径已被别的程序移走时返回 false。
+   */
+  shellTrashItem: (path: string) => Promise<boolean>
+  /**
+   * 取一个文件或目录的系统图标，返回 PNG Data URL；取不到时返回空串。
+   *
+   * size 是期望边长（像素），省略由宿主给默认值；列表里别动辄要 256，小图取回来更快。
+   */
+  getFileIcon: (payload: { path: string; size?: number }) => Promise<string>
+  /**
+   * 读取本机的设备标识。
+   *
+   * 这是**设备级**标识：同一台机器上所有插件、所有账号拿到的都是同一个值，只适合用来区分
+   * 「这台电脑」（例如记住本机配置）。它不是账号标识，也不是每个插件一个，别拿它当用户 ID
+   * 用——换台机器就变了。
+   */
+  getNativeId: () => Promise<string>
+  /**
+   * 读取当前插件的本地数据目录（绝对路径），可读可写、长期保留。
+   *
+   * 目录由宿主按插件 code 隔离，插件不需要（也不应该）自己拼路径——自己拼容易拼到别的插件
+   * 甚至宿主的目录上去。卸载插件时这个目录会被一并清掉。
+   */
+  getPluginLocalDataPath: () => Promise<string>
+  /**
+   * 读取当前插件的临时目录（绝对路径），适合放可随时丢弃的中间文件。
+   *
+   * 与 getPluginLocalDataPath 一样由宿主按插件 code 隔离；区别是这个目录的内容随时可能被系统
+   * 或宿主清理，插件不该把要长期保留的东西放这儿。
+   */
+  getPluginTempPath: () => Promise<string>
   /** 悬浮图片：创建置顶图片窗口。 */
   showFloatImage: (dataUrl: string) => Promise<boolean>
   /** 悬浮图片窗口读取自身图片内容（仅悬浮窗使用）。 */
@@ -1375,6 +1472,52 @@ type ToolZenApi = {
   onPluginShortcutTriggered: (callback: (payload: { accelerator: string }) => void) => () => void
   /** 宿主收回了插件注册的全局快捷键（被应用呼出键、或别的应用占用）。 */
   onPluginShortcutReleased: (callback: (payload: { accelerator: string; reason: string }) => void) => () => void
+  /**
+   * 向宿主申请一个定时任务（按 code 去重，同 code 再调就是覆盖旧规则）。
+   *
+   * 任务归宿主所有、由主进程调度，插件窗口关掉也照样会触发；触发时通过 onScheduleTrigger 通知
+   * 本插件。是否放行由宿主按权限与配额决定，返回值里的 ok / message 说明结果。
+   *
+   * `pluginCode` 由宿主渲染层（pluginApi）注入，插件不该也不传它：插件跑在主窗口渲染层，
+   * 主进程从 sender 认不出是哪个插件（主窗体没登记在 pluginWindowContexts 里），
+   * 只能靠入参自报身份——同 lan.scan 的做法。
+   */
+  requestSchedule: (payload: PluginScheduleRequest & { pluginCode: string }) => Promise<PluginScheduleResult>
+  /** 列出本插件已申请的全部定时任务；pluginCode 同样由 pluginApi 注入。 */
+  getSchedules: (payload: { pluginCode: string }) => Promise<PluginScheduleInfo[]>
+  /** 移除一个已申请的定时任务；不存在的 code 返回 false。pluginCode 同样由 pluginApi 注入。 */
+  removeSchedule: (payload: { code: string; pluginCode: string }) => Promise<boolean>
+  /**
+   * 向宿主报到「本插件页已经挂上来了」。
+   *
+   * 用途是**插件未运行时也能被定时任务拉起**：主进程触发时若没有任何窗口报到过，就先把插件
+   * 拉起来，等它报到后补发那次触发。所以必须在**插件页挂载时、订阅任何事件之前**调用——
+   * 报到晚了会漏掉宿主补发的那一批触发。
+   *
+   * 不需要任何权限：它只是「我在这儿」，不读也不改用户数据。pluginCode 由 pluginApi 注入。
+   */
+  ackScheduleReady: (payload: { pluginCode: string }) => Promise<boolean>
+  /**
+   * 订阅定时任务触发（主进程推来）；返回取消订阅函数。
+   *
+   * 宿主会把**所有**插件的触发都广播到这个窗口（主进程分不清窗口里挂的是哪个插件），
+   * 所以回调收到的 payload 带 pluginCode，由 pluginApi 侧按它过滤出自己的那条。
+   */
+  onScheduleTrigger: (callback: (payload: { pluginCode: string; code: string }) => void) => () => void
+  /**
+   * 登记 / 覆盖一条插件的「动态功能」（按 code 去重，同 code 再调就是覆盖旧定义）。
+   *
+   * 走 IPC 持久化到本地数据：插件下次启动时宿主得先把它读回来，才能参与搜索匹配。
+   *
+   * `pluginCode` 由宿主渲染层（pluginApi）注入，插件不该也不传它：插件跑在主窗口渲染层，
+   * 主进程从 sender 认不出是哪个插件（主窗体没登记在 pluginWindowContexts 里），只能靠入参
+   * 自报身份，主进程据此把这条动态功能归属到对应插件——同 requestSchedule 的做法。
+   */
+  setPluginFeature: (payload: { pluginCode: string; feature: unknown }) => Promise<boolean>
+  /** 读取插件已登记的动态功能；codes 收窄要读哪几条，不传即全部。pluginCode 同样由 pluginApi 注入。 */
+  getPluginFeatures: (payload: { pluginCode: string; codes?: string[] }) => Promise<PluginFeatureItem[]>
+  /** 移除一条已登记的动态功能；不存在的 code 返回 false。pluginCode 同样由 pluginApi 注入。 */
+  removePluginFeature: (payload: { pluginCode: string; code: string }) => Promise<boolean>
   saveSettings: (settings: Settings) => Promise<Settings>
   /** 仅预览窗口透明度（不写入设置）。 */
   previewWindowOpacity: (opacity: number) => Promise<boolean>

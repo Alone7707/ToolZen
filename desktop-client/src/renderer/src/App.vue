@@ -29,6 +29,8 @@ import { useTitleBarStyle } from './composables/useTitleBarStyle'
 import { useWindowDragSurface } from './composables/useWindowDragSurface'
 // 插件会话持有：渲染层的隐藏重置计时必须认它，否则「隐藏但别卸载」挡不住。
 import { isSessionHoldActive } from './utils/sessionHold'
+// 插件推送注册表：插件与宿主在同一个渲染进程里，搜索时直接同步问它，不必走 IPC。
+import { collectMainPushItems, hasMainPushProvider, notifyMainPushSelect } from './utils/mainPushRegistry'
 import type {
   ContextMenuState,
   EncodingOperation,
@@ -1711,7 +1713,14 @@ function buildFeatureCmdMatches(word: string): SearchResult[] {
   const results: SearchResult[] = []
   // 指令命中结果。
   for (const plugin of enabledPlugins.value) {
-    for (const feature of plugin.features || []) {
+    /*
+     * 静态声明（manifest / 商店）与运行期动态增删的入口一起看。
+     *
+     * 两份都遍历而不是先合并成一个数组：合并要在每次搜索时新建数组（这个函数在每次
+     * 打字时都跑），而分开遍历只是多一层循环，没有额外分配。
+     */
+    const allFeatures = [...(plugin.features || []), ...(plugin.dynamicFeatures || [])]
+    for (const feature of allFeatures) {
       const featureCode = feature.code || 'main'
       // 回传给插件的功能编码。
       for (const cmd of feature.cmds || []) {
@@ -1810,8 +1819,84 @@ function buildFileCandidateResults(): SearchResult[] {
 }
 
 /**
- * 构建全局搜索结果。
+ * 构建插件推送的搜索结果（`onMainPush`）。
+ *
+ * 与 `buildFeatureCmdMatches` 的分工：那个是「插件声明的入口被关键字命中」，
+ * 结果是「打开这个插件」；这个是「插件**此刻**想推给你的内容」，结果是「执行插件指定的动作」。
+ *
+ * **只问已经注册了推送实现的插件**（`hasMainPushProvider`）：宿主不能为了搜索去凭空
+ * 唤起一个没在跑的插件——那会让每次打字都拉起一堆东西。所以这里只问在场的，
+ * 「在场」由预挂载机制保证（声明了 mainPush 的插件在启动器打开时就被挂起来）。
+ *
+ * 同步调用、逐个隔离异常：注册表那层已经收窄过（provider 抛错回空数组、条数上限 8），
+ * 这里只负责把结果拼成搜索结果项。
  */
+function buildMainPushResults(word: string): SearchResult[] {
+  const trimmed = word.trim()
+  // 规范化输入。
+  // 空输入不问插件：那会让启动器一打开就收到一堆「热门推荐」之类的推送，把最近使用挤掉。
+  if (!trimmed) return []
+  const results: SearchResult[] = []
+  for (const plugin of enabledPlugins.value) {
+    if (!hasMainPushProvider(plugin.code)) continue
+    for (const item of collectMainPushItems(plugin.code, trimmed)) {
+      results.push({
+        id: 'plugin-push-' + plugin.code + '-' + item.id,
+        itemKey: 'plugin:' + plugin.code + '~push:' + item.id,
+        itemType: 'plugin',
+        type: '插件推送',
+        title: item.title,
+        description: item.description || plugin.name,
+        // 推送项没给图标就退回插件自己的图标，至少让用户知道这条是谁推的。
+        icon: item.icon || pluginTileIcon(plugin),
+        action: () => {
+          // 先告诉插件「用户选了这条」，再进入插件——顺序不能反：插件可能要靠这次回调
+          // 把选中项记下来，进入之后立刻读。反过来读到的就是空。
+          notifyMainPushSelect(plugin.code, item.id)
+          openPlugin(plugin.code)
+        }
+      })
+    }
+  }
+  return results
+}
+
+/**
+ * 需要预挂载的插件：声明了「参与搜索框推送」的那些。
+ *
+ * 判据是**任意一条功能声明了 `mainPush: true`**。只在启动器首页挂载，而且上限 3 个——
+ * 预挂载意味着这些插件的代码真的在跑（各自的定时器、网络请求都在动），数量不设上限
+ * 会让「打开启动器」变成「启动一批插件」。
+ *
+ * 取前 3 个的顺序按插件表顺序（用户在插件列表里看到的顺序），不是随机取：
+ * 用户能看到「谁被挂起来了」，出了问题也解释得清。
+ */
+const PRELOADED_PLUGIN_LIMIT = 3
+// 预挂载插件的数量上限。
+
+const preloadPluginCodes = computed(() => {
+  if (!isLauncherHome.value) return []
+  return enabledPlugins.value
+    .filter((plugin) => (plugin.features || []).some((feature) => feature.mainPush === true))
+    .slice(0, PRELOADED_PLUGIN_LIMIT)
+    .map((plugin) => plugin.code)
+})
+// 当前应当预挂载的插件编码列表。
+
+/**
+ * 预挂载插件的宿主参数。
+ *
+ * 与真正打开插件时传给 RemotePluginHost 的是同一批字段——预挂载走的就是同一个组件，
+ * 只是 `preload` 为真时不派发 onPluginEnter、界面也隐藏着。
+ *
+ * 没有 entry 的插件（内置工作区那类）不进这个列表：它们不是远程 ESM，
+ * 走的是另一条渲染通路，也就没有「代码跑起来注册推送回调」这回事。
+ */
+const preloadPlugins = computed(() => preloadPluginCodes.value
+  .map((code) => plugins.value.find((plugin) => plugin.code === code))
+  .filter((plugin): plugin is PluginRecord => Boolean(plugin && plugin.entry)))
+
+/** 构建全局搜索结果。 */
 function buildSearchResults(word: string): SearchResult[] {
   const results: SearchResult[] = []
   // 搜索结果集合。
@@ -1860,7 +1945,10 @@ function buildSearchResults(word: string): SearchResult[] {
   }
   const featureCmdMatches = buildFeatureCmdMatches(word)
   // 插件功能指令命中结果。
-  results.push(...featureCmdMatches, ...encodingOperationMatches, ...pluginMatches, ...historyMatches, ...appMatches)
+  const mainPushMatches = buildMainPushResults(word)
+  // 插件主动推送的结果，排在其他常规结果之前——插件是在响应用户此刻的输入，
+  // 比「名字里恰好含这个词的应用」更贴近意图。
+  results.push(...mainPushMatches, ...featureCmdMatches, ...encodingOperationMatches, ...pluginMatches, ...historyMatches, ...appMatches)
   const rankedResults = dedupeSearchResults(results).filter((result) => !topCandidateMatches.some((item) => item.itemKey === result.itemKey) && !webUrlMatches.some((item) => normalizeResultTitle(item.title) === normalizeResultTitle(result.title)))
   // 常规结果，剔除与剪贴板候选插件、置顶网址项重复的条目，避免同一入口出现两张卡片。
   // 网址项绕过了 dedupeSearchResults 以保证置顶，重复只能在这里剔除。
@@ -5038,6 +5126,34 @@ onUnmounted(() => {
       </div>
 
       <section v-if='!isAccountWindow && isSearchView()' class='panel'>
+        <!--
+          预挂载：声明了 mainPush 的插件在启动器首页时就把代码跑起来，
+          这样用户在搜索框打字时它们的 onMainPush 回调才在。
+
+          放在这里而不是插件页里：只在启动器首页需要（搜索就发生在这儿），
+          离开首页就整批卸掉，插件不会在用户干别的事时一直跑着。
+
+          界面用 CSS 隐藏（不是 v-if）：异步组件的 loader 只在组件**被渲染**时才执行，
+          不渲染就等于插件代码永远不加载，注册表里永远是空的。
+        -->
+        <div v-if='preloadPlugins.length' class='plugin-preload-hosts' aria-hidden='true'>
+          <RemotePluginHost
+            v-for='plugin in preloadPlugins'
+            :key='plugin.code + "@" + (plugin.version || "")'
+            preload
+            :entry-url='plugin.entry || ""'
+            :plugin-name='plugin.name'
+            :plugin-code='plugin.code'
+            :version='plugin.version'
+            :plugin-type='plugin.pluginType || "remote"'
+            :config='plugin.config || {}'
+            :permissions='plugin.permissions || []'
+            :min-api-level='plugin.minApiLevel || 0'
+            :requires='plugin.requires || []'
+            :optional='plugin.optional || []'
+            :dark='themeClass === "dark"'
+          />
+        </div>
         <LauncherHomeBoard
           v-if='!shouldShowSearchResults'
           :layout='settings.launcherLayout'

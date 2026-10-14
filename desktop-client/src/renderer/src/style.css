@@ -608,6 +608,28 @@ textarea {
   min-height: 510px;
 }
 
+/*
+ * 预挂载的插件宿主：只让插件代码跑起来，界面上一点都不该露出来。
+ *
+ * **为什么不用 `display: none`。** 那会让元素不参与布局，浏览器可以跳过整棵子树的渲染，
+ * 异步组件（defineAsyncComponent）可能因此从不挂载——插件代码不跑，onMainPush 的注册表
+ * 里就永远是空的，预挂载白挂。所以这里保持它参与布局，只把尺寸压到 0 并裁掉溢出，
+ * 等价于「不可见但确实渲染了」。
+ *
+ * `.plugin-preload-hosts` 是 App.vue 里包住这批宿主的容器，`.remote-plugin-host-preload`
+ * 是 RemotePluginHost 内部那一层，两处都要藏。
+ */
+.plugin-preload-hosts,
+.remote-plugin-host-preload {
+  position: absolute;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  pointer-events: none;
+}
+
 .remote-plugin-host-loading,
 .remote-plugin-host-empty,
 .remote-plugin-host-error {

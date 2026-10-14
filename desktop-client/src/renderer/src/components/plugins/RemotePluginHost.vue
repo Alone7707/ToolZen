@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onMounted, onUnmounted, shallowRef, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, shallowRef, watch } from 'vue'
 // shallowRef 是给异步组件定义用的：组件定义本身是复杂对象，不需要（也不该）被深度代理。
 import { clearRemotePluginCache, exposeVueRuntimeForPlugins, loadRemotePluginComponent } from '../../utils/remotePlugins'
 import { createPluginApiContext, evaluatePluginCompatibility, HOST_API_LEVEL, type PluginApiContext } from '../../utils/pluginApi'
@@ -27,6 +27,14 @@ const props = defineProps<{
   initialText?: string
   /** 打开插件时的进入动作（feature cmds 命中信息）。 */
   enterAction?: PluginEnterAction | null
+  /**
+   * 预挂载模式：只让插件代码跑起来并注册回调（onMainPush / onPluginReady），
+   * 不派发 onPluginEnter、不渲染界面。
+   *
+   * 搜索框要在用户打字时同步拿到插件推的结果，这就要求插件**已经在运行**；
+   * 但「挂载即进入」的旧语义会让插件收到 onPluginEnter、开始渲染完整界面——那正是预挂载要避免的。
+   */
+  preload?: boolean
   /** 宿主当前是否深色主题。 */
   dark?: boolean
   /** 是否运行在已分离的独立插件窗口中。 */
@@ -61,6 +69,15 @@ const emit = defineEmits<{
    * 该做的是去商店问一下最新版入口，自动切过去重试。
    */
   'load-failed': [message: string]
+  /**
+   * 插件代码真的跑起来了（preload 与正常进入都会发）。
+   *
+   * 与 ready 的分工：ready 是给「过场遮罩」用的，成功 / 失败 / 无入口都发，表示遮罩可以撤了；
+   * plugin-ready 只表示**插件代码已加载并挂载**，宿主据此给插件派发 onPluginReady。
+   * 没有入口 / 不兼容这两条分支插件代码压根没跑，但宿主也得收到这个事件——
+   * 否则预挂载列表里会永远挂着一个等不到就绪的插件。
+   */
+  'plugin-ready': []
 }>()
 // 远程插件状态提示、顶栏副标题，以及「模块已出结果」事件。
 // ready 是给宿主那层过场遮罩用的：成功、失败、压根没有入口都算出了结果，遮罩到这里该撤了，
@@ -162,6 +179,11 @@ watch(
       // 换插件了：上一个插件写的副标题不能留在顶栏上。
       emit('subtitle', '')
     }
+    /*
+     * 预挂载只让插件代码跑起来，不进入：onPluginEnter 一触发插件就会开始渲染完整界面，
+     * 而这正是预挂载要避免的。上一步的 emitOut 照常做——上一个插件的回调得清干净。
+     */
+    if (props.preload) return
     context?.emitEnter(action)
   },
   { flush: 'post' }
@@ -234,6 +256,19 @@ watch(
       loader: () => loadRemotePluginComponent(entryUrl, version).then((component) => {
         loadError.value = ''
         emit('ready')
+        // 模块已解析：插件代码跑起来了（loader 只是把模块拿到手，setup() 还没跑），
+        // 告诉宿主这个插件会就绪——预挂载列表据此把它从「等待中」摘掉。
+        emit('plugin-ready')
+        /*
+         * 就绪信号要等一次 nextTick：loader resolve 时插件组件的 setup() 还没跑
+         * （Vue 是在 Suspense 解析后的这次渲染里才执行 setup），此刻 emitReady 太早，
+         * 插件那会儿还没注册回调。
+         *
+         * 不过顺序两边都兜得住——onPluginReady 是「注册时若已就绪就立刻触发」的握手
+         * （照 onThemeChange 的既有做法），所以早一点晚一点都不会漏事件；
+         * nextTick 只是让「插件刚挂载就能拿到就绪」这条常见路径更及时。
+         */
+        void nextTick(() => apiContext.value?.emitReady())
         return component
       }),
       delay: 80,
@@ -282,6 +317,9 @@ watch(
     if (!props.entryUrl?.trim()) {
       emit('status', '未配置远程插件入口')
       emit('ready')
+      // 没有入口插件代码不会跑：也得告诉宿主「这个插件不会就绪了」，
+      // 否则预挂载列表里会永远挂着它、等一个永远不来的 onPluginReady。
+      emit('plugin-ready')
       return
     }
     // 不兼容时不会有模块去发 ready（上面根本没加载），遮罩得由这里撤掉——
@@ -289,6 +327,8 @@ watch(
     if (!compatibility.value.ok) {
       emit('status', compatibility.value.reason)
       emit('ready')
+      // 同上：不兼容的插件代码没跑起来，预挂载方不该再等它。
+      emit('plugin-ready')
     }
   },
   { immediate: true }
@@ -297,12 +337,12 @@ watch(
 
 <template>
   <div class="remote-plugin-host">
-    <div v-if="!entryUrl" class="remote-plugin-host-empty" aria-hidden="true"></div>
+    <div v-if="!preload && !entryUrl" class="remote-plugin-host-empty" aria-hidden="true"></div>
     <!--
       版本闸占位页：老客户端打开「要求更高宿主能力」的插件时看到的就是它。
       用可解释的文案 + 一个更新入口替代白屏，用户知道发生了什么、下一步该做什么。
     -->
-    <div v-else-if="!compatibility.ok" class="remote-plugin-host-incompatible">
+    <div v-else-if="!preload && !compatibility.ok" class="remote-plugin-host-incompatible">
       <p class="remote-plugin-host-incompatible-title">
         需要更新客户端才能使用{{ pluginName ? `「${pluginName}」` : '此插件' }}
       </p>
@@ -313,6 +353,30 @@ watch(
       <button type="button" class="remote-plugin-host-update" @click="openClientUpdate">前往更新</button>
     </div>
     <template v-else>
+      <!--
+        预挂载：把插件组件挂起来让插件代码跑起来，但界面一律不显示。
+
+        关键点——这里必须**照常渲染** <component>（外层用 display:none 藏掉），
+        不能因为「反正不显示」就整个不渲染：defineAsyncComponent 的 loader
+        只有组件真正被渲染时才会执行，不渲染插件代码就永远不会加载，
+        onMainPush / onPluginReady 也就永远注册不上，预挂载等于白挂。
+
+        不放 Suspense 的 #fallback、不放降级 / 错误提示：预挂载本来就什么都不显示，
+        宿主也不该在这里看到「正在加载…」这类给用户看的东西。
+      -->
+      <div v-if="preload" class="remote-plugin-host-preload" aria-hidden="true">
+        <Suspense>
+          <component
+            :is="AsyncRemotePlugin"
+            v-if="AsyncRemotePlugin"
+            :key="entryUrl + '@' + (version || '') + '#' + reloadToken"
+            :config="config || {}"
+            :initial-text="initialText || ''"
+            :enter-action="resolvedEnterAction"
+            :api="apiContext?.api || null"
+          />
+        </Suspense>
+      </div>
       <!--
         降级提示：插件声明了 optional 而本机没有时，插件照常加载，
         但用户该知道「有些功能在这儿用不了」——否则他只会以为插件坏了。

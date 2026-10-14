@@ -454,6 +454,7 @@ function handleUninstall(item: StorePluginItem): void {
 const permissionDescriptions: Record<string, string> = {
   'clipboard:read': '读取系统剪贴板内容',
   'clipboard:write': '写入系统剪贴板（复制结果）',
+  'clipboard:write-files': '把文件路径写入剪贴板（粘到别的应用会真的产生副本）',
   'network:fetch': '代发网络请求（由宿主发出，不受跨域限制）',
   'file:dialog': '打开系统文件选择或保存对话框',
   'file:read': '读取文件信息（名称、大小、修改时间）',
@@ -461,7 +462,11 @@ const permissionDescriptions: Record<string, string> = {
   'file:write': '重命名与写入文件（仅限用户交给插件的文件）',
   'lan:discover': '局域网发现（与本网段装了 ToolZen 的设备互相看见）',
   'lan:scan': '扫描本机所在的网段（列出该网段上在线的设备与开放端口）',
-  'screen:capture': '录屏与窗口采集（枚举屏幕窗口、采集画面与系统声音、录制期置顶悬浮控制窗）'
+  'screen:capture': '录屏与窗口采集（枚举屏幕窗口、采集画面与系统声音、录制期置顶悬浮控制窗）',
+  'system:shell': '打开文件与系统外壳操作（用默认程序打开、移入回收站、读取文件图标）',
+  'schedule:request': '创建定时任务（在你没打开插件时也可能被自动唤起）',
+  'feature:dynamic': '增删自己的搜索入口（会改主界面上你能看到的入口）',
+  'feature:mainpush': '在搜索结果里推送内容（输入时会实时询问该插件）'
 }
 
 /**

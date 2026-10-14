@@ -100,16 +100,24 @@ async function run(): Promise<void> {
     assert(capabilityApiLevel('file:read-content') === 3, '读取文件内容应当登记在第 3 级')
     assert(capabilityApiLevel('lan:discover') === 3, '局域网发现应当登记在第 3 级')
     assert(capabilityApiLevel('lan:scan') === 4, '网段扫描应当登记在第 4 级')
+    assert(capabilityApiLevel('system:shell') === 5, '系统外壳应当登记在第 5 级')
+    assert(capabilityApiLevel('clipboard:write-files') === 5, '写剪贴板文件应当登记在第 5 级')
+    assert(capabilityApiLevel('schedule:request') === 6, '定时任务应当登记在第 6 级')
+    assert(capabilityApiLevel('feature:dynamic') === 7, '动态功能应当登记在第 7 级')
+    assert(capabilityApiLevel('feature:mainpush') === 7, '搜索推送应当登记在第 7 级')
+    assert(capabilityApiLevel('plugin:ready') === 7, '插件就绪应当登记在第 7 级')
     assert(capabilityApiLevel('不存在的能力') === 0, '未登记能力级别应当是 0')
     assert(hostSupportsCapability('screen:capture'), '本客户端应当支持屏幕采集')
     assert(hostSupportsCapability('lan:discover'), '本客户端应当支持局域网发现')
     assert(hostSupportsCapability('lan:scan'), '本客户端应当支持网段扫描')
+    assert(hostSupportsCapability('system:shell'), '本客户端应当支持系统外壳操作')
+    assert(hostSupportsCapability('schedule:request'), '本客户端应当支持定时任务')
     assert(!hostSupportsCapability(''), '空能力名必须判为不支持')
 
     const all = listHostCapabilities()
-    assert(all.length === 11, `能力清单应当是 11 项：${all.length}`)
+    assert(all.length === 17, `能力清单应当是 17 项：${all.length}`)
     // 稳定顺序：按首次出现的级别升序，插件文档与商店展示都依赖它。
-    assert(all[0] === 'clipboard:read' && all[all.length - 1] === 'lan:scan', `能力清单应当按级别升序：${JSON.stringify(all)}`)
+    assert(all[0] === 'clipboard:read' && all[all.length - 1] === 'plugin:ready', `能力清单应当按级别升序：${JSON.stringify(all)}`)
     // 同级内部的顺序也必须稳定：同一个进程里两次调用不能给出不同顺序。
     assert(JSON.stringify(listHostCapabilities()) === JSON.stringify(all), `能力清单顺序必须稳定：${JSON.stringify(listHostCapabilities())}`)
 

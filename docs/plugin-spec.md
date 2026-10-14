@@ -427,11 +427,17 @@ manifest 中声明、商店详情页向用户展示；未声明的能力后续�
 |------|------|
 | `clipboard:read` | 读取系统剪贴板（含 `readClipboardFiles` 的文件列表） |
 | `clipboard:write` | 写入系统剪贴板（复制结果） |
+| `clipboard:write-files` | 把文件路径写入剪贴板（`copyFile`），粘到别的应用会真的产生副本 |
 | `network:fetch` | 由宿主主进程代发网络请求（`api.network.fetch`），不受同源策略 / CORS 限制 |
 | `file:dialog` | 打开系统文件选择或保存对话框 |
 | `file:read` | 读取文件信息（`file.scan` / `file.exists` / `file.reveal`） |
+| `file:read-content` | 读取文件内容（`file.read`），只限用户交给插件的路径 |
 | `file:write` | 登记授权路径、重命名与写入文件（`file.grant` / `file.rename` / `file.write`，只限用户交给插件的路径） |
 | `screen:capture` | 屏幕采集：枚举屏幕与窗口、按源取流、系统声音、区域选区、置顶悬浮窗（`desktopCapturer` / `capture` / `systemPreferences` / `overlay` / `floatWindow`） |
+| `system:shell` | 系统外壳操作：用默认程序打开路径、移入回收站、读取文件图标（`shellOpenPath` / `shellTrashItem` / `getFileIcon`） |
+| `schedule:request` | 定时任务：申请 / 列举 / 移除任务并接收触发回调（`requestSchedule` 等）。**它让插件在用户没打开它的时候被系统拉起** |
+| `feature:dynamic` | 运行期增删自己的搜索入口（`setFeature` / `getFeatures` / `removeFeature`）。**它改的是用户在主界面上能看到的入口** |
+| `feature:mainpush` | 往主搜索框推送结果（`onMainPush`）。需要插件在功能上声明 `mainPush: true` 才会被调用 |
 
 声明白名单外的权限会被 400 拒绝。
 
@@ -456,6 +462,16 @@ manifest 中声明、商店详情页向用户展示；未声明的能力后续�
 |----------|------|------|
 | 1 | `clipboard:read` `clipboard:write` `network:fetch` `file:dialog` `file:read` `file:write` | 首批能力 |
 | 2 | `screen:capture` | 屏幕采集（含悬浮窗、系统媒体权限状态） |
+| 3 | `file:read-content` `lan:discover` `qrcode:render` | 读文件内容、局域网发现、生成二维码 |
+| 4 | `lan:scan` | 网段设备扫描（枚举可扫网卡、扫一轮网段、取消） |
+| 5 | `system:shell` `clipboard:write-files` | 打开文件 / 移入回收站 / 取文件图标、把文件路径写入剪贴板 |
+| 6 | `schedule:request` | 定时任务（申请、列举、移除、触发回调） |
+| 7 | `feature:dynamic` `feature:mainpush` `plugin:ready` | 运行期增删搜索入口、往搜索框推结果、插件就绪回调 |
+
+> **为什么 `clipboard:write-files` 不并进 `clipboard:write`。** 后者自 1 级起就发给插件了，
+> 用途是「写文本」。把文件路径写进剪贴板是另一件事——用户粘到别的应用里会真的产生副本。
+> 并进同一个名字，已发布插件会静默获得这项能力，而用户当初同意的是「复制文本」。
+> `file:read-content`（与 `file:read` 分开）、`lan:scan`（与 `lan:discover` 分开）出于同一理由。
 
 > **不要用版本号判断能力。** `getAppVersion()` 返回的 `0.0.28` 里既有修 bug 也有加能力，拿它比较迟早误判。判断能力请用 `apiLevel` 或 `hasCapability()`。
 

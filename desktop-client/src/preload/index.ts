@@ -484,6 +484,55 @@ const api = {
   shellBeep: () => invoke('system:beep'),
   /** 使用系统默认浏览器打开 HTTP(S) 链接。 */
   shellOpenExternal: (url: string) => invoke('system:open-external', url),
+  /**
+   * 把一批本地文件放进系统剪贴板（是「复制」不是「移动」）。
+   *
+   * 与 copyClipboard 的区别：那个进的是文本，这个进的是文件——用户在资源管理器里 Ctrl+V
+   * 能直接粘出这些文件的副本。路径由插件提供、宿主不校验归属，插件别拿用户没给过的路径来调。
+   */
+  copyFiles: (paths: string[]) => invoke('clipboard:copy-files', paths),
+  /**
+   * 用系统默认程序打开一个本地路径（文件或目录）。
+   *
+   * 与 shellOpenExternal 的区别：那个只认 http(s) 链接、固定走浏览器，这个交给系统 shell 按
+   * 文件关联决定用什么打开——打开 .pdf 就是 PDF 阅读器，打开目录就是文件管理器。
+   */
+  shellOpenPath: (path: string) => invoke('system:open-path', path),
+  /**
+   * 把一个文件或目录移进系统回收站。
+   *
+   * **有破坏性**：这是用户可见的删除动作（进回收站，不是永久删除），插件不要在用户没点确认的
+   * 情况下自己调。路径已被别的程序移走时返回 false。
+   */
+  shellTrashItem: (path: string) => invoke('system:trash-item', path),
+  /**
+   * 取一个文件或目录的系统图标，返回 PNG Data URL；取不到时返回空串。
+   *
+   * size 是期望边长（像素），省略由宿主给默认值；列表里别动辄要 256，小图取回来更快。
+   */
+  getFileIcon: (payload: { path: string; size?: number }) => invoke('system:file-icon', payload),
+  /**
+   * 读取本机的设备标识。
+   *
+   * 这是**设备级**标识：同一台机器上所有插件、所有账号拿到的都是同一个值，只适合用来区分
+   * 「这台电脑」（例如记住本机配置）。它不是账号标识，也不是每个插件一个，别拿它当用户 ID
+   * 用——换台机器就变了。
+   */
+  getNativeId: () => invoke('system:native-id'),
+  /**
+   * 读取当前插件的本地数据目录（绝对路径），可读可写、长期保留。
+   *
+   * 目录由宿主按插件 code 隔离，插件不需要（也不应该）自己拼路径——自己拼容易拼到别的插件
+   * 甚至宿主的目录上去。卸载插件时这个目录会被一并清掉。
+   */
+  getPluginLocalDataPath: () => invoke('system:plugin-data-path'),
+  /**
+   * 读取当前插件的临时目录（绝对路径），适合放可随时丢弃的中间文件。
+   *
+   * 与 getPluginLocalDataPath 一样由宿主按插件 code 隔离；区别是这个目录的内容随时可能被系统
+   * 或宿主清理，插件不该把要长期保留的东西放这儿。
+   */
+  getPluginTempPath: () => invoke('system:plugin-temp-path'),
   /** 悬浮图片：创建置顶图片窗口。 */
   showFloatImage: (dataUrl: string) => invoke('float-image:show', dataUrl),
   /** 悬浮图片窗口读取自身图片内容。 */
@@ -547,6 +596,58 @@ const api = {
     ipcRenderer.on('shortcut:clipboard-file-candidate', listener)
     return () => ipcRenderer.removeListener('shortcut:clipboard-file-candidate', listener)
   },
+  /**
+   * 向宿主申请一个定时任务（按 code 去重，同 code 再调就是覆盖旧规则）。
+   *
+   * 任务归宿主所有、由主进程调度，插件窗口关掉也照样会触发；触发时通过 onScheduleTrigger 通知
+   * 本插件。是否放行由宿主按权限与配额决定，返回值里的 ok / message 说明结果。
+   *
+   * `pluginCode` 由宿主渲染层（pluginApi）注入，插件不该也不传它：插件跑在主窗口渲染层，
+   * 主进程从 sender 认不出是哪个插件（主窗体没登记在 pluginWindowContexts 里），
+   * 只能靠入参自报身份——同 lan.scan 的做法。
+   */
+  requestSchedule: (payload: unknown) => invoke('schedule:request', payload),
+  /** 列出本插件已申请的全部定时任务；pluginCode 同样由 pluginApi 注入。 */
+  getSchedules: (payload: unknown) => invoke('schedule:list', payload),
+  /** 移除一个已申请的定时任务；不存在的 code 返回 false。pluginCode 同样由 pluginApi 注入。 */
+  removeSchedule: (payload: unknown) => invoke('schedule:remove', payload),
+  /**
+   * 向宿主报到「本插件页已经挂上来了」。
+   *
+   * 用途是**插件未运行时也能被定时任务拉起**：主进程触发时若没有任何窗口报到过，就先把插件
+   * 拉起来，等它报到后补发那次触发。所以必须在**插件页挂载时、订阅任何事件之前**调用——
+   * 报到晚了会漏掉宿主补发的那一批触发。
+   *
+   * 不需要任何权限：它只是「我在这儿」，不读也不改用户数据。pluginCode 由 pluginApi 注入。
+   */
+  ackScheduleReady: (payload: unknown) => invoke('schedule:ready', payload),
+  /**
+   * 订阅定时任务触发（主进程推来）；返回取消订阅函数。
+   *
+   * 宿主会把**所有**插件的触发都广播到这个窗口（主进程分不清窗口里挂的是哪个插件），
+   * 所以回调收到的 payload 带 pluginCode，由 pluginApi 侧按它过滤出自己的那条。
+   */
+  onScheduleTrigger: (callback: (payload: { pluginCode: string; code: string }) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: { pluginCode: string; code: string }) => callback(payload)
+    // 定时任务触发事件监听器。
+    ipcRenderer.on('schedule:trigger', listener)
+    return () => ipcRenderer.removeListener('schedule:trigger', listener)
+  },
+  /**
+   * 登记 / 覆盖一条插件的「动态功能」（按 code 去重，同 code 再调就是覆盖旧定义）。
+   *
+   * 走 IPC 而不是留在渲染层，是因为动态功能要持久化到本地数据：插件下次启动时宿主得先把它
+   * 读回来，才能参与搜索匹配。
+   *
+   * `pluginCode` 由宿主渲染层（pluginApi）注入，插件伪造不了：插件跑在主窗口渲染层，主进程从
+   * sender 认不出是哪个插件（主窗体没登记在 pluginWindowContexts 里），只能靠入参自报身份，
+   * 主进程据此把这条动态功能归属到对应插件——同 requestSchedule 的做法。
+   */
+  setPluginFeature: (payload: unknown) => invoke('plugin-feature:set', payload),
+  /** 读取插件已登记的动态功能；`codes` 收窄要读哪几条，不传即全部。pluginCode 同样由 pluginApi 注入。 */
+  getPluginFeatures: (payload: unknown) => invoke('plugin-feature:list', payload),
+  /** 移除一条已登记的动态功能；不存在的 code 返回 false。pluginCode 同样由 pluginApi 注入。 */
+  removePluginFeature: (payload: unknown) => invoke('plugin-feature:remove', payload),
   saveSettings: (settings: unknown) => invoke('settings:save', settings),
   /** 仅预览窗口透明度，不落盘。 */
   previewWindowOpacity: (opacity: number) => invoke('window:set-opacity', opacity),

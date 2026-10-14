@@ -19,7 +19,7 @@
  * 老客户端上跑新插件时，这个数是旧的——`evaluatePluginCompatibility` 据此在加载前
  * 拦下插件并给出可解释的提示，而不是让它加载到一半炸出 TypeError。
  */
-export const HOST_API_LEVEL = 4
+export const HOST_API_LEVEL = 7
 
 /**
  * 宿主能力清单：能力名 → 首次出现的 apiLevel。
@@ -56,7 +56,32 @@ export const HOST_CAPABILITY_LEVELS: Readonly<Record<string, number>> = {
   // 「让同网段的 ToolZen 看见我 / 我去找它们」，报文只在自己人之间往来，两端都装了客户端
   // 才会有结果；这一项会把连接真的发到网段里每一台机器上，对方装没装 ToolZen 都无所谓。
   // 并成一个名字，已发布的插件就会静默获得扫全网段的能力——用户当初同意的是「参与局域网发现」。
-  'lan:scan': 4
+  'lan:scan': 4,
+  // level 5：系统外壳与剪贴板文件（打开 / 回收站 / 文件图标、把文件放进剪贴板）。
+  //
+  // `system:shell` 单开一项而不并进 `file:write`：这三条**都会动用户系统里真实的东西**——
+  // 打开路径会拉起关联程序、回收站会删文件、取图标会读任意路径的元信息。`file:write` 自 1 级
+  // 起就发给插件了，若并进去，已发布插件会静默获得「删文件」的能力，而用户当初同意的是「写文件」。
+  'system:shell': 5,
+  // `clipboard:write-files` 与 `clipboard:write` 分开的理由同上：后者是「写文本」，
+  // 用户同意的是这个；把文件路径写进剪贴板是另一件事（粘到别的应用里会真的产生副本）。
+  'clipboard:write-files': 5,
+  // level 6：定时任务（申请、列举、移除、触发回调）。
+  //
+  // 单开一项而不复用任何既有名字：它让插件在**用户没打开它的时候**被系统拉起，
+  // 这是权限模型里最需要用户知情的一类能力，必须有自己的名字、自己的商店标注。
+  'schedule:request': 6,
+  // level 7：搜索框集成（运行期增删搜索入口、往搜索框推结果、插件就绪回调）。
+  //
+  // `feature:dynamic` 单开一项而不并进 `file:write` 之类的既有名字：它让插件**改主界面上
+  // 用户能看到的搜索入口**——用户当初同意的是别的事。这类「影响用户看到的界面」的能力必须
+  // 有自己的名字，商店与用户才看得到这次授权升级。
+  'feature:dynamic': 7,
+  // `feature:mainpush` 与 `feature:dynamic` 分开：前者是「往搜索结果里塞条目」，
+  // 后者是「改自己的搜索入口」。两件事、两个名字。
+  'feature:mainpush': 7,
+  // 纯通知能力（宿主告诉插件「你已经被挂载」），不需要任何权限，登记它只为让老宿主被拦下。
+  'plugin:ready': 7
 }
 
 /** 能力的中文名：只用于给用户看的提示页与商店标注，不参与任何判定。 */
@@ -71,7 +96,13 @@ export const HOST_CAPABILITY_LABELS: Readonly<Record<string, string>> = {
   'file:read-content': '读取文件内容',
   'lan:discover': '局域网发现',
   'qrcode:render': '生成二维码',
-  'lan:scan': '网段设备扫描'
+  'lan:scan': '网段设备扫描',
+  'system:shell': '打开文件与系统外壳操作',
+  'clipboard:write-files': '把文件写入剪贴板',
+  'schedule:request': '创建定时任务',
+  'feature:dynamic': '动态增删搜索入口',
+  'feature:mainpush': '向搜索框推送结果',
+  'plugin:ready': '插件就绪回调'
 }
 
 /**

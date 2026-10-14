@@ -28,6 +28,9 @@
  *   setDetachPayload    ← ToolZen 双击标题栏分离时带走的内容
  *   readClipboardText/Image、copyClipboardImage ← utools.getCopyedFiles / copyImage 的受控子集
  *   onThemeChange、onWindowShow/Hide、onPluginDetach ← uTools 事件与主题监听
+ *   setFeature / getFeatures / removeFeature ← utools.setFeature 等（运行期增删搜索入口）
+ *   onMainPush          ← utools.onMainPush（往主搜索框推结果）
+ *   onPluginReady       ← utools.onPluginReady（插件代码就绪握手）
  *   getPluginInfo、getPluginConfig、getWindowType、getAppVersion、isWindows/isMacOS/isLinux
  *
  * 插件在主窗体里跑的时候，标题栏（图标 / 插件名 / 返回启动器 / 拖动 / 双击分离）由宿主画，
@@ -40,6 +43,9 @@ import { createHostNetworkFetch } from './hostNetworkFetch'
 // 会话重置持有的登记表：渲染层的隐藏定时器要认它，否则持有挡不住插件页被卸载。
 import { acquireSessionHold, releaseSessionHold } from './sessionHold'
 import { peekHandoff } from './streamHandoff'
+// 「往主搜索框推结果」的注册表：注册 / 注销都走它，宿主搜索时按它取各插件的结果。
+// 注册表本身不在这里实现（见 mainPushRegistry），本模块只负责权限门、异常隔离与退出注销。
+import { registerMainPushProvider } from './mainPushRegistry'
 // 能力清单与兼容性判定的实现在 shared/：主进程发商店请求时也要用同一个 apiLevel。
 import { HOST_API_LEVEL, hostSupportsCapability, listHostCapabilities } from '../../../shared/pluginCapabilities'
 
@@ -63,6 +69,15 @@ export type PluginDetachWindowOptions = {
 
 /** 插件注册的分离载荷提供者：宿主要分离时问它一次「现在的内容是什么」。 */
 export type PluginDetachPayloadProvider = () => PluginDetachWindowOptions | null | void
+
+/**
+ * 插件推给主搜索框的一条结果。
+ *
+ * 与全局 ambient 的 `PluginMainPushItem` 结构一致（那份是给 .vue 与 d.ts 用的），
+ * 这里转出别名是为了让 `ToolZenPluginApi.onMainPush` 的签名能自洽地表达「注册表要什么」，
+ * 插件侧写 `api.onMainPush(...)` 时也能拿到同一个形状。
+ */
+export type MainPushItem = PluginMainPushItem
 
 /** 插件运行环境信息。 */
 export type PluginInfo = {
@@ -105,6 +120,68 @@ const LAN_DISCOVER_PERMISSION = 'lan:discover'
  * 「参与局域网发现」，不是「用我的电脑去探测整个网段」。加一个名字，商店与用户才看得到这次授权升级。
  */
 const LAN_SCAN_PERMISSION = 'lan:scan'
+
+/**
+ * 系统外壳权限：打开路径、移进回收站、取文件图标都归它管。
+ *
+ * 刻意与 `file:write` 分开，三条**都会动用户系统里真实的东西**：打开路径会拉起关联程序、
+ * 回收站会真的把文件移走、取图标会读任意路径的元信息。`file:write` 自 1 级起就发给插件了，
+ * 若并进同一个名字，已发布的插件会静默获得「删文件」的能力——用户当初同意的是「写文件」。
+ */
+const SYSTEM_SHELL_PERMISSION = 'system:shell'
+
+/**
+ * 把文件写进剪贴板的权限。
+ *
+ * 刻意与 `clipboard:write` 分开：后者是「写文本」，用户同意的是这个。把文件放进剪贴板是
+ * 另一件事——用户在资源管理器里 Ctrl+V 会真的粘出这些文件的副本，影响面比一段文本大得多。
+ */
+const CLIPBOARD_WRITE_FILES_PERMISSION = 'clipboard:write-files'
+
+/**
+ * 定时任务权限。
+ *
+ * 刻意不复用任何既有名字：它让插件在**用户没打开它的时候**被系统拉起——这是权限模型里最需要
+ * 用户知情的一类能力，必须有自己独立的名字，商店标注与用户授权页才看得到这次授权升级。
+ */
+const SCHEDULE_REQUEST_PERMISSION = 'schedule:request'
+
+/**
+ * 运行期增删搜索入口的权限。
+ *
+ * 刻意不复用任何既有名字：它让插件**改主界面上用户能看到的搜索入口**——用户当初同意的是别的事。
+ * 这类「影响用户所见界面」的能力必须有自己的名字，商店与用户才看得到这次授权升级。
+ */
+const FEATURE_DYNAMIC_PERMISSION = 'feature:dynamic'
+
+/**
+ * 向主搜索框推送结果的权限。
+ *
+ * 与 `feature:dynamic` 分开：后者是「改自己的搜索入口」，这条是「往别人的搜索结果里塞条目」。
+ * 两件事、两个名字，商店里分别标注。
+ */
+const FEATURE_MAINPUSH_PERMISSION = 'feature:mainpush'
+
+/**
+ * 插件就绪回调的能力名。
+ *
+ * 它**不是权限**：宿主告诉插件「你已经被挂载」而已，不读也不改用户数据，无需用户知情同意。
+ * 登记它只为让老宿主被 `requires` 拦下——见 pluginCapabilities 的 `plugin:ready`。
+ * 所以这里不当权限门用，只做「老宿主有没有这条接口」的兼容探测。
+ */
+const PLUGIN_READY_CAPABILITY = 'plugin:ready'
+
+/**
+ * 判断是不是绝对路径。
+ *
+ * 外壳类操作（打开 / 回收站 / 取图标）只受理绝对路径：它们会动用户系统里真实的东西，而相对
+ * 路径的含义随进程 cwd 而变，与其让主进程去猜一个半成品，不如在渲染层就挡掉、根本不发 IPC。
+ * 判据收得宽一点——Windows 盘符、UNC（`\\server\share`）、POSIX 的 `/` 开头都算，
+ * 插件可能在任何平台上跑。
+ */
+function isAbsolutePath(value: string): boolean {
+  return /^[a-zA-Z]:[\\/]/.test(value) || value.startsWith('\\\\') || value.startsWith('/')
+}
 
 // 能力清单与兼容性判定原样转出（实现在 shared/pluginCapabilities），插件与既有调用方
 // 不用改导入路径。
@@ -493,6 +570,81 @@ export type ToolZenPluginApi = {
   onWindowShow: (callback: () => void) => () => void
   /** 注册主窗口隐藏事件；返回取消函数。 */
   onWindowHide: (callback: () => void) => () => void
+  /**
+   * 申请一个定时任务（按 `code` 去重，同 code 再调就是覆盖旧规则）。需要 `schedule:request`。
+   *
+   * 任务归宿主所有、由**主进程**调度：插件窗口关掉、甚至用户压根没打开过插件，到点了照样会
+   * 被系统拉起。所以这不是「渲染层的 setInterval」——插件不需要、也不该自己在页里守着定时器。
+   *
+   * 触发规则 `trigger` 是毫秒时间戳（一次性）或 `{ cron, startTime?, endTime? }`（周期性）。
+   * 是否放行由宿主按权限与配额决定，结果里 `ok` 为假时 `message` 说明原因。
+   *
+   * 名字与 uTools 的 `utools.requestSchedule` 逐字对齐（这一组四个方法都在顶层、不加命名空间），
+   * 存量插件迁移时不必改调用点。
+   */
+  requestSchedule: (schedule: PluginScheduleRequest) => Promise<PluginScheduleResult>
+  /** 列出本插件已申请的全部定时任务；老宿主或主进程回错形状时回 `[]`。需要 `schedule:request`。 */
+  getSchedules: () => Promise<PluginScheduleInfo[]>
+  /**
+   * 移除一个已申请的定时任务，返回是否真的移除了。需要 `schedule:request`。
+   *
+   * **与 uTools 不同：不存在的 code 不抛错，只回 `false`** —— 插件作者更希望拿到一个布尔值，
+   * 而不是为一个「本来就没了」的任务去接异常。
+   */
+  removeSchedule: (code: string) => Promise<boolean>
+  /**
+   * 订阅定时任务触发；返回取消函数。需要 `schedule:request`。
+   *
+   * 宿主把**全部**插件的触发都广播到窗口（主进程分不清窗口里挂的是哪个插件），这里按
+   * `pluginCode` 过滤，插件只会收到自己那一条。订阅跟着插件实例走：插件退出时自动退订，
+   * 不必在 `onPluginOut` 里收尾。
+   *
+   * 名字与 uTools 的 `utools.onScheduleTrigger` 对齐。
+   */
+  onScheduleTrigger: (callback: (action: { code: string }) => void) => () => void
+  /**
+   * 注册一个「主搜索框推送」回调。需要 `feature:mainpush`。
+   *
+   * 语义照 uTools：用户在**主搜索框**打字时宿主调这个回调，插件同步返回一组结果项；
+   * 用户选中某条后，宿主再回调 `onSelect(id)`（`id` 原样来自该条结果项）。
+   *
+   * 回调是**同步返回数组**的（uTools 也是同步的）：它在每次按键的搜索热路径上被调用，
+   * 不能是 async——返回 Promise 会被当成「没有结果」。所以别在里面做网络请求或重活。
+   *
+   * 与 `onPluginEnter` 这类事件订阅不是一回事：**它不是订阅**，是「把一段逻辑登记给宿主，
+   * 等宿主搜索时来问」。因此不经过 bridgeCleanupCallbacks，但返回的取消函数同样有效；
+   * 插件退出（组件卸载）时宿主会自动注销，不必在 `onPluginOut` 里额外收尾。
+   *
+   * 没权限、老宿主不支持、或 callback 不是函数时回一个空的取消函数，插件照样能安全调用与清理。
+   */
+  onMainPush: (callback: (query: string) => MainPushItem[], onSelect?: (id: string) => void) => () => void
+  /**
+   * 运行期新增 / 覆盖一个搜索入口。需要 `feature:dynamic`。
+   *
+   * 同一 `code` 再调就是覆盖旧规则。`pluginCode` 由宿主注入，插件伪造不了——插件跑在主窗口
+   * 渲染层，主进程从 sender 认不出是哪个插件，只能靠入参自报身份（同 `schedule` 那批的做法）。
+   *
+   * 没权限 / 老宿主不支持 / 入参形状不对时一律回 `false`，插件据此走降级分支。
+   */
+  setFeature: (feature: PluginFeatureItem) => Promise<boolean>
+  /** 列出本插件当前登记的搜索入口；不传 codes 返回全部。需要 `feature:dynamic`。 */
+  getFeatures: (codes?: string[]) => Promise<PluginFeatureItem[]>
+  /**
+   * 移除一个已登记的搜索入口，返回是否真的移除了。需要 `feature:dynamic`。
+   *
+   * **与 uTools 不同：不存在的 code 不抛错，只回 `false`** —— 插件作者更希望拿到一个布尔值，
+   * 而不是为一个「本来就没了」的入口去接异常（口径同 `removeSchedule`）。
+   */
+  removeFeature: (code: string) => Promise<boolean>
+  /**
+   * 注册「插件代码已加载完成」回调。需要 `plugin:ready`（只作兼容探测，不是权限门）。
+   *
+   * 远程插件是异步加载的，插件在 `setup()` 里注册，而「已就绪」的信号可能先到也可能后到。
+   * 所以这里做成**注册时若已就绪就立刻触发一次**——正是本文件 `onThemeChange` 的既有做法。
+   *
+   * 老宿主没有这条接口时回一个空的取消函数（回调永不触发），插件不必自己判版本。
+   */
+  onPluginReady: (callback: () => void) => () => void
   /** 键值文档存储（JSON 序列化，按插件隔离）。 */
   db: {
     get: <T = unknown>(key: string) => T | null
@@ -527,6 +679,67 @@ export type ToolZenPluginApi = {
   dipToScreenRect: (rect: PluginScreenRect) => Promise<PluginScreenRect>
   /** 用系统默认方式打开外部链接。 */
   shellOpenExternal: (url: string) => Promise<boolean>
+  /**
+   * 把一批本地文件放进系统剪贴板。需要 `clipboard:write-files`。
+   *
+   * 是「复制」不是「移动」：用户在资源管理器里 Ctrl+V 会粘出这些文件的副本。
+   *
+   * 与 `copyText` 不是同一项权限，也不共用入口：那个进的是文本，用户同意的是这个；把文件放进
+   * 剪贴板是另一件事，粘出去会真的产生副本。没权限、老宿主不支持、或过滤后一条路径都不剩时
+   * 一律回 `false`，插件据此走「换个方式交给用户」的降级分支。
+   */
+  copyFile: (paths: string[]) => Promise<boolean>
+  /**
+   * 用系统默认程序打开一个本地路径（文件或目录）。需要 `system:shell`。
+   *
+   * 与 `shellOpenExternal` 的分工：那个只认 http(s) 链接、固定走浏览器，这个交给系统 shell
+   * 按文件关联决定用什么打开——打开 .pdf 就是 PDF 阅读器，打开目录就是文件管理器。
+   *
+   * 只受理**绝对路径**：相对路径的含义随进程 cwd 而变，与其让主进程去猜，不如在渲染层直接
+   * 回 `false`、根本不发 IPC。这条会真的拉起系统里的程序，所以宁可少放行也不要放过。
+   */
+  shellOpenPath: (path: string) => Promise<boolean>
+  /**
+   * 把一个文件或目录移进系统回收站。需要 `system:shell`。
+   *
+   * **有破坏性**：这是用户可见的删除动作（进回收站，不是永久删除）。宿主不做二次确认，
+   * 确认的责任在插件——别在用户没点确认的情况下自己调。
+   *
+   * 只受理**绝对路径**，相对路径直接回 `false`；路径已被别的程序移走时也回 `false`。
+   */
+  shellTrashItem: (path: string) => Promise<boolean>
+  /**
+   * 取一个文件或目录的系统图标，返回 PNG Data URL；取不到时返回空串。需要 `system:shell`。
+   *
+   * 归 `system:shell` 而不是只读能力：它按路径向系统要图标，等于读任意路径的元信息。
+   *
+   * 只受理**绝对路径**。`size` 是期望边长（像素），省略或给非法值时由宿主用默认值；列表里
+   * 别动辄要 256，小图取回来更快。失败（老宿主不支持、取不到、路径非法）都回空串，
+   * 插件据此退回自己的占位图标。
+   */
+  getFileIcon: (path: string, size?: number) => Promise<string>
+  /**
+   * 读取本机的设备标识。**不需要权限**（不含用户数据，只是个不透明的设备指纹）。
+   *
+   * 这是**设备级**标识：同一台机器上所有插件、所有账号拿到的都是同一个值，只适合区分
+   * 「这台电脑」（例如记住本机配置）。它不是账号标识，也不是每个插件一个，别拿它当用户 ID 用
+   * ——换台机器就变了。老宿主没有这条接口时回空串。
+   */
+  getNativeId: () => Promise<string>
+  /**
+   * 读取当前插件的本地数据目录（绝对路径），可读可写、长期保留。**不需要权限**。
+   *
+   * 目录由宿主按插件 code 隔离，插件不需要（也不应该）自己拼路径——自己拼容易拼到别的插件
+   * 甚至宿主的目录上去。卸载插件时这个目录会被一并清掉。老宿主没有这条接口时回空串。
+   */
+  getPluginLocalDataPath: () => Promise<string>
+  /**
+   * 读取当前插件的临时目录（绝对路径），适合放可随时丢弃的中间文件。**不需要权限**。
+   *
+   * 与 `getPluginLocalDataPath` 一样按插件 code 隔离；区别是这个目录的内容随时可能被系统或
+   * 宿主清理，要长期保留的东西别放这儿。老宿主没有这条接口时回空串。
+   */
+  getPluginTempPath: () => Promise<string>
   /** 当前是否深色主题。 */
   isDarkColors: () => boolean
   /** 写宿主标题栏上的副标题（当前功能名）；传空串即清掉。独立窗口里是无害的空操作。 */
@@ -618,6 +831,13 @@ export type PluginApiContext = {
   emitDetach: () => void
   /** 宿主触发主题变化回调。 */
   emitTheme: (theme: 'light' | 'dark') => void
+  /**
+   * 宿主告知「插件代码已就绪」，触发所有 onPluginReady 回调（幂等：只触发一次）。
+   *
+   * 宿主在插件代码加载完成后调它；`options.pluginReady` 为真时，上下文创建后也会自动走一次，
+   * 所以正常路径下宿主不必显式调。显式入口留给「信号在上下文创建之后才到」的时序。
+   */
+  emitReady: () => void
   /** 取插件注册的分离载荷；没注册或取的时候抛异常都返回 null（宿主随即落回默认值）。 */
   getDetachPayload: () => PluginDetachWindowOptions | null
 }
@@ -640,6 +860,31 @@ function sanitizeDetachPayload(value: unknown): PluginDetachWindowOptions | null
   if (typeof source.width === 'number' && Number.isFinite(source.width)) payload.width = source.width
   if (typeof source.height === 'number' && Number.isFinite(source.height)) payload.height = source.height
   return Object.keys(payload).length > 0 ? payload : null
+}
+
+/**
+ * 收窄一条搜索入口（入参与出参共用）。
+ *
+ * 只做「形状完全不对就挡掉」这一层：`name` 必须是非空字符串，`code` 给了就得是字符串，
+ * `cmds` 给了就得是数组。**不在这里做重校验**——主进程侧才是权威（它要落盘、要与商店里的
+ * 声明对账），渲染层做重了只会和主进程两套口径打架。收不住的字段原样透传，让主进程去判。
+ *
+ * 出入参共用一份是刻意的：setFeature 送上去的和 getFeatures 收回来的必须是同一个形状，
+ * 两处各写一份迟早会漂。
+ */
+function sanitizeFeatureItem(value: unknown): PluginFeatureItem | null {
+  if (!value || typeof value !== 'object') return null
+  const source = value as Record<string, unknown>
+  const name = String(source.name ?? '').trim()
+  // 功能名（必填）。
+  if (!name) return null
+  // 收窄后的搜索入口；description 缺省补空串，与 ambient 类型里它是必填对齐。
+  const item: PluginFeatureItem = { name, description: source.description == null ? '' : String(source.description) }
+  if (typeof source.code === 'string') item.code = source.code
+  if (Array.isArray(source.cmds)) item.cmds = source.cmds as PluginFeatureCmd[]
+  // mainPush 只在显式 true 时带上：它是「参不参与推送」的开关，含糊值一律当不参与。
+  if (source.mainPush === true) item.mainPush = true
+  return item
 }
 
 /**
@@ -692,6 +937,8 @@ export function createPluginApiContext(options: {
    * 真正卸载插件页的是那个定时器。
    */
   onSessionHoldChange?: () => void
+  /** 插件代码是否已加载完成（预挂载 / 正常进入都会置位）。 */
+  pluginReady?: boolean
 }): PluginApiContext {
   const { pluginCode } = options
   // 目标插件编码。
@@ -733,6 +980,12 @@ export function createPluginApiContext(options: {
   // 主窗口显示回调集合。
   const hideCallbacks = new Set<() => void>()
   // 主窗口隐藏回调集合。
+  const readyCallbacks = new Set<() => void>()
+  // 插件就绪回调集合。
+  let pluginReadyEmitted = false
+  // 「已就绪」是否已经广播过；置位后注册的 onPluginReady 会立刻触发一次（幂等）。
+  let unregisterMainPush: (() => void) | null = null
+  // 本插件实例在主搜索框推送注册表里的注销函数；null 表示当前没注册。
   const bridgeCleanupCallbacks = new Set<() => void>()
   // 底层 bridge 事件清理函数集合。
   const shortcutHandlers = new Map<string, () => void>()
@@ -1224,6 +1477,79 @@ export function createPluginApiContext(options: {
       if (!window.toolzen?.shellBeep) return false
       return Boolean(await window.toolzen.shellBeep())
     },
+    copyFile: async (paths) => {
+      // 收窄后的待复制路径。
+      const targets = (Array.isArray(paths) ? paths : []).map((item) => String(item || '').trim()).filter(Boolean)
+      // 一条路径都不剩就别走 IPC；至少要有一条非空绝对路径才继续（相对路径让主进程去猜 cwd 没有意义）。
+      if (!targets.length || !targets.some((path) => isAbsolutePath(path))) return false
+      if (!hasPermission(CLIPBOARD_WRITE_FILES_PERMISSION) || !window.toolzen?.copyFiles) return false
+      return Boolean(await window.toolzen.copyFiles(targets))
+    },
+    shellOpenPath: async (path) => {
+      const target = String(path || '').trim()
+      // 待打开路径。
+      if (!target || !isAbsolutePath(target)) return false
+      if (!hasPermission(SYSTEM_SHELL_PERMISSION) || !window.toolzen?.shellOpenPath) return false
+      try {
+        return Boolean(await window.toolzen.shellOpenPath(target))
+      } catch {
+        return false
+      }
+    },
+    shellTrashItem: async (path) => {
+      const target = String(path || '').trim()
+      // 待移入回收站的路径。
+      if (!target || !isAbsolutePath(target)) return false
+      if (!hasPermission(SYSTEM_SHELL_PERMISSION) || !window.toolzen?.shellTrashItem) return false
+      try {
+        return Boolean(await window.toolzen.shellTrashItem(target))
+      } catch {
+        return false
+      }
+    },
+    getFileIcon: async (path, size) => {
+      const target = String(path || '').trim()
+      // 待取图标的路径。
+      if (!target || !isAbsolutePath(target)) return ''
+      if (!hasPermission(SYSTEM_SHELL_PERMISSION) || !window.toolzen?.getFileIcon) return ''
+      const numericSize = size == null ? undefined : Number(size)
+      // 期望边长。
+      try {
+        // 非法尺寸（非有限、<=0）就不传，让主进程用它自己的默认值。
+        const result = await window.toolzen.getFileIcon({
+          path: target,
+          size: numericSize !== undefined && Number.isFinite(numericSize) && numericSize > 0 ? Math.floor(numericSize) : undefined
+        })
+        return String(result || '')
+      } catch {
+        return ''
+      }
+    },
+    getNativeId: async () => {
+      // 不需要权限；老宿主没有这条接口时回空串，插件据此走降级分支。
+      if (!window.toolzen?.getNativeId) return ''
+      try {
+        return String(await window.toolzen.getNativeId() || '')
+      } catch {
+        return ''
+      }
+    },
+    getPluginLocalDataPath: async () => {
+      if (!window.toolzen?.getPluginLocalDataPath) return ''
+      try {
+        return String(await window.toolzen.getPluginLocalDataPath() || '')
+      } catch {
+        return ''
+      }
+    },
+    getPluginTempPath: async () => {
+      if (!window.toolzen?.getPluginTempPath) return ''
+      try {
+        return String(await window.toolzen.getPluginTempPath() || '')
+      } catch {
+        return ''
+      }
+    },
     hideMainWindow: () => {
       void window.toolzen.minimizeWindow()
     },
@@ -1312,6 +1638,165 @@ export function createPluginApiContext(options: {
     onWindowHide: (callback) => {
       hideCallbacks.add(callback)
       return () => hideCallbacks.delete(callback)
+    },
+    requestSchedule: async (schedule) => {
+      if (!hasPermission(SCHEDULE_REQUEST_PERMISSION) || !window.toolzen?.requestSchedule) {
+        return { ok: false, message: '需要声明 schedule:request 权限' }
+      }
+      // pluginCode 由宿主注入，插件伪造不了：主进程据此把任务归属到这个插件，触发时才找得到该拉起谁。
+      const result = await window.toolzen.requestSchedule({ ...schedule, pluginCode })
+      // 主进程回的可能是错的形状：收窄成契约里的三个字段，形状不对就当没成功。
+      if (!result || typeof result !== 'object') return { ok: false, message: '申请定时任务失败' }
+      return {
+        ok: result.ok === true,
+        code: result.code == null ? undefined : String(result.code),
+        message: result.message == null ? undefined : String(result.message)
+      }
+    },
+    getSchedules: async () => {
+      // 没权限 / 老宿主没有这条接口时回空数组，插件据此走「读不到」的降级分支，不必抛。
+      if (!hasPermission(SCHEDULE_REQUEST_PERMISSION) || !window.toolzen?.getSchedules) return []
+      try {
+        const result = await window.toolzen.getSchedules({ pluginCode })
+        // 主进程回错形状时退回空数组，插件不必自己判类型。
+        return Array.isArray(result) ? result : []
+      } catch {
+        return []
+      }
+    },
+    removeSchedule: async (code) => {
+      const target = String(code || '').trim()
+      // 要移除的任务标识。
+      if (!target || !hasPermission(SCHEDULE_REQUEST_PERMISSION) || !window.toolzen?.removeSchedule) return false
+      try {
+        // 不存在的 code 不抛错、只回 false —— 与 uTools 的差异，见类型声明里的说明。
+        return Boolean(await window.toolzen.removeSchedule({ code: target, pluginCode }))
+      } catch {
+        return false
+      }
+    },
+    onScheduleTrigger: (callback) => {
+      // 没权限 / 宿主不支持 / callback 不是函数时回一个空的取消函数，插件照样能安全调用与清理。
+      if (!hasPermission(SCHEDULE_REQUEST_PERMISSION) || typeof callback !== 'function' || !window.toolzen?.onScheduleTrigger) {
+        return () => undefined
+      }
+      const remove = window.toolzen.onScheduleTrigger((payload) => {
+        // 宿主把全部插件的触发都广播到窗口，这里只认自己的那一条。
+        if (String(payload?.pluginCode || '') !== pluginCode) return
+        try {
+          callback({ code: String(payload?.code || '') })
+        } catch (error) {
+          console.error('[plugin:' + pluginCode + '] onScheduleTrigger 回调异常', error)
+        }
+      })
+      // 跟着插件实例走：插件退出时自动退订，插件不必在 onPluginOut 里收尾。
+      bridgeCleanupCallbacks.add(remove)
+      return () => {
+        bridgeCleanupCallbacks.delete(remove)
+        remove()
+      }
+    },
+    onMainPush: (callback, onSelect) => {
+      // 没权限 / callback 不是函数时回空取消函数，插件照样能安全调用与清理。
+      if (!hasPermission(FEATURE_MAINPUSH_PERMISSION) || typeof callback !== 'function') return () => undefined
+      /*
+       * 把回调包一层：宿主搜索时调的是它，异常在这里就地消化。
+       *
+       * 搜索是按键热路径，插件回调抛异常会冒到宿主那一步、把整轮搜索打断，所以必须吞掉。
+       * 同步返回数组是契约：插件回 Promise 一律当「这一轮没有结果」，别让异步结果混进来。
+       */
+      const provider = (query: string): MainPushItem[] => {
+        try {
+          const result = callback(query)
+          return Array.isArray(result) ? result : []
+        } catch (error) {
+          console.error('[plugin:' + pluginCode + '] onMainPush 回调异常', error)
+          return []
+        }
+      }
+      // onSelect 也包一层，同样的道理：选中回调由用户交互触发，抛出去会打断宿主的选中流程。
+      const selectHandler = typeof onSelect === 'function'
+        ? (id: string) => {
+            try {
+              onSelect(id)
+            } catch (error) {
+              console.error('[plugin:' + pluginCode + '] onMainPush onSelect 回调异常', error)
+            }
+          }
+        : undefined
+      /*
+       * 同一插件实例只留一份注册：再注册一次就把上一份换掉。
+       *
+       * 先注销旧的再登记新的，而不是叠两份——否则插件在 setup 里热重载或重复注册时，
+       * 搜索会拿到两批重复结果，且只有后注册的那份取消函数有效、前一份永远摘不掉。
+       */
+      unregisterMainPush?.()
+      const unregister = registerMainPushProvider(pluginCode, provider, selectHandler)
+      unregisterMainPush = unregister
+      return () => {
+        // 只有自己仍是「当前那一份」时才真去注销：被下一次注册换掉、或已经被 emitOut 摘过之后，
+        // 这份早已不在注册表里，再调一次可能误伤新那份（取决于注册表按什么键摘除）。
+        if (unregisterMainPush !== unregister) return
+        unregisterMainPush = null
+        unregister()
+      }
+    },
+    setFeature: async (feature) => {
+      // 入参先收窄：形状完全不对的（没有 name）在渲染层就挡掉，别把半成品透给主进程。
+      const item = sanitizeFeatureItem(feature)
+      // 没权限 / 老宿主不支持 / 形状不对时一律回 false，插件据此走降级分支。
+      if (!item || !hasPermission(FEATURE_DYNAMIC_PERMISSION) || !window.toolzen?.setPluginFeature) return false
+      try {
+        // pluginCode 由宿主注入，插件伪造不了：主进程据此把入口归属到这个插件。
+        return Boolean(await window.toolzen.setPluginFeature({ pluginCode, feature: item }))
+      } catch {
+        return false
+      }
+    },
+    getFeatures: async (codes) => {
+      // 没权限 / 老宿主没有这条接口时回空数组，插件据此走「读不到」的降级分支，不必抛。
+      if (!hasPermission(FEATURE_DYNAMIC_PERMISSION) || !window.toolzen?.getPluginFeatures) return []
+      // 只放行非空字符串，别让半成品 codes 透给主进程；空数组与不传等价（都表示「全部」）。
+      const wanted = Array.isArray(codes) ? codes.map((item) => String(item || '').trim()).filter(Boolean) : undefined
+      try {
+        const result = await window.toolzen.getPluginFeatures(wanted?.length ? { pluginCode, codes: wanted } : { pluginCode })
+        // 主进程回错形状时退回空数组，插件不必自己判类型。
+        if (!Array.isArray(result)) return []
+        // 逐条收窄；形状不对的整条丢掉，而不是让插件拿到半条。
+        return result.map(sanitizeFeatureItem).filter((item): item is PluginFeatureItem => item !== null)
+      } catch {
+        return []
+      }
+    },
+    removeFeature: async (code) => {
+      const target = String(code || '').trim()
+      // 要移除的入口标识。
+      if (!target || !hasPermission(FEATURE_DYNAMIC_PERMISSION) || !window.toolzen?.removePluginFeature) return false
+      try {
+        // 不存在的 code 不抛错、只回 false —— 与 uTools 的差异，见类型声明里的说明。
+        return Boolean(await window.toolzen.removePluginFeature({ pluginCode, code: target }))
+      } catch {
+        return false
+      }
+    },
+    onPluginReady: (callback) => {
+      // 老宿主没有这条接口 / callback 不是函数时回空取消函数，插件照样能安全调用与清理。
+      if (typeof callback !== 'function' || !hostSupportsCapability(PLUGIN_READY_CAPABILITY)) return () => undefined
+      readyCallbacks.add(callback)
+      /*
+       * 注册时若已就绪就立刻补触发一次。
+       *
+       * 远程插件异步加载，「已就绪」的信号可能早于插件注册回调到达——照 onThemeChange 的做法，
+       * 在注册点补一发，插件才不会永远等不到那次初始化。
+       */
+      if (pluginReadyEmitted) {
+        try {
+          callback()
+        } catch (error) {
+          console.error('[plugin:' + pluginCode + '] onPluginReady 回调异常', error)
+        }
+      }
+      return () => readyCallbacks.delete(callback)
     },
     db: {
       get: <T = unknown>(key: string): T | null => {
@@ -1462,10 +1947,48 @@ export function createPluginApiContext(options: {
     }) || null
   }
 
+  /*
+   * 向宿主报到：本插件实例（这个窗口）已经挂载，可以接收定时任务触发。
+   *
+   * 必须在任何订阅之前发：主进程触发时不知道插件页有没有挂载，会把「触发时没人在听」的那些
+   * 任务在报到后补发过来——报到晚了会漏掉补发的那一批。用可选调用，老宿主没有这个方法。
+   * 不加权限门：这只是「我在这儿」的报到，不读也不改用户数据（与 holdSessionReset 同类）。
+   */
+  void window.toolzen?.ackScheduleReady?.({ pluginCode })
+
   bindBridgeEvents()
+
+  /**
+   * 广播「插件代码已就绪」，幂等：只在第一次真正触发。
+   *
+   * 幂等是刻意的：`options.pluginReady` 与宿主后续的 `emitReady()` 可能都到，插件的一次性
+   * 初始化不该跑两遍（有些插件在就绪回调里发网络请求、建定时器）。
+   */
+  function emitReady(): void {
+    if (pluginReadyEmitted) return
+    pluginReadyEmitted = true
+    // 用当前快照遍历：回调里再注册 onPluginReady 会走到「已置位→立刻触发」那条路，
+    // 不该被这一轮重复触发。
+    for (const callback of [...readyCallbacks]) {
+      try {
+        callback()
+      } catch (error) {
+        console.error('[plugin:' + pluginCode + '] onPluginReady 回调异常', error)
+      }
+    }
+  }
+
+  /*
+   * 上下文创建时若已就绪就立刻广播一次。
+   *
+   * 放在 bindBridgeEvents() 之后：此刻 api 对象已完整、事件订阅已就位，插件在回调里做的
+   * 初始化（订阅、读存储）不会踩到半成品。宿主后续的 emitReady() 走同一个函数，同样幂等。
+   */
+  if (options.pluginReady) emitReady()
 
   return {
     api,
+    emitReady,
     emitDetach: () => emitCallbacks(detachCallbacks),
     emitTheme: (theme) => {
       currentTheme = theme
@@ -1503,6 +2026,17 @@ export function createPluginApiContext(options: {
       themeCallbacks.clear()
       showCallbacks.clear()
       hideCallbacks.clear()
+      // 就绪回调是一次性的：插件都退了，留着它只会在下一次 emitReady（理论上不会再有）时误触发。
+      readyCallbacks.clear()
+      /*
+       * 插件退出了，它挂在主搜索框推送注册表里的 provider 要摘掉。
+       *
+       * 不摘的话：用户切到别的插件之后，主搜索框每次打字还会调到这个已经死掉的插件回调——
+       * 它引用的组件早已卸载，轻则白跑一遍、重则抛异常把整轮搜索打断。这与快捷键、会话持有
+       * 是同一类「插件退出必须还回去」的资源，只是宿主不经过 bridgeCleanupCallbacks 管它。
+       */
+      unregisterMainPush?.()
+      unregisterMainPush = null
       // 插件退出了，它占着的系统快捷键要还回去，别留一条按下去没人接的热键。
       if (shortcutHandlers.size) {
         shortcutHandlers.clear()

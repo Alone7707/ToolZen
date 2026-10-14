@@ -8,7 +8,7 @@ import { nativeTheme } from 'electron'
 import { createServer as createHttpServer } from 'node:http'
 import { spawn } from 'node:child_process'
 import { chmodSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, watch, writeFileSync, type FSWatcher, type Stats } from 'node:fs'
-import { networkInterfaces, tmpdir } from 'node:os'
+import { hostname, networkInterfaces, tmpdir } from 'node:os'
 import { open, readdir, writeFile, type FileHandle } from 'node:fs/promises'
 import { createSocket, type Socket as DgramSocket } from 'node:dgram'
 import { basename, delimiter, dirname, extname, isAbsolute, join, resolve } from 'node:path'
@@ -46,6 +46,11 @@ import { killProcessTree } from './childProcess'
  * 在两个接口里必须指的是同一条。
  */
 import { cancelLanScan, cancelLanScansForSender, findDefaultRouteAddress, listLanInterfaces, startLanScan } from './lanScan'
+/*
+ * 定时任务引擎。与 lanScan 同一路数：cron 解析、下一次触发时间、申请校验都是纯逻辑，
+ * 单独成模块才能被烟测直接 import 验，不必为一个断言把整个主进程拉起来。
+ */
+import { applyRunResult, computeNextRun, normalizeScheduleRecord, validateScheduleRequest, type PluginScheduleRecord } from './pluginSchedule'
 /*
  * 二维码只取 qrcode 的两条深路径，不走它的主入口。
  *
@@ -280,7 +285,17 @@ type UserProfile = { id: number; username: string; nickname: string; email?: str
 type PluginClipboardRule = { name: string; pattern: string; example: string; action: string; matchType?: 'json' | 'regex' | 'url' | 'timestamp' | 'color' | 'image' | 'file'; regex?: string; regexFlags?: string }
 type PluginFeatureCmd = string | { type: 'regex'; match: string; flags?: string } | { type: 'over'; minLength?: number; maxLength?: number } | { type: 'img' } | { type: 'file' }
 type PluginFeatureItem = { name: string; description: string; code?: string; cmds?: PluginFeatureCmd[] }
-type PluginRecord = { id: number; name: string; code: string; description: string; keywords: string[]; enabled: boolean; pluginType?: 'builtin' | 'local' | 'remote'; entry?: string; icon?: string; version?: string; author?: string; permissions?: string[]; /** 宿主 API 级别下限；0 / 缺省表示不挑宿主。 */ minApiLevel?: number; /** 硬依赖的宿主能力：老客户端据此拒绝打开。 */ requires?: string[]; /** 可选能力：缺了只降级，不拦截加载。 */ optional?: string[]; config?: Record<string, string | number | boolean>; tone?: string; clipboardRules?: PluginClipboardRule[]; features?: PluginFeatureItem[]; /** 官方标记；仅 builtin 插件随客户端交付且不可卸载。 */ official?: boolean }
+type PluginRecord = { id: number; name: string; code: string; description: string; keywords: string[]; enabled: boolean; pluginType?: 'builtin' | 'local' | 'remote'; entry?: string; icon?: string; version?: string; author?: string; permissions?: string[]; /** 宿主 API 级别下限；0 / 缺省表示不挑宿主。 */ minApiLevel?: number; /** 硬依赖的宿主能力：老客户端据此拒绝打开。 */ requires?: string[]; /** 可选能力：缺了只降级，不拦截加载。 */ optional?: string[]; config?: Record<string, string | number | boolean>; tone?: string; clipboardRules?: PluginClipboardRule[]; features?: PluginFeatureItem[]; /**
+   * 插件在运行期通过 `setFeature` 增删的搜索入口。
+   *
+   * **与 `features` 分开存**，不合并：`features` 来自 manifest / 商店，是插件的「出厂声明」，
+   * 每次从服务端同步插件表时会被整体重写；动态功能是用户在本地跑出来的状态，合并进同一个
+   * 数组会在下一次 sync 时被冲掉。分开存之后，同步只动 `features`，动态功能原地保留。
+   *
+   * 卸载 / 停用插件时由主进程清空——留着一份「插件已经没了、入口还在」的记录，搜索时会
+   * 命中一个打不开的入口。
+   */
+  dynamicFeatures?: PluginFeatureItem[]; /** 官方标记；仅 builtin 插件随客户端交付且不可卸载。 */ official?: boolean }
 type LocalApplication = { id: string; name: string; path: string; keywords: string; icon?: string; targetPath?: string; iconPath?: string; /** 快捷方式登记的启动参数；同一个 exe 的不同入口（如 OneNote 与便笺）只能靠它区分。 */ shortcutArgs?: string; launchCommand?: string; launchArgs?: string[] }
 type ApplicationLaunchPayload = { path: string; launchCommand?: string; launchArgs?: string[] }
 type WindowsSystemToolDefinition = { name: string; command: string; args?: string[]; keywords: string[] }
@@ -299,7 +314,7 @@ type RecentLauncherPayload = Omit<RecentLauncherRecord, 'id' | 'lastUsedAt'>
 type PinnedLauncherRecord = { id: number; userId: number; itemKey: string; itemType: LauncherItemType; title: string; description: string; icon?: string; keyword?: string; applicationPath?: string; targetPath?: string; applicationLaunchCommand?: string; applicationLaunchArgs?: string[]; createdAt: string }
 type PinnedLauncherPayload = Omit<PinnedLauncherRecord, 'id' | 'userId' | 'createdAt'>
 type Settings = { shortcut: string; /** 取色面板的全局取色快捷键（Electron Accelerator）；空串表示没设。 */ colorPickerShortcut: string; theme: 'light' | 'dark' | 'system'; /** 独立窗口自绘标题栏的风格；缺失或非法时按本机平台补默认。 */ titleBarStyle: 'mac' | 'win'; /** 主界面启动项的排布方式：grid 为多列图标网格，list 为单列列表。 */ launcherLayout: 'grid' | 'list'; searchHistoryEnabled: boolean; maxSearchHistory: number; opacity: number; sessionResetSeconds: number; autoLaunch: boolean; autoUpdate: boolean; /** 是否显示桌面悬浮球。 */ floatBallEnabled: boolean; /** 启动时是否自动打开悬浮球。 */ floatBallAutoStart: boolean; apiBaseUrl: string; syncEnabled: boolean; serverToken: string; webdavUrl: string; webdavUsername: string; webdavPassword: string; webdavRemotePath: string }
-type AppData = { users: UserRecord[]; currentUserId: number | null; plugins: PluginRecord[]; devPlugins: DevPluginRecord[]; logs: OperationLog[]; searchHistory: SearchHistoryRecord[]; recentLaunchers: RecentLauncherRecord[]; pinnedLaunchers: PinnedLauncherRecord[]; settings: Settings }
+type AppData = { users: UserRecord[]; currentUserId: number | null; plugins: PluginRecord[]; devPlugins: DevPluginRecord[]; logs: OperationLog[]; searchHistory: SearchHistoryRecord[]; recentLaunchers: RecentLauncherRecord[]; pinnedLaunchers: PinnedLauncherRecord[]; settings: Settings; /** 插件申请的定时任务；跟着本地数据一起持久化，客户端重启后仍然生效。 */ pluginSchedules: PluginScheduleRecord[] }
 /**
  * 本地调试插件的登记信息。
  *
@@ -846,7 +861,7 @@ function getPlatformDefaultShortcut(): string {
 
 const defaultSettings: Settings = { shortcut: getPlatformDefaultShortcut(), colorPickerShortcut: '', theme: 'system', titleBarStyle: getPlatformTitleBarStyle(), launcherLayout: 'grid', searchHistoryEnabled: true, maxSearchHistory: 100, opacity: 96, sessionResetSeconds: 30, autoLaunch: false, autoUpdate: true, floatBallEnabled: true, floatBallAutoStart: true, apiBaseUrl: resolveDefaultApiBaseUrl(), syncEnabled: false, serverToken: '', webdavUrl: '', webdavUsername: '', webdavPassword: '', webdavRemotePath: '/ToolZen/backups' }
 // 默认设置。
-const defaultData: AppData = { users: [], currentUserId: null, plugins: defaultPlugins, devPlugins: [], logs: [], searchHistory: [], recentLaunchers: [], pinnedLaunchers: [], settings: defaultSettings }
+const defaultData: AppData = { users: [], currentUserId: null, plugins: defaultPlugins, devPlugins: [], logs: [], searchHistory: [], recentLaunchers: [], pinnedLaunchers: [], settings: defaultSettings, pluginSchedules: [] }
 // 默认应用数据。
 
 /**
@@ -1704,6 +1719,12 @@ function readData(): AppData {
   // 清理旧版快捷识别的原始内容，以及历史项自我复制出来的重复卡片。
   const settingsChanged = JSON.stringify(settings) !== JSON.stringify(parsedData.settings || {})
   // 是否将旧版官网地址迁移为当前 API 地址。
+  const pluginSchedules = (Array.isArray(parsedData.pluginSchedules) ? parsedData.pluginSchedules : [])
+    .map((item) => normalizeScheduleRecord(item))
+    // 数据文件是明文 JSON，用户（或插件）可能手改过；逐条收窄，坏记录直接丢掉，
+    // 而不是让它带着非法 cron 进到调度器里每轮都抛一次。
+    .filter((item): item is PluginScheduleRecord => item !== null)
+  // 收窄后的定时任务清单。
   const data: AppData = {
     ...structuredClone(defaultData),
     ...parsedData,
@@ -1714,7 +1735,8 @@ function readData(): AppData {
     searchHistory,
     recentLaunchers,
     pinnedLaunchers: normalizePinnedLaunchers(parsedData.pinnedLaunchers || [], plugins),
-    settings
+    settings,
+    pluginSchedules
   }
   // 登记的调试插件是它们在 plugins 里的唯一事实来源，读出来就立刻对齐一次。
   applyDevPlugins(data)
@@ -1739,6 +1761,7 @@ function readData(): AppData {
     || JSON.stringify(data.recentLaunchers) !== JSON.stringify(parsedData.recentLaunchers || [])
     || JSON.stringify(searchHistory) !== JSON.stringify(parsedData.searchHistory || [])
     || JSON.stringify(plugins) !== JSON.stringify(parsedData.plugins || [])
+    || pluginSchedules.length !== (Array.isArray(parsedData.pluginSchedules) ? parsedData.pluginSchedules.length : 0)
   ) writeData(data)
   return data
 }
@@ -2088,6 +2111,97 @@ function normalizePluginFeatures(value: unknown): PluginFeatureItem[] {
     features.push({ name: String(feature.name), description: String(feature.description || ''), code: feature.code != null ? String(feature.code) : undefined, cmds })
   }
   return features
+}
+
+/** 单个插件的动态搜索入口条数上限。 */
+const PLUGIN_DYNAMIC_FEATURE_LIMIT = 50
+
+/**
+ * 收窄插件交来的一条动态功能。
+ *
+ * 走 `normalizePluginFeatures` 同一个口径（单条包成数组喂给它），这样「什么算合法功能点」
+ * 只有一份实现——manifest 的 features 与运行期的 setFeature 用同一套判据，不会出现
+ * 「装的时候收、运行期不收」这类不一致。
+ *
+ * 额外要求 **`code` 必填**：动态功能是给 `removeFeature` 用的，没有 code 就删不掉，
+ * 只能靠重装插件清理。manifest 里的 features 允许省 code（退化成 'main'），
+ * 但那是静态声明，不存在「删不掉」的问题。
+ */
+function normalizePluginDynamicFeature(value: unknown): PluginFeatureItem | null {
+  const normalized = normalizePluginFeatures([value])
+  const feature = normalized[0]
+  if (!feature) return null
+  if (!feature.code || !feature.code.trim()) return null
+  return feature
+}
+
+/**
+ * 新增或覆盖一条动态搜索入口。
+ *
+ * 同 code 视为覆盖（与 uTools 的 setFeature 一致）：插件改一个入口的触发词时不必先删再加，
+ * 那中间会有一个「入口短暂消失」的窗口，搜索时正好撞上就会漏掉它。
+ */
+function setPluginDynamicFeature(payload: unknown): boolean {
+  const input = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>
+  const pluginCode = String(input.pluginCode || '').trim()
+  // 归属插件编码（渲染层注入）。
+  if (!pluginCode) return false
+  const feature = normalizePluginDynamicFeature(input.feature)
+  if (!feature) return false
+  const data = readData()
+  const plugin = data.plugins.find((item) => item.code === pluginCode)
+  // 目标插件记录。
+  if (!plugin) return false
+  const current = Array.isArray(plugin.dynamicFeatures) ? plugin.dynamicFeatures : []
+  const existingIndex = current.findIndex((item) => item.code === feature.code)
+  // 同 code 的既有条目位置；-1 表示新增。
+  if (existingIndex < 0 && current.length >= PLUGIN_DYNAMIC_FEATURE_LIMIT) return false
+  const next = existingIndex >= 0
+    ? current.map((item, index) => (index === existingIndex ? feature : item))
+    : [...current, feature]
+  data.plugins = data.plugins.map((item) => (item.code === pluginCode ? { ...item, dynamicFeatures: next } : item))
+  appendLog(data, 'plugin', pluginCode, `Set dynamic feature ${feature.code}`)
+  writeData(data)
+  broadcastAppDataChanged('settings')
+  return true
+}
+
+/** 读取某个插件已存的动态搜索入口（字段缺失或形状不对时回空数组）。 */
+function readPluginDynamicFeatures(data: AppData, pluginCode: string): PluginFeatureItem[] {
+  const plugin = data.plugins.find((item) => item.code === pluginCode)
+  return Array.isArray(plugin?.dynamicFeatures) ? plugin.dynamicFeatures : []
+}
+
+/** 列出某个插件的动态搜索入口；`codes` 给了就只回这几条。 */
+function listPluginDynamicFeatures(payload: unknown): PluginFeatureItem[] {
+  const input = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>
+  const pluginCode = String(input.pluginCode || '').trim()
+  if (!pluginCode) return []
+  const current = readPluginDynamicFeatures(readData(), pluginCode)
+  const requested = Array.isArray(input.codes) ? input.codes.map((item) => String(item || '')) : []
+  // 没点名就全给；点名了按点名的顺序回，插件拿到的顺序与它问的一致。
+  if (!requested.length) return current.map((item) => ({ ...item }))
+  return requested
+    .map((code) => current.find((item) => item.code === code))
+    .filter((item): item is PluginFeatureItem => Boolean(item))
+    .map((item) => ({ ...item }))
+}
+
+/** 移除一条动态搜索入口；不存在回 false。 */
+function removePluginDynamicFeature(payload: unknown): boolean {
+  const input = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>
+  const pluginCode = String(input.pluginCode || '').trim()
+  const code = String(input.code || '').trim()
+  if (!pluginCode || !code) return false
+  const data = readData()
+  const current = readPluginDynamicFeatures(data, pluginCode)
+  const next = current.filter((item) => item.code !== code)
+  if (next.length === current.length) return false
+  data.plugins = data.plugins.map((item) => (item.code === pluginCode ? { ...item, dynamicFeatures: next } : item))
+  appendLog(data, 'plugin', pluginCode, `Remove dynamic feature ${code}`)
+  writeData(data)
+  broadcastAppDataChanged('settings')
+  return true
 }
 
 // 调试插件的静态托管服务见 ./devPluginServer：那里没有一行依赖 Electron，才能被冒烟脚本直接验证路径穿越。
@@ -5769,6 +5883,302 @@ function clipboardHasFileDrop(): boolean {
 }
 
 /**
+ * 把一组路径放进系统剪贴板，让用户能粘到别的应用里。
+ *
+ * **为什么 Windows 上要起一次 PowerShell。** Windows 的「剪贴板里放文件」是一个独立的剪贴板格式
+ * （CF_HDROP），Electron 的 `clipboard.write()` 只接受文本 / HTML / 图片 / RTF / 书签这几种，
+ * **没有写 CF_HDROP 的通道**——这与读取那侧的困境是同一个（见 readWindowsClipboardFilePaths：
+ * 读的时候也得靠 PowerShell 的 FileDropList）。所以这里用 .NET 的 SetFileDropList 写进去。
+ *
+ * 反过来的代价是：写 CF_HDROP 用 .NET 只要一次 SetFileDropList，比读那一侧（要 DragQueryFile
+ * 逐条取）便宜，但仍然是一次进程启动（实测 300ms 上下）。
+ *
+ * **不做并发去重**：读那一侧要防的是「同一个剪贴板被反复读」，写这一侧每次调用的入参都可能不同，
+ * 合并两个不同的写入请求是错的。
+ *
+ * macOS / Linux 走 Electron 自带的 `clipboard.writeBuffer`：
+ * - macOS 写 `NSFilenamesPboardType`（就是读取那侧解析的那个格式），plist 由我们自己拼；
+ * - Linux 写 `x-special/gnome-copied-files`（GNOME 的文件管理器约定），内容是 `copy\n<uri>`。
+ */
+async function copyFilePathsToClipboard(payload: unknown): Promise<boolean> {
+  const requested = Array.isArray(payload) ? payload : []
+  // 收窄成「存在且不重复的绝对路径」：插件可能传来拼错、相对或已删掉的路径，
+  // 放进剪贴板的必须是真的能粘出来的东西——粘一个不存在的路径，用户只会得到一句系统报错。
+  const paths: string[] = []
+  for (const item of requested) {
+    const candidate = String(item || '').trim()
+    if (!candidate || !isAbsolute(candidate) || !existsSync(candidate)) continue
+    if (paths.some((existing) => isSamePluginPath(existing, candidate))) continue
+    paths.push(candidate)
+  }
+  // 一条有效路径都没有：直接回 false，不要用空列表覆盖用户当前的剪贴板。
+  if (!paths.length) return false
+
+  if (process.platform === 'win32') return copyFilePathsOnWindows(paths)
+  if (process.platform === 'darwin') return copyFilePathsOnMac(paths)
+  return copyFilePathsOnLinux(paths)
+}
+
+/**
+ * Windows：用 .NET 的 SetFileDropList 写 CF_HDROP。
+ *
+ * 路径通过**环境变量**传给 PowerShell，而不是拼进命令行：命令行是固定脚本，任何用户可控的值
+ * 都不进 shell（文件名里带引号、分号、反引号都会破坏拼接）。这一点与既有的
+ * `openLocalApplicationAsAdmin` 同一路数。
+ *
+ * **用 JSON 编码，不用 NUL 分隔。** NUL 分隔在读取那侧是对的（那是 PowerShell 往 stdout 写，
+ * 字节流里可以有 NUL），但这里方向相反——值要经 `spawn` 的 env 传过去，而 **Node 的环境变量
+ * 不允许含 NUL 字节**，`spawn` 会直接抛 `ERR_INVALID_ARG_VALUE`。换行分隔也不行：Windows
+ * 文件名里 `\n` 是合法字符，会切错。JSON 无歧义，PowerShell 的 `ConvertFrom-Json` 直接解成数组。
+ */
+function copyFilePathsOnWindows(paths: string[]): Promise<boolean> {
+  return new Promise<boolean>((resolveDone) => {
+    const script = [
+      '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+      'Add-Type -AssemblyName System.Windows.Forms',
+      '$items = ConvertFrom-Json $env:TOOLZEN_CLIP_PATHS',
+      '$list = New-Object System.Collections.Specialized.StringCollection',
+      'foreach ($item in $items) { if ($item) { [void]$list.Add([string]$item) } }',
+      '[System.Windows.Forms.Clipboard]::SetFileDropList($list)'
+    ].join('; ')
+    const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+      windowsHide: true,
+      // 路径只走环境变量，不进命令行；JSON 编码的理由见上面的说明。
+      env: { ...process.env, TOOLZEN_CLIP_PATHS: JSON.stringify(paths) }
+    })
+    let stderr = ''
+    let settled = false
+    /** 只允许出一次结果：超时、出错、正常结束都会走到这里。 */
+    const finish = (ok: boolean): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolveDone(ok)
+    }
+    // 超时兜底：PowerShell 起不来或卡在剪贴板争用上时，不能让这次调用永远悬着。
+    const timer = setTimeout(() => {
+      killProcessTree(child)
+      finish(false)
+    }, 3000)
+    child.stderr?.on('data', (chunk) => { stderr += chunk.toString('utf8') })
+    child.on('error', (error) => {
+      console.warn('[clipboard] 写入剪贴板文件失败：' + error.message)
+      finish(false)
+    })
+    child.on('close', (code) => {
+      if (stderr.trim()) console.warn('[clipboard] 写入剪贴板文件的 PowerShell 输出：' + stderr.trim().slice(0, 500))
+      finish(code === 0)
+    })
+  })
+}
+
+/**
+ * macOS：自己拼 NSFilenamesPboardType 的 plist，写进剪贴板。
+ *
+ * 这个格式就是一个 XML plist，`<array><string>路径</string>...</array>`。**路径里的 XML 特殊字符
+ * 必须转义**——不转义的话，名字里带 `&` 的文件会让 Finder 粘不出来（甚至把整个 plist 判成非法）。
+ */
+function copyFilePathsOnMac(paths: string[]): boolean {
+  const escapeXml = (value: string): string => value
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&apos;')
+  // 与读取那侧（parseMacClipboardFilePaths）解析的格式逐字对应。
+  const plist = '<?xml version="1.0" encoding="UTF-8"?>\n'
+    + '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n'
+    + '<plist version="1.0"><array>'
+    + paths.map((item) => `<string>${escapeXml(item)}</string>`).join('')
+    + '</array></plist>'
+  try {
+    clipboard.writeBuffer('NSFilenamesPboardType', Buffer.from(plist, 'utf8'))
+    // 单文件时补一个 public.file-url：部分应用只认这个（与读取那侧的两条路一致）。
+    if (paths.length === 1) clipboard.writeBuffer('public.file-url', Buffer.from(pathToFileUrl(paths[0]), 'utf8'))
+    return true
+  } catch (error) {
+    console.warn('[clipboard] 写入剪贴板文件失败：' + (error instanceof Error ? error.message : String(error)))
+    return false
+  }
+}
+
+/**
+ * Linux：写 GNOME 约定的 `x-special/gnome-copied-files`，内容是 `copy` 行加若干 file:// URI。
+ *
+ * 与读取那侧解析的格式一致（见 parseClipboardFileUriList）。KDE 的文件管理器认 `text/uri-list`，
+ * 所以两个格式都写一份——写两份不会互相干扰，各自的应用读自己认的那个。
+ */
+function copyFilePathsOnLinux(paths: string[]): boolean {
+  try {
+    const uris = paths.map(pathToFileUrl)
+    // GNOME 约定：首行是动作（copy），其后每行一个 URI。
+    const gnomePayload = ['copy', ...uris].join('\n')
+    clipboard.writeBuffer('x-special/gnome-copied-files', Buffer.from(gnomePayload, 'utf8'))
+    clipboard.writeBuffer('text/uri-list', Buffer.from(uris.join('\r\n'), 'utf8'))
+    return true
+  } catch (error) {
+    console.warn('[clipboard] 写入剪贴板文件失败：' + (error instanceof Error ? error.message : String(error)))
+    return false
+  }
+}
+
+/**
+ * 把本地绝对路径转成 file:// URI。
+ *
+ * Windows 的 `C:\a\b.txt` 要变成 `file:///C:/a/b.txt`（盘符前那条斜杠不能少，反斜杠要换成正斜杠，
+ * 特殊字符要百分号编码）；POSIX 的 `/a/b.txt` 变成 `file:///a/b.txt`。
+ */
+function pathToFileUrl(target: string): string {
+  // 统一成正斜杠后的路径。
+  const normalized = target.replace(/\\/g, '/')
+  // 每一段单独编码：连分隔符一起编码会把 / 变成 %2F，那样 URI 就断了。
+  const encoded = normalized.split('/').map((segment) => encodeURIComponent(segment)).join('/')
+  if (/^[a-zA-Z]:\//.test(encoded)) return 'file:///' + encoded
+  return 'file://' + (encoded.startsWith('/') ? '' : '/') + encoded
+}
+
+/**
+ * 用系统默认方式打开一个文件或文件夹。
+ *
+ * **为什么返回布尔值而不是抛错**：`shell.openPath` 在打开失败时**不抛异常**，它把错误描述当作
+ * 返回值的字符串回给你（打不开就回一句「没有关联的应用」）。插件要的是「成没成」，
+ * 所以这里把非空返回值翻译成 false。
+ *
+ * 与 `shellOpenExternal` 的分工：那个只放行 http/https（防协议滥用），这个是本地路径，
+ * 必须存在且是绝对路径——否则等于给插件一个「用系统默认程序打开任意字符串」的口子。
+ */
+async function openPluginPath(payload: unknown): Promise<boolean> {
+  const target = String(payload || '').trim()
+  if (!target || !isAbsolute(target) || !existsSync(target)) return false
+  try {
+    // 打不开时这里是错误描述，成功时是空串。
+    const openError = await shell.openPath(target)
+    return !openError
+  } catch (error) {
+    console.warn('[plugin] 打开路径失败：' + (error instanceof Error ? error.message : String(error)))
+    return false
+  }
+}
+
+/**
+ * 取文件 / 文件夹 / 扩展名对应的系统图标，回 Base64 Data URL。
+ *
+ * **macOS 上刻意不走 `app.getFileIcon`。** 本文件的 `extractApplicationIcons` 那一路已经踩过：
+ * 在 macOS 上它可能触发原生崩溃（注释见 `readApplicationIcon` 附近的说明）。所以这里：
+ * - macOS：只对**应用包**（.app）直接读包内的 ICNS；其余一律回空串，让插件走自己的降级；
+ * - Windows / Linux：走 `app.getFileIcon`，并且**串行调用**——它并发调用时不稳定，
+ *   插件那边通常会一次问一批，宿主这层挡一下比让它崩掉好。
+ *
+ * 拿不到图标回空串而不是抛错：图标只是锦上添花，插件应当能照常显示文件名。
+ */
+const fileIconReadQueue: Array<() => void> = []
+// 串行执行 app.getFileIcon 的等待队列。
+let fileIconReading = false
+// 当前是否已有一个取图标的调用在跑。
+
+async function readFileIconDataUrl(payload: unknown): Promise<string> {
+  const source = (payload && typeof payload === 'object' ? payload : {}) as { path?: unknown; size?: unknown }
+  const target = String(source.path || '').trim()
+  if (!target) return ''
+  const requestedSize = Number(source.size)
+  // 请求的图标边长；非法值交给系统默认。
+  const size = Number.isFinite(requestedSize) && requestedSize > 0 ? Math.floor(requestedSize) : undefined
+  try {
+    // .app 包在 macOS 上走 ICNS 直读，避开可能崩原生进程的那条路。
+    if (process.platform === 'darwin') {
+      const iconPath = resolveMacApplicationIconPath(target)
+      // 包内定位到的 ICNS 路径；不是 .app 或包里没有图标时为空串。
+      if (!iconPath) return ''
+      // sips 转换后的 PNG 数据。
+      const png = await convertMacIcnsToPng(iconPath, getApplicationIconCacheKey({ path: iconPath, index: 0 }))
+      return png ? `data:image/png;base64,${png.toString('base64')}` : ''
+    }
+    // 扩展名（如 `.txt`）也能问图标，此时路径本身不必存在——与 uTools 的行为一致。
+    const isExtensionQuery = target.startsWith('.') && !target.includes('/') && !target.includes('\\')
+    if (!isExtensionQuery && !existsSync(target)) return ''
+    const image = await runSerializedFileIconRead(target, size)
+    return image && !image.isEmpty() ? image.toDataURL() : ''
+  } catch (error) {
+    console.warn('[plugin] 读取文件图标失败：' + (error instanceof Error ? error.message : String(error)))
+    return ''
+  }
+}
+
+/**
+ * 串行跑一次 `app.getFileIcon`。
+ *
+ * 并发调用它在部分平台上不稳定（同一批图标里偶发返回空图或直接失败），而插件问图标通常是
+ * 「一次列一批文件」——正好是最容易撞上并发的形状。排队比并发慢一点，但结果稳定。
+ */
+function runSerializedFileIconRead(target: string, size: number | undefined): Promise<NativeImage> {
+  return new Promise<NativeImage>((resolveImage) => {
+    // 排到队尾：前一个跑完再来叫我。
+    const start = (): void => {
+      fileIconReading = true
+      // 用 Promise.resolve 包一层：getFileIcon 也可能同步抛。
+      Promise.resolve()
+        .then(() => app.getFileIcon(target, size ? { size: 'normal' } : undefined))
+        .then((image) => resolveImage(image))
+        .catch(() => resolveImage(nativeImage.createEmpty()))
+        .finally(() => {
+          fileIconReading = false
+          const next = fileIconReadQueue.shift()
+          if (next) next()
+        })
+    }
+    if (fileIconReading) fileIconReadQueue.push(start)
+    else start()
+  })
+}
+
+/** 设备标识缓存；同一进程内不必反复算。 */
+let nativeDeviceIdCache: string | null = null
+
+/**
+ * 设备标识：机器名 + 平台做 SHA-256，取前 32 个十六进制字符。
+ *
+ * 为什么不用现成的机器码（MachineGuid / IOPlatformUUID）：那些要读注册表或起子进程，
+ * 而这个值只需要「同一台机器稳定、跨插件一致、不泄露明文机器名」。机器名 + 平台已经满足，
+ * 且是一次纯计算。
+ *
+ * **不做持久化**：改成机器名就会变，这是刻意的——插件不该拿它当账号 ID 用（JSDoc 里也这么写了）。
+ */
+function getNativeDeviceId(): string {
+  if (nativeDeviceIdCache) return nativeDeviceIdCache
+  const raw = `${hostname()}|${process.platform}|${process.arch}`
+  // 取 32 位十六进制：够唯一，又不至于长到要塞进 URL 或数据库字段时难看。
+  nativeDeviceIdCache = createHash('sha256').update(raw).digest('hex').slice(0, 32)
+  return nativeDeviceIdCache
+}
+
+/**
+ * 解析插件自己的数据目录 / 临时目录，缺失时创建。
+ *
+ * **按插件 code 隔离**是这里的全部要点：不隔离的话，两个插件会往同一个目录里写同名文件，
+ * 而且一个插件能读到另一个插件的数据——那等于绕过了「插件之间互不可见」这条底线。
+ *
+ * 身份从哪来：`pluginCode` 优先取 payload（主窗体渲染层注入，值来自宿主的 createPluginApiContext，
+ * 插件伪造不了）；独立窗口 / 悬浮窗里 sender 能查到上下文，用 sender 上的更可信。
+ */
+function resolvePluginStoragePath(senderId: number, payload: unknown, kind: 'data' | 'temp'): string {
+  const context = pluginWindowContexts.get(senderId)
+  // 发送者窗口登记着的插件上下文（独立窗口 / 悬浮窗才有）。
+  const fromPayload = String((payload && typeof payload === 'object' ? (payload as { pluginCode?: unknown }).pluginCode : '') || '').trim()
+  const pluginCode = context?.pluginCode || fromPayload
+  if (!pluginCode) return ''
+  // code 会被拼进路径，必须收窄成安全字符集，否则 `../` 能跳出插件目录。
+  const safeCode = pluginCode.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 64)
+  if (!safeCode) return ''
+  const base = kind === 'data'
+    ? join(toolZenUserDataPath, 'plugin-data', safeCode)
+    : join(app.getPath('temp'), 'ToolZen', 'plugin-temp', safeCode)
+  try {
+    mkdirSync(base, { recursive: true })
+    return base
+  } catch (error) {
+    console.warn('[plugin] 创建插件目录失败：' + (error instanceof Error ? error.message : String(error)))
+    return ''
+  }
+}
+
+/**
  * 本次会话被用户交出来的路径集合（剪贴板文件、对话框选择、拖放/粘贴登记）。
  *
  * 这不是防恶意插件的墙——插件的权限门在渲染层，口径与 file:dialog 一致，有 file:write 的插件
@@ -7413,6 +7823,7 @@ async function openPluginWindow(senderId: number, payload: PluginWindowOpenPaylo
     pluginWindowIconSettledCallbacks.delete(contentsId)
     pluginWindows.delete(contentsId)
     pluginWindowContexts.delete(contentsId)
+    forgetPluginScheduleReady(contentsId)
   })
   try {
     await loadPluginWindow(pluginWindow)
@@ -7864,6 +8275,7 @@ function openPluginFloatWindow(senderId: number, payload: unknown): boolean {
   floatWindow.on('closed', () => {
     if (pluginFloatWindows.get(pluginCode) === floatWindow) pluginFloatWindows.delete(pluginCode)
     pluginWindowContexts.delete(contentsId)
+    forgetPluginScheduleReady(contentsId)
     if (pluginFloatDragSession?.contentsId === contentsId) pluginFloatDragSession = null
   })
   floatWindow.once('ready-to-show', () => {
@@ -12142,6 +12554,321 @@ function resetFeedbackUnread(): void {
   broadcastToAppWindows('feedback:unread-changed', 0)
 }
 
+/*
+ * ============================ 插件定时任务 ============================
+ *
+ * 与上面两个调度器（更新检查、反馈轮询）不同，这里的任务来自**插件**，宿主不预设任何周期：
+ * 任务表存在 AppData.pluginSchedules 里，由插件通过 api.requestSchedule 增删。
+ *
+ * 两个不显然的设计点：
+ *
+ * 1. **单一定时器，不每个任务一个 timer。** 任务少的时候两者都行，但插件可以申请多个任务，
+ *    而 setTimeout 的延迟上限是 2^31-1 毫秒（约 24.8 天）——超过这个数的延迟会被静默截断成
+ *    立即触发，一个「每月 1 号」的任务会变成每秒疯狂触发。所以统一用一个「最早的那个任务」
+ *    定时器，到点后重新扫一遍取下一个最早的。这条上限也因此不必特殊处理。
+ *
+ * 2. **触发是单向推送，成功与否靠插件回报。** 主进程不知道插件回调里干了什么，所以
+ *    successCount / failCount 只能由插件通过 `schedule:report` 如实回报；没回报的记为成功
+ *    （回调没抛错是最常见的情况），但**超时未回报**才判定为失败。这与 uTools 的口径一致。
+ */
+
+/** 下一个待触发的定时任务定时器。 */
+let pluginScheduleTimer: ReturnType<typeof setTimeout> | null = null
+
+/**
+ * 已挂载、可接收触发的插件（pluginCode → 该插件的窗口 id 集合）。
+ *
+ * 插件页挂载时通过 `schedule:ready` 报到，卸载时由渲染层或窗口销毁时移除。触发时如果这里
+ * 没有这个插件，说明它没在运行——那就先把它拉起来，等它报到后补发这次触发。
+ */
+const pluginScheduleReadySenders = new Map<string, Set<number>>()
+
+/** 等待插件报到后补发的触发（pluginCode → 待补发的 code 列表）。 */
+const pendingScheduleTriggers = new Map<string, string[]>()
+
+/** 补发等待的时限：超过这个时间插件还没报到，就认为这次拉起失败了。 */
+const pendingScheduleTriggerTtlMs = 15000
+
+/**
+ * 重排下一个定时任务。
+ *
+ * 每次任务表变化（增、删、触发完）都要调一次。实现是「全部重算 + 取最早」，
+ * 在任务数量（几十个量级）下这点计算量可以忽略，换来的是不需要维护任何增量状态——
+ * 那种状态才是这类代码出错的地方。
+ */
+function reschedulePluginSchedules(): void {
+  if (pluginScheduleTimer) clearTimeout(pluginScheduleTimer)
+  pluginScheduleTimer = null
+  const schedules = readData().pluginSchedules
+  if (!schedules.length) return
+  const now = Date.now()
+  let earliest: number | null = null
+  // 最近一次触发时间。
+  let earliestCode = ''
+  // 最早那个任务的 code。
+  for (const record of schedules) {
+    const next = computeNextRun(record.trigger, now)
+    if (next == null) continue
+    if (earliest == null || next < earliest) {
+      earliest = next
+      earliestCode = record.code
+    }
+  }
+  if (earliest == null) return
+  // 延迟可能很长（月级任务），但 setTimeout 上限问题由「到点重算」这条路兜住：
+  // 这里按实际差值设，超上限时 Node 会截断成 1ms 立即触发，触发后重算又会发现还没到点，
+  // 于是再排一次——不会误触发，只是空转一次。任务量大时才需要更精细的做法，现在不值得。
+  pluginScheduleTimer = setTimeout(() => {
+    pluginScheduleTimer = null
+    void runDuePluginSchedules()
+  }, Math.max(0, earliest - now))
+  // earliestCode 只为可读性保留：真正触发谁由 runDuePluginSchedules 现算，避免定时器
+  // 与任务表之间出现「排的时候是 A、跑的时候应该跑 B」的错位。
+  void earliestCode
+}
+
+/**
+ * 跑一轮到点的任务。
+ *
+ * **只跑真正到点的**：定时器可能因为上面的上限截断而提前醒来，那时这个任务还不该跑。
+ */
+async function runDuePluginSchedules(): Promise<void> {
+  const now = Date.now()
+  const data = readData()
+  // 本次真正要触发的任务。
+  const due = data.pluginSchedules.filter((record) => {
+    const next = computeNextRun(record.trigger, now - 1000)
+    return next != null && next <= now
+  })
+  for (const record of due) {
+    await triggerPluginSchedule(record)
+  }
+  // 触发完可能改了 lastRunAt（一次性任务还会被删掉），重排一次。
+  reschedulePluginSchedules()
+}
+
+/**
+ * 触发一个任务：插件在运行就推事件，不在运行就先把它拉起来。
+ *
+ * 「拉起」走的是既有的 `plugin:open-request` 通道（开发者专区点「打开调试」用的就是它）——
+ * 它会把主窗体唤出并让渲染层打开那个插件。插件页挂载时会发 `schedule:ready` 报到，
+ * 那时把这次触发补发给它。
+ */
+async function triggerPluginSchedule(record: PluginScheduleRecord): Promise<void> {
+  const data = readData()
+  const plugin = data.plugins.find((item) => item.code === record.pluginCode)
+  // 任务所属的插件记录。
+  if (!plugin || !plugin.enabled) {
+    // 插件被卸载或停用了：任务留着没有意义，直接清掉并记一条日志，
+    // 否则它会一直挂在调度器里每轮空跑，用户也看不到任何东西。
+    data.pluginSchedules = data.pluginSchedules.filter((item) => item.code !== record.code)
+    appendLog(data, 'schedule', record.pluginCode, `Drop schedule ${record.code}: plugin missing or disabled`)
+    writeData(data)
+    return
+  }
+
+  const listeners = pluginScheduleReadySenders.get(record.pluginCode)
+  // 该插件已报到的窗口集合。
+  if (listeners && listeners.size) {
+    // 有人在听：直接推给它。事件里带 pluginCode 是因为宿主分不清窗口里挂的是哪个插件，
+    // 由渲染层按 pluginCode 过滤（见 pluginApi.ts 的 onScheduleTrigger）。
+    for (const senderId of listeners) {
+      const target = webContents.fromId(senderId)
+      if (target && !target.isDestroyed()) target.send('schedule:trigger', { pluginCode: record.pluginCode, code: record.code })
+    }
+  } else {
+    // 没人在听：先拉起插件，等它报到后补发。
+    const pending = pendingScheduleTriggers.get(record.pluginCode) || []
+    pending.push(record.code)
+    pendingScheduleTriggers.set(record.pluginCode, pending)
+    // 补发有期限：插件起不来（被卸载、加载失败）时不能把这个待发项永远留着。
+    setTimeout(() => {
+      const current = pendingScheduleTriggers.get(record.pluginCode)
+      if (!current) return
+      const remaining = current.filter((code) => code !== record.code)
+      if (remaining.length) pendingScheduleTriggers.set(record.pluginCode, remaining)
+      else pendingScheduleTriggers.delete(record.pluginCode)
+    }, pendingScheduleTriggerTtlMs)
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      showMainWindow()
+      mainWindow.webContents.send('plugin:open-request', { pluginCode: record.pluginCode })
+    }
+  }
+
+  // 一次性任务（时间戳形态）跑完即删；cron 任务记一次执行时间。
+  if (typeof record.trigger === 'number') {
+    data.pluginSchedules = data.pluginSchedules.filter((item) => item.code !== record.code)
+  } else {
+    data.pluginSchedules = data.pluginSchedules.map((item) =>
+      item.code === record.code ? { ...item, lastRunAt: Date.now() } : item
+    )
+  }
+  writeData(data)
+}
+
+/** 停止插件定时任务调度。 */
+function stopPluginScheduleScheduler(): void {
+  if (pluginScheduleTimer) clearTimeout(pluginScheduleTimer)
+  pluginScheduleTimer = null
+}
+
+/** 启动插件定时任务调度：按已存的任务表排下一次触发。 */
+function startPluginScheduleScheduler(): void {
+  stopPluginScheduleScheduler()
+  reschedulePluginSchedules()
+}
+
+/**
+ * 记录一个插件窗口已经可以接收定时任务触发，并补发等待中的那些。
+ *
+ * 身份从 payload 取（主窗体渲染层注入的 pluginCode），独立窗口 / 悬浮窗则优先用 sender
+ * 上登记的上下文——那条路更可信。
+ *
+ * **主窗体的特殊情况**：主窗体那一个 webContents 会被所有插件复用（切插件不换窗口），
+ * 所以同一个 senderId 会先后为不同插件报到。若不清理旧的登记，切走之后宿主仍以为
+ * 「那个插件还在听」，触发时把事件推给一个已经不显示它的窗口——事件到了插件侧会被
+ * pluginCode 过滤掉，但补发逻辑就此失效（本该拉起插件的那次变成推给空气）。
+ */
+function markPluginScheduleReady(senderId: number, payload: unknown): boolean {
+  const context = pluginWindowContexts.get(senderId)
+  // 发送者窗口登记的插件上下文（独立窗口 / 悬浮窗才有）。
+  const fromPayload = String((payload && typeof payload === 'object' ? (payload as { pluginCode?: unknown }).pluginCode : '') || '').trim()
+  const pluginCode = context?.pluginCode || fromPayload
+  if (!pluginCode) return false
+  // 同一个 sender 之前为别的插件报过到：先把那些登记摘掉。
+  for (const [code, senders] of pluginScheduleReadySenders) {
+    if (code === pluginCode) continue
+    if (senders.delete(senderId) && !senders.size) pluginScheduleReadySenders.delete(code)
+  }
+  const senders = pluginScheduleReadySenders.get(pluginCode) || new Set<number>()
+  senders.add(senderId)
+  pluginScheduleReadySenders.set(pluginCode, senders)
+
+  // 有等待补发的触发：现在补出去。这就是「插件没运行也能被拉起」的落地点。
+  const pending = pendingScheduleTriggers.get(pluginCode)
+  if (pending && pending.length) {
+    pendingScheduleTriggers.delete(pluginCode)
+    const target = webContents.fromId(senderId)
+    if (target && !target.isDestroyed()) {
+      for (const code of pending) target.send('schedule:trigger', { pluginCode, code })
+    }
+  }
+  return true
+}
+
+/** 窗口销毁时摘掉它的报到登记，避免往一个不存在的 webContents 推事件。 */
+function forgetPluginScheduleReady(senderId: number): void {
+  for (const [code, senders] of pluginScheduleReadySenders) {
+    if (senders.delete(senderId) && !senders.size) pluginScheduleReadySenders.delete(code)
+  }
+}
+
+/**
+ * 申请一个定时任务。
+ *
+ * **不弹确认框。** uTools 的 requestSchedule 会向用户弹一个授权申请，我们这里不弹：权限已经由
+ * manifest 的 `schedule:request` 声明、商店页向用户展示过，再弹一次是重复确认；而且弹框要等
+ * 用户操作，会让这个 Promise 挂很久。代价是用户看不到「这个插件刚加了个任务」——
+ * 这一条记进操作日志，并在插件详情页可以看到任务数（后续可做）。
+ */
+function requestPluginSchedule(payload: unknown): { ok: boolean; code?: string; message?: string } {
+  const input = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>
+  const pluginCode = String(input.pluginCode || '').trim()
+  // 申请方插件编码（渲染层注入）。
+  if (!pluginCode) return { ok: false, message: '缺少插件身份' }
+  const validation = validateScheduleRequest(input)
+  if (!validation.ok) return { ok: false, message: validation.message }
+  const data = readData()
+  if (!data.plugins.some((item) => item.code === pluginCode)) return { ok: false, message: '插件不存在或已卸载' }
+  const request = validation.value
+  // 每个插件的任务数上限：一个插件申请上千个任务会让调度器每轮扫很久，也会把数据文件撑大。
+  const owned = data.pluginSchedules.filter((item) => item.pluginCode === pluginCode)
+  if (owned.length >= 20 && !owned.some((item) => item.code === request.code)) {
+    return { ok: false, message: '单个插件最多申请 20 个定时任务' }
+  }
+  const existing = owned.find((item) => item.code === request.code)
+  // 同 code 已存在时的原记录。
+  if (existing) {
+    // 同 code 视为更新（与 uTools 一致）：改了 trigger 就地生效，计数保留。
+    data.pluginSchedules = data.pluginSchedules.map((item) =>
+      item.pluginCode === pluginCode && item.code === request.code
+        ? { ...item, title: request.title || item.title, trigger: request.trigger }
+        : item
+    )
+  } else {
+    data.pluginSchedules = [...data.pluginSchedules, {
+      pluginCode,
+      code: request.code,
+      title: request.title || request.code,
+      trigger: request.trigger,
+      successCount: 0,
+      failCount: 0,
+      lastRunAt: null,
+      lastStatus: null
+    }]
+  }
+  appendLog(data, 'schedule', pluginCode, `${existing ? 'Update' : 'Create'} schedule ${request.code}`)
+  writeData(data)
+  reschedulePluginSchedules()
+  return { ok: true, code: request.code }
+}
+
+/** 列出某个插件申请过的定时任务。 */
+function listPluginSchedules(payload: unknown): unknown[] {
+  const pluginCode = String((payload && typeof payload === 'object' ? (payload as { pluginCode?: unknown }).pluginCode : '') || '').trim()
+  if (!pluginCode) return []
+  return readData().pluginSchedules
+    .filter((item) => item.pluginCode === pluginCode)
+    .map((item) => ({
+      code: item.code,
+      title: item.title,
+      trigger: item.trigger,
+      successCount: item.successCount,
+      failCount: item.failCount,
+      lastRunAt: item.lastRunAt,
+      lastStatus: item.lastStatus
+    }))
+}
+
+/**
+ * 移除一个定时任务。
+ *
+ * 与 uTools 的差异：它按 code 找不到会抛错，我们回 `false`——插件拿一个布尔值比接一个异常好用，
+ * 而且「任务已经不在了」本来就是个正常结果（可能刚被别的路径清掉）。
+ */
+function removePluginSchedule(payload: unknown): boolean {
+  const input = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>
+  const pluginCode = String(input.pluginCode || '').trim()
+  const code = String(input.code || '').trim()
+  if (!pluginCode || !code) return false
+  const data = readData()
+  const before = data.pluginSchedules.length
+  // 只删自己的：别的插件拿了 code 也删不掉。
+  data.pluginSchedules = data.pluginSchedules.filter((item) => !(item.pluginCode === pluginCode && item.code === code))
+  if (data.pluginSchedules.length === before) return false
+  appendLog(data, 'schedule', pluginCode, `Remove schedule ${code}`)
+  writeData(data)
+  reschedulePluginSchedules()
+  return true
+}
+
+/** 插件回报一次执行的成败，用于维护计数。 */
+function reportPluginScheduleRun(payload: unknown): boolean {
+  const input = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>
+  const pluginCode = String(input.pluginCode || '').trim()
+  const code = String(input.code || '').trim()
+  if (!pluginCode || !code) return false
+  const status = input.status === 'failed' ? 'failed' : 'success'
+  const data = readData()
+  const record = data.pluginSchedules.find((item) => item.pluginCode === pluginCode && item.code === code)
+  if (!record) return false
+  data.pluginSchedules = data.pluginSchedules.map((item) =>
+    item.pluginCode === pluginCode && item.code === code ? applyRunResult(item, status, Date.now()) : item
+  )
+  writeData(data)
+  return true
+}
+
 /** 根据服务端相对地址生成同源安装包下载 URL。 */
 function resolveApplicationUpdateUrl(settings: Settings, downloadPath: string): string {
   const baseUrl = new URL((settings.apiBaseUrl || defaultSettings.apiBaseUrl).replace(/\/+$/, '') + '/')
@@ -14526,6 +15253,8 @@ function registerIpc(): void {
   })
   /** 读取剪贴板里的文件绝对路径（插件侧由 clipboard:read 权限拦截）。 */
   ipcMain.handle('clipboard:read-files', () => readClipboardFilePaths())
+  /** 把一组文件路径放进剪贴板，供用户粘到别的应用（插件侧由 clipboard:write-files 权限拦截）。 */
+  ipcMain.handle('clipboard:copy-files', (_event, payload: unknown) => copyFilePathsToClipboard(payload))
   /** 读取一批路径的元数据（插件侧由 file:read 权限拦截）。 */
   ipcMain.handle('file:scan', (_event, payload: unknown) => scanPluginFiles(payload))
   /** 批量判断路径是否存在；返回 { ok, exists }，exists 与入参一一对应。 */
@@ -14776,6 +15505,50 @@ function registerIpc(): void {
   ipcMain.handle('system:beep', () => { shell.beep(); return true })
   /** 使用系统默认浏览器打开受控 HTTP(S) 链接。 */
   ipcMain.handle('system:open-external', (_event, url: string) => openExternalWebUrl(url))
+  /** 用系统默认方式打开文件或文件夹（插件侧由 system:shell 权限拦截）。 */
+  ipcMain.handle('system:open-path', (_event, payload: unknown) => openPluginPath(payload))
+  /** 把文件或文件夹移进系统回收站（插件侧由 system:shell 权限拦截）。 */
+  ipcMain.handle('system:trash-item', async (_event, payload: unknown) => {
+    const target = String(payload || '').trim()
+    // 只受理存在的绝对路径：trashItem 对相对路径与不存在的路径会抛，不如在这里先挡掉。
+    if (!target || !isAbsolute(target) || !existsSync(target)) return false
+    try {
+      await shell.trashItem(target)
+      return true
+    } catch (error) {
+      console.warn('[plugin] 移入回收站失败：' + (error instanceof Error ? error.message : String(error)))
+      return false
+    }
+  })
+  /** 取文件、文件夹或扩展名对应的系统图标，返回 Base64 Data URL（插件侧由 system:shell 权限拦截）。 */
+  ipcMain.handle('system:file-icon', (_event, payload: unknown) => readFileIconDataUrl(payload))
+  /**
+   * 设备标识：同一台机器上所有插件拿到同一个值。
+   *
+   * 与 uTools 的 getNativeId 对齐（它也是设备级、做过哈希）。**不是账号标识**——没登录也有值，
+   * 换账号也不变。取机器名 + 平台做一次 SHA-256 再截断，不落盘、不上报、不含用户名与网卡地址
+   * 这类能反查到个人的信息；哈希只是为了让插件拿到的不是明文机器名。
+   */
+  ipcMain.handle('system:native-id', () => getNativeDeviceId())
+  /** 插件本地数据目录：宿主按插件 code 隔离，目录缺失时自动创建。 */
+  ipcMain.handle('system:plugin-data-path', (event, payload: unknown) => resolvePluginStoragePath(event.sender.id, payload, 'data'))
+  /** 插件临时目录：宿主按插件 code 隔离，目录缺失时自动创建。 */
+  ipcMain.handle('system:plugin-temp-path', (event, payload: unknown) => resolvePluginStoragePath(event.sender.id, payload, 'temp'))
+  /**
+   * 插件页挂载时报到：本插件可以接收定时任务触发了。
+   *
+   * 这是「插件未运行也能被定时任务拉起」的最后一环——主进程触发时若没人在听，
+   * 会先把插件拉起来；插件页挂载后走到这里，主进程才知道可以把那次触发补发出去。
+   */
+  ipcMain.handle('schedule:ready', (event, payload: unknown) => markPluginScheduleReady(event.sender.id, payload))
+  /** 申请一个定时任务（插件侧由 schedule:request 权限拦截）。 */
+  ipcMain.handle('schedule:request', (_event, payload: unknown) => requestPluginSchedule(payload))
+  /** 列出本插件申请过的定时任务。 */
+  ipcMain.handle('schedule:list', (_event, payload: unknown) => listPluginSchedules(payload))
+  /** 移除一个定时任务。 */
+  ipcMain.handle('schedule:remove', (_event, payload: unknown) => removePluginSchedule(payload))
+  /** 插件回报一次触发的执行结果，用来维护成功 / 失败计数。 */
+  ipcMain.handle('schedule:report', (_event, payload: unknown) => reportPluginScheduleRun(payload))
   ipcMain.handle('plugin:toggle', (_event, code: string) => {
     const data = readData()
     // 当前应用数据。
@@ -14811,6 +15584,12 @@ function registerIpc(): void {
     return data.plugins
   })
   ipcMain.handle('plugin:save-config', (_event, payload: { code: string; config: Record<string, string | number | boolean> }) => { const data = readData(); data.plugins = data.plugins.map((item) => item.code === payload.code ? { ...item, config: payload.config } : item); appendLog(data, 'plugin', payload.code, 'Save plugin config'); writeData(data); return data.plugins })
+  /** 新增 / 覆盖一条动态搜索入口（插件侧由 feature:dynamic 权限拦截）。 */
+  ipcMain.handle('plugin-feature:set', (_event, payload: unknown) => setPluginDynamicFeature(payload))
+  /** 列出插件的动态搜索入口。 */
+  ipcMain.handle('plugin-feature:list', (_event, payload: unknown) => listPluginDynamicFeatures(payload))
+  /** 移除一条动态搜索入口。 */
+  ipcMain.handle('plugin-feature:remove', (_event, payload: unknown) => removePluginDynamicFeature(payload))
   /**
    * 就地刷新某个插件记录的图标。
    *
@@ -15664,6 +16443,7 @@ app.whenReady().then(async () => {
   cleanupApplicationUpdateDirectory()
   startApplicationUpdateScheduler()
   startFeedbackUnreadScheduler()
+  startPluginScheduleScheduler()
   watchApplicationDirectories()
   try {
     applyAutoLaunch(readData().settings.autoLaunch)
@@ -15724,4 +16504,4 @@ app.on('before-quit', (event) => {
   if (!applicationUpdateInstallerRunning) return
   event.preventDefault()
 })
-app.on('will-quit', () => { globalShortcut.unregisterAll(); portalShortcut.dispose(); stopStartupWarmups(); disposeScreenPickOverlays(); stopWindowHeightAnimation(); stopApplicationUpdateScheduler(); stopFeedbackUnreadScheduler(); stopWatchingApplicationDirectories() })
+app.on('will-quit', () => { globalShortcut.unregisterAll(); portalShortcut.dispose(); stopStartupWarmups(); disposeScreenPickOverlays(); stopWindowHeightAnimation(); stopApplicationUpdateScheduler(); stopFeedbackUnreadScheduler(); stopPluginScheduleScheduler(); stopWatchingApplicationDirectories() })
