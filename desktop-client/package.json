@@ -1,6 +1,6 @@
 {
   "name": "desktop-client",
-  "version": "0.0.37",
+  "version": "0.0.38",
   "description": "Personal desktop productivity toolbox",
   "author": "ToolZen",
   "homepage": "https://toolzen.top/",
@@ -25,6 +25,12 @@
     "package:linux:arm64": "npm run build && electron-builder --linux --arm64"
   },
   "dependencies": {
+    "@codemirror/commands": "^6.11.1",
+    "@codemirror/lang-json": "^6.0.2",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.43.14",
+    "@lezer/highlight": "^1.2.5",
     "dayjs": "^1.11.13",
     "dbus-next": "0.10.2",
     "electron-store": "^8.2.0",

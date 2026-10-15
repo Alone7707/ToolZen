@@ -10484,6 +10484,211 @@ body,
   min-height: 0;
 }
 
+/* ==========================================================================
+   JSON 工具箱：工具栏 / 查找栏 / 代码编辑器
+   ==========================================================================
+   全部收在 .json-tool-workspace 之下。这些类名与宿主共用同一个文档，不收进来会外溢出去
+   （内置插件与宿主同文档，见 BuiltinPluginHost）。不用 :where()——那是 ai-chat 为兼容
+   scoped 覆盖才用的技巧，这里的新类没有 scoped 覆盖。
+   编辑器内部的度量与配色在组件里用 EditorView.theme() 就地声明，不落在这里。
+   ========================================================================== */
+
+/* 两行：操作栏 / 内容。动作全在操作栏里，不再有底部操作条。
+   提高特异性覆盖上面那条共用的两行规则——直接改共用规则会波及编码助手。 */
+.plugin-tool-workspace.remote-json-workspace.remote-json-single.json-tool-workspace {
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+.json-tool-workspace {
+  /* 值类型着色。键名直接用主色最省事也最协调；其余三色是语法高亮的惯例配色。 */
+  --json-key: var(--plugin-primary);
+  --json-string: #1f8f4e;
+  --json-number: #a15c00;
+  --json-boolean: #8250df;
+  --json-null: var(--plugin-faint);
+  --json-find: rgba(255, 214, 10, 0.42);
+  --json-find-active: color-mix(in srgb, var(--plugin-primary) 55%, transparent);
+}
+
+.app-shell.dark .json-tool-workspace {
+  --json-string: #7ee787;
+  --json-number: #f0a35e;
+  --json-boolean: #c297ff;
+}
+
+/* ---- 工具栏 ---- */
+.json-tool-workspace .json-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.json-tool-workspace .json-toolbar-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 44px;
+}
+
+/* 动作栏：恒定一行，装不下就横向滚动（与 .plugin-tool-actions 同一套做法，滚动条隐藏）。
+   窄窗口下宁可滑，也不许折成两行把编辑区顶下去。 */
+.json-tool-workspace .json-toolbar-actions {
+  display: flex;
+  align-items: center;
+  flex: 1 1 auto;
+  flex-wrap: nowrap;
+  gap: 8px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.json-tool-workspace .json-toolbar-actions::-webkit-scrollbar {
+  display: none;
+}
+
+/* 一组动作连成一颗胶囊：组内共享圆角与外框，只在相邻处补一条分隔线。
+   比九颗独立胶囊短一截，也让「哪些是一类」一眼可见。 */
+.json-tool-workspace .json-action-group {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+}
+
+.json-tool-workspace .json-action-group .plugin-tool-button {
+  flex: 0 0 auto;
+  height: 32px;
+  min-height: 32px;
+  padding: 0 11px;
+  white-space: nowrap;
+  border-radius: 0;
+  /* 组内相邻按钮的边框会叠成两像素，收掉后一条。 */
+  margin-left: -1px;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+.json-tool-workspace .json-action-group .plugin-tool-button:first-child {
+  margin-left: 0;
+  border-top-left-radius: 999px;
+  border-bottom-left-radius: 999px;
+}
+
+.json-tool-workspace .json-action-group .plugin-tool-button:last-child {
+  border-top-right-radius: 999px;
+  border-bottom-right-radius: 999px;
+}
+
+/* 主操作保持实心高亮，且不参与分隔线那套叠边。 */
+.json-tool-workspace .json-action-group .plugin-tool-button.plugin-tool-button-primary {
+  margin-left: 0;
+  border-radius: 999px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), 0 8px 18px -12px rgba(10, 132, 255, 0.9);
+}
+
+/* 悬停时把按钮提到分隔线之上，否则左邻那条 1px 边会盖住它的高亮边。 */
+.json-tool-workspace .json-action-group .plugin-tool-button:hover:not(:disabled),
+.json-tool-workspace .json-action-group .plugin-tool-button:focus-visible {
+  position: relative;
+  z-index: 1;
+}
+
+/* 统计贴右且不许被按钮挤扁。 */
+.json-tool-workspace .json-toolbar-row .plugin-tool-status {
+  flex: 0 0 auto;
+  margin-left: auto;
+}
+
+/* ---- 查找栏 ---- */
+.json-tool-workspace .json-find-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 0 6px 0 12px;
+  background: var(--plugin-control);
+  border: 1px solid var(--plugin-line);
+  border-radius: 999px;
+  box-shadow: var(--plugin-inner-shadow);
+}
+
+.json-tool-workspace .json-find-input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: none;
+  color: var(--plugin-text);
+  font-family: inherit;
+  font-size: 12.5px;
+}
+
+.json-tool-workspace .json-find-input::placeholder {
+  color: var(--plugin-faint);
+}
+
+.json-tool-workspace .json-find-count {
+  flex: 0 0 auto;
+  color: var(--plugin-muted);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.json-tool-workspace .json-find-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 26px;
+  height: 26px;
+  color: var(--plugin-muted);
+  font-size: 13px;
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.json-tool-workspace .json-find-button:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--plugin-primary) 14%, transparent);
+  color: var(--plugin-text);
+}
+
+.json-tool-workspace .json-find-button:disabled {
+  cursor: default;
+  opacity: 0.38;
+}
+
+/* ---- 代码编辑器 ----
+   编辑器自己画行号、折叠 gutter 与内容区，这里只负责给它一个撑满卡片的容器。
+   宿主给整个桌面端设了 user-select: none，编辑器里要能选中复制，只在这里放开。 */
+.json-tool-workspace .json-editor-host {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  user-select: text;
+}
+
+.json-tool-workspace .json-editor-host .cm-editor {
+  height: 100%;
+}
+
+/* 窄屏：动作栏保持一行，靠横向滚动容纳；统计此时让位，免得把按钮区挤到只剩一小条。 */
+@media (max-width: 760px) {
+  .json-tool-workspace .json-toolbar-row .plugin-tool-status {
+    display: none;
+  }
+}
+
+/* 减少透明度偏好下，查找栏不必再叠玻璃 */
+@media (prefers-reduced-transparency: reduce) {
+  .json-tool-workspace .json-find-bar {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+}
+
 .plugin-text-card.encoding-input-panel,
 .plugin-text-card.encoding-result-panel {
   display: grid;
