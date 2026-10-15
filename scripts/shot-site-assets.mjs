@@ -307,11 +307,17 @@ async function openJsonPlugin(window) {
     '"shortcut":{"toggle":"Alt+Space","enabled":true}}'
 
   const filled = await window.webContents.executeJavaScript(`(async () => {
-    const textarea = document.querySelector('textarea.remote-json-code')
-    if (!textarea) return 'no-textarea'
-    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set
-    setter.call(textarea, ${JSON.stringify(sample)})
-    textarea.dispatchEvent(new Event('input', { bubbles: true }))
+    const content = document.querySelector('.json-editor-host .cm-content')
+    if (!content) return 'no-editor'
+    content.focus()
+    const selection = window.getSelection()
+    const range = document.createRange()
+    range.selectNodeContents(content)
+    selection.removeAllRanges()
+    selection.addRange(range)
+    const data = new DataTransfer()
+    data.setData('text/plain', ${JSON.stringify(sample)})
+    content.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }))
     await new Promise((done) => setTimeout(done, 400))
     const button = Array.from(document.querySelectorAll('button'))
       .find((item) => (item.textContent || '').trim() === '格式化')
@@ -326,11 +332,13 @@ async function openJsonPlugin(window) {
 /** JSON 插件的诊断：格式化之后编辑器里该是缩进过的内容。 */
 async function reportJsonPlugin(window) {
   const state = await window.webContents.executeJavaScript(`(() => {
-    const textarea = document.querySelector('textarea.remote-json-code')
+    const host = document.querySelector('.json-editor-host')
+    const lines = host ? Array.from(host.querySelectorAll('.cm-line')) : []
+    const text = lines.map((line) => line.textContent).join('\\n')
     return {
       workspace: document.querySelector('.plugin-tool-workspace') !== null,
-      lines: document.querySelectorAll('.remote-json-line-no').length,
-      indented: Boolean(textarea) && textarea.value.includes('  "app"')
+      lines: host ? host.querySelectorAll('.cm-lineNumbers .cm-gutterElement').length : 0,
+      indented: text.indexOf('  "app"') >= 0
     }
   })()`)
   console.log('JSON 插件：', JSON.stringify(state))

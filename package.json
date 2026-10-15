@@ -74,6 +74,8 @@
     "smoke:app-live-watch": "pnpm --filter desktop-client build && electron scripts/smoke-app-live-watch.mjs",
     "smoke:search-history": "node scripts/smoke-search-history.mjs",
     "smoke:url-params": "node scripts/smoke-url-params.mjs",
+    "smoke:json-toolbox": "pnpm --filter desktop-client build && electron scripts/smoke-json-toolbox.mjs",
+    "smoke:json-text": "tsx scripts/smoke-json-text.ts",
     "smoke:webdav": "tsx scripts/smoke-webdav-backup.ts",
     "smoke:docker-config": "node scripts/smoke-docker-config.mjs",
     "smoke:guest": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/smoke-guest-mode.ps1",
