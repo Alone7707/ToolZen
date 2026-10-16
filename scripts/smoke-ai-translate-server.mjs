@@ -58,6 +58,8 @@ async function selectPort(preferred) {
 function startFakeUpstream(port) {
   const received = []
   // 收到的请求快照。
+  let failWithModelError = false
+  // 置真时下一次请求回一个**带模型名**的错误：用来验服务端会把它遮蔽掉。
   const server = createServer((request, response) => {
     let body = ''
     request.on('data', (chunk) => {
@@ -65,6 +67,12 @@ function startFakeUpstream(port) {
     })
     request.on('end', () => {
       received.push({ url: request.url, authorization: request.headers.authorization || '', body })
+      if (failWithModelError) {
+        // 上游的报错最爱带上模型名，这正是需要遮蔽的形状。
+        response.writeHead(400, { 'Content-Type': 'application/json' })
+        response.end(JSON.stringify({ error: { message: `The model \`${translateModel}\` does not exist` } }))
+        return
+      }
       response.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' })
       // 分三块吐，好验证服务端是逐块转发而不是攒完再发。
       for (const piece of ['假', '译', '文']) {
@@ -74,7 +82,11 @@ function startFakeUpstream(port) {
       response.end()
     })
   })
-  return new Promise((resolve) => server.listen(port, '127.0.0.1', () => resolve({ server, received })))
+  return new Promise((resolve) =>
+    server.listen(port, '127.0.0.1', () =>
+      resolve({ server, received, setModelError: (value) => { failWithModelError = value } })
+    )
+  )
 }
 
 const port = await selectPort(Number(process.env.SMOKE_PORT || 3981))
@@ -266,14 +278,21 @@ async function run() {
     const config = configResponse.payload.data
     console.log('配置响应：', JSON.stringify(config))
     assert(config.enabled === true, '翻译服务应当是开启的，实际 ' + JSON.stringify(config))
-    assert(config.model === translateModel, '模型名应当来自后台配置，实际 ' + JSON.stringify(config.model))
-    assert(config.pluginQuota && typeof config.pluginQuota.remaining === 'number', '应当下发插件额度快照')
+    assert(config.quota && typeof config.quota.remaining === 'number', '应当下发翻译额度快照')
     assert(config.ticket && config.signKey && config.expiresAt > Date.now(), '应当下发票据与签名密钥')
-    // 最关键的一条：客户端可见的响应里不能出现上游地址与密钥。
+    // 最关键的一组：客户端可见的响应里不能出现上游地址、密钥，**也不能出现模型名**——
+    // 用的是哪个模型属于服务端内部决定，用户不该知道，抓包也不该抓到。
     assert(configResponse.text.indexOf(translateApiKey) < 0, '配置响应里泄露了上游密钥')
     assert(configResponse.text.indexOf(upstreamBase) < 0, '配置响应里泄露了上游地址')
     assert(configResponse.text.indexOf(translateApiKey.slice(0, 16)) < 0, '配置响应里泄露了密钥片段')
-    console.log('✓ 配置里没有上游地址与密钥，只有模型名与额度')
+    assert(config.model === undefined, '配置响应里不该有模型名字段，实际 ' + JSON.stringify(config.model))
+    assert(configResponse.text.indexOf(translateModel) < 0, '配置响应里泄露了模型名')
+    // 下发的键就是这些，多一个都要问一句「为什么客户端需要它」。
+    assert(
+      JSON.stringify(Object.keys(config).sort()) === JSON.stringify(['enabled', 'expiresAt', 'quota', 'reason', 'signKey', 'ticket']),
+      '配置响应的字段集合变了，请确认新字段不泄露上游信息：' + JSON.stringify(Object.keys(config))
+    )
+    console.log('✓ 配置里没有上游地址、密钥与模型名，只有开关、额度与票据')
 
     // ---- 4. 无签名 / 错签名：一律拒 ----
     await fetch(baseUrl + '/api/user/ai-translate/stream', {
@@ -323,8 +342,8 @@ async function run() {
     console.log('✓ 空消息与 tool 角色被拒')
 
     // ---- 6. 正常翻译：正文是上游 SSE 原样透传，且不带任何服务端配置 ----
-    const before = config.pluginQuota.remaining
-    // 请求前的插件额度。
+    const before = config.quota.remaining
+    // 请求前的翻译额度。
     const streamed = await signedTranslateRequest(config.ticket, config.signKey, {
       messages: [
         { role: 'system', content: '你是翻译引擎' },
@@ -356,28 +375,46 @@ async function run() {
     assert(upstreamBody.temperature === 0.3 && upstreamBody.max_tokens === 1024, '采样参数应当透传')
     console.log('✓ 原文经服务端转发到上游，密钥与模型都来自服务端配置')
 
-    // ---- 7. 额度扣减：翻译与插件共用同一档 ----
+    // ---- 7. 额度扣减：只扣翻译这一档 ----
     const afterConfig = await request('GET', '/api/user/ai-translate/config', null, token)
-    const after = afterConfig.payload.data.pluginQuota.remaining
+    const after = afterConfig.payload.data.quota.remaining
     console.log('额度：', JSON.stringify({ before, after }))
-    assert(after === before - 1, `成功翻译应当扣一次插件额度（${before} → ${after}）`)
-    console.log('✓ 成功翻译扣一次插件额度')
+    assert(after === before - 1, `成功翻译应当扣一次翻译额度（${before} → ${after}）`)
+    // 翻译扣次数**不该动插件那一档**：两笔账分开，翻译跑得多不能把其它插件的次数吃掉。
+    // 插件额度只在 /api/user/ai-chat/config 里下发（客户端走 ai:plugin-models），这里查它。
+    const chatConfig = await request('GET', '/api/user/ai-chat/config', null, token)
+    const pluginQuota = chatConfig.payload.data.pluginQuota
+    // 插件那一档的今日额度。
+    console.log('插件额度：', JSON.stringify(pluginQuota))
+    assert(pluginQuota && pluginQuota.usedToday === 0, '翻译不该占用插件额度，实际 ' + JSON.stringify(pluginQuota))
+    console.log('✓ 成功翻译只扣翻译额度，插件额度不受影响')
 
-    // ---- 8. 上游故障：报错并且把额度退回去 ----
+    // ---- 8. 上游报错里的模型名必须被遮蔽 ----
+    // 上游最常把模型名写进错误详情（`The model xxx does not exist`），不遮蔽就白藏了。
+    upstream.setModelError(true)
+    const modelError = await signedTranslateRequest(config.ticket, config.signKey, {
+      messages: [{ role: 'user', content: 'hello again' }]
+    }, [502])
+    console.log('上游报错：', JSON.stringify(modelError.text))
+    assert(modelError.text.indexOf(translateModel) < 0, '错误详情里泄露了模型名：' + modelError.text)
+    assert(modelError.text.indexOf('当前模型') >= 0, '模型名应当被替换成「当前模型」：' + modelError.text)
+    console.log('✓ 上游报错里的模型名已遮蔽')
+
+    // ---- 9. 上游故障：报错并且把额度退回去 ----
     upstream.server.close()
     const upstreamDown = await signedTranslateRequest(config.ticket, config.signKey, {
-      messages: [{ role: 'user', content: 'hello again' }]
+      messages: [{ role: 'user', content: 'hello once more' }]
     }, [502])
     assert(upstreamDown.text.indexOf(translateApiKey) < 0, '失败响应里泄露了上游密钥')
     const afterFailure = await request('GET', '/api/user/ai-translate/config', null, token)
-    console.log('故障后额度：', JSON.stringify(afterFailure.payload.data.pluginQuota))
+    console.log('故障后额度：', JSON.stringify(afterFailure.payload.data.quota))
     assert(
-      afterFailure.payload.data.pluginQuota.remaining === after,
-      '上游失败不该扣额度（应当退回），实际 ' + JSON.stringify(afterFailure.payload.data.pluginQuota)
+      afterFailure.payload.data.quota.remaining === after,
+      '上游失败不该扣额度（应当退回），实际 ' + JSON.stringify(afterFailure.payload.data.quota)
     )
     console.log('✓ 上游故障返回 502，且额度已退回')
 
-    // ---- 9. 后台配置页拿得到这一组设置，且密钥项被脱敏 ----
+    // ---- 10. 后台配置页拿得到这一组设置，且密钥项被脱敏 ----
     const adminLogin = await request('POST', '/api/admin/auth/login', { username: 'admin', password: 'admin123456' })
     const adminToken = adminLogin.payload.data.token
     // 创始人后台令牌。
@@ -388,7 +425,7 @@ async function run() {
     const translateItems = items.filter((item) => item.group === 'aiTranslate')
     console.log('后台翻译设置：', JSON.stringify(translateItems.map((item) => ({ key: item.key, secret: Boolean(item.secret) }))))
     assert(
-      ['AI_TRANSLATE_ENABLED', 'AI_TRANSLATE_BASE_URL', 'AI_TRANSLATE_API_KEY', 'AI_TRANSLATE_MODEL'].every((key) =>
+      ['AI_TRANSLATE_ENABLED', 'AI_TRANSLATE_BASE_URL', 'AI_TRANSLATE_API_KEY', 'AI_TRANSLATE_MODEL', 'AI_TRANSLATE_DAILY_FREE_LIMIT'].every((key) =>
         translateItems.some((item) => item.key === key)
       ),
       '后台设置里缺少翻译这一组，实际 ' + JSON.stringify(translateItems.map((item) => item.key))
@@ -401,9 +438,104 @@ async function run() {
     assert(systemResponse.text.indexOf(translateApiKey) < 0, '后台配置接口回吐了密钥原值')
     console.log('✓ 后台能看到翻译这一组设置，密钥项已脱敏')
 
+    // ---- 11. 按账号设置翻译次数（这次要加的核心能力） ----
+    // 第 9 节把假上游关掉了，这一段要真的翻成功，所以先把它起回来（同一个端口，旧监听已释放）。
+    const revived = await startFakeUpstream(upstreamPort)
+    upstream.server = revived.server
+    upstream.setModelError = revived.setModelError
+    upstream.setModelError(false)
+    // 上限按「当前已用 + 1」现算，而不是写死一个数：前面的用例里失败的那几次都把额度退回了，
+    // 已用次数取决于它们各自成功与否，写死会让这条断言随别处改动飘。
+    // 不传 page/pageSize 时，这个接口返回的是裸数组而不是 { items }（见 toPagedResponse）。
+    const listUsers = async () => {
+      const response = await request('GET', '/api/admin/users', null, adminToken)
+      return Array.isArray(response.payload.data) ? response.payload.data : response.payload.data.items || []
+    }
+    const targetUser = await listUsers()
+    // 后台用户列表。
+    const userId = targetUser.find((item) => item.username === username)?.id
+    // 刚注册那个账号的 ID。
+    assert(userId, '后台用户列表里找不到刚注册的账号：' + JSON.stringify(targetUser.map((item) => item.username)))
+
+    const beforeLimit = await request('GET', '/api/user/ai-translate/config', null, token)
+    const usedBefore = beforeLimit.payload.data.quota.usedToday
+    // 设限之前已经用掉的次数。
+    const limit = usedBefore + 1
+    // 只留一次余量。
+    await request('PUT', '/api/admin/users/' + userId, { aiTranslateDailyLimit: limit }, adminToken)
+    console.log(`✓ 后台给该账号设了 ${limit} 次/天（此前已用 ${usedBefore} 次）`)
+
+    // 回读确认设置落库了（而不是「接口收下了但没存」）。
+    const savedUser = (await listUsers()).find((item) => item.username === username)
+    assert(savedUser.aiTranslateDailyLimit === limit, '账号上的翻译次数没落到库里，实际 ' + JSON.stringify(savedUser.aiTranslateDailyLimit))
+
+    // 配置接口要按账号那一层算：上限 = 刚设的值，剩余 = 1。
+    const limitedConfig = await request('GET', '/api/user/ai-translate/config', null, token)
+    console.log('按账号设限后：', JSON.stringify(limitedConfig.payload.data.quota))
+    assert(limitedConfig.payload.data.quota.dailyLimit === limit, '额度上限应当按账号那一层算，实际 ' + JSON.stringify(limitedConfig.payload.data.quota))
+    assert(limitedConfig.payload.data.quota.remaining === 1, '只留一次余量时应当还剩 1 次，实际 ' + JSON.stringify(limitedConfig.payload.data.quota))
+
+    // 用掉最后一次：这一次应当成功。
+    const lastAllowed = await signedTranslateRequest(limitedConfig.payload.data.ticket, limitedConfig.payload.data.signKey, {
+      messages: [{ role: 'user', content: 'last allowed call' }]
+    })
+    assert(lastAllowed.text.indexOf('假') >= 0, '额度内的最后一次应当放行')
+
+    // 再来一次就该被挡下了。
+    const exhausted = await signedTranslateRequest(limitedConfig.payload.data.ticket, limitedConfig.payload.data.signKey, {
+      messages: [{ role: 'user', content: 'over the limit' }]
+    }, [429])
+    console.log('额度用尽：', JSON.stringify(exhausted.text.slice(0, 130)))
+    assert(exhausted.text.indexOf('翻译次数已用完') >= 0, '超额时应当明说翻译次数用完，实际 ' + exhausted.text)
+    // 文案必须点明不影响另两档，否则用户会以为对话或其它插件的次数也没了。
+    assert(exhausted.text.indexOf('不受影响') >= 0, '超额文案应当说明另两档额度不受影响，实际 ' + exhausted.text)
+
+    // 同一时刻插件额度仍然没被动过——证明翻译那几次都记在翻译自己的账上。
+    const chatConfigAfter = await request('GET', '/api/user/ai-chat/config', null, token)
+    assert(
+      chatConfigAfter.payload.data.pluginQuota.usedToday === 0,
+      '翻译用满都不该动插件额度，实际 ' + JSON.stringify(chatConfigAfter.payload.data.pluginQuota)
+    )
+    console.log('✓ 超额被 429 挡下，且插件额度始终未被占用')
+
+    // 设成 -1 后立刻放行（不限量），证明这一层是「每次现读」而不是启动时缓存。
+    await request('PUT', '/api/admin/users/' + userId, { aiTranslateDailyLimit: -1 }, adminToken)
+    const unlimitedConfig = await request('GET', '/api/user/ai-translate/config', null, token)
+    assert(unlimitedConfig.payload.data.quota.unlimited === true, '-1 应当表示不限量（账号层覆盖全局，而不是被全局收紧），实际 ' + JSON.stringify(unlimitedConfig.payload.data.quota))
+    const unlimitedCall = await signedTranslateRequest(unlimitedConfig.payload.data.ticket, unlimitedConfig.payload.data.signKey, {
+      messages: [{ role: 'user', content: 'unlimited now' }]
+    })
+    assert(unlimitedCall.text.indexOf('假') >= 0, '设为不限量后应当放行')
+    console.log('✓ 改成 -1 后立刻不限量')
+
+    // 账号层要能**放开**，不只是收紧：设成比全局默认（50）更大的数就该按大的来。
+    await request('PUT', '/api/admin/users/' + userId, { aiTranslateDailyLimit: 200 }, adminToken)
+    const raisedConfig = await request('GET', '/api/user/ai-translate/config', null, token)
+    console.log('设成 200（大于全局 50）：', JSON.stringify(raisedConfig.payload.data.quota))
+    assert(raisedConfig.payload.data.quota.dailyLimit === 200, '账号设得比全局大时应当按账号的来（覆盖而非取严），实际 ' + JSON.stringify(raisedConfig.payload.data.quota))
+    console.log('✓ 账号层能放开到比全局默认更大的次数')
+
+    // 传 null 是「清掉单独设定、交回全局默认」——与 0（一次都不给）是两码事。
+    await request('PUT', '/api/admin/users/' + userId, { aiTranslateDailyLimit: null }, adminToken)
+    const backToGlobal = await request('GET', '/api/user/ai-translate/config', null, token)
+    console.log('清掉单独设定：', JSON.stringify(backToGlobal.payload.data.quota))
+    assert(backToGlobal.payload.data.quota.dailyLimit === 50, '清掉后应当回落到全局默认 50，实际 ' + JSON.stringify(backToGlobal.payload.data.quota))
+    console.log('✓ 清掉单独设定后回落全局默认')
+
+    // 非法值要被挡下，且不能悄悄写进库。
+    const badLimit = await request('PUT', '/api/admin/users/' + userId, { aiTranslateDailyLimit: -5 }, adminToken, [400])
+    assert(badLimit.payload.message.indexOf('翻译每日次数') >= 0, '非法值应当点名是哪个字段，实际 ' + badLimit.payload.message)
+    console.log('✓ 非法次数被拒')
+
     console.log('\nsmoke-ai-translate-server: ok')
   } finally {
     await stopServer()
+    // 假上游可能已经被第 9 节关过、又被第 11 节起回来；这里再关一次（已关的会抛，忽略即可）。
+    try {
+      upstream.server.close()
+    } catch {
+      /* 已经关掉了 */
+    }
   }
 }
 
