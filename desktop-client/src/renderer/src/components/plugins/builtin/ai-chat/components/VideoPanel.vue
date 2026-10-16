@@ -306,13 +306,18 @@ async function generate() {
       aspectRatio: aspectRatio.value
     }
     // 提交给服务端的参数。
+    //
+    // 数组必须**展开成普通数组**再放进载荷：`referenceImages.value` 是 Vue 的响应式代理，
+    // 而 IPC 走的是结构化克隆，代理过不去——会被序列化成一句
+    // 「An object could not be cloned.」抛回来，用户看到的就是这个英文报错。
+    // 字符串字段（firstFrame 那些）没这个问题：读 .value 拿到的就是原始值。
     if (mode.value === 'keyframe') {
       if (firstFrame.value) payload.firstFrame = firstFrame.value
       if (lastFrame.value) payload.lastFrame = lastFrame.value
     }
     if (mode.value === 'reference') {
-      if (referenceImages.value.length) payload.images = referenceImages.value
-      if (referenceAudios.value.length) payload.audios = referenceAudios.value
+      if (referenceImages.value.length) payload.images = [...referenceImages.value]
+      if (referenceAudios.value.length) payload.audios = [...referenceAudios.value]
     }
 
     const created = await api.createAiVideo(payload)

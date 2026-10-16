@@ -173,6 +173,28 @@ async function run() {
     assert(opened.ok, '点「AI 对话」磁贴失败：' + (opened.reason || ''))
     await settle(1500)
 
+    // ---- 1b. 把真实 IPC 的序列化约束模拟进桥里 ----
+    // preload 用 ipcRenderer.invoke 把载荷送进主进程，而那条通道走**结构化克隆**：
+    // Vue 的响应式代理（reactive/ref 里的数组）过不去，会被序列化成一句
+    // 「An object could not be cloned.」抛回渲染层。
+    // 浏览器预览里 window.toolzen 只是个普通对象，没有这层约束——不模拟的话，
+    // 「把 response 数组直接塞进载荷」这类 bug 在烟测里永远看不见（真机上一点就报错）。
+    const bridged = await window.webContents.executeJavaScript(`(() => {
+      window.__videoPayloads = []
+      for (const name of ['createAiVideo', 'pollAiVideo', 'uploadAiVideoMedia', 'saveAiVideo']) {
+        const original = window.toolzen[name]
+        if (typeof original !== 'function') continue
+        window.toolzen[name] = async (payload) => {
+          // 结构化克隆：过不去就照原样抛，与真实桥的行为一致。
+          const cloned = structuredClone(payload)
+          window.__videoPayloads.push({ name, payload: cloned })
+          return await original(cloned)
+        }
+      }
+      return true
+    })()`)
+    assert(bridged, '给桥加克隆约束失败')
+
     // ---- 2. 侧栏里应当出现「生视频」入口（有视频模型才出现） ----
     const sidebar = await window.webContents.executeJavaScript(
       `Array.from(document.querySelectorAll('.plugin-sessions__setting')).map((item) => (item.textContent || '').trim())`
@@ -315,6 +337,74 @@ async function run() {
     const historyCount = await window.webContents.executeJavaScript(`document.querySelectorAll('.plugin-video__item').length`)
     assert(historyCount === 1, '完成后应当往历史里加一条，实际 ' + historyCount)
     await shoot(window, 'ai-video-done')
+
+    // ---- 7. 参考图提交：载荷必须能被 IPC 结构化克隆 ----
+    // 真机上就在这里栽过：`payload.images = referenceImages.value` 交出去的是 Vue 的响应式代理，
+    // IPC 的序列化过不去，用户看到的是「An object could not be cloned.」。
+    // 这一段走的就是那条路径（参考模式 + 一张图），而桥已经被上面那段加上了克隆约束。
+    const toReferenceMode = await window.webContents.executeJavaScript(`(() => {
+      const buttons = Array.from(document.querySelectorAll('.plugin-video__mode'))
+      const target = buttons.find((item) => (item.textContent || '').trim() === '参考素材')
+      if (!target) return { ok: false, reason: '找不到参考素材模式' }
+      target.click()
+      return { ok: true }
+    })()`)
+    assert(toReferenceMode.ok, '切参考模式失败：' + (toReferenceMode.reason || ''))
+
+    // 往隐藏的文件输入框塞一个文件，触发面板自己的上传流程。
+    const attached = await window.webContents.executeJavaScript(`(() => {
+      const input = document.querySelector('.plugin-video__ref-add input[type="file"]')
+      if (!input) return { ok: false, reason: '找不到参考图的文件输入框' }
+      const file = new File([new Uint8Array([137, 80, 78, 71])], 'ref.png', { type: 'image/png' })
+      const transfer = new DataTransfer()
+      transfer.items.add(file)
+      input.files = transfer.files
+      input.dispatchEvent(new Event('change', { bubbles: true }))
+      return { ok: true }
+    })()`)
+    assert(attached.ok, '塞入参考图失败：' + (attached.reason || ''))
+    await settle(600)
+
+    state = await window.webContents.executeJavaScript(STATE_SCRIPT)
+    console.log('参考图就位：', JSON.stringify({ refCount: state.refCount, refLimit: state.refLimitText }))
+    assert(state.refCount === 1, '参考图应当已经加进去，实际 ' + state.refCount + ' 张')
+
+    // 提示词改一下，免得与上一轮混在一起。
+    await window.webContents.executeJavaScript(`(() => {
+      const area = document.querySelector('.plugin-video__prompt')
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set
+      setter.call(area, '让参考图里的人唱一句')
+      area.dispatchEvent(new Event('input', { bubbles: true }))
+      return true
+    })()`)
+    await settle(300)
+
+    const submittedWithImage = await window.webContents.executeJavaScript(`(() => {
+      const button = document.querySelector('.plugin-video__submit')
+      if (button.disabled) return { ok: false, reason: '提交按钮是禁用的' }
+      button.click()
+      return { ok: true }
+    })()`)
+    assert(submittedWithImage.ok, '带参考图提交失败：' + (submittedWithImage.reason || ''))
+    await settle(700)
+
+    state = await window.webContents.executeJavaScript(STATE_SCRIPT)
+    console.log('带参考图提交后：', JSON.stringify({ error: state.error, progress: state.progressText }))
+    // 克隆失败会立刻抛回渲染层并显示那句英文报错，所以这里盯的就是它。
+    assert(!/could not be cloned/i.test(state.error), '载荷没能通过 IPC 序列化：' + state.error)
+    assert(!state.error, '带参考图提交不该报错，实际 ' + JSON.stringify(state.error))
+
+    // 载荷本身也要核对：images 必须是普通数组（不是代理）。
+    const sentPayload = await window.webContents.executeJavaScript(`(() => {
+      const list = (window.__videoPayloads || []).filter((item) => item.name === 'createAiVideo')
+      return list.length ? list[list.length - 1].payload : null
+    })()`)
+    console.log('参考图提交的载荷：', JSON.stringify(sentPayload))
+    assert(sentPayload, '没有捕获到提交载荷')
+    assert(Array.isArray(sentPayload.images) && sentPayload.images.length === 1, 'images 应当是长度为 1 的数组，实际 ' + JSON.stringify(sentPayload.images))
+    assert(typeof sentPayload.images[0] === 'string', 'images 的元素应当是字符串，实际 ' + JSON.stringify(sentPayload.images[0]))
+    assert(sentPayload.mode === 'reference', '模式应当是 reference，实际 ' + JSON.stringify(sentPayload.mode))
+    assert(sentPayload.model === 'p1:agnes-video-2.5-flash', '模型标识不对：' + JSON.stringify(sentPayload.model))
 
     console.log('\nsmoke-ai-video: ok')
   } finally {
