@@ -1,26 +1,19 @@
 /**
- * AI 翻译平台服务：服务端持有翻译上游的地址与密钥，代已登录用户调用，按天计插件额度。
+ * AI 翻译平台服务：服务端持有翻译上游的地址与密钥，代已登录用户调用，按天计**翻译自己的**额度。
  *
- * 与 ai-chat.ts 的关系：**票据、插件额度、每分钟限流这三样机制直接复用那边的助手**
+ * 与 ai-chat.ts 的关系：**票据与每分钟限流这两样机制直接复用那边的助手**
  * （票据只认账号、不认接口，所以两边换来的票是同一批，校验也走同一份代码）。
- * 不同的只有「上游从哪来」——对话读的是服务商列表，翻译读的是自己这一组独立配置
- * （见 settings.ts 的 AI_TRANSLATE_*）。分开配的理由是翻译会被高频调用，
- * 密钥与可用模型都该能和对话那条线分开管、分开停。
+ * 不同的有两处：
+ *  1. 「上游从哪来」——对话读服务商列表，翻译读自己那一组配置（见 settings.ts 的 AI_TRANSLATE_*）；
+ *  2. 「额度记在哪」——翻译有自己的 ai_translate_usage 表与 users.ai_translate_daily_limit 字段，
+ *     不从插件那档共用额度里扣。翻译会被高频调用，共用的话跑得多就把用户当天**其它插件**的
+ *     次数吃掉了，而用户完全看不出是翻译干的。
  *
- * 密钥不出服务端：客户端只会拿到「开没开、用的哪个模型、今天还剩几次」。
+ * 密钥不出服务端：客户端只会拿到「开没开、今天还剩几次」。
  */
 import type { Express, NextFunction, Request, Response } from 'express'
 import type { DbClient } from './db'
-import {
-  authenticateSignedRequest,
-  currentUsageDate,
-  issueTicket,
-  readPluginQuota,
-  releasePluginUsage,
-  reservePluginUsage,
-  takeMinuteSlot,
-  type AiPluginQuota
-} from './ai-chat'
+import { authenticateSignedRequest, currentUsageDate, issueTicket, takeMinuteSlot } from './ai-chat'
 import { getSettingBoolean, getSettingNumber, getSettingString } from './settings'
 
 /** 上游请求超时。翻译是长文一次性返回，留够时间；真实上限由客户端的中断兜底。 */
@@ -43,15 +36,25 @@ export type AiTranslateRouteDependencies = {
   getAuthenticatedUser: (authorization: string | undefined) => { id: number; username: string } | null
 }
 
-/** 下发给客户端的翻译服务状态。**不含地址与密钥**。 */
+/** 翻译额度的今日快照，下发给客户端显示剩余次数。 */
+export type AiTranslateQuota = {
+  /** 今天的额度上限；负数表示不限量。 */
+  dailyLimit: number
+  /** 今天已经用掉的次数。 */
+  usedToday: number
+  /** 还能用几次；不限量时为 0（含义由 unlimited 决定）。 */
+  remaining: number
+  /** 是否不限量（limit < 0）。 */
+  unlimited: boolean
+}
+
+/** 下发给客户端的翻译服务状态。**不含地址、密钥与模型名**。 */
 export type AiTranslateConfigPayload = {
   enabled: boolean
   /** 不可用时的原因，直接展示给用户。 */
   reason: string
-  /** 当前使用的模型名，仅供界面展示：客户端不能指定模型。 */
-  model: string
-  /** 插件那一档的今日额度，与内置 AI 对话的额度分开算。 */
-  pluginQuota: AiPluginQuota
+  /** 翻译这一档的今日额度。与 AI 对话、插件 AI 是三笔分开的账。 */
+  quota: AiTranslateQuota
   /** 签名票据，之后每次流式请求都要用它签。 */
   ticket: string
   /**
@@ -60,6 +63,85 @@ export type AiTranslateConfigPayload = {
    */
   signKey: string
   expiresAt: number
+}
+
+/** 读账号自己那一层的翻译额度。返回 null 表示这个账号没单独设过。 */
+async function readTranslateAccountLimit(db: DbClient, userId: number): Promise<number | null> {
+  const rows = await db.query<{ ai_translate_daily_limit: number | null }>(
+    'SELECT ai_translate_daily_limit FROM users WHERE id = ?',
+    [userId]
+  )
+  const raw = rows[0] ? rows[0].ai_translate_daily_limit : null
+  // 账号自己的翻译额度；没设过是 null。
+  return raw === null || raw === undefined ? null : Number(raw)
+}
+
+/**
+ * 定下这个账号今天能用几次翻译。-1 表示不限量。
+ *
+ * 账号单独设过就**以它为准**（覆盖全局默认，而不是与全局取严）：
+ * 翻译只有两层，管理员在用户管理里显式填的那个数就是他要的次数——想收紧填小、
+ * 想放开填大、填 -1 就是不限量。若改成「两层取严」，负数按惯例不参与取严，
+ * 于是「-1」与「填得比默认大」这两种永远生效不了，那个设置项就只剩往下压一个用途了。
+ */
+async function resolveTranslateLimit(db: DbClient, userId: number): Promise<number> {
+  const accountLimit = await readTranslateAccountLimit(db, userId)
+  // 账号那一层的设定；null 表示没单独设过。
+  if (accountLimit !== null) return accountLimit < 0 ? -1 : Math.trunc(accountLimit)
+  return getSettingNumber('AI_TRANSLATE_DAILY_FREE_LIMIT')
+}
+
+/**
+ * 占用一次翻译额度；额度用完返回 false。
+ *
+ * 与插件那档同一手法：先 INSERT ... DO NOTHING 保证今天有行，再用带 `count < ?` 条件的
+ * 原子 UPDATE 占位，并发的多个请求不会一起挤过限流线。
+ */
+async function reserveTranslateUsage(db: DbClient, userId: number, date: string, limit: number, ip: string): Promise<boolean> {
+  await db.exec(
+    `INSERT INTO ai_translate_usage (user_id, usage_date, count, last_ip)
+     VALUES (?, ?, 0, ?)
+     ON CONFLICT(user_id, usage_date) DO NOTHING`,
+    [userId, date, ip]
+  )
+  if (limit < 0) {
+    await db.exec(
+      'UPDATE ai_translate_usage SET count = count + 1, last_ip = ? WHERE user_id = ? AND usage_date = ?',
+      [ip, userId, date]
+    )
+    return true
+  }
+  const result = await db.exec(
+    'UPDATE ai_translate_usage SET count = count + 1, last_ip = ? WHERE user_id = ? AND usage_date = ? AND count < ?',
+    [ip, userId, date, limit]
+  )
+  return Number(result.affectedRows || 0) > 0
+}
+
+/** 上游调用失败时把占用的翻译额度退回去，避免用户为一次失败请求买单。 */
+async function releaseTranslateUsage(db: DbClient, userId: number, date: string): Promise<void> {
+  await db.exec(
+    'UPDATE ai_translate_usage SET count = CASE WHEN count > 0 THEN count - 1 ELSE 0 END WHERE user_id = ? AND usage_date = ?',
+    [userId, date]
+  )
+}
+
+/** 读翻译额度今天的快照，供 config 下发给客户端显示剩余次数。 */
+async function readTranslateQuota(db: DbClient, userId: number, date: string): Promise<AiTranslateQuota> {
+  const rows = await db.query<{ count: number }>(
+    'SELECT count FROM ai_translate_usage WHERE user_id = ? AND usage_date = ?',
+    [userId, date]
+  )
+  const used = rows[0] ? Number(rows[0].count) : 0
+  // 今天已用次数。
+  const limit = await resolveTranslateLimit(db, userId)
+  // 今天这一档的上限。
+  return {
+    dailyLimit: limit,
+    usedToday: used,
+    unlimited: limit < 0,
+    remaining: limit < 0 ? 0 : Math.max(0, limit - used)
+  }
 }
 
 /** 收窄后的消息。 */
@@ -119,14 +201,27 @@ function buildEndpoint(baseUrl: string): string {
   return /\/chat\/completions$/i.test(base) ? base : `${base}/chat/completions`
 }
 
-/** 把 HTTP 状态码转成一句用户能看懂的话。 */
-function describeUpstreamError(status: number, detail: string): string {
-  const suffix = detail ? `：${detail.slice(0, 300)}` : ''
+/**
+ * 把 HTTP 状态码转成一句用户能看懂的话。
+ *
+ * 详情里的模型名要遮蔽：模型由后台决定，用户不该知道用的是哪个。
+ * 上游的报错偏偏最爱带上它（`The model xxx does not exist`），不处理就白藏了。
+ */
+function describeUpstreamError(status: number, detail: string, model: string): string {
+  const masked = maskModelName(detail, model).slice(0, 300)
+  // 遮蔽并截断后的详情。
+  const suffix = masked ? `：${masked}` : ''
   if (status === 401 || status === 403) return `翻译服务密钥无效或无权访问该模型${suffix}`
   if (status === 404) return `翻译服务地址或模型不存在${suffix}`
   if (status === 429) return `翻译服务触发限流，请稍后重试${suffix}`
   if (status >= 500) return `翻译服务暂时不可用（HTTP ${status}）${suffix}`
   return `翻译请求失败（HTTP ${status}）${suffix}`
+}
+
+/** 把文本里出现的模型名换成一个不含信息的说法。 */
+function maskModelName(text: string, model: string): string {
+  if (!text || !model) return text
+  return text.split(model).join('当前模型')
 }
 
 export function registerAiTranslateRoutes(app: Express, dependencies: AiTranslateRouteDependencies): void {
@@ -155,16 +250,14 @@ export function registerAiTranslateRoutes(app: Express, dependencies: AiTranslat
       // 上游地址。
       const apiKey = getSettingString('AI_TRANSLATE_API_KEY').trim()
       // 上游密钥。
-      const model = getSettingString('AI_TRANSLATE_MODEL').trim() || 'glm-4.7-flash'
-      // 上游模型名。
+      // 模型名刻意不读也不下发：用户不该知道用的是哪个模型，抓包也拿不到。
 
-      const pluginQuota = await readPluginQuota(db, user.id, currentUsageDate())
-      // 插件那一档的今日额度。
+      const quota = await readTranslateQuota(db, user.id, currentUsageDate())
+      // 翻译这一档的今日额度。
       const payload: AiTranslateConfigPayload = {
         enabled: false,
         reason: '',
-        model,
-        pluginQuota,
+        quota,
         ticket: '',
         signKey: '',
         expiresAt: 0
@@ -235,16 +328,16 @@ export function registerAiTranslateRoutes(app: Express, dependencies: AiTranslat
     // 当前数据库客户端。
     const date = currentUsageDate()
     // 今天的用量日期。
-    const limit = getSettingNumber('AI_PLUGIN_DAILY_FREE_LIMIT')
-    // 插件这一档的每日上限；负数表示不限量。
+    const limit = await resolveTranslateLimit(db, ticket.userId)
+    // 这个账号今天这一档的翻译上限（账号单独设过就以它为准）；负数表示不限量。
     const ip = (Array.isArray(request.ips) && request.ips.length ? request.ips.join(', ') : request.ip || 'unknown').slice(0, 512)
     // 经过代理解析后的来源地址链。
 
-    if (!(await reservePluginUsage(db, ticket.userId, date, limit, ip))) {
-      // 说明扣的是插件额度、且不影响内置对话——否则用户会以为对话次数没了。
+    if (!(await reserveTranslateUsage(db, ticket.userId, date, limit, ip))) {
+      // 说明扣的是翻译额度、且不影响另两档——否则用户会以为对话或其它插件的次数没了。
       response.status(429).json({
         code: 429,
-        message: `今日插件 AI 调用次数已用完（${limit} 次），明天恢复；内置 AI 对话的额度不受影响`,
+        message: `今日翻译次数已用完（${limit} 次），明天恢复；AI 对话与其它插件的额度不受影响`,
         data: null
       })
       return
@@ -284,9 +377,9 @@ export function registerAiTranslateRoutes(app: Express, dependencies: AiTranslat
       if (!upstream.ok || !upstream.body) {
         const detail = await upstream.text().catch(() => '')
         // 上游给的错误正文。
-        await releasePluginUsage(db, ticket.userId, date)
+        await releaseTranslateUsage(db, ticket.userId, date)
         reserved = false
-        response.status(502).json({ code: 502, message: describeUpstreamError(upstream.status, detail), data: null })
+        response.status(502).json({ code: 502, message: describeUpstreamError(upstream.status, detail, model), data: null })
         return
       }
 
@@ -308,7 +401,7 @@ export function registerAiTranslateRoutes(app: Express, dependencies: AiTranslat
       // 用户主动停止不算失败：上游请求已经中断，这一轮不该把额度扣掉。
       const aborted = abortController.signal.aborted || (error instanceof Error && error.name === 'AbortError')
       if (reserved && !response.headersSent) {
-        await releasePluginUsage(db, ticket.userId, date)
+        await releaseTranslateUsage(db, ticket.userId, date)
         response.status(aborted ? 499 : 502).json({
           code: aborted ? 499 : 502,
           message: aborted ? '请求已取消' : '翻译服务连接失败',

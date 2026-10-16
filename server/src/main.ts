@@ -193,6 +193,12 @@ type User = {
    * 三态：null / undefined 不额外限制（改由各模型自己的次数说话），-1 不限量，>=0 是这个账号自己的上限。
    */
   aiChatDailyLimit?: number | null
+  /**
+   * 该账号每日可用的 AI翻译次数。三态与 aiChatDailyLimit 同口径。
+   *
+   * 与对话分开一列，是因为它们是**两笔独立额度**：给某人放开对话不该连带放开翻译。
+   */
+  aiTranslateDailyLimit?: number | null
 }
 type AuthPayload = {
   id: number
@@ -724,7 +730,10 @@ function toUserProfile(user: User) {
     canManageAdmins: canManageAdmins(user),
     adminPermissions,
     // AI 每日次数：null 不额外限制，-1 不限量。后台的用户列表与编辑弹窗都要读它。
-    aiChatDailyLimit: user.aiChatDailyLimit === undefined ? null : user.aiChatDailyLimit,    lastLoginTime: user.lastLoginTime || null,
+    aiChatDailyLimit: user.aiChatDailyLimit === undefined ? null : user.aiChatDailyLimit,
+    // 翻译每日次数：与上面同口径，但另一笔账。
+    aiTranslateDailyLimit: user.aiTranslateDailyLimit === undefined ? null : user.aiTranslateDailyLimit,
+    lastLoginTime: user.lastLoginTime || null,
     createdAt: user.createdAt || null
   }
 }
@@ -1025,7 +1034,8 @@ async function readDatabaseSnapshot(): Promise<Database> {
       : normalizeAdminPermissions(parseJsonValue<unknown>(row.admin_permissions_json, [])),
     lastLoginTime: row.last_login_time ? toIsoString(row.last_login_time) : undefined,
     createdAt: row.created_at ? toIsoString(row.created_at) : undefined,
-    aiChatDailyLimit: row.ai_chat_daily_limit == null ? null : Number(row.ai_chat_daily_limit)
+    aiChatDailyLimit: row.ai_chat_daily_limit == null ? null : Number(row.ai_chat_daily_limit),
+    aiTranslateDailyLimit: row.ai_translate_daily_limit == null ? null : Number(row.ai_translate_daily_limit)
   }))
   // 用户数据。
   const plugins = (pluginRows as any[]).map((row) => ({
@@ -1249,14 +1259,15 @@ async function persistDatabase(scope: RequestScope): Promise<void> {
             admin_permissions_json: user.adminPermissions == null ? null : JSON.stringify(normalizeAdminPermissions(user.adminPermissions)),
             last_login_time: user.lastLoginTime ? new Date(user.lastLoginTime) : null,
             // 三态：null 不额外限制、-1 不限量、>=0 是这个账号自己的上限。
-            ai_chat_daily_limit: user.aiChatDailyLimit == null ? null : Math.trunc(user.aiChatDailyLimit)
+            ai_chat_daily_limit: user.aiChatDailyLimit == null ? null : Math.trunc(user.aiChatDailyLimit),
+            ai_translate_daily_limit: user.aiTranslateDailyLimit == null ? null : Math.trunc(user.aiTranslateDailyLimit)
           },
           {
             // deleted_at 刻意不在 update 名单里，也不在写入列里：软删除只由 users.ts 的直接 SQL 改动。
             // 列进来的话，任何一个「先取快照、后写回」的并发请求都会把别人刚打上的删除标记刷回 NULL，
             // 被删的账号就这么自己活回来了——写回时它还在这份快照的 users 数组里。
             conflicts: [['id'], ['username'], ['email']],
-            update: ['username', 'password', 'nickname', 'avatar', 'email', 'status', 'role', 'admin_permissions_json', 'last_login_time', 'ai_chat_daily_limit']
+            update: ['username', 'password', 'nickname', 'avatar', 'email', 'status', 'role', 'admin_permissions_json', 'last_login_time', 'ai_chat_daily_limit', 'ai_translate_daily_limit']
           }
         )
       }
@@ -2889,7 +2900,7 @@ app.put('/api/admin/users/:id', async (request, response) => {
     return
   }
 
-  const body = (request.body || {}) as { nickname?: unknown; email?: unknown; password?: unknown; aiChatDailyLimit?: unknown }
+  const body = (request.body || {}) as { nickname?: unknown; email?: unknown; password?: unknown; aiChatDailyLimit?: unknown; aiTranslateDailyLimit?: unknown }
   // 请求体。
   const changes: Partial<User> = {}
   // 待写入的字段。
@@ -2911,6 +2922,24 @@ app.put('/api/admin/users/:id', async (request, response) => {
       }
       changes.aiChatDailyLimit = Math.trunc(raw)
       changed.push('AI 每日次数')
+    }
+  }
+
+  if (body.aiTranslateDailyLimit !== undefined) {
+    if (body.aiTranslateDailyLimit === null) {
+      // 传 null 是「清掉单独设定，交回给全局的「翻译每日免费次数」」——和设成 0 是两码事。
+      changes.aiTranslateDailyLimit = null
+      changed.push('翻译每日次数')
+    } else {
+      // 与对话同口径：-1 不限量、0 是一次都不给，两者都是有意义的设定。
+      const raw = Number(body.aiTranslateDailyLimit)
+      // 提交的翻译额度值。
+      if (!Number.isFinite(raw) || raw < -1 || raw > 100000) {
+        response.status(400).json({ code: 400, message: '翻译每日次数需在 -1（不限量）到 100000 之间', data: null })
+        return
+      }
+      changes.aiTranslateDailyLimit = Math.trunc(raw)
+      changed.push('翻译每日次数')
     }
   }
 

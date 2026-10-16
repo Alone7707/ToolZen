@@ -138,6 +138,9 @@ const usersTable: TableDefinition = {
     // 三态：NULL 不额外限制（改由各模型自己的次数说话），-1 不限量，>=0 是这个账号自己的每日上限。
     // 用 NULL 而不是 0 表示「没单独设过」，否则「设成 0 次」和「没设过」分不开。
     { name: 'ai_chat_daily_limit', kind: 'int', nullable: true, comment: '该账号每日平台AI次数：NULL不额外限制，-1不限量' },
+    // 与 ai_chat_daily_limit 同口径的三态，单独一列而不是复用上面那个：
+    // 对话与翻译是两笔账，给某人放开对话不该顺手也放开翻译（反之亦然）。
+    { name: 'ai_translate_daily_limit', kind: 'int', nullable: true, comment: '该账号每日 AI翻译次数：NULL不额外限制，-1不限量' },
     // 软删除标记。有值即视为已删除：不出现在任何列表里，不能登录，手上的 token 立即失效。
     // 行本身不动，username 与 email 也照旧占着唯一索引——审计链里不能出现「改过的用户名」，
     // 邮箱又是找回凭据。代价是同名同邮箱要先去回收站恢复或彻底删除才能腾出来。
@@ -342,6 +345,35 @@ const aiPluginUsageTable: TableDefinition = {
   indexes: [
     { name: 'uk_ai_plugin_usage_user_date', columns: ['user_id', 'usage_date'], unique: true },
     { name: 'idx_ai_plugin_usage_date', columns: ['usage_date'] }
+  ]
+}
+
+/**
+ * AI 翻译每日用量表。
+ *
+ * 与 ai_plugin_usage 分开的理由同它当初与 ai_chat_usage 分开的理由：翻译是会被高频调用的
+ * 独立功能，记进插件那张共用表里，翻译跑得多就把用户当天**其它插件**的 AI 次数吃掉了。
+ * 分开之后，后台可以单独给某个账号放开翻译次数，而不必连带放开所有插件的额度。
+ *
+ * 只按「用户 × 自然日」汇总，不按模型分：翻译用哪个模型是后台定的，按模型分会变成
+ * 「换一次模型就重置一份额度」，成本不可控。
+ */
+const aiTranslateUsageTable: TableDefinition = {
+  name: 'ai_translate_usage',
+  comment: 'AI 翻译每日用量表（按用户与日期汇总，不区分模型）',
+  columns: [
+    { name: 'id', kind: 'pk', comment: '用量记录ID' },
+    { name: 'user_id', kind: 'bigint', comment: '关联用户ID' },
+    // 与另两张用量表同口径：存 YYYY-MM-DD，让唯一索引精确表达「一个用户一天一行」，
+    // 不必在 SQL 里做时区换算。
+    { name: 'usage_date', kind: 'varchar', length: 10, comment: '用量日期，服务器本地时区的 YYYY-MM-DD' },
+    { name: 'count', kind: 'int', default: 0, comment: '当日翻译调用次数' },
+    { name: 'last_ip', kind: 'varchar', length: 512, nullable: true, comment: '最后一次请求来源IP，用于异常排查' },
+    { name: 'updated_at', kind: 'datetime', defaultNow: true, onUpdateNow: true, comment: '最后使用时间' }
+  ],
+  indexes: [
+    { name: 'uk_ai_translate_usage_user_date', columns: ['user_id', 'usage_date'], unique: true },
+    { name: 'idx_ai_translate_usage_date', columns: ['usage_date'] }
   ]
 }
 
@@ -663,7 +695,8 @@ export const TABLES: TableDefinition[] = [
   aiChatUsageTable,
   aiPluginUsageTable,
   aiChatProvidersTable,
-  aiChatUserModelLimitsTable
+  aiChatUserModelLimitsTable,
+  aiTranslateUsageTable
 ]
 
 /** 按表名取定义。 */

@@ -1500,7 +1500,16 @@ function getStoreCatalogSeed(): StoreCatalogItem[] {
         { name: '多目标语言', description: '支持简体、繁体、英、日、韩、法、德、西、俄、葡十种目标语言' },
         { name: '自动识别源语言', description: '默认自动判断源语言，也可以手动指定' }
       ],
-      clipboardRules: []
+      clipboardRules: [
+        {
+          name: '外文文本',
+          pattern: '不含中日韩字符、且含字母的文本（纯数字不算）',
+          example: 'Command failed with exit code',
+          action: '调用 AI翻译',
+          matchType: 'regex',
+          regex: '^(?![\\[{<])(?!https?:\\/\\/)[^\\u4e00-\\u9fff\\u3040-\\u30ff\\uac00-\\ud7af]*[A-Za-z\\u00c0-\\u024f\\u0370-\\u03ff\\u0400-\\u04ff][^\\u4e00-\\u9fff\\u3040-\\u30ff\\uac00-\\ud7af]*$'
+        }
+      ]
     }
   ]
 }

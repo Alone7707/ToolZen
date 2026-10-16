@@ -115,7 +115,7 @@ export type AiChatConfigPayload = {
 }
 
 /** 插件 AI 调用的今日额度快照。 */
-export type AiPluginQuota = {
+type AiPluginQuota = {
   /** 今天的额度上限；负数表示不限量。 */
   dailyLimit: number
   /** 今天所有插件加起来已经用掉的次数。 */
@@ -766,7 +766,7 @@ async function releaseUsage(db: DbClient, userId: number, date: string, provider
  * 额度按 (user_id, usage_date) 汇总、不区分模型——插件不按模型分档，见 ai_plugin_usage 表定义。
  * limit 为负数表示不限量：照常计数（后台要看得到用量），但不设上限。
  */
-export async function reservePluginUsage(db: DbClient, userId: number, date: string, limit: number, ip: string): Promise<boolean> {
+async function reservePluginUsage(db: DbClient, userId: number, date: string, limit: number, ip: string): Promise<boolean> {
   await db.exec(
     `INSERT INTO ai_plugin_usage (user_id, usage_date, count, last_ip)
      VALUES (?, ?, 0, ?)
@@ -788,7 +788,7 @@ export async function reservePluginUsage(db: DbClient, userId: number, date: str
 }
 
 /** 上游调用失败时把占用的插件额度退回去，避免用户为一次失败请求买单。 */
-export async function releasePluginUsage(db: DbClient, userId: number, date: string): Promise<void> {
+async function releasePluginUsage(db: DbClient, userId: number, date: string): Promise<void> {
   await db.exec(
     'UPDATE ai_plugin_usage SET count = CASE WHEN count > 0 THEN count - 1 ELSE 0 END WHERE user_id = ? AND usage_date = ?',
     [userId, date]
@@ -796,7 +796,7 @@ export async function releasePluginUsage(db: DbClient, userId: number, date: str
 }
 
 /** 读插件额度今天的快照，供 config 下发给插件侧显示剩余次数。 */
-export async function readPluginQuota(db: DbClient, userId: number, date: string): Promise<AiPluginQuota> {
+async function readPluginQuota(db: DbClient, userId: number, date: string): Promise<AiPluginQuota> {
   const rows = await db.query<{ count: number }>(
     'SELECT count FROM ai_plugin_usage WHERE user_id = ? AND usage_date = ?',
     [userId, date]

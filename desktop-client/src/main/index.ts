@@ -791,7 +791,7 @@ const accountWindowMinimumHeight = 600
 // 个人中心窗口最小高度。
 const devPluginDropLimit = 8
 // 单次拖拽最多登记的插件目录数量，避免误把一个装满目录的父文件夹整批拖进来。
-const detachableBuiltinPluginCodes = new Set(['encoding_assistant', 'json_toolbox', 'ai_chat'])
+const detachableBuiltinPluginCodes = new Set(['encoding_assistant', 'json_toolbox', 'ai_chat', 'ai_translate'])
 // 当前提供独立窗口视图的内置插件编码。
 const encodingAssistantFeatureCodes = new Set(['date', 'uuid', 'guid', 'md5', 'sha1', 'sha224', 'sha256', 'sha384', 'sha512', 'base64_encode', 'base64_decode', 'url_encode', 'url_decode', 'unicode_encode', 'unicode_decode', 'number_convert', 'html_encode', 'html_decode'])
 // 编码助手允许作为独立窗口功能标识的编码。
@@ -1437,7 +1437,21 @@ const officialBuiltinPluginSeeds: OfficialBuiltinPluginSeed[] = [
       { name: '多目标语言', description: '支持简体、繁体、英、日、韩、法、德、西、俄、葡十种目标语言' },
       { name: '自动识别源语言', description: '默认自动判断源语言，也可以手动指定' }
     ],
-    clipboardRules: []
+    // 外文文本落在搜索框里或剪贴板里时，把它认成「要翻译的东西」。
+    //
+    // 判定是「不含中日韩字符 + 至少含一个字母」：纯数字（时间戳、金额）、纯符号都不会命中，
+    // 中文更不会。开头那两个否定环视是让位给更专门的插件——JSON 交给 JSON 工具箱、
+    // 网址交给「打开网址」，翻译不该去抢它们已经处理得更好的输入。
+    clipboardRules: [
+      {
+        name: '外文文本',
+        pattern: '不含中日韩字符、且含字母的文本（纯数字不算）',
+        example: 'Command failed with exit code',
+        action: '调用 AI翻译',
+        matchType: 'regex',
+        regex: '^(?![\\[{<])(?!https?:\\/\\/)[^\\u4e00-\\u9fff\\u3040-\\u30ff\\uac00-\\ud7af]*[A-Za-z\\u00c0-\\u024f\\u0370-\\u03ff\\u0400-\\u04ff][^\\u4e00-\\u9fff\\u3040-\\u30ff\\uac00-\\ud7af]*$'
+      }
+    ]
   }
 ]
 
@@ -13572,13 +13586,12 @@ function describeAiChatError(status: number, raw: string): string {
   return `AI 服务返回异常（HTTP ${status}）`
 }
 
-/** 服务端下发的翻译服务状态。**不含上游地址与密钥**——它们只在服务端。 */
+/** 服务端下发的翻译服务状态。**不含上游地址、密钥与模型名**——它们只在服务端。 */
 type AiTranslateConfig = {
   enabled: boolean
   reason: string
-  /** 当前使用的模型名，仅供界面展示；客户端不能指定模型。 */
-  model: string
-  pluginQuota?: { dailyLimit: number; usedToday: number; remaining: number; unlimited: boolean }
+  /** 翻译这一档的今日额度。与 AI 对话、插件 AI 是三笔分开的账。 */
+  quota?: { dailyLimit: number; usedToday: number; remaining: number; unlimited: boolean }
   ticket: string
   signKey: string
   expiresAt: number
@@ -15074,23 +15087,23 @@ function registerIpc(): void {
     return true
   })
   /**
-   * 翻译服务状态：开没开、用哪个模型、今天还剩几次。
+   * 翻译服务状态：开没开、今天还剩几次。
    *
-   * 只回这些——上游地址与密钥留在服务端，**连主进程都不缓存**，
+   * 只回这些——上游地址、密钥与模型名留在服务端，**连主进程都不缓存**，
    * 每次请求由服务端现取现用。所以这里回的 payload 不可能泄露它们。
    */
-  ipcMain.handle('translate:config', async (): Promise<{ enabled: boolean; reason: string; model: string; pluginQuota?: unknown; loggedIn: boolean }> => {
+  ipcMain.handle('translate:config', async (): Promise<{ enabled: boolean; reason: string; quota?: unknown; loggedIn: boolean }> => {
     const data = readData()
     // 当前应用数据。
     if (data.currentUserId == null || !data.settings.serverToken) {
-      return { enabled: false, reason: '请先登录账号', model: '', loggedIn: false }
+      return { enabled: false, reason: '请先登录账号', loggedIn: false }
     }
     try {
       const config = await fetchAiTranslateConfig()
-      return { enabled: config.enabled, reason: config.reason, model: config.model, pluginQuota: config.pluginQuota, loggedIn: true }
+      return { enabled: config.enabled, reason: config.reason, quota: config.quota, loggedIn: true }
     } catch (error) {
       // 拉不到配置不是致命错误：界面上显示一句原因即可，插件仍然能打开。
-      return { enabled: false, reason: error instanceof Error ? error.message : '翻译服务配置获取失败', model: '', loggedIn: true }
+      return { enabled: false, reason: error instanceof Error ? error.message : '翻译服务配置获取失败', loggedIn: true }
     }
   })
   /** 发起一次翻译流，立刻返回本次请求 id；内容通过 translate:chunk 陆续推来。 */

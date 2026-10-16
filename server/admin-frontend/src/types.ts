@@ -56,6 +56,8 @@ export type UserProfile = {
   lastLoginTime: string | null
   /** AI 每日次数：null 不额外限制（改由各模型自己的次数说话），-1 不限量，>=0 是这个账号自己的上限。 */
   aiChatDailyLimit?: number | null
+  /** 翻译每日次数：与 AI 每日次数同口径，但另一笔账——两者互不占用。 */
+  aiTranslateDailyLimit?: number | null
   /** 注册时间。用于概览的新增用户趋势；老库里可能为空，聚合时要跳过。 */
   createdAt: string | null
 }

@@ -90,6 +90,17 @@ const browserOfficialClipboardRules: Record<string, PluginClipboardRule[]> = {
       regex: '^(?:https?:\\/\\/[^\\s]+\\?[^\\s#]+(?:#[^\\s]*)?|\\??[^\\s?&#=]+=[^\\s#]*(?:&[^\\s#]*)*)$',
       regexFlags: 'i'
     }
+  ],
+  // 与客户端种子里的那条保持一致：外文文本（不含中日韩字符、且含字母）落在搜索框里就算命中。
+  ai_translate: [
+    {
+      name: '外文文本',
+      pattern: '不含中日韩字符、且含字母的文本（纯数字不算）',
+      example: 'Command failed with exit code',
+      action: '调用 AI翻译',
+      matchType: 'regex',
+      regex: '^(?![\\[{<])(?!https?:\\/\\/)[^\\u4e00-\\u9fff\\u3040-\\u30ff\\uac00-\\ud7af]*[A-Za-z\\u00c0-\\u024f\\u0370-\\u03ff\\u0400-\\u04ff][^\\u4e00-\\u9fff\\u3040-\\u30ff\\uac00-\\ud7af]*$'
+    }
   ]
 }
 
@@ -346,14 +357,15 @@ function createBrowserApi(): ToolZenApi {
     getTranslateConfig: async () => ({
       enabled: true,
       reason: '',
-      model: 'preview-translate',
-      pluginQuota: { dailyLimit: 50, usedToday: 0, remaining: 50, unlimited: false },
+      quota: { dailyLimit: 50, usedToday: 0, remaining: 50, unlimited: false },
       loggedIn: Boolean(readBrowserData().currentUser)
     }),
     startTranslateStream: async () => {
       const id = 'preview-translate-stream'
       // 本次预览流的假 id。
-      const text = 'This is a preview translation. 真实译文由服务端代调上游模型返回。'
+      // 刻意以换行开头：真实模型经常在正文前先吐几个换行，插件那边必须把它 trim 掉，
+      // 预览里也照这个形状走，烟测才能验到「前导空行不会显示出来」。
+      const text = '\n\nThis is a preview translation. 真实译文由服务端代调上游模型返回。'
       // 逐字推出的示例译文。
       let index = 0
       // 已经推出去的字数。

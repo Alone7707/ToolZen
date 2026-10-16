@@ -9,6 +9,12 @@ import JsonToolboxPlugin from './builtin/JsonToolboxPlugin.vue'
 const props = withDefaults(defineProps<{
   pluginCode: string
   initialText?: string
+  /**
+   * 分离时一起带过来的、插件已经产出的内容（翻译的译文、编码助手的输出）。
+   *
+   * 不带过去的话，用户双击标题栏分离一下就发现「刚才译好的结果没了」。
+   */
+  initialOutput?: string
   detached?: boolean
   /** 本次进入的功能编码（features[].code）：取色面板靠它区分「立即全屏取色」与「开面板」。 */
   featureCode?: string
@@ -22,12 +28,12 @@ const props = withDefaults(defineProps<{
    * 独立窗口是全新的渲染进程，正在跑的那一轮要接着出，只能靠把主进程那条流挂回来。
    */
   handoff?: PluginStreamHandoff | null
-}>(), { initialText: '', detached: false, featureCode: 'main', featureShortcutLabel: '', isRecordingFeatureShortcut: false, handoff: null })
-// 当前内置插件、初始文本、窗口形态与流交接描述。
+}>(), { initialText: '', initialOutput: '', detached: false, featureCode: 'main', featureShortcutLabel: '', isRecordingFeatureShortcut: false, handoff: null })
+// 当前内置插件、初始文本（与已产出的输出）、窗口形态与流交接描述。
 
 const emit = defineEmits<{
   status: [message: string]
-  detach: [options: { featureCode: string; initialText: string; handoff?: PluginStreamHandoff | null }]
+  detach: [options: { featureCode: string; initialText: string; initialOutput?: string; handoff?: PluginStreamHandoff | null }]
   'start-feature-shortcut-recording': []
   'clear-feature-shortcut': []
 }>()
@@ -90,6 +96,7 @@ defineExpose({
       v-else-if="selectedComponent"
       ref="activePlugin"
       :initial-text="initialText"
+      :initial-output="initialOutput"
       :detached="detached"
       :handoff="handoff"
       @status="emit('status', $event)"

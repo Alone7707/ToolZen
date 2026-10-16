@@ -763,7 +763,7 @@ export const SETTING_DEFINITIONS: SettingDefinition[] = [
     // 下限 0 与对话额度同口径：0 表示插件完全不能调用平台 AI。
     min: 0,
     max: 100000,
-    hint: '每个账号每天「所有插件加起来」的 AI 调用次数上限，与内置 AI 对话的额度完全分开（分开是为了让跑飞的插件吃不到用户的对话额度）。按服务器本地自然日计、零点重置，-1 表示不限量'
+    hint: '每个账号每天「所有插件加起来」的 AI 调用次数上限（不含 AI翻译，它有自己的「翻译每日免费次数」）。按服务器本地自然日计、零点重置，-1 表示不限量'
   },
   {
     key: 'AI_CHAT_RATE_LIMIT_PER_MINUTE',
@@ -815,7 +815,19 @@ export const SETTING_DEFINITIONS: SettingDefinition[] = [
     type: 'string',
     envKeys: ['AI_TRANSLATE_MODEL'],
     fallback: 'glm-4.7-flash',
-    hint: '发给上游的模型名，由服务端决定；客户端不能指定模型，只能拿到「当前用的是哪个」用于展示'
+    hint: '发给上游的模型名，由服务端决定。客户端既不指定、也不显示用的是哪个——它只发原文、只收译文'
+  },
+  {
+    key: 'AI_TRANSLATE_DAILY_FREE_LIMIT',
+    group: 'aiTranslate',
+    label: '翻译每日免费次数',
+    type: 'number',
+    envKeys: ['AI_TRANSLATE_DAILY_FREE_LIMIT'],
+    fallback: '50',
+    // 下限 0 与其它两档同口径：0 表示翻译对普通用户完全关闭。
+    min: 0,
+    max: 100000,
+    hint: '每个账号每天可用的翻译次数。与「AI 对话」「插件 AI」是分开的三笔账，互不占用；在「用户管理」里给某个账号单独填了次数则以那个为准（填得比这里大就是放开、-1 是不限量）。按服务器本地自然日计、零点重置，-1 表示不限量'
   }
 ]
 

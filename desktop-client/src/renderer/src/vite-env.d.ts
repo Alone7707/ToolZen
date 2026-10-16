@@ -1204,10 +1204,10 @@ type ToolZenApi = {
   /**
    * 读取 AI 翻译服务状态。
    *
-   * 只回「开没开、用哪个模型、今天还剩几次」——上游地址与密钥只在服务端，
+   * 只回「开没开、今天还剩几次」——上游地址、密钥与模型名**只在服务端**，
    * 客户端从头到尾碰不到，这是这个插件与早先「自带密钥」版本的根本区别。
    */
-  getTranslateConfig: () => Promise<{ enabled: boolean; reason: string; model: string; pluginQuota?: { dailyLimit: number; usedToday: number; remaining: number; unlimited: boolean }; loggedIn: boolean }>
+  getTranslateConfig: () => Promise<{ enabled: boolean; reason: string; quota?: { dailyLimit: number; usedToday: number; remaining: number; unlimited: boolean }; loggedIn: boolean }>
   /**
    * 发起一次翻译流，立刻返回本次请求 id；内容通过 onTranslateChunk 陆续推来。
    *

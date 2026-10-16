@@ -586,7 +586,7 @@ function confirmSelfEdit(): Promise<boolean> {
   })
 }
 
-const editForm = ref({ nickname: '', email: '', password: '', aiChatDailyLimit: null as number | null })
+const editForm = ref({ nickname: '', email: '', password: '', aiChatDailyLimit: null as number | null, aiTranslateDailyLimit: null as number | null })
 // 编辑表单数据。password 留空表示不重置。
 
 /** 编辑表单的校验规则。密码非必填，但填了就得合规。 */
@@ -663,7 +663,7 @@ function collectModelLimitChanges(): { id: string; limit: number | null }[] {
 /** 打开编辑弹窗，用当前值预填。 */
 function openEdit(user: UserProfile): void {
   editTarget.value = user
-  editForm.value = { nickname: user.nickname || '', email: user.email || '', password: '', aiChatDailyLimit: user.aiChatDailyLimit ?? null }
+  editForm.value = { nickname: user.nickname || '', email: user.email || '', password: '', aiChatDailyLimit: user.aiChatDailyLimit ?? null, aiTranslateDailyLimit: user.aiTranslateDailyLimit ?? null }
   editFormRef.value?.clearValidate()
   error.value = ''
   void loadModelLimits(user.id)
@@ -686,7 +686,7 @@ async function handleEdit(): Promise<void> {
     return
   }
 
-  const payload: { nickname?: string; email?: string; password?: string; aiChatDailyLimit?: number | null } = {}
+  const payload: { nickname?: string; email?: string; password?: string; aiChatDailyLimit?: number | null; aiTranslateDailyLimit?: number | null } = {}
   // 变动字段。
   const nickname = editForm.value.nickname.trim()
   // 新昵称。
@@ -699,6 +699,10 @@ async function handleEdit(): Promise<void> {
   const nextLimit = editForm.value.aiChatDailyLimit
   // 表单里填的额度。
   if (nextLimit !== (target.aiChatDailyLimit ?? null)) payload.aiChatDailyLimit = nextLimit
+  // 翻译那笔账同理：空值、0、-1 三者含义各不相同，必须和原值分开比。
+  const nextTranslateLimit = editForm.value.aiTranslateDailyLimit
+  // 表单里填的翻译额度。
+  if (nextTranslateLimit !== (target.aiTranslateDailyLimit ?? null)) payload.aiTranslateDailyLimit = nextTranslateLimit
 
   const limitChanges = collectModelLimitChanges()
   // 改动过的模型次数。
@@ -1026,6 +1030,17 @@ onMounted(load)
           class="limit-input"
         />
         <div class="hint">填 -1 表示不限量；留空表示这个账号不额外设限，按「AI 服务」页里每个模型各自的次数算。两边都填了则取更严的那个。</div>
+      </a-form-item>
+
+      <a-form-item label="翻译每日次数" name="aiTranslateDailyLimit">
+        <a-input-number
+          v-model:value="editForm.aiTranslateDailyLimit"
+          :min="-1"
+          :max="100000"
+          placeholder="留空则按全局默认"
+          class="limit-input"
+        />
+        <div class="hint">填了就以这里为准：-1 不限量、0 完全不给翻，填得比全局默认大就是给这个人放开。留空则按「AI 服务」页里的「翻译每日免费次数」算。它不影响上面那个「AI 每日次数」，也不占其它插件的额度。</div>
       </a-form-item>
 
       <a-form-item v-if="modelLimitsLoading || modelLimits.length || modelLimitsError">

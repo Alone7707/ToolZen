@@ -2,10 +2,10 @@
 /**
  * AI 翻译：内置插件，与 AI 对话同属「平台替用户垫付」的那条路。
  *
- * 与这个插件早先的独立版本最根本的区别：**上游地址与密钥在服务端**，客户端一个字节都拿不到。
+ * 与这个插件早先的独立版本最根本的区别：**上游地址、密钥与模型全在服务端**，客户端一个字节都拿不到。
  * 请求由主进程签名转发到 ToolZen 服务端，服务端拿着自己那一份配置去调模型；客户端只负责
- * 「交原文、收译文」。因此这里没有 API Key、没有接口地址、也没有模型选择——模型由后台决定，
- * 界面上只把它显示出来。
+ * 「交原文、收译文」。所以这里没有 API Key、没有接口地址、没有模型选择，**连用的是哪个模型都不显示**，
+ * 提示词也是内置的、不给改——用户要选的只有「翻成哪种语言」。
  *
  * 额度走「插件每日免费次数」，与内置 AI 对话的额度分开算：翻译跑得多也不会吃掉对话次数。
  */
@@ -28,11 +28,34 @@ import {
 
 defineOptions({ name: 'ToolZenAiTranslate' })
 
-const props = withDefaults(defineProps<{ initialText?: string; detached?: boolean }>(), { initialText: '', detached: false })
-// 宿主带入的初始文本及窗口形态；翻译没有独立窗口，detached 一律为 false。
+const props = withDefaults(
+  defineProps<{ initialText?: string; initialOutput?: string; detached?: boolean }>(),
+  { initialText: '', initialOutput: '', detached: false }
+)
+// 宿主带入的初始文本与（分离时带过来的）已译出的译文，以及窗口形态。
 
-const emit = defineEmits<{ status: [message: string] }>()
-// 状态提示：内置插件统一往上抛，由宿主的状态条显示。
+const emit = defineEmits<{
+  status: [message: string]
+  detach: [options: { featureCode: string; initialText: string; initialOutput: string }]
+}>()
+// 状态提示与分离事件：状态统一往上抛，由宿主的状态条显示。
+
+/**
+ * 请求把翻译插件分离成独立窗口。
+ *
+ * 入口是双击宿主标题栏（components/plugins/PluginFrameBar.vue），双击落在宿主身上，
+ * 但要带走什么只有本组件知道，所以由宿主顺着 requestDetach 调下来。
+ *
+ * 正在翻译时先把这一轮停掉再交：原组件马上要卸载，留着它跑完只是空转，
+ * 而主动中断会让服务端把那一次额度退回去。已经译出的部分随 initialOutput 一起交给新窗口。
+ */
+function requestDetach(): void {
+  if (props.detached) return
+  stopTranslate()
+  emit('detach', { featureCode: 'main', initialText: sourceText.value, initialOutput: targetText.value })
+}
+
+defineExpose({ requestDetach })
 
 /**
  * 客户端偏好：只存界面自己的选择，服务端配置不在这里。
@@ -50,9 +73,7 @@ const targetLang = ref('zh')
 const status = ref('idle')
 const errorText = ref('')
 const copied = ref(false)
-const showPrompt = ref(false)
-const customPrompt = ref('')
-const service = ref<TranslateStatus>({ enabled: false, reason: '正在读取翻译服务…', model: '', loggedIn: false })
+const service = ref<TranslateStatus>({ enabled: false, reason: '正在读取翻译服务…', loggedIn: false })
 
 const targetRef = ref<HTMLElement | null>(null)
 
@@ -79,14 +100,14 @@ const statusText = computed(() => {
 
 /** 今日剩余次数。 */
 const quotaText = computed(() => {
-  const quota = service.value.pluginQuota
-  // 服务端下发的插件额度。
+  const quota = service.value.quota
+  // 服务端下发的翻译额度。
   if (!quota) return ''
   if (quota.unlimited) return '不限量'
   return `今日剩余 ${quota.remaining} 次`
 })
 
-/** 从本地存储读回上次的语言选择与自定义提示词。 */
+/** 从本地存储读回上次的语言选择。 */
 function readPreference(): void {
   try {
     const parsed = JSON.parse(localStorage.getItem(PREFERENCE_KEY) || 'null')
@@ -94,19 +115,15 @@ function readPreference(): void {
     if (!parsed || typeof parsed !== 'object') return
     if (isValidSourceLanguage(parsed.sourceLang)) sourceLang.value = parsed.sourceLang
     if (isValidLanguage(parsed.targetLang)) targetLang.value = parsed.targetLang
-    if (typeof parsed.customPrompt === 'string') customPrompt.value = parsed.customPrompt
   } catch {
     // 存坏了就用默认值，别让插件打不开。
   }
 }
 
-/** 记住语言选择与自定义提示词。 */
+/** 记住语言选择。 */
 function persistPreference(): void {
   try {
-    localStorage.setItem(
-      PREFERENCE_KEY,
-      JSON.stringify({ sourceLang: sourceLang.value, targetLang: targetLang.value, customPrompt: customPrompt.value })
-    )
+    localStorage.setItem(PREFERENCE_KEY, JSON.stringify({ sourceLang: sourceLang.value, targetLang: targetLang.value }))
   } catch {
     // 写不进去只影响下次打开的默认值，本次翻译照常。
   }
@@ -163,11 +180,7 @@ async function runTranslate(input?: string): Promise<void> {
 
   try {
     const result = await translate({
-      systemPrompt: buildSystemPrompt({
-        targetPrompt: target.prompt,
-        sourcePrompt: source.prompt,
-        customPrompt: customPrompt.value
-      }),
+      systemPrompt: buildSystemPrompt({ targetPrompt: target.prompt, sourcePrompt: source.prompt }),
       text,
       onDelta: (_piece, full) => {
         status.value = 'streaming'
@@ -251,7 +264,7 @@ function handleKeydown(event: KeyboardEvent): void {
   }
 }
 
-watch([sourceLang, targetLang, customPrompt], persistPreference)
+watch([sourceLang, targetLang], persistPreference)
 
 // 宿主带着新文本再次进入（例如从搜索结果点一次）时，直接翻译新内容。
 watch(
@@ -273,11 +286,21 @@ onMounted(async () => {
 
   const initial = String(props.initialText ?? '').trim()
   // 首次进入带入的文本。
-  if (initial) {
-    lastHandledText = initial
-    sourceText.value = initial
-    if (service.value.enabled) void runTranslate(initial)
+  if (!initial) return
+  lastHandledText = initial
+  sourceText.value = initial
+
+  const carried = String(props.initialOutput ?? '').trim()
+  // 分离时一起带过来的、已经译出的译文。
+  if (carried) {
+    // 已经译过一轮：直接显示出来，等用户点「重新翻译」。
+    // 不在这里自动重来——那会白扣一次额度，而用户看到的还是「怎么又从头开始了」。
+    targetText.value = carried
+    status.value = 'done'
+    return
   }
+
+  if (service.value.enabled) void runTranslate(initial)
 })
 
 onBeforeUnmount(() => {
@@ -299,28 +322,11 @@ onBeforeUnmount(() => {
         </select>
       </div>
 
+      <!-- 右侧只留额度：用的是哪个模型不告诉用户，提示词也不给改 -->
       <div class="at-meta">
-        <span v-if="service.model" class="at-model" :title="`当前模型：${service.model}（由后台配置）`">{{ service.model }}</span>
         <span v-if="quotaText" class="at-quota">{{ quotaText }}</span>
-        <button
-          class="at-icon-btn"
-          type="button"
-          :class="{ 'is-on': showPrompt }"
-          title="自定义系统提示词"
-          @click="showPrompt = !showPrompt"
-        >✎</button>
       </div>
     </header>
-
-    <!-- 自定义提示词：折叠在工具栏下面，不占常驻空间 -->
-    <section v-if="showPrompt" class="at-prompt">
-      <textarea
-        v-model="customPrompt"
-        rows="3"
-        spellcheck="false"
-        placeholder="留空则使用内置提示词。可用 {target} 代表目标语言，例如：把下面的内容翻译成{target}，只输出译文。"
-      ></textarea>
-    </section>
 
     <div class="at-panes">
       <section class="at-pane">
@@ -448,44 +454,11 @@ onBeforeUnmount(() => {
   min-width: 0;
 }
 
-.at-model {
-  overflow: hidden;
-  max-width: 180px;
-  color: var(--plugin-faint);
-  font-family: "SFMono-Regular", Consolas, "Cascadia Code", monospace;
-  font-size: 11px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .at-quota {
   flex: none;
   color: var(--plugin-muted);
   font-size: 11px;
   white-space: nowrap;
-}
-
-.at-prompt textarea {
-  box-sizing: border-box;
-  width: 100%;
-  padding: 9px 11px;
-  color: var(--plugin-text);
-  font-family: inherit;
-  font-size: 12px;
-  line-height: 1.6;
-  resize: vertical;
-  background: var(--plugin-editor);
-  border: 1px solid var(--plugin-line);
-  border-radius: 12px;
-  outline: none;
-}
-
-.at-prompt textarea:focus {
-  border-color: var(--plugin-primary);
-}
-
-.at-prompt textarea::placeholder {
-  color: var(--plugin-faint);
 }
 
 .at-panes {
@@ -695,10 +668,6 @@ onBeforeUnmount(() => {
   .at-panes {
     grid-template-columns: 1fr;
     grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
-  }
-
-  .at-model {
-    display: none;
   }
 }
 </style>

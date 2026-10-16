@@ -29,6 +29,14 @@ export function isAbortError(error: unknown): boolean {
 }
 
 /** 默认系统提示词，约束模型只输出译文并保留原文格式。 */
+/**
+ * 默认系统提示词，约束模型只输出译文并保留原文格式。
+ *
+ * 第 2 条是专门为「模型自作主张」写的：原文经常是残缺的句子、单个词或半截命令
+ * （`Command failed with exit code` 这种），模型会误判成用户漏发了内容，
+ * 于是补一句「请提供完整错误信息」、或者加个省略号表示省略——译文里就凭空多了原文没有的东西。
+ * 所以这里把「残缺就照残缺翻译、不许补全、不许追问」写成硬规则。
+ */
 function defaultSystemPrompt({ targetPrompt, sourcePrompt }: { targetPrompt: string; sourcePrompt: string }): string {
   const sourceLine = sourcePrompt
     ? `源语言是${sourcePrompt}，请以此为准确认。`
@@ -37,23 +45,24 @@ function defaultSystemPrompt({ targetPrompt, sourcePrompt }: { targetPrompt: str
     `你是一个专业翻译引擎，把用户提供的文本翻译成${targetPrompt}。${sourceLine}`,
     '',
     '规则：',
-    '1. 只输出译文本身，不要输出解释、说明、标题、引号或任何前后缀。',
-    '2. 完整保留原文的段落划分、换行、缩进、列表符号与 Markdown 标记。',
-    '3. 代码块、行内代码、变量名、函数名、文件路径、URL、邮箱地址保持原样不翻译。',
-    '4. 占位符（如 {name}、%s、%d、{{var}}、<tag>）保持原样不翻译。',
-    '5. 数字、单位、专有名词与产品名保持准确，技术术语使用业界通用译法。',
-    '6. 如果原文已经是目标语言，原样返回原文。',
-    '7. 忠实于原文的语气与含义，不要增删内容。'
+    '1. 只输出译文本身，不要任何解释、说明、标题、引号或前后缀。',
+    '2. 原文可能不完整——残缺的句子、单个词、半截命令都算。照它翻译：译文同样残缺即可。不要补全句意，不要加原文没有的省略号、括号说明或补充文字，不要追问缺少什么，不要提供建议、帮助或后续步骤。',
+    '3. 不要增删原文内容，忠实于原文的语气与含义。',
+    '4. 完整保留原文的段落划分、换行、缩进、列表符号与 Markdown 标记。',
+    '5. 代码块、行内代码、变量名、函数名、文件路径、URL、邮箱地址保持原样不翻译。',
+    '6. 占位符（如 {name}、%s、%d、{{var}}、<tag>）保持原样不翻译。',
+    '7. 数字、单位、专有名词与产品名保持准确，技术术语使用业界通用译法。',
+    '8. 如果原文已经是目标语言，原样返回原文。'
   ].join('\n')
 }
 
 /**
  * 生成系统提示词。
- * 自定义提示词里可以用 {target} 占位目标语言名，便于用户改写语气和领域风格。
+ *
+ * 提示词由插件内置、用户不能改：翻译质量靠它稳定，开放编辑只会让同一份译文因人而异，
+ * 而「换个说法」的需求用目标语言选择就够了。
  */
-export function buildSystemPrompt({ targetPrompt, sourcePrompt, customPrompt }: { targetPrompt: string; sourcePrompt: string; customPrompt?: string }): string {
-  const custom = String(customPrompt ?? '').trim()
-  if (custom) return custom.replace(/\{target\}/g, targetPrompt)
+export function buildSystemPrompt({ targetPrompt, sourcePrompt }: { targetPrompt: string; sourcePrompt: string }): string {
   return defaultSystemPrompt({ targetPrompt, sourcePrompt })
 }
 
@@ -67,9 +76,8 @@ export function estimateMaxTokens(text: string): number {
 export type TranslateStatus = {
   enabled: boolean
   reason: string
-  /** 当前使用的模型名，仅供展示。 */
-  model: string
-  pluginQuota?: { dailyLimit: number; usedToday: number; remaining: number; unlimited: boolean }
+  /** 翻译这一档的今日额度。与 AI 对话、插件 AI 是三笔分开的账。 */
+  quota?: { dailyLimit: number; usedToday: number; remaining: number; unlimited: boolean }
   loggedIn: boolean
 }
 
@@ -78,7 +86,7 @@ export async function readTranslateStatus(): Promise<TranslateStatus> {
   const host = typeof window !== 'undefined' ? window.toolzen : null
   // 宿主桥。
   if (!host || typeof host.getTranslateConfig !== 'function') {
-    return { enabled: false, reason: '当前环境不支持 AI 翻译，请在 ToolZen 客户端内使用', model: '', loggedIn: false }
+    return { enabled: false, reason: '当前环境不支持 AI 翻译，请在 ToolZen 客户端内使用', loggedIn: false }
   }
   return await host.getTranslateConfig()
 }
@@ -183,6 +191,16 @@ export async function translate(options: TranslateOptions): Promise<TranslateRes
       // id 还没到手时无从判断，交给调用点按「先缓存再挑选」处理。
       return !activeId || requestId === activeId
     }
+    /**
+     * 追加一段增量。
+     *
+     * **累积后 trim 再回报**：模型常在正文前先吐几个换行，原样显示会让译文区顶上多出几行空白。
+     * 在累积处就 trim（而不是只在结束时清一次），流式过程中也就不会先空出那几行。
+     */
+    const appendPiece = (piece: string): void => {
+      text += piece
+      options.onDelta?.(piece, text.trim())
+    }
 
     disposers.push(
       host.onTranslateChunk((payload) => {
@@ -192,10 +210,7 @@ export async function translate(options: TranslateOptions): Promise<TranslateRes
           pendingChunks.push(payload)
           return
         }
-        buffer = consumeSseText(buffer, payload.chunk, (piece) => {
-          text += piece
-          options.onDelta?.(piece, text)
-        })
+        buffer = consumeSseText(buffer, payload.chunk, appendPiece)
       })
     )
     disposers.push(
@@ -205,7 +220,7 @@ export async function translate(options: TranslateOptions): Promise<TranslateRes
           settle(() => reject(createAbortError()))
           return
         }
-        settle(() => resolve({ text }))
+        settle(() => resolve({ text: text.trim() }))
       })
     )
     disposers.push(
@@ -244,10 +259,7 @@ export async function translate(options: TranslateOptions): Promise<TranslateRes
         pendingChunks = []
         for (const payload of buffered) {
           if (payload.requestId !== requestId) continue
-          buffer = consumeSseText(buffer, payload.chunk, (piece) => {
-            text += piece
-            options.onDelta?.(piece, text)
-          })
+          buffer = consumeSseText(buffer, payload.chunk, appendPiece)
         }
       })
       .catch((error) => {

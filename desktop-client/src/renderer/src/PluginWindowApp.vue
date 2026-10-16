@@ -189,6 +189,7 @@ onUnmounted(() => {
         :plugin-code="context.pluginCode"
         :feature-code="context.featureCode || 'main'"
         :initial-text="enterText"
+        :initial-output="context.initialOutput || ''"
         :handoff="context.handoff || null"
         detached
         @status="setStatus"

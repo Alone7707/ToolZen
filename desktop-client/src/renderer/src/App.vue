@@ -227,7 +227,7 @@ const remotePluginSubtitle = ref('')
 // 三方插件用 api.setSubtitle 写在宿主标题栏上的当前功能名；换插件时清空。
 const builtinWorkspaceSubtitles: Record<string, string> = { json_toolbox: '格式化与转换', color_picker: '屏幕取色', float_image: '图片置顶', ai_chat: '多模型对话', ai_translate: '多语言流式翻译' }
 // 内置工作区插件的功能副标题：文案沿用它们各自撤掉的那条工具栏里的浅色标签。
-const detachablePluginCodes = new Set(['encoding_assistant', 'json_toolbox', 'ai_chat'])
+const detachablePluginCodes = new Set(['encoding_assistant', 'json_toolbox', 'ai_chat', 'ai_translate'])
 // 支持双击标题栏分离的官方插件；取色面板与悬浮图片本来就没有分离能力，双击不做事。
 const applicationUpdateState = ref<AppUpdateState>({
   currentVersion: '',
@@ -3855,7 +3855,7 @@ async function detachEncodingAssistant(options: { featureCode: string; initialTe
  * options.handoff 是插件交出来的流交接描述（正在生成时才有）：独立窗口是全新的渲染进程，
  * 这一轮跑到哪儿只有主进程那条流知道，所以要把流一起交过去，否则回答会停在分离那一刻。
  */
-async function detachBuiltinPlugin(options: { featureCode: string; initialText: string; handoff?: PluginStreamHandoff | null }): Promise<void> {
+async function detachBuiltinPlugin(options: { featureCode: string; initialText: string; initialOutput?: string; handoff?: PluginStreamHandoff | null }): Promise<void> {
   const plugin = selectedPlugin.value
   // 当前准备分离的内置插件。
   if (!plugin) return
@@ -3864,6 +3864,8 @@ async function detachBuiltinPlugin(options: { featureCode: string; initialText: 
       pluginCode: plugin.code,
       featureCode: options.featureCode || remotePluginEnterAction.value?.code || 'main',
       initialText: options.initialText,
+      // 插件已经产出的内容（翻译的译文、编码助手的输出）：不带过去的话，分离一下结果就没了。
+      initialOutput: options.initialOutput || '',
       title: plugin.name,
       width: 960,
       height: 720,
