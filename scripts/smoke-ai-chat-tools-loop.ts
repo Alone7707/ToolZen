@@ -100,27 +100,29 @@ async function run(): Promise<void> {
 
   resetHost()
   let session = freshSession()
-  replies.push(toolCallSse('call_1', 'calculate', { expression: '(1+2.5)*3^2' }))
-  replies.push(textSse('答案是 ', '31.5'))
+  // 用 memory 的读路径：这份用例只关心「循环跑不跑得通」，而 memory 的 list 在本环境里结果是确定的
+  // （store.init(null) 让存储后端为 none，写会失败，所以只走那条读的）。
+  replies.push(toolCallSse('call_1', 'memory', { action: 'list' }))
+  replies.push(textSse('我看了一下，', '你还没让我记过什么'))
 
-  await store.sendIn(session.id, '帮我算 (1+2.5)*3^2')
+  await store.sendIn(session.id, '你记得什么')
 
   // 请求应该发了两次：第一次带工具，第二次带着工具结果。
   assert(requests.length === 2, `应发两次请求，实际 ${requests.length} 次`)
   assert(Array.isArray(requests[0].tools) && requests[0].tools.length > 0, '第一次请求没带工具清单')
   assert(
-    requests[0].tools.some((t: any) => t.function.name === 'calculate'),
-    '工具清单里没有 calculate'
+    requests[0].tools.some((t: any) => t.function.name === 'memory'),
+    '工具清单里没有 memory'
   )
   // 第二次请求要带上工具结果
   const second = requests[1].messages
   const toolMessage = second.find((m: any) => m.role === 'tool')
   assert(toolMessage, '第二次请求里没有 role=tool 的结果消息')
   assert(toolMessage.tool_call_id === 'call_1', '工具结果的 tool_call_id 对不上')
-  assert(toolMessage.content.includes('31.5'), `工具结果里没有算出来的值：${toolMessage.content}`)
+  assert(toolMessage.content.includes('没有存过'), `工具结果里没有 memory 的返回：${toolMessage.content}`)
   const secondAssistant = second.find((m: any) => m.role === 'assistant' && Array.isArray(m.tool_calls))
   assert(secondAssistant, '第二次请求里没有带 tool_calls 的助手消息')
-  assert(secondAssistant.tool_calls[0].function.name === 'calculate', '助手消息里的调用名不对')
+  assert(secondAssistant.tool_calls[0].function.name === 'memory', '助手消息里的调用名不对')
   pass('端到端：一次工具往返（模型要工具 → 工具跑了 → 模型给出结论）')
 
   // 会话里怎么落的盘
@@ -129,9 +131,9 @@ async function run(): Promise<void> {
   const callHost = assistantMessages[0]
   assert(Array.isArray(callHost.toolCalls) && callHost.toolCalls.length === 1, '第一条助手消息没挂上工具调用')
   assert(callHost.toolCalls[0].status === 'ok', `工具调用状态应为 ok，实际 ${callHost.toolCalls[0].status}`)
-  assert(callHost.toolCalls[0].result.includes('31.5'), '工具结果没落进会话')
+  assert(callHost.toolCalls[0].result.includes('没有存过'), '工具结果没落进会话')
   assert(callHost.toolCalls[0].id === 'call_1', '工具调用 id 没落进会话')
-  assert(assistantMessages[1].content === '答案是 31.5', `最终回答不对：${assistantMessages[1].content}`)
+  assert(assistantMessages[1].content === '我看了一下，你还没让我记过什么', `最终回答不对：${assistantMessages[1].content}`)
   assert(!assistantMessages[1].toolCalls || !assistantMessages[1].toolCalls.length, '收尾那条不该再挂工具调用')
   pass('端到端：工具调用与结果落在会话里，收尾回答单独一条')
 
@@ -149,10 +151,10 @@ async function run(): Promise<void> {
 
   resetHost()
   session = freshSession()
-  replies.push(toolCallSse('c1', 'get_current_time', {}))
-  replies.push(toolCallSse('c2', 'calculate', { expression: '2024+1' }))
-  replies.push(textSse('算好了'))
-  await store.sendIn(session.id, '先看时间再算一下')
+  replies.push(toolCallSse('c1', 'memory', { action: 'list' }))
+  replies.push(toolCallSse('c2', 'memory', { action: 'recall', keyword: '项目' }))
+  replies.push(textSse('看完了'))
+  await store.sendIn(session.id, '先看看你记得什么')
   assert(requests.length === 3, `应发三次请求，实际 ${requests.length} 次`)
   assert(session.messages.filter((m: any) => m.role === 'assistant').length === 3, '三轮应留下三条助手消息')
   // 第三轮请求要带上前面两次工具结果
@@ -165,11 +167,12 @@ async function run(): Promise<void> {
 
   resetHost()
   session = freshSession()
-  // 两个调用写在同一个 delta 里（index 0 / 1）
+  // 两个调用写在同一个 delta 里（index 0 / 1）。用同一个工具的两个不同动作：
+  // 这份用例要的是「并行两条能各自认回自己的结果」，而本环境里只有 memory 的读路径是确定的。
   replies.push([
     `data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [
-      { index: 0, id: 'p0', type: 'function', function: { name: 'get_current_time', arguments: '{}' } },
-      { index: 1, id: 'p1', type: 'function', function: { name: 'calculate', arguments: '{"expression":"6*7"}' } }
+      { index: 0, id: 'p0', type: 'function', function: { name: 'memory', arguments: '{"action":"list"}' } },
+      { index: 1, id: 'p1', type: 'function', function: { name: 'memory', arguments: '{"action":"recall","keyword":"项目"}' } }
     ] } }] })}`,
     `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] })}`,
     'data: [DONE]',
@@ -180,7 +183,7 @@ async function run(): Promise<void> {
   const parallelHost = session.messages.filter((m: any) => m.role === 'assistant')[0]
   assert(parallelHost.toolCalls.length === 2, `应记下两个调用，实际 ${parallelHost.toolCalls.length} 个`)
   assert(parallelHost.toolCalls.every((c: any) => c.status === 'ok'), '两个调用都该成功')
-  assert(parallelHost.toolCalls[1].result.includes('42'), `并行调用结果不对：${parallelHost.toolCalls[1].result}`)
+  assert(parallelHost.toolCalls[1].result.includes('没有和'), `并行调用结果不对：${parallelHost.toolCalls[1].result}`)
   const parallelToolMessages = requests[1].messages.filter((m: any) => m.role === 'tool')
   assert(parallelToolMessages.length === 2, '第二轮应带两条工具结果')
   pass('端到端：一轮里并行调两个工具')
@@ -219,7 +222,7 @@ async function run(): Promise<void> {
   session = freshSession()
   // 手工造一段 arguments 被截断的流
   replies.push([
-    `data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'trunc', type: 'function', function: { name: 'calculate', arguments: '{"expression":"1+' } }] } }] })}`,
+    `data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'trunc', type: 'function', function: { name: 'memory', arguments: '{"action":"' } }] } }] })}`,
     `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'length' }] })}`,
     'data: [DONE]',
     ''
@@ -237,7 +240,7 @@ async function run(): Promise<void> {
   session = freshSession()
   // 前 MAX_TOOL_ROUNDS 轮都要求调工具；到上限那一轮不再给工具，模型于是只能出文本。
   for (let i = 0; i < store.MAX_TOOL_ROUNDS; i += 1) {
-    replies.push(toolCallSse(`loop_${i}`, 'get_current_time', {}))
+    replies.push(toolCallSse(`loop_${i}`, 'memory', { action: 'list' }))
   }
   replies.push(textSse('终于答完了'))
   await store.sendIn(session.id, '一直调工具')
@@ -260,7 +263,7 @@ async function run(): Promise<void> {
   resetHost()
   session = freshSession()
   for (let i = 0; i < store.MAX_TOOL_ROUNDS + 4; i += 1) {
-    replies.push(toolCallSse(`hard_${i}`, 'get_current_time', {}))
+    replies.push(toolCallSse(`hard_${i}`, 'memory', { action: 'list' }))
   }
   await store.sendIn(session.id, '一直要工具')
   assert(
@@ -299,7 +302,7 @@ async function run(): Promise<void> {
 
   resetHost()
   session = freshSession()
-  replies.push(toolCallSse('s1', 'get_current_time', {}))
+  replies.push(toolCallSse('s1', 'memory', { action: 'list' }))
   // 第一次请求回完之后（也就是工具要开始跑的时候）掐断
   let abortOnNext = false
   providers.setHostFetch(async (_input: any, init: any) => {
@@ -330,10 +333,10 @@ async function run(): Promise<void> {
 
   // ---------------- 11. 工具开关的持久化语义 ----------------
 
-  store.toggleTool('calculate', false)
-  assert(!store.isToolEnabled('calculate'), '关掉之后 isToolEnabled 应为 false')
-  store.toggleTool('calculate', true)
-  assert(store.isToolEnabled('calculate'), '开回来之后 isToolEnabled 应为 true')
+  store.toggleTool('memory', false)
+  assert(!store.isToolEnabled('memory'), '关掉之后 isToolEnabled 应为 false')
+  store.toggleTool('memory', true)
+  assert(store.isToolEnabled('memory'), '开回来之后 isToolEnabled 应为 true')
   pass('端到端：工具开关读写')
 
   console.log(`\nAI 对话内置工具端到端烟测通过：${checks.length} 项`)

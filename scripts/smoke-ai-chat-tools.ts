@@ -80,11 +80,14 @@ async function run(): Promise<void> {
 
   const tools = await import('../desktop-client/src/renderer/src/components/plugins/builtin/ai-chat/core/tools.js')
   const providers = await import('../desktop-client/src/renderer/src/components/plugins/builtin/ai-chat/core/providers.js')
+  const storage = await import('../desktop-client/src/renderer/src/components/plugins/builtin/ai-chat/core/storage.js')
+  // 工具执行结果；下面几段各自赋值。
+  let result: { ok: boolean; text: string }
 
   // 清单与 schema
   assert(Array.isArray(tools.TOOL_DEFINITIONS) && tools.TOOL_DEFINITIONS.length === 4, '工具定义应有 4 个')
   const names = tools.TOOL_DEFINITIONS.map((item: { name: string }) => item.name).sort()
-  assert(names.join(',') === 'calculate,fetch_url,get_current_time,read_clipboard', `工具名不对：${names.join(',')}`)
+  assert(names.join(',') === 'fetch_url,memory,read_document,web_search', `工具名不对：${names.join(',')}`)
   for (const tool of tools.TOOL_DEFINITIONS) {
     assert(tool.parameters && tool.parameters.type === 'object', `${tool.name} 的 parameters 必须是 object`)
     assert(typeof tool.description === 'string' && tool.description.length > 10, `${tool.name} 缺少描述`)
@@ -94,46 +97,77 @@ async function run(): Promise<void> {
   const schemaAll = tools.buildToolSchema(tools.DEFAULT_ENABLED_TOOLS)
   assert(schemaAll.length === 4, '默认应带上全部 4 个工具')
   assert(schemaAll.every((item: { type: string }) => item.type === 'function'), 'schema 外层 type 必须是 function')
-  const schemaOne = tools.buildToolSchema(['calculate'])
-  assert(schemaOne.length === 1 && schemaOne[0].function.name === 'calculate', '只开一个工具时应只带一个')
+  const schemaOne = tools.buildToolSchema(['fetch_url'])
+  assert(schemaOne.length === 1 && schemaOne[0].function.name === 'fetch_url', '只开一个工具时应只带一个')
   assert(tools.buildToolSchema([]).length === 4, '空清单应回落到默认全开')
   pass('工具 schema 构造与过滤')
 
-  // 计算器
-  const calc = (expression: string) => tools.executeTool('calculate', { expression })
-  let result = await calc('(1+2.5)*3^2')
-  assert(result.ok && result.text.endsWith('= 31.5'), `四则运算算错：${result.text}`)
-  result = await calc('sqrt(144)+log(1000)')
-  assert(result.ok && result.text.endsWith('= 15'), `函数调用算错：${result.text}`)
-  result = await calc('2^-1')
-  assert(result.ok && result.text.endsWith('= 0.5'), `负指数算错：${result.text}`)
-  result = await calc('10%3')
-  assert(result.ok && result.text.endsWith('= 1'), `取余算错：${result.text}`)
-  result = await calc('max(1,2,3)*min(4,5)')
-  assert(result.ok && result.text.endsWith('= 12'), `min/max 算错：${result.text}`)
-  result = await calc('0.1+0.2')
-  assert(result.ok && result.text.endsWith('= 0.3'), `浮点收敛不对：${result.text}`)
-  result = await calc('pi*2')
-  assert(result.ok && result.text.includes('6.283'), `常量 pi 不对：${result.text}`)
-  result = await calc('1/0')
-  assert(!result.ok && result.text.includes('有限结果'), `除零应回报失败：${result.text}`)
-  result = await calc('process.exit(1)')
-  assert(!result.ok, '注入式表达式必须被拒')
-  result = await calc('alert(1)')
-  assert(!result.ok && result.text.includes('不支持的函数'), `未知函数应被拒：${result.text}`)
-  result = await calc('1+')
-  assert(!result.ok, '不完整表达式应被拒')
-  pass('计算器：正确性 + 拒绝注入')
+  // 搜索结果解析（离线可测：喂一份合成的 DuckDuckGo HTML）
+  const ddgHtml = `<div class="result">
+    <a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fdocs.toolzen.top%2Fapi%2Fplugin-api.html">插件 API 文档</a>
+    <a class="result__snippet">内置插件与远程插件的接口说明。</a>
+  </div>
+  <div class="result">
+    <a class="result__a" href="https://example.com/second">第二条结果</a>
+    <a class="result__snippet">第二条摘要。</a>
+  </div>`
+  const parsed = tools.parseDuckDuckGoResults(ddgHtml, 5)
+  assert(Array.isArray(parsed) && parsed.length === 2, `结果条数不对：${JSON.stringify(parsed)}`)
+  assert(parsed[0].url === 'https://docs.toolzen.top/api/plugin-api.html', `跳转链接没还原：${parsed[0].url}`)
+  assert(parsed[0].title.includes('插件 API 文档'), `标题没取到：${parsed[0].title}`)
+  assert(parsed[1].url === 'https://example.com/second', `直链没取到：${parsed[1].url}`)
+  assert(tools.parseDuckDuckGoResults(ddgHtml, 1).length === 1, 'limit 没生效')
+  pass('web_search：解析结果、还原跳转链接、尊重条数上限')
 
-  // 当前时间
-  result = await tools.executeTool('get_current_time', {})
-  assert(result.ok && /本机时间:\d{4}-\d{2}-\d{2}/.test(result.text), `时间格式不对：${result.text}`)
-  assert(result.text.includes('UTC 时间:'), '缺少 UTC 行')
-  result = await tools.executeTool('get_current_time', { timezone: 'Asia/Shanghai' })
-  assert(result.ok && result.text.includes('Asia/Shanghai 时间:'), `时区行缺失：${result.text}`)
-  result = await tools.executeTool('get_current_time', { timezone: 'Not/AZone' })
-  assert(result.ok && result.text.includes('无法识别'), '坏时区应给出提示而不是失败')
-  pass('当前时间：本机 / 指定时区 / 坏时区')
+  // 记忆（走 storage 抽象；注入一个内存后端就不碰真实宿主了）
+  const memoryStore = new Map<string, string>()
+  // 假的插件隔离存储。
+  storage.initStorage({
+    db: {
+      put: (key: string, value: unknown) => {
+        memoryStore.set(key, JSON.stringify(value))
+        return true
+      },
+      get: (key: string) => (memoryStore.has(key) ? JSON.parse(memoryStore.get(key) as string) : null),
+      remove: (key: string) => memoryStore.delete(key)
+    }
+  })
+  const mem = (args: Record<string, unknown>) => tools.executeTool('memory', args)
+
+  result = await mem({ action: 'list' })
+  assert(result.ok && result.text.includes('没有存过'), `空记忆应给提示：${result.text}`)
+  result = await mem({ action: 'save', content: '' })
+  assert(!result.ok && result.text.includes('没有给出'), `空内容应被拒：${result.text}`)
+  result = await mem({ action: 'save', content: '用户在做 ToolZen 桌面端' })
+  assert(result.ok && result.text.includes('已记住'), `保存应成功：${result.text}`)
+  result = await mem({ action: 'save', content: '用户在做 ToolZen 桌面端' })
+  assert(result.ok && result.text.includes('已经记过了'), `重复内容不该再存一条：${result.text}`)
+  result = await mem({ action: 'save', content: '第二条记忆' })
+  assert(result.ok && result.text.includes('共 2 条'), `第二条应存进去：${result.text}`)
+  result = await mem({ action: 'list' })
+  assert(result.ok && result.text.includes('共 2 条记忆'), `清单条数不对：${result.text}`)
+  result = await mem({ action: 'recall', keyword: 'ToolZen' })
+  assert(result.ok && result.text.includes('找到 1 条'), `按关键词召回不对：${result.text}`)
+  result = await mem({ action: 'recall', keyword: '不存在的东西' })
+  assert(result.ok && result.text.includes('没有和'), `没命中时应给提示：${result.text}`)
+  result = await mem({ action: 'recall' })
+  assert(!result.ok && result.text.includes('需要给出 keyword'), `缺 keyword 应被拒：${result.text}`)
+  result = await mem({ action: 'forget', keyword: 'ToolZen' })
+  assert(result.ok && result.text.includes('删掉了 1 条'), `删除条数不对：${result.text}`)
+  result = await mem({ action: 'forget', keyword: '不存在的东西' })
+  assert(result.ok && result.text.includes('什么都没删'), `没命中时应如实说：${result.text}`)
+  result = await mem({ action: 'nope' })
+  assert(!result.ok && result.text.includes('不支持的 action'), `未知 action 应被拒：${result.text}`)
+  result = await mem({ action: 'save', content: 'x'.repeat(5000) })
+  assert(!result.ok && result.text.includes('太长'), `超长内容应被拒：${result.text}`)
+  pass('memory：存 / 去重 / 列 / 召回 / 忘 / 缺参 / 超长')
+
+  // 记忆也要在「不能写」的环境里给出可读的提示，而不是抛异常
+  storage.initStorage({})
+  result = await mem({ action: 'save', content: '写不进去的一条' })
+  // Node 里没有 localStorage，canPersist 应当为假；但若运行环境恰好有，就跳过这条断言。
+  if (!result.ok) assert(result.text.includes('存不了'), `不可写时应给提示：${result.text}`)
+  pass('memory：不可写环境收敛成一句提示')
 
   // HTML 抽取
   const text = tools.htmlToText(SAMPLE_HTML)
@@ -160,8 +194,10 @@ async function run(): Promise<void> {
 
   // 界面摘要
   assert(tools.describeToolCall('fetch_url', { url: 'https://a.b' }) === 'https://a.b', 'fetch_url 摘要不对')
-  assert(tools.describeToolCall('calculate', { expression: '1+1' }) === '1+1', 'calculate 摘要不对')
-  assert(tools.describeToolCall('read_clipboard', {}) === '系统剪贴板', 'read_clipboard 摘要不对')
+  assert(tools.describeToolCall('web_search', { query: '天气' }) === '天气', 'web_search 摘要不对')
+  assert(tools.describeToolCall('read_document', { path: 'C:\\a.pdf' }) === 'C:\\a.pdf', 'read_document 摘要不对')
+  assert(tools.describeToolCall('memory', { action: 'save', content: '记住了' }) === 'save · 记住了', 'memory 摘要不对')
+  assert(tools.describeToolCall('memory', { action: 'list' }) === 'list', 'memory 只给 action 时摘要不对')
   assert(tools.toolLabel('fetch_url') === '读取网址', '工具显示名不对')
   assert(tools.toolLabel('nope') === 'nope', '未知工具应回原名')
   pass('工具摘要与显示名')
@@ -222,14 +258,6 @@ async function run(): Promise<void> {
   assert(!result.ok && result.text.includes('抓取失败'), `网络异常应回报：${result.text}`)
   pass('fetch_url：网络异常收敛成一句回报')
 
-  result = await tools.executeTool('read_clipboard', {}, { api: { readClipboardText: async () => '复制的内容' } })
-  assert(result.ok && result.text === '复制的内容', `剪贴板内容不对：${result.text}`)
-  result = await tools.executeTool('read_clipboard', {}, { api: { readClipboardText: async () => '   ' } })
-  assert(!result.ok && result.text.includes('没有文本内容'), `空剪贴板应给提示：${result.text}`)
-  result = await tools.executeTool('read_clipboard', {}, {})
-  assert(!result.ok && result.text.includes('读不到'), `没有宿主桥应给提示：${result.text}`)
-  pass('read_clipboard：有内容 / 空 / 无宿主桥')
-
   result = await tools.executeTool('nope', {})
   assert(!result.ok && result.text.includes('没有名为'), `未知工具应回报：${result.text}`)
   pass('未知工具不抛异常，回报一句话')
@@ -276,11 +304,11 @@ async function run(): Promise<void> {
     modelId: 'gpt-x',
     systemPrompt: '',
     messages: [{ role: 'user', content: '你好' }],
-    tools: tools.buildToolSchema(['calculate']),
+    tools: tools.buildToolSchema(['fetch_url']),
     onDelta: () => {}
   })
   assert(Array.isArray(seenBody.tools) && seenBody.tools.length === 1, 'tools 没进请求体')
-  assert(seenBody.tools[0].function.name === 'calculate', '进请求体的工具不对')
+  assert(seenBody.tools[0].function.name === 'fetch_url', '进请求体的工具不对')
   assert(seenBody.stream === true, 'stream 应为 true')
   pass('OpenAI 兼容：工具清单进请求体')
 
@@ -352,8 +380,8 @@ async function run(): Promise<void> {
   // 多个并行调用要按 index 分开
   assembled = null
   providers.setHostFetch(async () => sse([
-    'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c0","function":{"name":"get_current_time","arguments":"{}"}}]}}]}',
-    'data: {"choices":[{"delta":{"tool_calls":[{"index":1,"id":"c1","function":{"name":"calculate","arguments":"{\\"expression\\":\\"1+1\\"}"}}]}}]}',
+    'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c0","function":{"name":"web_search","arguments":"{}"}}]}}]}',
+    'data: {"choices":[{"delta":{"tool_calls":[{"index":1,"id":"c1","function":{"name":"fetch_url","arguments":"{\\"url\\":\\"https://a.b\\"}"}}]}}]}',
     'data: [DONE]'
   ]))
   await providers.streamChat({
@@ -361,14 +389,14 @@ async function run(): Promise<void> {
     modelId: 'gpt-x',
     systemPrompt: '',
     messages: [{ role: 'user', content: '两个都要' }],
-    tools: tools.buildToolSchema(['get_current_time', 'calculate']),
+    tools: tools.buildToolSchema(['web_search', 'fetch_url']),
     onDelta: () => {},
     onToolCalls: (calls: any) => {
       assembled = calls
     }
   })
   assert(assembled && assembled.length === 2, `应拼出 2 个调用：${JSON.stringify(assembled)}`)
-  assert(assembled[0].name === 'get_current_time' && assembled[1].name === 'calculate', '两个调用的顺序或名字不对')
+  assert(assembled[0].name === 'web_search' && assembled[1].name === 'fetch_url', '两个调用的顺序或名字不对')
   pass('OpenAI 兼容：并行工具调用按 index 分开')
 
   // 没有工具调用时不回调
@@ -422,9 +450,9 @@ async function run(): Promise<void> {
   // Anthropic 的 input_json_delta 分片拼装
   assembled = null
   providers.setHostFetch(async () => sse([
-    'data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"tu_9","name":"calculate"}}',
-    'data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\\"expression\\":"}}',
-    'data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"\\"2*21\\"}"}}',
+    'data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"tu_9","name":"fetch_url"}}',
+    'data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\\"url\\":"}}',
+    'data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"\\"https://a.b/x\\"}"}}',
     'data: {"type":"message_delta","delta":{"stop_reason":"tool_use"}}',
     'data: {"type":"message_stop"}'
   ]))
@@ -433,16 +461,16 @@ async function run(): Promise<void> {
     modelId: 'claude-x',
     systemPrompt: '',
     messages: [{ role: 'user', content: '算一下' }],
-    tools: tools.buildToolSchema(['calculate']),
+    tools: tools.buildToolSchema(['fetch_url']),
     onDelta: () => {},
     onToolCalls: (calls: any) => {
       assembled = calls
     }
   })
   assert(assembled && assembled.length === 1, `Anthropic 应拼出 1 个调用：${JSON.stringify(assembled)}`)
-  assert(assembled[0].id === 'tu_9' && assembled[0].name === 'calculate', 'Anthropic 调用名/id 不对')
+  assert(assembled[0].id === 'tu_9' && assembled[0].name === 'fetch_url', 'Anthropic 调用名/id 不对')
   assert(
-    JSON.stringify(tools.parseToolArguments(assembled[0].arguments)) === '{"expression":"2*21"}',
+    JSON.stringify(tools.parseToolArguments(assembled[0].arguments)) === '{"url":"https://a.b/x"}',
     `Anthropic 参数分片拼装不对：${assembled[0].arguments}`
   )
   pass('Anthropic：input_json_delta 分片拼装')
@@ -476,19 +504,19 @@ async function run(): Promise<void> {
   pass('Gemini：functionDeclarations + functionCall/functionResponse')
 
   assembled = null
-  providers.setHostFetch(async () => sse(['data: {"candidates":[{"content":{"parts":[{"functionCall":{"name":"get_current_time","args":{}}}]}}]}']))
+  providers.setHostFetch(async () => sse(['data: {"candidates":[{"content":{"parts":[{"functionCall":{"name":"web_search","args":{}}}]}}]}']))
   await providers.streamChat({
     provider: geminiProvider(),
     modelId: 'gemini-x',
     systemPrompt: '',
     messages: [{ role: 'user', content: '几点' }],
-    tools: tools.buildToolSchema(['get_current_time']),
+    tools: tools.buildToolSchema(['web_search']),
     onDelta: () => {},
     onToolCalls: (calls: any) => {
       assembled = calls
     }
   })
-  assert(assembled && assembled.length === 1 && assembled[0].name === 'get_current_time', `Gemini 调用没解析出来：${JSON.stringify(assembled)}`)
+  assert(assembled && assembled.length === 1 && assembled[0].name === 'web_search', `Gemini 调用没解析出来：${JSON.stringify(assembled)}`)
   pass('Gemini：functionCall 解析')
 
   // ---------------- 4. 服务端收窄规则 ----------------

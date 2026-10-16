@@ -387,6 +387,9 @@ const MEASURE_SENT_SCRIPT = `(() => {
     attachmentsVisible: Boolean(document.querySelector('.plugin-composer__files')),
     generating: Boolean(document.querySelector('.plugin-send--stop')),
     sendQueueButton: Boolean(document.querySelector('.plugin-send:not(.plugin-send--stop)')),
+    // 「生成中且有草稿」——此刻那个按钮位换成了排队发送键。
+    // 单看 stop 键判断不了这件事：打字之后 stop 键就不在了，而生成其实还在继续。
+    queueMode: Boolean(document.querySelector('.plugin-send--queue')),
     sendDisabled: (document.querySelector('.plugin-send:not(.plugin-send--stop)') || { disabled: null }).disabled,
     hasSentBubble: text.includes(${JSON.stringify(DRAFT_TEXT)}),
     hasAttachmentName: text.includes(${JSON.stringify(ATTACH_TEXT_NAME)}),
@@ -542,7 +545,10 @@ async function run() {
     console.log('发送后（回复进行中）：', JSON.stringify(during))
     assert(during.requests === 1, '请求没发出去，requests=' + during.requests)
     assert(during.generating, '这一帧已经不是「回复进行中」了，量不到要验的时机')
-    assert(during.sendQueueButton, '生成中也要留着发送键，否则没法排队')
+    // 一个按钮位按状态换角色：生成中且输入框空着时它是「停止」，打字之后才变成排队的发送键。
+    // 并排摆两个键会让人犹豫点哪个，而这两个动作本就互斥（见 ChatView 里那段注释）。
+    // 所以这里断言的是「此刻是停止、不是发送」，排队那条路在下一步（打完字再发）验。
+    assert(!during.sendQueueButton, '输入框空着时不该摆出发送键，实际两个键同时在')
     assert(during.draft === '', '回复还没结束，输入框就应当已经清空，实际还是 ' + JSON.stringify(during.draft))
     assert(during.chips === 0 && !during.attachmentsVisible, '回复还没结束，附件就应当已经清空，实际还剩 ' + during.chips + ' 个')
     assert(during.hasSentBubble, '正文没有进会话：会话里找不到刚发的内容')
@@ -557,7 +563,9 @@ async function run() {
       // 按钮的禁用态是 canSend 算出来的，要等 Vue 重渲染之后再读。
       await settle(250)
       const ready = await window.webContents.executeJavaScript(MEASURE_SENT_SCRIPT)
-      assert(ready.generating, '这一帧应当仍在生成中，才谈得上排队')
+      // 判据是「按钮位已换成排队发送键」——那正是「生成中且有草稿」这个状态本身。
+      // 不能拿 stop 键判：打完字它就被换下去了，而生成其实还在继续。
+      assert(ready.queueMode, '这一帧应当仍在生成中且有草稿（按钮应当处于排队态）')
       assert(!ready.sendDisabled, '生成中仍然要能提交（排队），发送键不该被禁用')
       const clicked = await window.webContents.executeJavaScript(SEND_SCRIPT)
       assert(clicked.ok, '排队没点上：' + (clicked.reason || ''))

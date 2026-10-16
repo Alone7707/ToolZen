@@ -26,14 +26,14 @@ const shotDir = resolve(process.cwd(), 'data', 'ui-shots')
 app.setPath('userData', mkdtempSync(resolve(tmpdir(), 'toolzen-smoke-ai-tools-')))
 
 /** 用户提问的正文。 */
-const ASK_TEXT = '帮我算一下 (1+2.5)*3^2'
+const ASK_TEXT = '帮我记住：这个项目用 pnpm 而不是 npm'
 /** 模型要求调用的工具与参数。 */
-const TOOL_NAME = 'calculate'
-const TOOL_ARGS = { expression: '(1+2.5)*3^2' }
-/** 工具算出来的结果（计算器真的会算成这个）。 */
-const TOOL_RESULT = '31.5'
+const TOOL_NAME = 'memory'
+const TOOL_ARGS = { action: 'save', content: '这个项目用 pnpm 而不是 npm' }
+/** 工具返回的结果（memory 存成功后回的那一句）。 */
+const TOOL_RESULT = '已记住(共 1 条)'
 /** 模型拿到结果之后的最终回答。 */
-const FINAL_TEXT = '结果是 31.5'
+const FINAL_TEXT = '好的，已经记住了'
 
 function assert(condition, message) {
   if (!condition) throw new Error(message)
@@ -107,11 +107,12 @@ function buildSetupScript() {
  * 这样顺带验到了分片拼装这条真实路径。
  */
 function buildAiBridgeScript() {
-  // 第一轮：要求调用 calculate，参数故意拆成两片推。
+  // 第一轮：要求调用 memory，参数故意拆成三片推。
   const toolRound = [
     'data: ' + JSON.stringify({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'call_smoke_1', type: 'function', function: { name: TOOL_NAME, arguments: '' } }] } }] }),
-    'data: ' + JSON.stringify({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: '{"expression":' } }] } }] }),
-    'data: ' + JSON.stringify({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: '"(1+2.5)*3^2"}' } }] } }] }),
+    'data: ' + JSON.stringify({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: '{"action":"save",' } }] } }] }),
+    'data: ' + JSON.stringify({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: '"content":"这个项目用 pnpm' } }] } }] }),
+    'data: ' + JSON.stringify({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: ' 而不是 npm"}' } }] } }] }),
     'data: ' + JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] }),
     'data: [DONE]',
     ''
@@ -333,8 +334,8 @@ async function run() {
     const measured = await window.webContents.executeJavaScript(MEASURE_TOOL_SCRIPT)
     console.log('工具卡片：', JSON.stringify(measured))
     assert(measured.count === 1, `应当只有一张工具卡片，实际 ${measured.count} 张`)
-    assert(measured.names[0] === '计算器', `工具名不对：${measured.names[0]}`)
-    assert(measured.subtitles[0] === '(1+2.5)*3^2', `参数摘要不对：${measured.subtitles[0]}`)
+    assert(measured.names[0] === '记忆', `工具名不对：${measured.names[0]}`)
+    assert(measured.subtitles[0] === 'save · 这个项目用 pnpm 而不是 npm', `参数摘要不对：${measured.subtitles[0]}`)
     assert(measured.ok === 1, `状态应当是已完成，实际 ${JSON.stringify(measured.states)}`)
     assert(measured.states[0].includes('已完成'), `状态文案不对：${measured.states[0]}`)
 
@@ -351,8 +352,8 @@ async function run() {
     const body = await window.webContents.executeJavaScript(READ_TOOL_BODY_SCRIPT)
     console.log('展开内容：', JSON.stringify(body))
     assert(body.ok, '读不到卡片内容：' + (body.reason || ''))
-    assert(body.args.includes('expression'), `参数里没有 expression：${body.args}`)
-    assert(body.args.includes('(1+2.5)*3^2'), `参数值不对：${body.args}`)
+    assert(body.args.includes('action'), `参数里没有 action：${body.args}`)
+    assert(body.args.includes('这个项目用 pnpm 而不是 npm'), `参数值不对：${body.args}`)
     assert(body.result.includes(TOOL_RESULT), `结果里没有算出来的值：${body.result}`)
     assert(body.resultVisible, '结果区块不可见')
     assert(body.labels.some((label) => label.includes('参数')), `缺少「参数」标签：${JSON.stringify(body.labels)}`)
@@ -376,12 +377,16 @@ async function run() {
     // ---- 6. 最终回答与「重新生成」按钮的落位 ----
     const messages = await window.webContents.executeJavaScript(MEASURE_MESSAGES_SCRIPT)
     console.log('助手消息：', JSON.stringify(messages))
-    assert(messages.assistants === 2, `一轮工具往返应当留下两条助手消息，实际 ${messages.assistants} 条`)
+    // 一轮回答只占一个气泡：数据里那一轮是「带 toolCalls 的助手消息 + 收尾回答」两条，
+    // 但界面上有意合成一个气泡（见 ChatView 里那段注释），用户看到的是「一个回答的几个阶段」。
+    assert(messages.assistants === 1, `一轮回答应当只占一个助手气泡，实际 ${messages.assistants} 个`)
     assert(
       messages.regenerateButtons === 1,
       `「重新生成」只该出现在收尾那条上，实际 ${messages.regenerateButtons} 个`
     )
-    assert(messages.texts[1].includes(FINAL_TEXT), `最终回答不对：${messages.texts[1]}`)
+    // 同一个气泡里既要看得到工具卡片，也要看得到最终回答。
+    assert(messages.texts[0].includes('记忆'), `气泡里没有工具卡片：${messages.texts[0]}`)
+    assert(messages.texts[0].includes(FINAL_TEXT), `最终回答不对：${messages.texts[0]}`)
 
     // ---- 7. 设置页：工具开关能读能写 ----
     // 切到设置页（侧栏底部那个按钮）。
@@ -409,7 +414,7 @@ async function run() {
     })()`)
     console.log('设置页工具：', JSON.stringify(toolSettings))
     assert(toolSettings.count === 4, `设置页应当列出 4 个工具，实际 ${toolSettings.count} 个`)
-    assert(toolSettings.names.join(',') === 'fetch_url,get_current_time,calculate,read_clipboard', `工具顺序不对：${toolSettings.names.join(',')}`)
+    assert(toolSettings.names.join(',') === 'fetch_url,web_search,read_document,memory', `工具顺序不对：${toolSettings.names.join(',')}`)
     assert(toolSettings.checked.every(Boolean), '默认应当全部开着')
     assert(toolSettings.status.includes('4/4 个工具'), `页头汇总不对：${toolSettings.status}`)
     await shoot(window, 'ai-chat-tool-settings')
@@ -466,7 +471,7 @@ async function run() {
     console.log('关掉工具后的请求：', JSON.stringify(lastRequest))
     assert(!lastRequest.toolNames.includes('fetch_url'), `关掉的工具不该进请求：${JSON.stringify(lastRequest.toolNames)}`)
     assert(lastRequest.toolNames.length === 3, `应当只剩 3 个工具：${JSON.stringify(lastRequest.toolNames)}`)
-    assert(lastRequest.toolNames.includes('calculate'), '没关掉的工具应当还在')
+    assert(lastRequest.toolNames.includes('memory'), '没关掉的工具应当还在')
 
     console.log('\nAI 对话内置工具界面冒烟通过')
   } finally {
