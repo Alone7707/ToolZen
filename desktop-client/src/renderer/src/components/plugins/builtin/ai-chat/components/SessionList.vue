@@ -10,12 +10,16 @@ import {
   isGenerating,
   goImage,
   goSettings,
-  imageModels
+  goVideo,
+  imageModels,
+  videoModels
 } from '../core/store'
 import { formatClock, dateGroupLabel } from '../core/util'
 
 /** 后台配过生图模型时才给生图入口。 */
 const hasImageModels = computed(() => imageModels().length > 0)
+/** 生视频同理：没配模型时点进去只会看到一句「还没有生视频模型」。 */
+const hasVideoModels = computed(() => videoModels().length > 0)
 
 defineOptions({ name: 'SessionList' })
 
@@ -246,6 +250,14 @@ function onRemove(session) {
           <path d="M21 16l-5-5-6 6-3-3-4 4" />
         </svg>
         生图
+      </button>
+      <button v-if="hasVideoModels" class="plugin-sessions__setting" @click="goVideo()">
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor"
+             stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="3" y="6" width="13" height="12" rx="2" />
+          <path d="M16 10.5l5-3v9l-5-3z" />
+        </svg>
+        生视频
       </button>
       <button class="plugin-sessions__setting" @click="goSettings()">
         <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor"

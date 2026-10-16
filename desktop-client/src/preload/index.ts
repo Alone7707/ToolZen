@@ -48,6 +48,14 @@ const api = {
   abortAiChat: (requestId: string) => invoke('ai:chat-abort', requestId),
   /** 生成图片；返回 base64 内嵌的 data URL 列表。 */
   generateAiImage: (payload: unknown) => invoke('ai:image', payload),
+  /** 提交一个生视频任务；视频是异步生成的，拿到 videoId 之后靠 pollAiVideo 轮询。 */
+  createAiVideo: (payload: unknown) => invoke('ai:video-create', payload),
+  /** 轮询生视频任务；completed 时返回里会带一个可直接播放的 contentUrl。 */
+  pollAiVideo: (payload: { videoId: string; model: string }) => invoke('ai:video-status', payload),
+  /** 上传参考图，换回上游能公开取到的地址。 */
+  uploadAiVideoMedia: (payload: { dataUrl: string }) => invoke('ai:video-media-upload', payload),
+  /** 把成品视频另存到本地。 */
+  saveAiVideo: (payload: { contentUrl: string; suggestedName?: string }) => invoke('ai:video-save', payload),
   /** 把生成的图片保存到本地文件；用户取消返回 false。 */
   saveAiImage: (payload: unknown) => invoke('ai:image-save', payload),
   /** 读回一张已落盘的生成图（data URL）；文件不在了返回空串。 */

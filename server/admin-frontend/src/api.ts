@@ -698,8 +698,8 @@ export async function fetchAiChatUsage(date?: string): Promise<AiChatUsageSnapsh
 export type AiChatProviderModel = {
   id: string
   label: string
-  /** 用途：对话（默认）还是生图。 */
-  kind?: 'chat' | 'image'
+  /** 用途：对话（默认）、生图还是生视频。三者在插件里是三个不同的入口。 */
+  kind?: 'chat' | 'image' | 'video'
   /** 这个模型每天免费几次：不填跟随全局，-1 不限量，>=0 是具体次数。 */
   dailyLimit?: number
 }
@@ -781,7 +781,7 @@ export type AiChatUserModelLimit = {
   providerEnabled: boolean
   modelId: string
   label: string
-  kind: 'chat' | 'image'
+  kind: 'chat' | 'image' | 'video'
   /** 模型那一层的次数（模型没单独设就是全局那个默认值）。-1 不限量。 */
   modelLimit: number
   /** 不单独设时会落到多少（模型层与账号层取更严的）。-1 不限量。 */

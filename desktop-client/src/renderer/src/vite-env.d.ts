@@ -662,6 +662,40 @@ type PluginAiModel = {
   vision?: boolean
 }
 
+/** 提交生视频任务时的参数。 */
+type AiVideoCreatePayload = {
+  /** 复合模型标识 `p{服务商ID}:{上游模型名}`。 */
+  model: string
+  prompt: string
+  /** 生成模式：纯文本、首尾帧、参考素材。 */
+  mode: 'text' | 'keyframe' | 'reference'
+  /** 时长（秒，4–12）；不传由服务端取默认值。 */
+  seconds?: number
+  /** 画幅，如 16:9；不传由服务端取默认值。 */
+  aspectRatio?: string
+  /** 首尾帧模式下至少给一个。 */
+  firstFrame?: string
+  lastFrame?: string
+  /** 参考模式下的参考图（最多 5 张，超出会被服务端拒掉）。 */
+  images?: string[]
+  /** 参考模式下的参考音频（最多 3 段）。 */
+  audios?: string[]
+}
+
+/** 生视频任务的状态视图。**不含上游地址**：成品通过本服务器的代理地址播放。 */
+type AiVideoTaskView = {
+  videoId: string
+  status: 'pending' | 'processing' | 'completed' | 'failed'
+  /** 0–100。 */
+  progress: number
+  seconds: string
+  size: string
+  /** 只在 completed 时给：可直接喂给 `<video src>` 的绝对地址。 */
+  contentUrl: string
+  /** 只在 failed 时给。 */
+  error: string
+}
+
 /** 注册工具时给的参数 schema。 */
 type PluginToolParameter = {
   type: 'string' | 'number' | 'boolean' | 'integer' | 'array' | 'object'
@@ -1161,6 +1195,14 @@ type ToolZenApi = {
   abortAiChat: (requestId: string) => Promise<boolean>
   /** 生成图片；dataUrl 用于立即显示，fileUrl 是已落盘的本地路径（历史记录靠它）。 */
   generateAiImage: (payload: { model: string; prompt: string; size?: string }) => Promise<{ images: { dataUrl: string; fileUrl: string }[] }>
+  /** 提交一个生视频任务；视频是异步生成的，拿到 videoId 之后靠 pollAiVideo 轮询。 */
+  createAiVideo: (payload: AiVideoCreatePayload) => Promise<{ videoId: string; status: string; seconds: string; size: string }>
+  /** 轮询生视频任务；completed 时返回里带一个可直接播放的 contentUrl（本服务器的代理地址）。 */
+  pollAiVideo: (payload: { videoId: string; model: string }) => Promise<AiVideoTaskView>
+  /** 上传参考图，换回上游能公开取到的地址。 */
+  uploadAiVideoMedia: (payload: { dataUrl: string }) => Promise<{ url: string }>
+  /** 把成品视频另存到本地；用户取消返回 false。 */
+  saveAiVideo: (payload: { contentUrl: string; suggestedName?: string }) => Promise<boolean>
   /** 把生成的图片保存到本地文件；用户取消返回 false。 */
   saveAiImage: (payload: { dataUrl: string; suggestedName?: string }) => Promise<boolean>
   /** 读回一张已落盘的生成图（data URL）；文件不在了返回空串。 */

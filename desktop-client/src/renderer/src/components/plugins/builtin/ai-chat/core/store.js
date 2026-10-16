@@ -225,7 +225,9 @@ function applyPlatformProvider() {
       models: state.platform.models.map((item) => ({
         id: item.id,
         label: item.label || item.id,
-        kind: item.kind === 'image' ? 'image' : 'chat'
+        // 三种用途都要原样带过来：写成二选一会把生视频模型当成对话模型，
+        // 结果就是它在会话的模型下拉里冒出来，选中后上游报一句看不懂的错。
+        kind: item.kind === 'image' ? 'image' : item.kind === 'video' ? 'video' : 'chat'
       }))
     },
     ...others
@@ -325,8 +327,8 @@ export function activeModelOf(session) {
   let model = provider.models.find((m) => m.id === session.modelId)
   if (!model) {
     // 选中的模型没了（后台下架、或刚点了刷新）：换一个还在的。
-    // 生图模型不算数——拿它开会话，上游一定报错，和 pickModelId 保持同一套口径。
-    model = provider.models.filter((item) => item.kind !== 'image')[0] || null
+    // 生图与生视频模型都不算数——拿它们开会话，上游一定报错，和 pickModelId 保持同一套口径。
+    model = provider.models.filter(isChatModel)[0] || null
     session.modelId = model ? model.id : null
   }
   return { provider, model }
@@ -402,14 +404,14 @@ function pickProviderId() {
  *   2. 后台给平台服务商设的默认模型（服务端算好放在 state.platform.defaultModel 里）；
  *   3. 第一个对话模型。
  *
- * 生图模型一律排除：它走的是另一条上游路径，拿去当会话模型一开口就报错。服务端算默认模型时
- * 也是这么滤的，客户端这份清单里两者是混在一起的，不能直接取第一个。
+ * 生图与生视频模型一律排除：两者走的都是另一条上游路径，拿去当会话模型一开口就报错。
+ * 服务端算默认模型时也是这么滤的，客户端这份清单里各类是混在一起的，不能直接取第一个。
  * 自建服务商的模型没有 kind，会被全部保留。
  */
 function pickModelId(providerId) {
   const provider = providerById(providerId)
   if (!provider) return null
-  const chatModels = provider.models.filter((item) => item.kind !== 'image')
+  const chatModels = provider.models.filter(isChatModel)
   // 这个服务商名下能用来对话的模型。
   if (!chatModels.length) return null
   const last = state.settings.lastModel
@@ -596,6 +598,21 @@ export function goChat() {
 /** 切到生图面板。 */
 export function goImage() {
   state.view = 'image'
+}
+
+/** 切到生视频面板。 */
+export function goVideo() {
+  state.view = 'video'
+}
+
+/** 平台配置里的生视频模型；没有就返回空数组，界面据此决定要不要给入口。 */
+export function videoModels() {
+  return state.platform.models.filter((item) => item.kind === 'video')
+}
+
+/** 能用来对话的模型：生图与生视频都不是对话模型，两者都要排掉。 */
+function isChatModel(item) {
+  return item.kind !== 'image' && item.kind !== 'video'
 }
 
 /** 平台配置里的生图模型；没有就返回空数组，界面据此决定要不要给入口。 */

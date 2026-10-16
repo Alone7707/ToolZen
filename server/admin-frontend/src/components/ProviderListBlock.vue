@@ -53,7 +53,7 @@ const MODEL_COLUMNS = [
   // 模型 ID 不给固定宽度：让它按内容自适应，显示名与勾选框才能对齐。
   { title: '模型 ID', key: 'id', dataIndex: 'id' },
   { title: '显示名', key: 'label', width: 200 },
-  { title: '生图', key: 'kind', width: 76 },
+  { title: '用途', key: 'kind', width: 108 },
   { title: '每日次数', key: 'limit', width: 132 },
   { title: '', key: 'actions', width: 72 }
 ]
@@ -75,12 +75,12 @@ function toDraft(item: AiChatProviderView): ProviderDraft {
     apiKeysText: (Array.isArray(item.apiKeys) ? item.apiKeys : []).join('\n'),
     hasKey: item.hasKey,
     keyCount: Number(item.keyCount || 0),
-    // kind 一定要带上：漏了它，勾过的「生图」在保存后重新拉取时会被抹回对话模型，
+    // kind 一定要带上：漏了它，勾过的「生图 / 生视频」在保存后重新拉取时会被抹回对话模型，
     // 看起来就像勾选没生效。
     models: item.models.map((model) => ({
       id: model.id,
       label: model.label,
-      kind: model.kind === 'image' ? ('image' as const) : ('chat' as const),
+      kind: model.kind === 'image' ? ('image' as const) : model.kind === 'video' ? ('video' as const) : ('chat' as const),
       ...(typeof model.dailyLimit === 'number' ? { dailyLimit: model.dailyLimit } : {})
     })),
     enabled: item.enabled,
@@ -236,11 +236,15 @@ function addModel(draft: ProviderDraft, id: string): void {
   draft.models = [...draft.models, { id: clean, label: clean, kind: 'chat' }]
 }
 
-/** 切换模型的用途。生图模型在插件里走另一个入口，不参与对话。 */
-function toggleImage(draft: ProviderDraft, id: string): void {
-  draft.models = draft.models.map((model) =>
-    model.id === id ? { ...model, kind: model.kind === 'image' ? 'chat' : 'image' } : model
-  )
+/**
+ * 改模型的用途。
+ *
+ * 三种用途对应插件里三个不同的入口（对话 / 生图 / 生视频），所以是单选而不是勾选：
+ * 勾选只能表达「是/不是生图」，加进生视频之后就没法表达「既不是生图也不是生视频」与
+ * 「是生视频」的区别了。
+ */
+function setModelKind(draft: ProviderDraft, id: string, kind: 'chat' | 'image' | 'video'): void {
+  draft.models = draft.models.map((model) => (model.id === id ? { ...model, kind } : model))
 }
 
 /** 改模型的每日次数；清空即跟随全局配置（删掉字段而不是记成 0，0 是「一次都不给」）。 */
@@ -374,13 +378,17 @@ onMounted(load)
               />
             </template>
             <template v-else-if="column.key === 'kind'">
-              <a-checkbox
-                :checked="record.kind === 'image'"
+              <a-select
+                :value="record.kind"
                 :disabled="!canManage"
-                @change="toggleImage(draft, record.id)"
+                size="small"
+                class="model-kind-select"
+                @change="(value: unknown) => setModelKind(draft, record.id, value as 'chat' | 'image' | 'video')"
               >
-                生图
-              </a-checkbox>
+                <a-select-option value="chat">对话</a-select-option>
+                <a-select-option value="image">生图</a-select-option>
+                <a-select-option value="video">生视频</a-select-option>
+              </a-select>
             </template>
             <template v-else-if="column.key === 'limit'">
               <a-input-number

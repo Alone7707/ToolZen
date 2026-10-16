@@ -15228,6 +15228,91 @@ function registerIpc(): void {
     writeFileSync(result.filePath, Buffer.from(matched[2], 'base64'))
     return true
   })
+  /**
+   * 提交一个生视频任务，立刻返回任务标识。
+   *
+   * 与生图不同：视频是异步的，这一步只把任务放进上游队列就回来，
+   * 真正的等待在 ai:video-status 的轮询里（见下面的 handler 与 ai-video.ts 的注释）。
+   */
+  ipcMain.handle('ai:video-create', async (_event, payload: unknown): Promise<{ videoId: string; status: string; seconds: string; size: string }> => {
+    const data = readData()
+    // 当前应用数据。
+    if (data.currentUserId == null || !data.settings.serverToken) throw new Error('请先登录账号')
+    let response = await postSignedAiChat('/api/user/ai-chat/videos', payload, AbortSignal.timeout(2 * 60 * 1000))
+    // 票据可能已过期，换一张重试一次。
+    if (response.status === 401) {
+      await fetchAiChatPlatformConfig()
+      response = await postSignedAiChat('/api/user/ai-chat/videos', payload, AbortSignal.timeout(2 * 60 * 1000))
+    }
+    const text = await response.text()
+    // 服务端响应正文。
+    if (!response.ok) throw new Error(describeAiChatError(response.status, text))
+    return JSON.parse(text).data
+  })
+  /**
+   * 轮询一个生视频任务。
+   *
+   * 把服务端给的相对内容地址补成绝对地址再交给渲染层：`<video src>` 需要一个能直接播的 URL，
+   * 而服务端不知道自己是挂在哪个域名后面的（反代、局域网地址都可能），只有客户端知道自己连的是谁。
+   */
+  ipcMain.handle('ai:video-status', async (_event, payload: { videoId?: string; model?: string }): Promise<unknown> => {
+    const data = readData()
+    // 当前应用数据。
+    if (data.currentUserId == null || !data.settings.serverToken) throw new Error('请先登录账号')
+    const videoId = String(payload?.videoId || '')
+    // 任务标识。
+    if (!videoId) throw new Error('缺少任务标识')
+    const body = { model: String(payload?.model || '') }
+    // 轮询请求体：模型是拼上游查询地址用的，服务端要它。
+    const path = `/api/user/ai-chat/videos/${encodeURIComponent(videoId)}`
+    let response = await postSignedAiChat(path, body, AbortSignal.timeout(60 * 1000))
+    if (response.status === 401) {
+      await fetchAiChatPlatformConfig()
+      response = await postSignedAiChat(path, body, AbortSignal.timeout(60 * 1000))
+    }
+    const text = await response.text()
+    // 服务端响应正文。
+    if (!response.ok) throw new Error(describeAiChatError(response.status, text))
+    const view = JSON.parse(text).data as { contentUrl?: string }
+    // 服务端给的任务视图。
+    if (view?.contentUrl && view.contentUrl.startsWith('/')) {
+      const baseUrl = (data.settings.apiBaseUrl || defaultSettings.apiBaseUrl).replace(/\/+$/, '')
+      // 规范化后的服务端地址。
+      view.contentUrl = baseUrl + view.contentUrl
+    }
+    return view
+  })
+  /** 上传一张参考图，换回上游能公开取到的地址（URL 由服务端按自己的公开地址拼）。 */
+  ipcMain.handle('ai:video-media-upload', async (_event, payload: { dataUrl?: string }): Promise<{ url: string }> => {
+    const data = readData()
+    // 当前应用数据。
+    if (data.currentUserId == null || !data.settings.serverToken) throw new Error('请先登录账号')
+    return await requestServer<{ url: string }>(data.settings, '/api/user/ai-chat/video-media', {
+      method: 'POST',
+      body: JSON.stringify({ dataUrl: String(payload?.dataUrl || '') })
+    })
+  })
+  /**
+   * 把成品视频另存到本地。
+   *
+   * 内容要从代理地址取回来再落盘：客户端手里只有本服务器的代理地址（上游直链不下发），
+   * 所以这里不能像图片那样直接把 dataUrl 写文件了事。
+   */
+  ipcMain.handle('ai:video-save', async (_event, payload: { contentUrl?: string; suggestedName?: string }): Promise<boolean> => {
+    const contentUrl = String(payload?.contentUrl || '')
+    // 代理地址。
+    if (!contentUrl) return false
+    const result = await dialog.showSaveDialog({
+      defaultPath: payload.suggestedName || `ai-video-${Date.now()}.mp4`,
+      filters: [{ name: '视频', extensions: ['mp4'] }]
+    })
+    if (result.canceled || !result.filePath) return false
+    // 下载与写盘都放在对话框之后：用户取消时不该白拉一遍几十兆的视频。
+    const response = await fetch(contentUrl, { signal: AbortSignal.timeout(5 * 60 * 1000) })
+    if (!response.ok) throw new Error(describeAiChatError(response.status, await response.text().catch(() => '')))
+    writeFileSync(result.filePath, Buffer.from(await response.arrayBuffer()))
+    return true
+  })
   ipcMain.handle('avatar:upload', async (_event, payload: { dataBase64: string; mimeType?: string; fileName?: string }) => {
     const result = await uploadImageToImageBed({ ...payload, scene: 'avatar' })
     // 图床上传结果。

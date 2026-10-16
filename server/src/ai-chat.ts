@@ -157,7 +157,18 @@ export function currentUsageDate(): string {
 }
 
 /** 模型的用途。 */
-export type AiChatModelKind = 'chat' | 'image'
+export type AiChatModelKind = 'chat' | 'image' | 'video'
+
+/**
+ * 把存下来的 kind 收敛成合法取值。
+ *
+ * 认不出来的（含老数据里压根没有这个字段的）一律当对话模型——这是唯一「怎么都不至于出错」
+ * 的兜底：当成生图或生视频会让用户选中它之后报一句莫名其妙的上游错。
+ */
+function normalizeModelKind(raw: unknown): AiChatModelKind {
+  const value = String(raw ?? '').trim()
+  return value === 'image' || value === 'video' ? value : 'chat'
+}
 
 /** 模型清单里的一项。 */
 export type AiChatModelOption = {
@@ -410,13 +421,13 @@ function parseStoredModels(raw: unknown): AiChatModelOption[] {
       const label = String((item as { label?: unknown }).label || '').trim()
       // 显示名。
       const kind = String((item as { kind?: unknown }).kind || '').trim()
-      // 用途；老数据没有这个字段，一律按对话模型算。
+      // 用途；老数据没有这个字段，一律按对话模型算（见 normalizeModelKind）。
       const limit = Number((item as { dailyLimit?: unknown }).dailyLimit)
       // 这个模型自己的每日次数；非数字表示没设过。
       return {
         id,
         label: label || id,
-        kind: kind === 'image' ? ('image' as const) : ('chat' as const),
+        kind: normalizeModelKind(kind),
         ...(Number.isFinite(limit) ? { dailyLimit: Math.trunc(limit) } : {})
       }
     })
@@ -424,7 +435,7 @@ function parseStoredModels(raw: unknown): AiChatModelOption[] {
 }
 
 /** 读出服务商；onlyEnabled 为真时只回启用的那些。 */
-async function readProviders(db: DbClient, onlyEnabled = false): Promise<AiChatProvider[]> {
+export async function readProviders(db: DbClient, onlyEnabled = false): Promise<AiChatProvider[]> {
   const rows = await db.query<AiChatProviderRow>(
     `SELECT id, name, base_url, api_key, api_keys, models, enabled, sort_order
        FROM ai_chat_providers
@@ -459,7 +470,7 @@ function publicModelId(providerId: number, modelId: string): string {
 }
 
 /** 从对外 ID 里解析出服务商与模型；格式不对返回 null。 */
-function parsePublicModelId(value: string): { providerId: number; modelId: string } | null {
+export function parsePublicModelId(value: string): { providerId: number; modelId: string } | null {
   const matched = /^p(\d+):(.+)$/.exec(String(value || '').trim())
   // 形如 p3:deepseek-chat 的标识。
   if (!matched) return null
@@ -696,7 +707,7 @@ function effectiveLimit(override: number | null, accountLimit: number | null, mo
 }
 
 /** 算出这个账号今天在这个模型上能用几次；三层的取舍见 effectiveLimit。 */
-async function resolveDailyLimit(
+export async function resolveDailyLimit(
   db: DbClient,
   userId: number,
   providerId: number,
@@ -721,7 +732,7 @@ async function resolveDailyLimit(
  * 是因为后者在并发下会让多个请求同时看到「还剩 1 次」而一起放行。
  * limit 为负数表示这个账号在这个模型上不限量：照常计数（后台要看得到用量），但不设上限。
  */
-async function reserveUsage(
+export async function reserveUsage(
   db: DbClient,
   userId: number,
   date: string,
@@ -751,7 +762,7 @@ async function reserveUsage(
 }
 
 /** 上游调用失败时把占用的额度退回去，避免用户为一次失败请求买单。 */
-async function releaseUsage(db: DbClient, userId: number, date: string, providerId: number, modelId: string): Promise<void> {
+export async function releaseUsage(db: DbClient, userId: number, date: string, providerId: number, modelId: string): Promise<void> {
   await db.exec(
     'UPDATE ai_chat_usage SET count = CASE WHEN count > 0 THEN count - 1 ELSE 0 END WHERE user_id = ? AND usage_date = ? AND provider_id = ? AND model_id = ?',
     [userId, date, providerId, modelId]

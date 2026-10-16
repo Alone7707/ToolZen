@@ -307,6 +307,9 @@ function makePreviewUser(payload: { username: string; nickname?: string; email?:
 const previewTranslateChunkListeners: Array<(payload: { requestId: string; chunk: string }) => void> = []
 const previewTranslateDoneListeners: Array<(payload: { requestId: string; aborted: boolean }) => void> = []
 
+/** 预览模式下生视频的假进度，每轮轮询推进一截。 */
+let previewVideoProgress = 0
+
 /**
  * Build browser preview API compatible with preload API.
  */
@@ -327,6 +330,31 @@ function createBrowserApi(): ToolZenApi {
     abortAiChat: async () => false,
     generateAiImage: async () => { throw new Error('浏览器预览模式不支持生图') },
     saveAiImage: async () => false,
+    /*
+     * 生视频这一组也是预览桩。
+     *
+     * 与翻译那个「真的推一段假流」不同，这里**不伪造视频**：一个能播的 mp4 没法凭空造，
+     * 给个坏地址只会让界面卡在加载失败上，比什么都不给更难看出问题。
+     * 所以照真实节奏走完「排队 → 生成中 → 完成」三态（进度条与状态文案都能验到），
+     * 只是完成时不给 contentUrl，面板那边会显示一句「预览模式不提供视频」。
+     */
+    createAiVideo: async () => ({
+      videoId: 'preview-video-task',
+      status: 'pending',
+      seconds: '5',
+      size: '720P'
+    }),
+    pollAiVideo: async () => {
+      previewVideoProgress += 34
+      // 每轮推进三分之一：三次轮询走完一轮。
+      if (previewVideoProgress >= 100) {
+        previewVideoProgress = 0
+        return { videoId: 'preview-video-task', status: 'completed', progress: 100, seconds: '5', size: '720P', contentUrl: '', error: '' }
+      }
+      return { videoId: 'preview-video-task', status: 'processing', progress: previewVideoProgress, seconds: '5', size: '720P', contentUrl: '', error: '' }
+    },
+    uploadAiVideoMedia: async () => ({ url: 'about:blank#preview-reference-image' }),
+    saveAiVideo: async () => false,
     readAiImage: async () => '',    onAiChatChunk: () => () => {},
     onAiChatDone: () => () => {},
     onAiChatError: () => () => {},

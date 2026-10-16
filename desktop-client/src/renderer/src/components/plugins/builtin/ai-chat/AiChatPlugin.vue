@@ -11,6 +11,7 @@ import { createHostNetworkFetch } from '../../../../utils/hostNetworkFetch'
 import { setToastApi } from './core/toast'
 import ChatView from './components/ChatView.vue'
 import ImagePanel from './components/ImagePanel.vue'
+import VideoPanel from './components/VideoPanel.vue'
 import SettingsView from './components/SettingsView.vue'
 
 defineOptions({ name: 'ToolZenAiChat' })
@@ -134,6 +135,7 @@ onBeforeUnmount(() => {
   <div class="plugin-ai-chat">
     <ChatView v-if="state.view === 'chat'" @detach="requestDetach" />
     <ImagePanel v-else-if="state.view === 'image'" />
+    <VideoPanel v-else-if="state.view === 'video'" />
     <SettingsView v-else />
   </div>
 </template>

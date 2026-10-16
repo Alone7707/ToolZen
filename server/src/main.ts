@@ -89,6 +89,7 @@ import { registerFeedbackRoutes } from './feedback-routes'
 import { registerClientLogRoutes } from './client-log-reports'
 import { migrateAiChatProviders, registerAiChatRoutes } from './ai-chat'
 import { registerAiTranslateRoutes } from './ai-translate'
+import { registerAiVideoRoutes } from './ai-video'
 import { registerSqliteAdminRoutes } from './sqlite-admin'
 import { buildRobotsTxt, buildSitemapXml } from './site-seo'
 import {
@@ -4547,6 +4548,13 @@ registerAiChatRoutes(app, {
 
 /** AI 翻译：与对话共用票据与插件额度，但上游地址与密钥来自自己那一组配置（见 server/src/ai-translate.ts）。 */
 registerAiTranslateRoutes(app, {
+  ok,
+  getDb,
+  getAuthenticatedUser
+})
+
+/** AI 生视频：异步任务（提交 / 轮询 / 代理转发），并托管参考图供上游公开取用（见 server/src/ai-video.ts）。 */
+registerAiVideoRoutes(app, {
   ok,
   getDb,
   getAuthenticatedUser

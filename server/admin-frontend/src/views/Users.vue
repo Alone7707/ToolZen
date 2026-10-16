@@ -1056,6 +1056,7 @@ onMounted(load)
                 <span class="model-limit-label">
                   {{ item.label }}
                   <a-tag v-if="item.kind === 'image'" class="model-limit-kind">生图</a-tag>
+                  <a-tag v-else-if="item.kind === 'video'" class="model-limit-kind">生视频</a-tag>
                   <a-tag v-if="!item.providerEnabled" color="orange" class="model-limit-kind">服务商已停用</a-tag>
                 </span>
                 <span class="model-limit-meta">{{ item.providerName }} · 今日已用 {{ item.usedToday }} 次</span>

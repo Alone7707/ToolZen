@@ -117,10 +117,10 @@ const choiceGroups = computed(() =>
       label: p.name,
       // 平台那组的模型由后台维护，可能在你开着插件的时候被增删，所以给这一组配个刷新按钮。
       refreshable: p.kind === 'platform',
-      // 生图模型不进对话的模型下拉：它们走的是另一条上游路径，选中了也只会换回一句上游报错。
-      // 生图有自己的入口，那里单独列。
+      // 生图与生视频模型都不进对话的模型下拉：它们走的是另一条上游路径，选中了也只会换回一句上游报错。
+      // 两者各有自己的入口，那里单独列。
       options: p.models
-        .filter((m) => m.kind !== 'image')
+        .filter((m) => m.kind !== 'image' && m.kind !== 'video')
         .map((m) => ({
           value: `${p.id}::${m.id}`,
           label: m.label || m.id,
@@ -249,7 +249,7 @@ const platformExhausted = computed(() => {
 /** 额度用完时还剩几个能用的平台模型，用来提示「换一个」是否有意义。 */
 const platformSpareModels = computed(() =>
   state.platform.models.filter(
-    (item) => item.kind !== 'image' && (item.unlimited || item.dailyFreeLimit < 0 || item.remaining > 0)
+    (item) => item.kind !== 'image' && item.kind !== 'video' && (item.unlimited || item.dailyFreeLimit < 0 || item.remaining > 0)
   )
 )
 
