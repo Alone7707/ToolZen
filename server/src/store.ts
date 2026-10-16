@@ -1476,6 +1476,31 @@ function getStoreCatalogSeed(): StoreCatalogItem[] {
         { name: '多服务商', description: '支持 OpenAI、Anthropic、Gemini 及各类 OpenAI 兼容网关' }
       ],
       clipboardRules: []
+    },
+    {
+      id: 'store-ai-translate',
+      name: 'AI翻译',
+      code: 'ai_translate',
+      description: '流式 AI 翻译，支持多目标语言、自动识别源语言与格式保留。模型与密钥由后台统一配置，客户端不接触。',
+      author: 'ToolZen Official',
+      version: '1.0.0',
+      category: '效率办公',
+      downloads: '内置',
+      icon: 'A文',
+      tone: 'mint',
+      tags: ['AI', '翻译', '官方'],
+      builtin: true,
+      official: true,
+      runtime: 'builtin',
+      packageHint: '随客户端内置，无需下载',
+      keywords: ['translate', '翻译', 'ai翻译', '英文翻译', '中译英', 'fy'],
+      permissions: ['clipboard:read', 'clipboard:write'],
+      features: [
+        { name: 'AI翻译', description: '流式翻译文本，保留原文的 Markdown 与占位符格式', code: 'main', cmds: ['翻译', 'fy', 'translate', 'ai翻译'] },
+        { name: '多目标语言', description: '支持简体、繁体、英、日、韩、法、德、西、俄、葡十种目标语言' },
+        { name: '自动识别源语言', description: '默认自动判断源语言，也可以手动指定' }
+      ],
+      clipboardRules: []
     }
   ]
 }

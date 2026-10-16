@@ -8,6 +8,7 @@
  */
 import { ref } from 'vue'
 import aiChatIcon from '../assets/plugin-icons/ai-chat.png'
+import aiTranslateIcon from '../assets/plugin-icons/ai-translate.png'
 import encodingAssistantIcon from '../assets/plugin-icons/encoding-assistant.png'
 import jsonToolboxIcon from '../assets/plugin-icons/json-toolbox.png'
 import colorPickerIcon from '../assets/plugin-icons/color-picker.png'
@@ -25,6 +26,7 @@ import floatImageIcon from '../assets/plugin-icons/float-image.png'
  */
 const BUILTIN_PLUGIN_ICONS: Record<string, string> = {
   ai_chat: aiChatIcon,
+  ai_translate: aiTranslateIcon,
   encoding_assistant: encodingAssistantIcon,
   json_toolbox: jsonToolboxIcon,
   color_picker: colorPickerIcon,

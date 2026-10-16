@@ -209,7 +209,7 @@ const selectedPluginCode = ref('encoding_assistant')
 const pluginUpdateFallbackTried = new Set<string>()
 // 已经做过「入口失效 → 切商店最新版」兜底的尝试键（code@entry）。
 // 没有它会出死循环：商店也拿不到时（离线），每次加载失败都再兜底一次，来回重试。
-const builtinWorkspacePluginCodes = new Set(['json_toolbox', 'color_picker', 'float_image', 'ai_chat'])
+const builtinWorkspacePluginCodes = new Set(['json_toolbox', 'color_picker', 'float_image', 'ai_chat', 'ai_translate'])
 // 使用独立内置组件工作区的官方插件编码。
 const encodingOperation = ref<EncodingOperation>('base64_decode')
 // 当前编码助手操作。
@@ -225,7 +225,7 @@ const remotePluginEnterAction = ref<PluginEnterAction | null>(null)
 // 打开远程插件时带入的剪贴板/搜索文本（粘贴自动格式化由插件自行处理）。
 const remotePluginSubtitle = ref('')
 // 三方插件用 api.setSubtitle 写在宿主标题栏上的当前功能名；换插件时清空。
-const builtinWorkspaceSubtitles: Record<string, string> = { json_toolbox: '格式化与转换', color_picker: '屏幕取色', float_image: '图片置顶', ai_chat: '多模型对话' }
+const builtinWorkspaceSubtitles: Record<string, string> = { json_toolbox: '格式化与转换', color_picker: '屏幕取色', float_image: '图片置顶', ai_chat: '多模型对话', ai_translate: '多语言流式翻译' }
 // 内置工作区插件的功能副标题：文案沿用它们各自撤掉的那条工具栏里的浅色标签。
 const detachablePluginCodes = new Set(['encoding_assistant', 'json_toolbox', 'ai_chat'])
 // 支持双击标题栏分离的官方插件；取色面板与悬浮图片本来就没有分离能力，双击不做事。

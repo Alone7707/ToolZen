@@ -106,6 +106,37 @@ const api = {
     ipcRenderer.on('ai:plugin-error', listener)
     return () => ipcRenderer.removeListener('ai:plugin-error', listener)
   },
+  /**
+   * 读取翻译服务状态：开没开、用的哪个模型、今天还剩几次。
+   *
+   * 上游地址与密钥只在服务端，这里拿不到也不需要——客户端只管把原文发出去、把译文收回来。
+   */
+  getTranslateConfig: () => invoke('translate:config'),
+  /** 发起一次翻译流，立刻返回本次请求 id；内容通过 onTranslateChunk 陆续推来。 */
+  startTranslateStream: (payload: unknown) => invoke('translate:stream-start', payload),
+  /** 中断一次翻译流；已经结束时返回 false。 */
+  abortTranslateStream: (requestId: string) => invoke('translate:stream-abort', requestId),
+  /** 订阅翻译流的增量；返回取消订阅函数。 */
+  onTranslateChunk: (callback: (payload: { requestId: string; chunk: string }) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: { requestId: string; chunk: string }) => callback(payload)
+    // 主进程推来的分块内容。
+    ipcRenderer.on('translate:chunk', listener)
+    return () => ipcRenderer.removeListener('translate:chunk', listener)
+  },
+  /** 订阅翻译结束（含用户主动中断）；返回取消订阅函数。 */
+  onTranslateDone: (callback: (payload: { requestId: string; aborted: boolean }) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: { requestId: string; aborted: boolean }) => callback(payload)
+    // 主进程推来的结束事件。
+    ipcRenderer.on('translate:done', listener)
+    return () => ipcRenderer.removeListener('translate:done', listener)
+  },
+  /** 订阅翻译失败；返回取消订阅函数。 */
+  onTranslateError: (callback: (payload: { requestId: string; message: string }) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: { requestId: string; message: string }) => callback(payload)
+    // 主进程推来的失败事件。
+    ipcRenderer.on('translate:error', listener)
+    return () => ipcRenderer.removeListener('translate:error', listener)
+  },
   registerUser: (payload: unknown) => invoke('auth:register', payload),
   /** 注册前请求邮箱验证码。 */
   sendRegisterEmailCode: (payload: unknown) => invoke('auth:send-email-code', payload),

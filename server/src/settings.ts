@@ -43,7 +43,7 @@ export const ENV_ONLY_KEYS = [
 export type SettingType = 'string' | 'number' | 'boolean' | 'select' | 'list' | 'image'
 
 /** 配置分组，前端按此分区渲染。 */
-export type SettingGroup = 'email' | 'imageBed' | 'rateLimit' | 'security' | 'network' | 'donation' | 'release' | 'maintenance' | 'site' | 'aiChat'
+export type SettingGroup = 'email' | 'imageBed' | 'rateLimit' | 'security' | 'network' | 'donation' | 'release' | 'maintenance' | 'site' | 'aiChat' | 'aiTranslate'
 
 /** 官网允许通过公开接口返回的配置键。 */
 export const SITE_PUBLIC_KEYS = [
@@ -776,6 +776,46 @@ export const SETTING_DEFINITIONS: SettingDefinition[] = [
     min: 1,
     max: 600,
     hint: '按用户算，防止有人写脚本刷接口。正常对话发一次算一次'
+  },
+  {
+    key: 'AI_TRANSLATE_ENABLED',
+    group: 'aiTranslate',
+    label: '启用 AI翻译',
+    type: 'boolean',
+    envKeys: ['AI_TRANSLATE_ENABLED'],
+    fallback: 'false',
+    hint: '关闭后「AI翻译」内置插件不再可用。翻译用的是下面这一组独立配置，与「AI 对话」的服务商列表互不影响'
+  },
+  {
+    key: 'AI_TRANSLATE_BASE_URL',
+    group: 'aiTranslate',
+    label: '翻译服务地址',
+    type: 'string',
+    envKeys: ['AI_TRANSLATE_BASE_URL'],
+    fallback: '',
+    placeholder: 'https://open.bigmodel.cn/api/paas/v4',
+    // 只填到 /v4 这一层：接口路径由服务端补 /chat/completions，与对话那边同一套拼法。
+    hint: 'OpenAI 兼容的对话补全地址基址，服务端会在后面补 /chat/completions。地址与密钥都只存在服务端，不会下发给客户端'
+  },
+  {
+    key: 'AI_TRANSLATE_API_KEY',
+    group: 'aiTranslate',
+    label: '翻译服务密钥',
+    type: 'string',
+    envKeys: ['AI_TRANSLATE_API_KEY'],
+    fallback: '',
+    secret: true,
+    founderOnly: true,
+    hint: '只存在服务端，客户端拿不到。留空即不修改'
+  },
+  {
+    key: 'AI_TRANSLATE_MODEL',
+    group: 'aiTranslate',
+    label: '翻译模型',
+    type: 'string',
+    envKeys: ['AI_TRANSLATE_MODEL'],
+    fallback: 'glm-4.7-flash',
+    hint: '发给上游的模型名，由服务端决定；客户端不能指定模型，只能拿到「当前用的是哪个」用于展示'
   }
 ]
 
@@ -802,7 +842,8 @@ export const SETTING_GROUP_PERMISSIONS: Record<SettingGroup, AdminPermission> = 
   donation: 'system.settings',
   maintenance: 'system.settings',
   release: 'releases.manage',
-  aiChat: 'ai.settings'
+  aiChat: 'ai.settings',
+  aiTranslate: 'ai.settings'
 }
 
 /** 修改某个配置键所需的权限；未知键返回 null，交给写入侧按「不可配置项」拒掉。 */

@@ -444,7 +444,7 @@ export type PluginCategory = {
   updatedAt: string
 }
 
-export type SettingGroup = 'email' | 'imageBed' | 'rateLimit' | 'security' | 'network' | 'donation' | 'release' | 'maintenance' | 'site' | 'aiChat'
+export type SettingGroup = 'email' | 'imageBed' | 'rateLimit' | 'security' | 'network' | 'donation' | 'release' | 'maintenance' | 'site' | 'aiChat' | 'aiTranslate'
 
 /** 配置值的来源：库里配的 / 环境变量 / 兜底默认值。 */
 export type SettingSource = 'db' | 'env' | 'default'

@@ -7,7 +7,7 @@ const previewApplicationIcon = 'data:image/svg+xml,%3Csvg xmlns=%22http://www.w3
 
 const removedBrowserBuiltinPluginCodes = new Set(['json_formatter', 'base64_tool', 'url_codec', 'timestamp_converter', 'qrcode_generator', 'text_tool', 'calculator'])
 // Removed legacy builtin plugin codes.
-const browserBuiltinPluginCodes = new Set(['encoding_assistant', 'json_toolbox', 'color_picker', 'float_image', 'ai_chat'])
+const browserBuiltinPluginCodes = new Set(['encoding_assistant', 'json_toolbox', 'color_picker', 'float_image', 'ai_chat', 'ai_translate'])
 // Official builtin plugin codes available in browser preview.
 
 /**
@@ -45,7 +45,8 @@ const initialData: AppData = {
       { name: '自动复制', description: '取色完成自动复制 HEX 到剪贴板' }
     ] },
     { id: 4, name: '悬浮图片', code: 'float_image', description: '官方内置插件：把剪贴板或粘贴的图片悬浮在屏幕最上层。', keywords: ['image', 'pin', 'float', '悬浮', '图片', '贴图'], enabled: true, pluginType: 'builtin', official: true, version: '1.0.0', author: 'ToolZen Official', icon: '🖼️', tone: 'amber', permissions: ['clipboard:read'] },
-    { id: 5, name: 'AI 对话', code: 'ai_chat', description: '官方内置插件：多服务商、多模型的 AI 对话助手。登录后可直接用平台内置服务（每日有免费次数），也可以添加自己的服务商与密钥。支持读取网址等内置工具。', keywords: ['ai', 'chat', '对话', '聊天', '问答', 'gpt', 'claude', 'deepseek', '大模型', '助手', '联网', '读网页'], enabled: true, pluginType: 'builtin', official: true, version: '1.1.0', author: 'ToolZen Official', icon: '💬', tone: 'violet', permissions: ['network:fetch', 'clipboard:write', 'clipboard:read'] }
+    { id: 5, name: 'AI 对话', code: 'ai_chat', description: '官方内置插件：多服务商、多模型的 AI 对话助手。登录后可直接用平台内置服务（每日有免费次数），也可以添加自己的服务商与密钥。支持读取网址等内置工具。', keywords: ['ai', 'chat', '对话', '聊天', '问答', 'gpt', 'claude', 'deepseek', '大模型', '助手', '联网', '读网页'], enabled: true, pluginType: 'builtin', official: true, version: '1.1.0', author: 'ToolZen Official', icon: '💬', tone: 'violet', permissions: ['network:fetch', 'clipboard:write', 'clipboard:read'] },
+    { id: 6, name: 'AI翻译', code: 'ai_translate', description: '官方内置插件：流式 AI 翻译，支持多目标语言与格式保留。模型与密钥由后台统一配置，客户端不接触。', keywords: ['translate', '翻译', 'ai翻译', '英文翻译', '中译英', 'fy'], enabled: true, pluginType: 'builtin', official: true, version: '1.0.0', author: 'ToolZen Official', icon: 'A文', tone: 'mint', permissions: ['clipboard:read', 'clipboard:write'] }
   ],
   logs: [],
   searchHistory: [],
@@ -291,6 +292,10 @@ function makePreviewUser(payload: { username: string; nickname?: string; email?:
   return user
 }
 
+/** 预览模式下翻译流的订阅者。放模块级：假流由定时器推，跨多次 API 调用也得认得同一批订阅。 */
+const previewTranslateChunkListeners: Array<(payload: { requestId: string; chunk: string }) => void> = []
+const previewTranslateDoneListeners: Array<(payload: { requestId: string; aborted: boolean }) => void> = []
+
 /**
  * Build browser preview API compatible with preload API.
  */
@@ -331,6 +336,61 @@ function createBrowserApi(): ToolZenApi {
     onPluginAiChunk: () => () => {},
     onPluginAiDone: () => () => {},
     onPluginAiError: () => () => {},
+    /*
+     * AI 翻译这一组也是预览桩，但**真的推一段假流**。
+     *
+     * 与插件 AI 那三个「永不触发」的订阅不同：翻译插件的整个界面就是为「逐字出译文」设计的，
+     * 只回一个假 requestId 不推内容的话，预览里会永远停在「正在翻译…」，等于什么也看不到。
+     * 所以这里按 40ms 一个字把示例译文推完，再补一个 done——预览里能看到完整的开始到结束。
+     */
+    getTranslateConfig: async () => ({
+      enabled: true,
+      reason: '',
+      model: 'preview-translate',
+      pluginQuota: { dailyLimit: 50, usedToday: 0, remaining: 50, unlimited: false },
+      loggedIn: Boolean(readBrowserData().currentUser)
+    }),
+    startTranslateStream: async () => {
+      const id = 'preview-translate-stream'
+      // 本次预览流的假 id。
+      const text = 'This is a preview translation. 真实译文由服务端代调上游模型返回。'
+      // 逐字推出的示例译文。
+      let index = 0
+      // 已经推出去的字数。
+      const timer = setInterval(() => {
+        if (index >= text.length) {
+          clearInterval(timer)
+          for (const callback of previewTranslateDoneListeners) callback({ requestId: id, aborted: false })
+          return
+        }
+        const chunk = `data: ${JSON.stringify({ choices: [{ delta: { content: text[index] } }] })}\n\n`
+        // 一个符合 OpenAI SSE 形状的分块。
+        index += 1
+        for (const callback of previewTranslateChunkListeners) callback({ requestId: id, chunk })
+      }, 40)
+      return id
+    },
+    abortTranslateStream: async () => {
+      for (const callback of previewTranslateDoneListeners) callback({ requestId: 'preview-translate-stream', aborted: true })
+      return true
+    },
+    onTranslateChunk: (callback) => {
+      previewTranslateChunkListeners.push(callback)
+      return () => {
+        const at = previewTranslateChunkListeners.indexOf(callback)
+        // 订阅在清单里的位置。
+        if (at >= 0) previewTranslateChunkListeners.splice(at, 1)
+      }
+    },
+    onTranslateDone: (callback) => {
+      previewTranslateDoneListeners.push(callback)
+      return () => {
+        const at = previewTranslateDoneListeners.indexOf(callback)
+        // 订阅在清单里的位置。
+        if (at >= 0) previewTranslateDoneListeners.splice(at, 1)
+      }
+    },
+    onTranslateError: () => () => {},
     registerUser: async (payload) => {
       const data = readBrowserData()
       // Current preview data.

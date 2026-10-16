@@ -73,6 +73,15 @@ const items = computed(() => {
   return withDefault
 })
 
+/**
+ * 翻译那一组配置。
+ *
+ * 与上面的服务商列表完全无关：翻译有自己的一组地址/密钥/模型，单独一块渲染、单独保存。
+ * 放在同一页而不是新开一页，是因为两者用的是同一个 ai.settings 权限——
+ * 能配对话服务商的人本来就有权配翻译，硬拆成两页只会让权限管理更碎。
+ */
+const translateItems = computed(() => editor.groupItems('aiTranslate'))
+
 const canManage = computed(() => hasAdminPermission('ai.settings'))
 // 是否可以查看用量并修改这一组配置。
 
@@ -158,6 +167,17 @@ onMounted(async () => {
         />
 
         <ProviderListBlock :can-manage="canManage" @changed="loadProviders" />
+
+        <SettingGroupBlock
+          v-if="translateItems.length"
+          :editor="editor"
+          block-key="aiTranslate"
+          title="AI翻译"
+          description="「AI翻译」内置插件背后的上游，与上面的服务商列表互不影响。地址与密钥只存在服务端，客户端一个字节都拿不到。额度用的是「插件每日免费次数」，与 AI 对话的额度分开算。"
+          :items="translateItems"
+          :can-manage="canManage"
+          compact
+        />
 
         <a-card v-if="canManage" class="usage-card" title="今日用量" :bordered="false">
           <template #extra>

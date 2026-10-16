@@ -62,7 +62,13 @@ const tickets = new Map<string, AiTicket>()
 /** 每用户每分钟的请求计数，固定窗口。 */
 const minuteWindows = new Map<number, { count: number; resetAt: number }>()
 
-type AiTicket = {
+/**
+ * 一张签名票据。
+ *
+ * 与翻译接口共用：票据只认「哪一个账号」，不认「用来调哪个接口」，
+ * 所以两个接口签发的票据是同一批（见 authenticateSignedRequest）。
+ */
+export type AiTicket = {
   userId: number
   /** 一次性签名密钥，只在换票时下发一次，之后服务端也只在内存里留着做校验。 */
   signKey: string
@@ -141,7 +147,7 @@ export type AiChatUsageRow = {
 }
 
 /** 当前用量日期，按服务器本地时区取自然日。 */
-function currentUsageDate(): string {
+export function currentUsageDate(): string {
   const now = new Date()
   // 本地时区的年月日。
   const year = now.getFullYear()
@@ -550,7 +556,7 @@ function sweepTickets(now: number): void {
 }
 
 /** 签发一张新票据。同一个用户重复调用时旧票继续有效，客户端换票不影响进行中的请求。 */
-function issueTicket(userId: number, now: number): { value: string; ticket: AiTicket } {
+export function issueTicket(userId: number, now: number): { value: string; ticket: AiTicket } {
   sweepTickets(now)
   // 票据串与签名密钥都是 32 字节随机数，职责分开：前者是身份索引，后者只用于签名。
   const value = randomBytes(32).toString('base64url')
@@ -581,7 +587,7 @@ function safeEqual(left: string, right: string): boolean {
 }
 
 /** 每用户每分钟的请求频率。 */
-function takeMinuteSlot(userId: number, limit: number): boolean {
+export function takeMinuteSlot(userId: number, limit: number): boolean {
   const now = Date.now()
   // 当前时间。
   const window = minuteWindows.get(userId)
@@ -760,7 +766,7 @@ async function releaseUsage(db: DbClient, userId: number, date: string, provider
  * 额度按 (user_id, usage_date) 汇总、不区分模型——插件不按模型分档，见 ai_plugin_usage 表定义。
  * limit 为负数表示不限量：照常计数（后台要看得到用量），但不设上限。
  */
-async function reservePluginUsage(db: DbClient, userId: number, date: string, limit: number, ip: string): Promise<boolean> {
+export async function reservePluginUsage(db: DbClient, userId: number, date: string, limit: number, ip: string): Promise<boolean> {
   await db.exec(
     `INSERT INTO ai_plugin_usage (user_id, usage_date, count, last_ip)
      VALUES (?, ?, 0, ?)
@@ -782,7 +788,7 @@ async function reservePluginUsage(db: DbClient, userId: number, date: string, li
 }
 
 /** 上游调用失败时把占用的插件额度退回去，避免用户为一次失败请求买单。 */
-async function releasePluginUsage(db: DbClient, userId: number, date: string): Promise<void> {
+export async function releasePluginUsage(db: DbClient, userId: number, date: string): Promise<void> {
   await db.exec(
     'UPDATE ai_plugin_usage SET count = CASE WHEN count > 0 THEN count - 1 ELSE 0 END WHERE user_id = ? AND usage_date = ?',
     [userId, date]
@@ -790,7 +796,7 @@ async function releasePluginUsage(db: DbClient, userId: number, date: string): P
 }
 
 /** 读插件额度今天的快照，供 config 下发给插件侧显示剩余次数。 */
-async function readPluginQuota(db: DbClient, userId: number, date: string): Promise<AiPluginQuota> {
+export async function readPluginQuota(db: DbClient, userId: number, date: string): Promise<AiPluginQuota> {
   const rows = await db.query<{ count: number }>(
     'SELECT count FROM ai_plugin_usage WHERE user_id = ? AND usage_date = ?',
     [userId, date]
@@ -819,7 +825,7 @@ function readSignatureHeaders(request: Request): { ticket: string; timestamp: st
 }
 
 /** 校验签名凭证，通过时返回票据。失败时已经写好响应。 */
-function authenticateSignedRequest(request: Request, response: Response): AiTicket | null {
+export function authenticateSignedRequest(request: Request, response: Response): AiTicket | null {
   const headers = readSignatureHeaders(request)
   // 本次请求携带的签名凭证。
   const reject = (status: number, message: string): null => {

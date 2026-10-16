@@ -1201,6 +1201,27 @@ type ToolZenApi = {
   onPluginAiDone: (callback: (payload: { requestId: string; aborted: boolean }) => void) => () => void
   /** 订阅插件 AI 对话失败；返回取消订阅函数。 */
   onPluginAiError: (callback: (payload: { requestId: string; message: string }) => void) => () => void
+  /**
+   * 读取 AI 翻译服务状态。
+   *
+   * 只回「开没开、用哪个模型、今天还剩几次」——上游地址与密钥只在服务端，
+   * 客户端从头到尾碰不到，这是这个插件与早先「自带密钥」版本的根本区别。
+   */
+  getTranslateConfig: () => Promise<{ enabled: boolean; reason: string; model: string; pluginQuota?: { dailyLimit: number; usedToday: number; remaining: number; unlimited: boolean }; loggedIn: boolean }>
+  /**
+   * 发起一次翻译流，立刻返回本次请求 id；内容通过 onTranslateChunk 陆续推来。
+   *
+   * payload 里**不带模型**：用哪个模型由服务端那一组翻译配置决定，客户端只发原文与提示词。
+   */
+  startTranslateStream: (payload: { messages: { role: 'system' | 'user' | 'assistant'; content: string }[]; temperature?: number; maxTokens?: number }) => Promise<string>
+  /** 中断一次翻译流；已经结束时返回 false。 */
+  abortTranslateStream: (requestId: string) => Promise<boolean>
+  /** 订阅翻译流的增量（原始 SSE 文本）；返回取消订阅函数。 */
+  onTranslateChunk: (callback: (payload: { requestId: string; chunk: string }) => void) => () => void
+  /** 订阅翻译结束（含用户主动中断）；返回取消订阅函数。 */
+  onTranslateDone: (callback: (payload: { requestId: string; aborted: boolean }) => void) => () => void
+  /** 订阅翻译失败；返回取消订阅函数。 */
+  onTranslateError: (callback: (payload: { requestId: string; message: string }) => void) => () => void
   registerUser: (payload: { username: string; password: string; nickname?: string; email: string; emailCode: string }) => Promise<UserProfile>
   /** 注册前请求邮箱验证码，返回有效期与重发冷却（秒）。 */
   sendRegisterEmailCode: (payload: { email: string }) => Promise<{ ttlSeconds: number; resendSeconds: number; devCodeLogged: boolean }>

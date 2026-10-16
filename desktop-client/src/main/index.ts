@@ -800,7 +800,7 @@ const defaultPlugins: PluginRecord[] = [
   { id: 1, name: '编码助手', code: 'encoding_assistant', description: '编码、解码、哈希与常用格式转换', keywords: ['encode', 'decode', 'base64', 'url', 'unicode', 'hash', '编码', '解码'], enabled: true, pluginType: 'builtin', official: true, version: '1.0.0', author: 'system', icon: '<>', tone: 'sky' }
 ]
 // 内置插件清单。
-const builtinPluginCodes = new Set(['encoding_assistant', 'json_toolbox', 'color_picker', 'float_image', 'ai_chat'])
+const builtinPluginCodes = new Set(['encoding_assistant', 'json_toolbox', 'color_picker', 'float_image', 'ai_chat', 'ai_translate'])
 // 随客户端交付并允许保留的官方内置插件编码。
 const removedBuiltinPluginCodes = new Set(['json_formatter', 'base64_tool', 'url_codec', 'timestamp_converter', 'qrcode_generator', 'text_tool', 'calculator'])
 // 已删除的旧版内置插件编码。
@@ -1414,6 +1414,28 @@ const officialBuiltinPluginSeeds: OfficialBuiltinPluginSeed[] = [
       { name: '多会话管理', description: '会话独立保存，可随时切换、重命名与删除' },
       { name: '图片与文件', description: '可粘贴图片、附带文本文件一起提问' },
       { name: '多服务商', description: '支持 OpenAI、Anthropic、Gemini 及各类 OpenAI 兼容网关' }
+    ],
+    clipboardRules: []
+  },
+  {
+    name: 'AI翻译',
+    code: 'ai_translate',
+    description: '官方内置插件：流式 AI 翻译，支持多目标语言与格式保留。模型与密钥由后台统一配置，客户端不接触。',
+    keywords: ['translate', '翻译', 'ai翻译', '英文翻译', '中译英', 'fy'],
+    enabled: true,
+    pluginType: 'builtin',
+    official: true,
+    version: '1.0.0',
+    author: 'ToolZen Official',
+    icon: 'A文',
+    tone: 'mint',
+    // 翻译不走插件的 network:fetch：请求由主进程签名转发到平台服务端，密钥留在服务端。
+    // 只声明剪贴板两项（「粘贴」按钮与「复制译文」按钮）。
+    permissions: ['clipboard:read', 'clipboard:write'],
+    features: [
+      { name: 'AI翻译', description: '流式翻译文本，保留原文的 Markdown 与占位符格式', code: 'main', cmds: ['翻译', 'fy', 'translate', 'ai翻译'] },
+      { name: '多目标语言', description: '支持简体、繁体、英、日、韩、法、德、西、俄、葡十种目标语言' },
+      { name: '自动识别源语言', description: '默认自动判断源语言，也可以手动指定' }
     ],
     clipboardRules: []
   }
@@ -13550,6 +13572,83 @@ function describeAiChatError(status: number, raw: string): string {
   return `AI 服务返回异常（HTTP ${status}）`
 }
 
+/** 服务端下发的翻译服务状态。**不含上游地址与密钥**——它们只在服务端。 */
+type AiTranslateConfig = {
+  enabled: boolean
+  reason: string
+  /** 当前使用的模型名，仅供界面展示；客户端不能指定模型。 */
+  model: string
+  pluginQuota?: { dailyLimit: number; usedToday: number; remaining: number; unlimited: boolean }
+  ticket: string
+  signKey: string
+  expiresAt: number
+}
+
+/** 翻译服务的票据与签名密钥，只活在主进程内存里。 */
+let aiTranslateTicket: { value: string; signKey: string; expiresAt: number } | null = null
+// 当前翻译票据；为空时向服务端换一张。
+
+/** 进行中的翻译流式请求，键是本次请求的业务 id。 */
+const translateStreams = new Map<string, AbortController>()
+
+/**
+ * 拉取翻译服务配置并换一张票据。
+ *
+ * 与对话那份分开存：翻译有自己的开关与上游配置，两者互不影响——
+ * 对话关了不该连带翻译不可用，翻译没配也不该拖累对话。
+ */
+async function fetchAiTranslateConfig(): Promise<AiTranslateConfig> {
+  const data = readData()
+  // 当前应用数据。
+  if (data.currentUserId == null || !data.settings.serverToken) throw new Error('请先登录账号')
+  const config = await requestServer<AiTranslateConfig>(data.settings, '/api/user/ai-translate/config')
+  // 服务端下发的配置。
+  if (config.ticket && config.signKey) {
+    aiTranslateTicket = { value: config.ticket, signKey: config.signKey, expiresAt: config.expiresAt }
+  }
+  return config
+}
+
+/**
+ * 用翻译票据签名发起一次 POST。
+ *
+ * 签名算法与 postSignedAiChat 完全一致（时间戳 + nonce + 请求体摘要一起进 HMAC），
+ * 只是票据取自己那一份。两边的票据都记在服务端同一张表里，票据本身只认账号、不认接口。
+ */
+async function postSignedTranslate(path: string, payload: unknown, signal: AbortSignal): Promise<Response> {
+  if (!aiTranslateTicket) await fetchAiTranslateConfig()
+  const ticket = aiTranslateTicket
+  // 本次使用的票据。
+  if (!ticket) throw new Error('翻译服务票据获取失败，请重试')
+  const data = readData()
+  // 当前应用数据。
+  const body = JSON.stringify(payload)
+  // 请求体。
+  const timestamp = String(Date.now())
+  // 请求时间戳。
+  const nonce = randomUUID()
+  // 一次性请求标识。
+  const bodyHash = createHash('sha256').update(body).digest('hex')
+  // 请求体摘要。
+  const signature = createHmac('sha256', ticket.signKey).update(`${timestamp}.${nonce}.${bodyHash}`).digest('hex')
+  // 请求签名。
+  const baseUrl = (data.settings.apiBaseUrl || defaultSettings.apiBaseUrl).replace(/\/+$/, '')
+  // 规范化后的服务端地址。
+  return fetch(baseUrl + path, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-AI-Ticket': ticket.value,
+      'X-AI-Timestamp': timestamp,
+      'X-AI-Nonce': nonce,
+      'X-AI-Body-Hash': bodyHash,
+      'X-AI-Signature': signature
+    },
+    body,
+    signal
+  })
+}
+
 /**
  * 可交接的流：主进程是所有者，窗口只是订阅方。
  *
@@ -13778,6 +13877,53 @@ async function runPluginAiChatStream(sender: WebContents, requestId: string, pay
     finishPluginStream(record, 'ai:plugin-error', { requestId, message: error instanceof Error ? error.message : 'AI 请求失败' })
   } finally {
     aiChatStreams.delete(requestId)
+  }
+}
+
+/**
+ * 翻译流：把服务端转发的上游 SSE 原样推给渲染层。
+ *
+ * 与 runPluginAiChatStream 同一套骨架（分块转发、票据过期换一张重试、中断处理），
+ * 差别只在端点与票据：那条走 /api/user/ai-chat/plugin-stream，这条走 /api/user/ai-translate/stream。
+ * 不走 registerPluginStream 那套流交接缓冲——翻译插件不支持分离窗口，没有「把流挂回新窗口」这回事。
+ */
+async function runTranslateStream(sender: WebContents, requestId: string, payload: unknown, controller: AbortController): Promise<void> {
+  const send = (channel: string, data: unknown): void => {
+    // 窗口可能已经关了，往已销毁的 WebContents 上发会抛。
+    if (!sender.isDestroyed()) sender.send(channel, data)
+  }
+  try {
+    let response = await postSignedTranslate('/api/user/ai-translate/stream', payload, controller.signal)
+    // 票据可能在服务端已经过期或被清理（服务端重启过），换一张重试一次就够了。
+    if (response.status === 401) {
+      await fetchAiTranslateConfig()
+      response = await postSignedTranslate('/api/user/ai-translate/stream', payload, controller.signal)
+    }
+    if (!response.ok || !response.body) {
+      const detail = await response.text().catch(() => '')
+      // 服务端返回的错误正文。
+      send('translate:error', { requestId, message: describeAiChatError(response.status, detail) })
+      return
+    }
+    const decoder = new TextDecoder('utf-8')
+    // UTF-8 流式解码器：不按流解码的话，一个汉字正好跨在两个 chunk 的边界上就会变成乱码。
+    const reader = response.body.getReader()
+    // 上游响应体的读取器。
+    for (;;) {
+      const { done, value } = await reader.read()
+      // 本次读到的分块。
+      if (done) break
+      send('translate:chunk', { requestId, chunk: decoder.decode(value, { stream: true }) })
+    }
+    send('translate:done', { requestId, aborted: false })
+  } catch (error) {
+    if (controller.signal.aborted) {
+      send('translate:done', { requestId, aborted: true })
+      return
+    }
+    send('translate:error', { requestId, message: error instanceof Error ? error.message : '翻译请求失败' })
+  } finally {
+    translateStreams.delete(requestId)
   }
 }
 
@@ -14922,6 +15068,49 @@ function registerIpc(): void {
   /** 中断一次插件侧 AI 对话。与内置对话共用 aiChatStreams 那张表：id 是 UUID，不会撞。 */
   ipcMain.handle('ai:plugin-stream-abort', (_event, requestId: string): boolean => {
     const controller = aiChatStreams.get(String(requestId || ''))
+    // 目标流的中断控制器。
+    if (!controller) return false
+    controller.abort()
+    return true
+  })
+  /**
+   * 翻译服务状态：开没开、用哪个模型、今天还剩几次。
+   *
+   * 只回这些——上游地址与密钥留在服务端，**连主进程都不缓存**，
+   * 每次请求由服务端现取现用。所以这里回的 payload 不可能泄露它们。
+   */
+  ipcMain.handle('translate:config', async (): Promise<{ enabled: boolean; reason: string; model: string; pluginQuota?: unknown; loggedIn: boolean }> => {
+    const data = readData()
+    // 当前应用数据。
+    if (data.currentUserId == null || !data.settings.serverToken) {
+      return { enabled: false, reason: '请先登录账号', model: '', loggedIn: false }
+    }
+    try {
+      const config = await fetchAiTranslateConfig()
+      return { enabled: config.enabled, reason: config.reason, model: config.model, pluginQuota: config.pluginQuota, loggedIn: true }
+    } catch (error) {
+      // 拉不到配置不是致命错误：界面上显示一句原因即可，插件仍然能打开。
+      return { enabled: false, reason: error instanceof Error ? error.message : '翻译服务配置获取失败', model: '', loggedIn: true }
+    }
+  })
+  /** 发起一次翻译流，立刻返回本次请求 id；内容通过 translate:chunk 陆续推来。 */
+  ipcMain.handle('translate:stream-start', async (event, payload: unknown): Promise<string> => {
+    const data = readData()
+    // 当前应用数据。
+    if (data.currentUserId == null || !data.settings.serverToken) throw new Error('请先登录账号')
+    const requestId = randomUUID()
+    // 本次流的业务 id。
+    const controller = new AbortController()
+    // 本次流的中断控制器。
+    translateStreams.set(requestId, controller)
+    // 发起它的窗口关掉时顺手掐掉上游请求。
+    event.sender.once('destroyed', () => controller.abort())
+    void runTranslateStream(event.sender, requestId, payload, controller)
+    return requestId
+  })
+  /** 中断一次翻译流；已经结束时返回 false。 */
+  ipcMain.handle('translate:stream-abort', (_event, requestId: string): boolean => {
+    const controller = translateStreams.get(String(requestId || ''))
     // 目标流的中断控制器。
     if (!controller) return false
     controller.abort()

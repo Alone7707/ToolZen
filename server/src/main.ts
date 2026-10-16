@@ -88,6 +88,7 @@ import { countPendingFeedback } from './feedback'
 import { registerFeedbackRoutes } from './feedback-routes'
 import { registerClientLogRoutes } from './client-log-reports'
 import { migrateAiChatProviders, registerAiChatRoutes } from './ai-chat'
+import { registerAiTranslateRoutes } from './ai-translate'
 import { registerSqliteAdminRoutes } from './sqlite-admin'
 import { buildRobotsTxt, buildSitemapXml } from './site-seo'
 import {
@@ -4513,6 +4514,13 @@ registerAiChatRoutes(app, {
   getDb,
   getAuthenticatedUser,
   requireAdminPermission
+})
+
+/** AI 翻译：与对话共用票据与插件额度，但上游地址与密钥来自自己那一组配置（见 server/src/ai-translate.ts）。 */
+registerAiTranslateRoutes(app, {
+  ok,
+  getDb,
+  getAuthenticatedUser
 })
 
 /** SQLite 数据管理：仅创始人可查看和修改全部业务表。 */
