@@ -78,6 +78,8 @@
     "smoke:json-text": "tsx scripts/smoke-json-text.ts",
     "smoke:ai-translate": "pnpm --filter desktop-client build && electron scripts/smoke-ai-translate.mjs",
     "smoke:ai-translate-server": "pnpm --filter server build && node scripts/smoke-ai-translate-server.mjs",
+    "smoke:ai-video": "pnpm --filter desktop-client build && electron scripts/smoke-ai-video.mjs",
+    "smoke:ai-video-server": "pnpm --filter server build && node scripts/smoke-ai-video-server.mjs",
     "smoke:webdav": "tsx scripts/smoke-webdav-backup.ts",
     "smoke:docker-config": "node scripts/smoke-docker-config.mjs",
     "smoke:guest": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/smoke-guest-mode.ps1",
