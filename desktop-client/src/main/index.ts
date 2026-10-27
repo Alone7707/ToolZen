@@ -23,6 +23,7 @@ import {
   resolveDevPluginIconUrl,
   setDevPluginRoots
 } from './devPluginServer'
+import { setDevPluginChangeHandler, stopDevPluginWatcher, syncDevPluginWatchers } from './devPluginWatcher'
 import { createWebDavBackupArchive, downloadWebDavBackup, listWebDavBackups, readWebDavBackupArchive, testWebDavConnection, uploadWebDavBackup, type WebDavConnectionSettings } from './webdavBackup'
 import {
   chunkIconSources,
@@ -51,6 +52,11 @@ import { cancelLanScan, cancelLanScansForSender, findDefaultRouteAddress, listLa
  * 单独成模块才能被烟测直接 import 验，不必为一个断言把整个主进程拉起来。
  */
 import { applyRunResult, computeNextRun, normalizeScheduleRecord, validateScheduleRequest, type PluginScheduleRecord } from './pluginSchedule'
+/*
+ * 端口与进程。与 lanScan 同一路数：枚举与结束都不依赖 Electron（只调系统命令），
+ * 单独成模块才能被烟测直接 import 验——这里最容易出错的恰恰是平台分支与参数收窄。
+ */
+import { killPortProcess, listListeningPorts, normalizeKillRequest } from './portScan'
 /*
  * 二维码只取 qrcode 的两条深路径，不走它的主入口。
  *
@@ -1554,6 +1560,7 @@ function normalizeUnauthenticatedPluginState(data: AppData): boolean {
   data.plugins = mergeDefaultPlugins(data.plugins.filter((plugin) => plugin.pluginType === 'builtin' || builtinPluginCodes.has(plugin.code)))
   data.devPlugins = []
   setDevPluginRoots([])
+  syncDevPluginWatchers([])
   data.recentLaunchers = normalizeRecentLaunchers(data.recentLaunchers, data.plugins, data.devPlugins)
   data.pinnedLaunchers = normalizePinnedLaunchers(data.pinnedLaunchers, data.plugins)
   for (const code of removedPluginCodes) closePluginWindowsByCode(code)
@@ -2255,6 +2262,8 @@ function applyDevPlugins(data: AppData): void {
   // 已登记的调试插件。
   data.devPlugins = records
   setDevPluginRoots(records.map((record) => [record.code, record.directory] as [string, string]))
+  // 监听同一份登记表：dist 一变就自动重新登记，省掉手动点「重新加载」。幂等，读一次数据跑一次也没关系。
+  syncDevPluginWatchers(records.map((record) => [record.code, record.directory] as [string, string]))
   if (!records.length) return
 
   const byCode = new Map(data.plugins.map((plugin) => [plugin.code, plugin]))
@@ -2355,7 +2364,7 @@ function buildDevPluginRecord(directory: string): DevPluginRecord {
  * 同编码覆盖而不是拒绝：调试期反复选同一个目录是常态，报「已存在」只会逼使用者
  * 先去删一遍再选一遍。
  */
-async function registerDevPlugin(directory: string): Promise<{ devPlugins: DevPluginStatus[]; plugins: PluginRecord[]; record: DevPluginRecord }> {
+async function registerDevPlugin(directory: string, options: { log?: boolean } = {}): Promise<{ devPlugins: DevPluginStatus[]; plugins: PluginRecord[]; record: DevPluginRecord }> {
   const record = buildDevPluginRecord(directory)
   // 校验通过的登记信息。
   await ensureDevPluginServer()
@@ -2372,9 +2381,47 @@ async function registerDevPlugin(directory: string): Promise<{ devPlugins: DevPl
   // 落库的登记信息。
   data.devPlugins = [...(data.devPlugins || []).filter((item) => item.code !== record.code), next]
   applyDevPlugins(data)
-  appendLog(data, 'plugin', record.code, `Register debug plugin from ${directory}`)
+  // 自动重载一轮构建可能触发十几次，全写进操作日志会把用户真正做过的事挤出去（日志只留 500 条）。
+  if (options.log !== false) appendLog(data, 'plugin', record.code, `Register debug plugin from ${directory}`)
   writeData(data)
   return { devPlugins: listDevPluginStatus(data), plugins: data.plugins, record: next }
+}
+
+const autoReloadingDevPlugins = new Set<string>()
+// 正在自动重载的调试插件编码，防止同一轮构建的余波叠出多次登记。
+const autoReloadPendingDevPlugins = new Set<string>()
+// 重载进行中又来了新变化：记一笔，等这一轮收尾再补一次，不把最后一次改动丢掉。
+
+/**
+ * dist 目录变化后自动重新登记一个调试插件。
+ *
+ * 走的就是「重新加载」按钮那条路（registerDevPlugin → 刷独立窗口 → 广播），
+ * 所以手动与自动两种方式拿到的结果完全一致，不存在两套刷新逻辑。
+ *
+ * 失败只记日志、不弹窗：构建到一半被监听到是常态（比如 manifest.json 还没写完），
+ * 那时报错只是噪音——下一次构建完成会再触发一遍，成功了自然就好了。
+ */
+async function autoReloadDevPlugin(code: string): Promise<void> {
+  if (autoReloadingDevPlugins.has(code)) {
+    // 这一轮还没跑完：先记下，收尾时再补跑一次，免得两次构建挨得太近时后一次被吞掉。
+    autoReloadPendingDevPlugins.add(code)
+    return
+  }
+  const existing = (readData().devPlugins || []).find((item) => item.code === code)
+  // 已登记的调试插件；期间被移除的话直接收工。
+  if (!existing) return
+  autoReloadingDevPlugins.add(code)
+  try {
+    const result = await registerDevPlugin(existing.directory, { log: false })
+    // 重新登记的结果。
+    refreshPluginWindowsByCode(result.record.code, result.plugins)
+    broadcastDevPluginsChanged()
+  } catch (error) {
+    console.warn('[ToolZen] Auto reload debug plugin failed:', formatErrorLogMessage(error, '未知错误'))
+  } finally {
+    autoReloadingDevPlugins.delete(code)
+    if (autoReloadPendingDevPlugins.delete(code)) void autoReloadDevPlugin(code)
+  }
 }
 
 /**
@@ -15942,6 +15989,29 @@ function registerIpc(): void {
   ipcMain.handle('system:plugin-data-path', (event, payload: unknown) => resolvePluginStoragePath(event.sender.id, payload, 'data'))
   /** 插件临时目录：宿主按插件 code 隔离，目录缺失时自动创建。 */
   ipcMain.handle('system:plugin-temp-path', (event, payload: unknown) => resolvePluginStoragePath(event.sender.id, payload, 'temp'))
+  /** 枚举本机监听端口（插件侧由 ports:read 权限拦截）。 */
+  ipcMain.handle('ports:list', () => listListeningPorts())
+  /**
+   * 结束占用端口的进程（插件侧由 ports:kill 权限拦截）。
+   *
+   * **宿主这一层也再挡一次 `confirmed`**，不依赖渲染层那一遍：这是整个插件 API 面里
+   * 唯一会杀掉用户机器上正在运行的进程的能力，一道门不够。渲染层那一道是为了让插件
+   * 作者尽早看到错误，这一道才是真正的兜底——即使渲染层的校验被绕过（老版本客户端、
+   * 或者以后有人改错了那一层），这里仍然会拒。
+   */
+  ipcMain.handle('ports:kill', async (_event, payload: unknown) => {
+    const input = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>
+    const normalized = normalizeKillRequest(input)
+    // 收窄失败的请求：直接回错误，不做任何实际操作。
+    if ('ok' in normalized) return normalized
+    // 记一条操作日志：杀掉用户的进程是需要在事后能查到「是谁干的」的动作。
+    const data = readData()
+    const pluginCode = String(input.pluginCode || '').trim() || 'unknown'
+    // 发起调用的插件编码（渲染层注入）。
+    appendLog(data, 'ports', pluginCode, `Kill process ${normalized.pid}${normalized.port != null ? ` (port ${normalized.port})` : ''}`)
+    writeData(data)
+    return killPortProcess(normalized)
+  })
   /**
    * 插件页挂载时报到：本插件可以接收定时任务触发了。
    *
@@ -16271,6 +16341,7 @@ function registerIpc(): void {
     data.devPlugins = (data.devPlugins || []).filter((item) => item.code !== target)
     data.plugins = data.plugins.filter((item) => item.code !== target)
     removeDevPluginRoot(target)
+    stopDevPluginWatcher(target)
     appendLog(data, 'plugin', target, 'Remove debug plugin')
     writeData(data)
     // 插件已经不在列表里了，它开着的调试窗口只会对着一个不再托管的地址报错。
@@ -16819,6 +16890,9 @@ app.whenReady().then(async () => {
   // 移除默认应用菜单，避免 View > Reload / Ctrl+R 触发刷新。
   Menu.setApplicationMenu(null)
   app.on('browser-window-created', (_event, window) => disableWindowSystemMenu(window))
+  // dist 变化自动重新登记。回调要在第一次 readData 之前装好：applyDevPlugins 会在读数据时
+  // 顺手把监听建起来，晚一步的话启动那一瞬的监听有动静却没有接收方。
+  setDevPluginChangeHandler((code) => { void autoReloadDevPlugin(code) })
   // 建窗之前先把调试插件的托管服务拉起来：它们的 entry 由端口现拼，窗口一旦先读到
   // 端口为 0 时的空 entry，主页磁贴点开就只会得到一次加载失败。
   try {

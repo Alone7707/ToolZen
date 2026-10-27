@@ -190,7 +190,21 @@ function createFullMockApi(): Record<string, unknown> {
     // ---- AI ----
     allAiModels: async () => [{ id: 'mock-model', label: 'Mock 模型', remaining: 42, unlimited: false }],
     ai: async () => ({ content: 'mock 回复', model: 'mock-model', rounds: 1 }),
-    registerTool: () => true
+    registerTool: () => true,
+    // ---- 端口与进程 ----
+    ports: {
+      list: async () => ({
+        ok: true,
+        ports: [
+          { address: '127.0.0.1', port: 3000, protocol: 'tcp', pid: 1234, processName: 'node.exe', processPath: 'C:\\node.exe' },
+          { address: '0.0.0.0', port: 9222, protocol: 'tcp', pid: 5678, processName: 'chrome.exe', processPath: 'C:\\chrome.exe' }
+        ]
+      }),
+      // 与真实宿主一致：未确认就拒绝。示例正是靠这个演示「硬门槛」。
+      kill: async (request: { confirmed?: boolean }) => (request?.confirmed === true
+        ? { ok: true, pid: 1234 }
+        : { ok: false, code: 'not-confirmed', message: '需要 confirmed: true' })
+    }
   }
 }
 
@@ -355,6 +369,7 @@ async function run(): Promise<void> {
     'requestSchedule', 'getSchedules', 'removeSchedule', 'onScheduleTrigger',
     'setFeature', 'getFeatures', 'removeFeature', 'onMainPush', 'onPluginReady',
     'allAiModels', 'ai', 'registerTool',
+    'ports.list', 'ports.kill',
     'getApiLevel', 'hasCapability', 'getCapabilities'
   ]
   const missing = expectedApis.filter((name) => !renderedNames.includes(name))

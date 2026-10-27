@@ -440,6 +440,8 @@ manifest 中声明、商店详情页向用户展示；未声明的能力后续�
 | `feature:mainpush` | 往主搜索框推送结果（`onMainPush`）。需要插件在功能上声明 `mainPush: true` 才会被调用 |
 | `ai:chat` | 调用平台 AI 模型（`ai` / `allAiModels`）。**消耗平台的付费额度**，走单独一档，不占用户的内置对话额度 |
 | `ai:tools` | 把插件能力注册成 AI 可调用的工具（`registerTool`） |
+| `ports:read` | 枚举本机监听端口（`ports.list`）：地址、端口、协议、PID、进程名与进程路径 |
+| `ports:kill` | 结束占用端口的进程（`ports.kill`）。**会杀掉用户机器上正在运行的进程**，可能中断他正在做的工作；宿主不弹确认框，插件必须先向用户确认，且只按 PID 定位 |
 
 ### 5.1.8 AI 额度是分开的两档（`ai:chat`）
 
@@ -487,6 +489,7 @@ manifest 中声明、商店详情页向用户展示；未声明的能力后续�
 | 6 | `schedule:request` | 定时任务（申请、列举、移除、触发回调） |
 | 7 | `feature:dynamic` `feature:mainpush` `plugin:ready` | 运行期增删搜索入口、往搜索框推结果、插件就绪回调 |
 | 8 | `ai:chat` `ai:tools` | 调用平台 AI 模型、把插件能力注册为 AI 工具 |
+| 9 | `ports:read` `ports:kill` | 枚举本机监听端口、结束占用端口的进程（**破坏性**，只按 PID 定位） |
 
 > **为什么 `clipboard:write-files` 不并进 `clipboard:write`。** 后者自 1 级起就发给插件了，
 > 用途是「写文本」。把文件路径写进剪贴板是另一件事——用户粘到别的应用里会真的产生副本。

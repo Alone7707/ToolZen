@@ -562,6 +562,52 @@ type PluginLanScanResult = {
   message?: string
 }
 
+/** 一条监听端口记录。 */
+type PortEntry = {
+  /** 监听地址：'0.0.0.0' / '127.0.0.1' / '::' / '::1' 等。 */
+  address: string
+  /** 端口号。 */
+  port: number
+  /** 协议。 */
+  protocol: 'tcp' | 'udp'
+  /** 占用它的进程 PID；读不到时是 0。 */
+  pid: number
+  /** 进程名（如 node.exe）；读不到时是空串。 */
+  processName: string
+  /** 进程可执行文件完整路径；读不到时是空串。 */
+  processPath: string
+}
+
+/** 枚举监听端口的结果。 */
+type PortListResult = {
+  ok: boolean
+  ports: PortEntry[]
+  /** 平台不支持或命令不可用时给一句可读说明。 */
+  message?: string
+}
+
+/** 结束进程的参数。 */
+type PortKillRequest = {
+  pid: number
+  /** 调用方声明的端口，仅用于结果回报，不参与定位（结束只按 PID）。 */
+  port?: number
+  protocol?: 'tcp' | 'udp'
+  /** 是否强杀。 */
+  force?: boolean
+  /** 是否已向用户确认。**必须为 true 才执行。** */
+  confirmed: boolean
+}
+
+/** 结束进程的结果。 */
+type PortKillResult = {
+  ok: boolean
+  /** 失败原因码。 */
+  code?: 'not-confirmed' | 'invalid' | 'not-found' | 'denied' | 'failed'
+  message?: string
+  /** 实际结束的 PID。 */
+  pid?: number
+}
+
 /** 生成二维码的请求。 */
 type PluginQrCodeRequest = {
   text: string
@@ -1509,6 +1555,26 @@ type ToolZenApi = {
   scanLan: (payload: PluginLanScanRequest) => Promise<PluginLanScanResult>
   /** 取消一轮还在跑的扫描。 */
   cancelLanScan: (payload: { requestId: string }) => Promise<boolean>
+  /**
+   * 枚举本机正在监听的端口，每一条带上占用它的进程。
+   *
+   * 主进程要起一次系统命令，几百毫秒起步，别放进轮询里高频调。进程信息是尽力而为：
+   * 端口一定准，读不到属主时那一行照样回来，只是 pid 为 0、进程名与路径是空串。
+   */
+  listListeningPorts: () => Promise<PortListResult>
+  /**
+   * 结束一个占用端口的进程。
+   *
+   * **有破坏性**：会杀掉用户机器上正在跑的进程。插件必须自己先向用户确认再传
+   * `confirmed: true`；宿主把确认做成硬性参数而不是弹窗，是因为只有插件知道用户点的是
+   * 「结束 node.exe」还是「关掉这个面板」。`confirmed` 不为 true 时宿主直接拒绝。
+   *
+   * **只按 PID 定位，不支持按端口批量杀**：一个端口可能被多个进程共享，且端口会被快速复用，
+   * 按端口杀容易误伤。`port` / `protocol` 只用于结果回报，不参与定位。
+   *
+   * `pluginCode` 由宿主渲染层（pluginApi）注入，插件不该也不传它——同 requestSchedule 的做法。
+   */
+  killPortProcess: (payload: PortKillRequest & { pluginCode: string }) => Promise<PortKillResult>
   /** 把文本渲染成二维码 PNG Data URL。 */
   renderQrCode: (payload: PluginQrCodeRequest) => Promise<PluginQrCodeResult>
   /** 要求宿主在录制等长任务期间不要做会话重置，避免插件页被卸载导致任务中断。 */

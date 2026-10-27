@@ -19,7 +19,7 @@
  * 老客户端上跑新插件时，这个数是旧的——`evaluatePluginCompatibility` 据此在加载前
  * 拦下插件并给出可解释的提示，而不是让它加载到一半炸出 TypeError。
  */
-export const HOST_API_LEVEL = 8
+export const HOST_API_LEVEL = 9
 
 /**
  * 宿主能力清单：能力名 → 首次出现的 apiLevel。
@@ -90,7 +90,16 @@ export const HOST_CAPABILITY_LEVELS: Readonly<Record<string, number>> = {
   'ai:chat': 8,
   // `ai:tools` 与 `ai:chat` 分开：前者是「把插件的能力暴露给模型调用」，
   // 后者是「让插件调模型」。只做对话的插件不该被要求授予工具注册权。
-  'ai:tools': 8
+  'ai:tools': 8,
+  // level 9：端口与进程（枚举本机监听端口、结束占用端口的进程）。
+  //
+  // **两项权限刻意分开**，这是这一批最重要的取舍：
+  // - `ports:read` 只读（列出监听端口、端口上的进程名与 PID），风险与 `lan:scan` 同级；
+  // - `ports:kill` **会杀掉用户机器上正在跑的进程**，是这一层里唯一有破坏性的能力。
+  // 合成一个名字的话，一个只想「看看 3000 端口被谁占了」的插件也得同时拿到杀进程的权力，
+  // 用户看到「需要结束进程」这项授权时会直接不敢装。
+  'ports:read': 9,
+  'ports:kill': 9
 }
 
 /** 能力的中文名：只用于给用户看的提示页与商店标注，不参与任何判定。 */
@@ -113,7 +122,9 @@ export const HOST_CAPABILITY_LABELS: Readonly<Record<string, string>> = {
   'feature:mainpush': '向搜索框推送结果',
   'plugin:ready': '插件就绪回调',
   'ai:chat': '调用平台 AI 模型',
-  'ai:tools': '把插件能力注册为 AI 工具'
+  'ai:tools': '把插件能力注册为 AI 工具',
+  'ports:read': '枚举本机监听端口',
+  'ports:kill': '结束占用端口的进程'
 }
 
 /**

@@ -523,6 +523,32 @@ const api = {
   scanLan: (payload: unknown) => invoke('lan:scan', payload),
   /** 取消一轮还在跑的扫描；只取消得动本窗口里本插件实例发起的那些。 */
   cancelLanScan: (payload: unknown) => invoke('lan:scan-cancel', payload),
+  /**
+   * 枚举本机正在监听的端口，每一条带上占用它的进程。
+   *
+   * 主进程要起一次系统命令（Windows 走 netstat，Linux 走 ss，macOS 走 lsof），几百毫秒起步，
+   * 别放进轮询里高频调。进程信息是尽力而为：端口一定准，读不到属主时那一行照样回来，
+   * 只是 pid 为 0、进程名与路径是空串。
+   */
+  listListeningPorts: () => invoke('ports:list'),
+  /**
+   * 结束一个占用端口的进程。
+   *
+   * **有破坏性**：这是这批插件能力里唯一会杀掉用户机器上正在跑的进程的接口，调错了就是别人的
+   * 构建或调试会话凭空消失。插件必须自己先向用户确认再传 `confirmed: true`；宿主把确认做成
+   * 硬性参数而不是弹窗，是因为只有插件知道用户点的是「结束 node.exe」还是「关掉这个面板」，
+   * 宿主兜底弹一个通用确认框替不了这个判断。`confirmed` 不为 true 时宿主直接拒绝，不执行。
+   *
+   * **只按 PID 定位，不支持按端口批量杀**：一个端口可能同时被多个进程监听（SO_REUSEPORT、
+   * 双栈下 tcp/tcp6 各占一条），而且端口会被快速复用——从「列出端口」到「用户点确认」之间，
+   * 3000 后面很可能已经换了一个进程。按端口杀在这种场景下必然误伤，所以 `port` / `protocol`
+   * 只用于结果回报，不参与定位。
+   *
+   * `pluginCode` 由宿主渲染层（pluginApi）注入，插件不该也不传它：同 requestSchedule，
+   * 主进程从 sender 认不出是哪个插件（主窗体没登记在 pluginWindowContexts 里），只能靠入参
+   * 自报身份，主进程据此按插件做权限门与审计。
+   */
+  killPortProcess: (payload: PortKillRequest & { pluginCode: string }) => invoke('ports:kill', payload),
   /** 把文本渲染成二维码 PNG Data URL，可直接喂给 copyClipboardImage 或 <img src>。 */
   renderQrCode: (payload: unknown) => invoke('qrcode:render', payload),
   /** 要求宿主在录制期间不要做会话重置（避免插件页被卸载导致录制中断）。 */

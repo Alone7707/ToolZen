@@ -1192,6 +1192,24 @@ function createBrowserApi(): ToolZenApi {
       message: '浏览器预览不支持网段扫描'
     }),
     cancelLanScan: async () => false,
+    /*
+     * 端口与进程这一组是给「界面预览」用的桩。
+     *
+     * listListeningPorts 回两条**非空**样本（而不是空数组）：端口列表页在预览里得有内容可看，
+     * 空数组会让整块界面只剩一句空态、截不到真实布局——同 getSchedules / getPluginFeatures 的做法。
+     *
+     * killPortProcess **刻意不返回成功**：预览环境里根本没有进程可杀，回 ok: true 会让人以为
+     * 真的结束了什么，是最危险的一种「假通过」。回 not-confirmed 还顺带演示了宿主拒绝执行的
+     * 那条分支，插件据此能验到自己的错误提示。
+     */
+    listListeningPorts: async () => ({
+      ok: true,
+      ports: [
+        { address: '127.0.0.1', port: 3000, protocol: 'tcp' as const, pid: 4820, processName: 'node.exe', processPath: 'C:\\Program Files\\nodejs\\node.exe' },
+        { address: '127.0.0.1', port: 9222, protocol: 'tcp' as const, pid: 9136, processName: 'chrome.exe', processPath: 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe' }
+      ]
+    }),
+    killPortProcess: async () => ({ ok: false as const, code: 'not-confirmed' as const, message: '预览环境不执行结束进程' }),
     /**
      * 二维码是纯计算，浏览器预览里**真渲染**，与宿主返回同一种东西（PNG Data URL）。
      *

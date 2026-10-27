@@ -27,7 +27,9 @@
     "feature:dynamic",
     "feature:mainpush",
     "ai:chat",
-    "ai:tools"
+    "ai:tools",
+    "ports:read",
+    "ports:kill"
   ],
   "features": [
     {

@@ -35,6 +35,8 @@
  *   allAiModels         ← 平台可用模型清单（不消耗额度、不需要权限）
  *   registerTool        ← utools.registerTool（把插件能力交给模型调用；需 ai:tools）
  *   getPluginInfo、getPluginConfig、getWindowType、getAppVersion、isWindows/isMacOS/isLinux
+ *   ports.list / ports.kill ← 枚举本机监听端口、结束占用端口的进程（后者**破坏性**，
+ *                              只按 PID 定位；需 ports:read / ports:kill）
  *
  * 插件在主窗体里跑的时候，标题栏（图标 / 插件名 / 返回启动器 / 拖动 / 双击分离）由宿主画，
  * 插件不用也不该自绘（见 components/plugins/PluginFrameBar.vue）。插件能往那条顶栏里塞的
@@ -134,6 +136,25 @@ const LAN_DISCOVER_PERMISSION = 'lan:discover'
  * 「参与局域网发现」，不是「用我的电脑去探测整个网段」。加一个名字，商店与用户才看得到这次授权升级。
  */
 const LAN_SCAN_PERMISSION = 'lan:scan'
+
+/**
+ * 枚举本机监听端口的权限。
+ *
+ * 只读，风险与 `lan:scan` 同级：它列的是这台机器上有哪些服务在听、以及占用它们的进程名与 PID。
+ */
+const PORTS_READ_PERMISSION = 'ports:read'
+
+/**
+ * 结束占用端口的进程的权限。
+ *
+ * **这是整个插件 API 面里唯一会杀掉用户机器上正在运行的进程的能力**，所以刻意与 `ports:read`
+ * 分开：一个只想「看看 3000 端口被谁占了」的插件不该因此拿到杀进程的权力——用户看到
+ * 「需要结束进程」这项授权时，大概率会直接不敢装。两个名字，商店与用户授权页才看得到这次授权升级。
+ */
+const PORTS_KILL_PERMISSION = 'ports:kill'
+
+/** 结束进程结果的合法原因码（与契约逐字对齐）；意外的字符串不透给插件。 */
+const PORT_KILL_RESULT_CODES = ['not-confirmed', 'invalid', 'not-found', 'denied', 'failed'] as const
 
 /**
  * 系统外壳权限：打开路径、移进回收站、取文件图标都归它管。
@@ -506,6 +527,57 @@ export type ToolZenPluginApi = {
      * 找不到就返回 false——已经跑完、已经被取消过、或者压根不是自己发起的，都算找不到。
      */
     cancelScan: (requestId: string) => Promise<boolean>
+  }
+  /**
+   * 端口与进程能力。`list` 需要 `ports:read`，`kill` 需要 `ports:kill`。
+   *
+   * 这一组是「排查端口占用」的完整回路：`list` 找出谁在听，`kill` 把那个进程结束掉。
+   * 两项权限刻意分开——只读的那一半风险与 `lan:scan` 同级，而 `kill` 是**破坏性**的（见下）。
+   */
+  ports: {
+    /**
+     * 枚举本机所有监听端口（IPv4 与 IPv6、tcp 与 udp 都在内）。需要 `ports:read`。
+     *
+     * 只读，不碰进程、不改系统状态。每一条带监听地址、端口、协议、PID、进程名与进程路径；
+     * 进程信息是**尽力而为**：端口一定准，读不到属主时那一行照样回来，只是 `pid` 为 0、
+     * 进程名与路径是空串——插件要据此显示「未知进程」，而不是整块列表都不可用。
+     *
+     * 实现要起一次系统命令（Windows 走 netstat，Linux 走 ss，macOS 走 lsof），几百毫秒起步，
+     * **别放进轮询或定时器里高频调**：用户看列表时按需刷新一次就够了。
+     *
+     * 没权限 / 老宿主没有这条接口时回 `{ ok: false, ports: [], message: ... }`，插件据此
+     * 显示「当前客户端不支持」而不是抛异常。平台不支持或命令不可用时同样回 `ok: false` +
+     * `message`，不是空数组——「查不了」和「一个端口都没有」是两件事。
+     */
+    list: () => Promise<PortListResult>
+    /**
+     * 结束一个占用端口的进程。需要 `ports:kill`。
+     *
+     * **有破坏性：它会杀掉用户机器上正在运行的进程。** 杀错了，用户正在调试的 dev server、
+     * 本地数据库、甚至别的应用凭空消失，未保存的工作可能一起没了。这是整个插件 API 面里
+     * 唯一有这种后果的能力，所以下面几条都是硬约束，不是建议。
+     *
+     * **`confirmed: true` 是硬性要求。** 宿主**不会**替插件弹确认框——只有插件知道用户点的是
+     * 「结束 node.exe（PID 4820）」还是「关掉这个面板」。插件必须自己先向用户展示**要结束哪个
+     * 进程**（进程名 + PID + 端口）并取得明确同意，再把 `confirmed: true` 传进来。
+     * 没带或不为 `true` 时宿主直接回 `{ ok: false, code: 'not-confirmed' }`，什么都不做。
+     *
+     * **只按 PID 定位。** 传 `port` 只是为了让结果与日志更可读，宿主**不会**「按端口找进程再杀」：
+     * 一个端口可能同时被多个进程监听（SO_REUSEPORT、双栈下 tcp/tcp6 各占一条），而且端口会被
+     * 快速复用——从 `list()` 到用户点确认之间，3000 后面很可能已经换了一个进程。按端口杀
+     * 在这种场景下必然误伤。
+     *
+     * **结束的是整个进程，不是「关掉那个端口」。** 进程可能还有别的用途（一个 dev server
+     * 同时监听 3000 / 3001 / 9229 很常见），杀之前要让用户知道这一点，而不是只说「释放这个端口」。
+     *
+     * `pid` 必须是正整数；非法时渲染层直接回 `{ ok: false, code: 'invalid' }`，不走 IPC。
+     * `force` 为 true 表示强杀（SIGKILL / TerminateProcess），进程来不及收尾、临时文件与
+     * 未落盘的写入都可能丢；留给「普通结束被拒或超时」的兜底，别默认开。
+     *
+     * 结果里的 `pid` 是实际结束的进程，`code` 说明失败原因（`not-found` / `denied` / `failed`）。
+     * 没权限 / 老宿主没有这条接口时回 `{ ok: false, code: 'invalid', message: '需要声明 ports:kill 权限' }`。
+     */
+    kill: (request: PortKillRequest) => Promise<PortKillResult>
   }
   /**
    * 读取本机网卡地址。**不需要权限**（只读、不含用户数据）。
@@ -1044,6 +1116,58 @@ function sanitizeFeatureItem(value: unknown): PluginFeatureItem | null {
   // mainPush 只在显式 true 时带上：它是「参不参与推送」的开关，含糊值一律当不参与。
   if (source.mainPush === true) item.mainPush = true
   return item
+}
+
+/**
+ * 收窄一条监听端口记录。
+ *
+ * 端口与协议是**定位用的真值**，缺了就整条丢掉而不是补默认值——补一个 `port: 0` 的条目，
+ * 插件会把它显示出来，用户看到一个不存在的端口比少看到一条更糟。进程信息恰好相反，
+ * 主进程本来就只做「尽力而为」，读不到时按契约补 `pid: 0` 与空串，条目照样保留。
+ */
+function sanitizePortEntry(value: unknown): PortEntry | null {
+  if (!value || typeof value !== 'object') return null
+  const source = value as Record<string, unknown>
+  const port = Number(source.port)
+  // 端口号必须是 1–65535 的整数。
+  if (!Number.isInteger(port) || port <= 0 || port > 65535) return null
+  // 协议只认契约里的两个取值；其他字符串（比如 'tcp6'）不透给插件。
+  const protocol = source.protocol === 'udp' ? 'udp' : source.protocol === 'tcp' ? 'tcp' : null
+  if (!protocol) return null
+  // PID 按数字收；非法值兜底 0（契约里 0 就是「读不到属主」）。
+  const rawPid = Number(source.pid)
+  return {
+    address: String(source.address ?? ''),
+    port,
+    protocol,
+    pid: Number.isInteger(rawPid) && rawPid >= 0 ? rawPid : 0,
+    processName: String(source.processName ?? ''),
+    processPath: String(source.processPath ?? '')
+  }
+}
+
+/**
+ * 收窄结束进程的结果。
+ *
+ * 主进程能回的东西比契约多（可能带上未被声明的字段），所以逐字段重建而不是原样透传：
+ * 插件拿到的形状必须与类型声明完全一致，否则它会开始依赖一个没写进契约的字段。
+ */
+function sanitizePortKillResult(value: unknown, fallbackMessage: string): PortKillResult {
+  if (!value || typeof value !== 'object') return { ok: false, code: 'failed', message: fallbackMessage }
+  const source = value as Record<string, unknown>
+  const rawCode = typeof source.code === 'string' ? source.code : ''
+  // 只放行契约里的五个原因码；意外的字符串按「没给原因」处理。
+  const code = (PORT_KILL_RESULT_CODES as readonly string[]).includes(rawCode) ? (rawCode as PortKillResult['code']) : undefined
+  const pid = Number(source.pid)
+  // 实际结束的 PID；主进程没回或回了非法值就不带。
+  const result: PortKillResult = { ok: source.ok === true }
+  if (code) result.code = code
+  const message = source.message == null ? '' : String(source.message)
+  // 成功的调用没有 message 是正常的；失败时必须给一句可读原因，空串也当没给。
+  if (message) result.message = message
+  else if (source.ok !== true) result.message = fallbackMessage
+  if (Number.isInteger(pid) && pid > 0) result.pid = pid
+  return result
 }
 
 /**
@@ -1848,6 +1972,76 @@ export function createPluginApiContext(options: {
           return cancelled
         } catch {
           return false
+        }
+      }
+    },
+    ports: {
+      list: async () => {
+        // 没权限 / 老宿主没有这条接口时回契约形状的空结果，插件据此显示「当前宿主版本不支持」。
+        if (!hasPermission(PORTS_READ_PERMISSION) || !window.toolzen?.listListeningPorts) {
+          return { ok: false, ports: [], message: '需要声明 ports:read 权限' }
+        }
+        try {
+          const result = await window.toolzen.listListeningPorts()
+          // 契约允许两种形态：老一些的实现直接回数组，新的回 { ok, ports, message }。
+          if (Array.isArray(result)) {
+            return { ok: true, ports: result.map(sanitizePortEntry).filter((entry): entry is PortEntry => entry !== null) }
+          }
+          if (!result || typeof result !== 'object') {
+            return { ok: false, ports: [], message: '端口枚举返回了无法识别的结果' }
+          }
+          // 逐条收窄：端口或协议不对的整条丢掉，而不是让插件拿到一条画不出来的记录。
+          const ports = (Array.isArray(result.ports) ? result.ports : [])
+            .map(sanitizePortEntry)
+            .filter((entry): entry is PortEntry => entry !== null)
+          // ok 为假时 message 必须可读——插件要拿它告诉用户「查不了」而不是「没有端口」。
+          if (result.ok === false) {
+            return { ok: false, ports, message: result.message == null ? '端口枚举失败' : String(result.message) }
+          }
+          return { ok: true, ports, ...(result.message == null ? {} : { message: String(result.message) }) }
+        } catch (error) {
+          // 主进程抛错（缺 netstat/lsof、命令被拒等）也收成契约形状：这是只读调用，不该让插件接异常。
+          return { ok: false, ports: [], message: error instanceof Error ? error.message : String(error) }
+        }
+      },
+      kill: async (request) => {
+        /*
+         * 本地先挡两道，都不走 IPC。
+         *
+         * 理由有两层：一是 `confirmed` 是破坏性操作的确认凭据，为一次注定被拒的请求跑一趟
+         * IPC 没有意义；二是这两条拒绝要**立刻**出现在插件作者的调试器里，而不是等主进程
+         * 绕一圈回来。主进程那边仍会各自再挡一次——这里只是让错误更早、更清楚。
+         */
+        if (request?.confirmed !== true) {
+          return { ok: false, code: 'not-confirmed', message: '需要先向用户确认要结束哪个进程，再传 confirmed: true' }
+        }
+        const pid = Number(request?.pid)
+        // 正整数才算合法 PID；0 是契约里的「没有属主」，不该被当成可结束的目标。
+        if (!Number.isInteger(pid) || pid <= 0) {
+          return { ok: false, code: 'invalid', message: 'pid 必须是正整数' }
+        }
+        if (!hasPermission(PORTS_KILL_PERMISSION) || !window.toolzen?.killPortProcess) {
+          return { ok: false, code: 'invalid', message: '需要声明 ports:kill 权限' }
+        }
+        const port = Number(request?.port)
+        // 附带的端口，仅用于结果与日志；非法值不传，别让主进程收到一个半成品。
+        const protocol = request?.protocol === 'udp' ? 'udp' : request?.protocol === 'tcp' ? 'tcp' : undefined
+        try {
+          const result = await window.toolzen.killPortProcess({
+            pid,
+            // 只按 PID 定位；port / protocol 纯粹是回报用的上下文。
+            port: Number.isInteger(port) && port > 0 && port <= 65535 ? port : undefined,
+            protocol,
+            // force 只在显式 true 时带上：含糊值一律当普通结束，避免误强杀。
+            force: request?.force === true ? true : undefined,
+            confirmed: true,
+            // pluginCode 由宿主注入，插件伪造不了：主进程据此做权限门与操作审计。
+            pluginCode
+          })
+          return sanitizePortKillResult(result, '结束进程失败')
+        } catch (error) {
+          // 主进程抛错（进程已退出、权限不足等）也收成契约形状，插件不用为一个失败的分支接异常。
+          return { ok: false, code: 'failed', message: error instanceof Error ? error.message : String(error) }
         }
       }
     },

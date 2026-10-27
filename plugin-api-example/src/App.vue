@@ -411,6 +411,40 @@ async function cancelLanScan() {
   return props.api.lan.cancelScan(lanScanRequestId.value)
 }
 
+/** 最近一次枚举到的监听端口，供 kill 示例挑靶子。 */
+const listeningPorts = ref([])
+
+/** 枚举本机监听端口。 */
+async function listPorts() {
+  const result = await props.api.ports.list()
+  if (!result.ok) return `读不到端口列表：${result.message || '未知原因'}（精简系统上可能没有 lsof）`
+  listeningPorts.value = result.ports
+  if (!result.ports.length) return '没有监听中的端口'
+  // 挑一条「谁占了我的端口」这种最典型的场景展示，其余给前 10 条。
+  const preview = result.ports.slice(0, 10).map((item) => `${item.processName || '(未知进程)'} (PID ${item.pid}) → ${item.address}:${item.port}/${item.protocol}`)
+  return `${result.ports.length} 条监听端口：\n${preview.join('\n')}${result.ports.length > 10 ? '\n…' : ''}`
+}
+
+/**
+ * 结束端口占用进程的示例。
+ *
+ * **刻意不真的杀任何进程。** 这是全模板里唯一有破坏性的能力，一个示例按钮不该真的把用户
+ * 机器上的服务干掉。这里演示的是**正确的调用姿势**：
+ *   1. 先用 list 拿到要结束的 PID（不要按端口猜）；
+ *   2. 把进程名 + PID + 端口展示给用户并取得明确同意；
+ *   3. 传 confirmed: true 才调用。
+ *
+ * 下面把「没确认」的那一次真实发出去——宿主会回 not-confirmed，正好演示这道硬门槛。
+ */
+async function killSamplePort() {
+  const result = await props.api.ports.list()
+  if (!result.ok || !result.ports.length) return '先枚举到端口才能演示'
+  const target = result.ports[0]
+  // 没确认就调用：宿主会明确拒绝，这是硬门槛，不存在「默认放行」。
+  const refused = await props.api.ports.kill({ pid: target.pid, port: target.port, protocol: target.protocol, confirmed: false })
+  return `示例不执行真实删除。宿主对「未确认」的调用回了：${JSON.stringify(refused)}\n\n正确姿势：\n1. 用 list() 拿到 ${target.processName || '(进程)'} 的 PID ${target.pid}\n2. 向用户确认「结束 ${target.processName} (PID ${target.pid})？它占的所有端口都会断开」\n3. 用户同意后再调 kill({ pid: ${target.pid}, port: ${target.port}, confirmed: true })`
+}
+
 /** 枚举可录制的屏幕与窗口。 */
 async function listCaptureSources() {
   captureSources.value = await props.api.desktopCapturer.getSources({ thumbnailSize: { width: 0, height: 0 } })
@@ -754,6 +788,13 @@ const groups = computed(() => [
       createAction('lan.getInterfaces', '列出可扫的网卡与网段', listLanInterfaces),
       createAction('lan.scan', '扫一轮默认网段（限 2 秒）', scanLanNetwork),
       createAction('lan.cancelScan', '取消正在跑的扫描', cancelLanScan)
+    ]
+  },
+  {
+    title: '端口与进程（ports:read / ports:kill）',
+    actions: [
+      createAction('ports.list', '枚举本机监听端口（地址、端口、协议、PID、进程名）', listPorts),
+      createAction('ports.kill', '结束端口占用进程（示例拒绝执行：未确认）', killSamplePort)
     ]
   },
   {

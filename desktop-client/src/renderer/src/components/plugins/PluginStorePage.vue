@@ -468,7 +468,9 @@ const permissionDescriptions: Record<string, string> = {
   'feature:dynamic': '增删自己的搜索入口（会改主界面上你能看到的入口）',
   'feature:mainpush': '在搜索结果里推送内容（输入时会实时询问该插件）',
   'ai:chat': '调用平台 AI 模型（消耗平台额度，与你的对话额度分开计算）',
-  'ai:tools': '把插件的能力注册成 AI 可调用的工具'
+  'ai:tools': '把插件的能力注册成 AI 可调用的工具',
+  'ports:read': '查看本机正在监听的端口与占用它们的进程',
+  'ports:kill': '结束占用端口的进程（会中断你正在运行的程序）'
 }
 
 /**

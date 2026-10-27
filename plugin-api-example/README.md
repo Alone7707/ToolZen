@@ -189,6 +189,11 @@ plugin-api-example/
 - `ai`（需要 `ai:chat`）
 - `registerTool`（需要 `ai:tools`）
 
+### 端口与进程
+
+- `ports.list`（需要 `ports:read`）
+- `ports.kill`（需要 `ports:kill`；**破坏性**，`confirmed: true` 才执行）
+
 ## 权限
 
 模板声明了全部 17 项权限——它要演示每一项能力，缺一项那个按钮就只会拿到空值。
@@ -205,6 +210,7 @@ plugin-api-example/
 | `schedule:request` | 定时任务 |
 | `feature:dynamic` / `feature:mainpush` | 动态搜索入口 / 搜索框推送 |
 | `ai:chat` / `ai:tools` | 调用平台 AI / 注册 AI 工具 |
+| `ports:read` / `ports:kill` | 枚举监听端口 / 结束占用端口的进程 |
 
 `renderQrCode`、`getLocalAddresses`、`getNativeId`、插件目录、`holdSessionReset`、`onPluginReady`
 **不需要权限**，但仍登记在能力清单里（便于老客户端被 `requires` 拦下）。
