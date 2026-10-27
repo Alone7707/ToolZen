@@ -19,7 +19,7 @@
  * 老客户端上跑新插件时，这个数是旧的——`evaluatePluginCompatibility` 据此在加载前
  * 拦下插件并给出可解释的提示，而不是让它加载到一半炸出 TypeError。
  */
-export const HOST_API_LEVEL = 9
+export const HOST_API_LEVEL = 11
 
 /**
  * 宿主能力清单：能力名 → 首次出现的 apiLevel。
@@ -99,7 +99,31 @@ export const HOST_CAPABILITY_LEVELS: Readonly<Record<string, number>> = {
   // 合成一个名字的话，一个只想「看看 3000 端口被谁占了」的插件也得同时拿到杀进程的权力，
   // 用户看到「需要结束进程」这项授权时会直接不敢装。
   'ports:read': 9,
-  'ports:kill': 9
+  'ports:kill': 9,
+  // level 10：输入模拟（模拟键盘鼠标、把内容粘贴进其它程序）。
+  //
+  // **这是本 API 面里唯一能操作操作系统输入设备的能力，风险等级最高的一档**：
+  // level 9 的 `ports:kill` 至少只杀「一个进程」，而这一层能让按键真的落到用户当前正在用的窗口里。
+  //
+  // **两项刻意分开**，理由和 `ports:read` / `ports:kill` 一样：
+  // - `input:simulate` 只是「往当前焦点发按键/鼠标事件」，影响范围限于用户正在用的那个窗口，
+  //   用户能马上看见鼠标在动、能随时打断；
+  // - `input:paste` 会**改写用户剪贴板**，并**把焦点从我们这里交还给别的程序**——它能让一段内容
+  //   凭空出现在用户没预期的应用里（剪贴板内容被换掉，粘到别处就成了另一份内容）。
+  // 合成一个名字的话，一个只想「帮我点一下按钮」的插件也得拿到「往任意程序里粘内容」的权力，
+  // 用户在商店里看到这项授权时会直接不敢装。拆开之后，前者可以放心给，后者必须单独知情。
+  'input:simulate': 10,
+  'input:paste': 10,
+  // level 11：文档型数据库与附件（按 _id/_rev 读写文档、批量操作、存二进制附件）。
+  //
+  // `db:documents` 不并进任何既有名字：这一项把数据存在**宿主自己的数据目录**里，会持续占用
+  // 用户的磁盘，而且没有「用户交出来过」这个前提——插件想存多少就存多少。用户同意 `file:write`
+  // 时理解的是「它能写我让它写的文件」，不是「它能往我的应用数据里堆东西」。
+  'db:documents': 11,
+  // `db:attachments` 与 `db:documents` 分开：前者存的是**二进制**（图片、PDF、导出文件），
+  // 单个上限 10 MB，比一条 JSON 文档（1 MB）重得多。合成一个名字的话，一个只想记几条配置的
+  // 插件也拿到了往用户磁盘里塞几十兆附件的权力。
+  'db:attachments': 11
 }
 
 /** 能力的中文名：只用于给用户看的提示页与商店标注，不参与任何判定。 */
@@ -124,7 +148,11 @@ export const HOST_CAPABILITY_LABELS: Readonly<Record<string, string>> = {
   'ai:chat': '调用平台 AI 模型',
   'ai:tools': '把插件能力注册为 AI 工具',
   'ports:read': '枚举本机监听端口',
-  'ports:kill': '结束占用端口的进程'
+  'ports:kill': '结束占用端口的进程',
+  'input:simulate': '模拟键盘鼠标',
+  'input:paste': '粘贴内容到其它程序',
+  'db:documents': '文档型数据库（按 _id 读写）',
+  'db:attachments': '存储二进制附件'
 }
 
 /**

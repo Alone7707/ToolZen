@@ -608,6 +608,65 @@ type PortKillResult = {
   pid?: number
 }
 
+/**
+ * 一条数据库文档。
+ *
+ * `_id` 是唯一键，也是文件名——**只能包含字母、数字、`.`、`_`、`-`，长度 1-200**。
+ * 冒号、斜杠、`*?|` 这些一律拒：它们在 Windows 上要么写不进文件名（`:` 是备用数据流分隔符，
+ * 实测 `rename` 直接 EINVAL），要么能跳出插件目录。要表达层级用 `.` 或 `-`。
+ */
+type PluginDbDoc = {
+  _id: string
+  /** 版本号，由宿主维护；更新已有文档时必须回传上次拿到的值。 */
+  _rev?: string
+  /** 在 `bulkDocs` 里表示「删掉这条」。正常写入的文档不会带它。 */
+  _deleted?: boolean
+  [key: string]: unknown
+}
+
+/** 数据库写入 / 删除的结果。 */
+type PluginDbResult = {
+  ok: boolean
+  id: string
+  /** 成功时是最新版本号，下次更新要带上。 */
+  rev?: string
+  /**
+   * 失败原因：
+   * - `invalid`：参数不合法（`_id` 为空或不含合法字符、不是对象、字节认不出来）；
+   * - `conflict`：`_rev` 对不上（别人先改过了，或更新时没带 `_rev`）——**重新 get 再合并**；
+   * - `not-found`：要删的文档不存在；
+   * - `quota`：超了单条 1 MB / 单附件 10 MB / 插件总量 100 MB；
+   * - `failed`：落盘出错。
+   */
+  code?: 'invalid' | 'conflict' | 'not-found' | 'quota' | 'failed'
+  message?: string
+}
+
+/**
+ * 一次输入模拟的结果。
+ *
+ * 与其它插件接口「失败就抛错」不同，这一组**永远回结果对象、不抛**：原生模块加载不上、
+ * 没交还成焦点、参数不合法都是插件该据以降级的正常分支，不该让插件作者包 try/catch。
+ */
+type PluginInputSimulateResult = {
+  /** 是否真的执行了；false 时看 code。 */
+  ok: boolean
+  /**
+   * 失败原因：
+   * - `invalid`：参数不合法（按键名不认识、坐标不是数字、文本为空等）；
+   * - `unsupported`：当前平台 / 运行时不可用（原生模块没加载上，或老客户端没有这条通道）；
+   * - `no-target`：没有可交还焦点的目标窗口（用户没在别的程序里操作过就来调粘贴）；
+   * - `no-focus`：**交还焦点失败，为了不盲打而中止**。目标程序多半已经关闭或被前台锁拒绝；
+   * - `failed`：执行过程中出错。
+   */
+  code?: 'invalid' | 'unsupported' | 'no-target' | 'no-focus' | 'failed'
+  /** 给插件作者看的一句话。 */
+  message?: string
+}
+
+/** 鼠标动作。 */
+type PluginInputMouseAction = 'click' | 'double-click' | 'right-click'
+
 /** 生成二维码的请求。 */
 type PluginQrCodeRequest = {
   text: string
@@ -1577,6 +1636,102 @@ type ToolZenApi = {
   killPortProcess: (payload: PortKillRequest & { pluginCode: string }) => Promise<PortKillResult>
   /** 把文本渲染成二维码 PNG Data URL。 */
   renderQrCode: (payload: PluginQrCodeRequest) => Promise<PluginQrCodeResult>
+  /**
+   * 模拟按下并松开一个键，可同时按住若干修饰键（例如 `{ key: 'v', modifiers: ['ctrl'] }`）。
+   *
+   * **安全约束**：按键会落到用户**当前焦点所在的窗口**，宿主不做任何窗口切换。插件不要拿它
+   * 去自动化用户没预期的程序；组合键的修饰键由宿主保证先按下、后松开。
+   * 键名沿用 uTools 的小写短名（`enter` / `esc` / `f5` / 单个字母数字），不认识时回 `invalid`。
+   */
+  inputSimulateKey: (payload: { key: string; modifiers?: string[] }) => Promise<PluginInputSimulateResult>
+  /**
+   * 把鼠标移到屏幕坐标（**物理像素**，与 `getCursorScreenPoint` 同一坐标系）。
+   *
+   * 多显示器下负坐标合法（主屏左边的副屏就是负数），宿主不做范围检查。
+   * 这会真的挪动用户的鼠标指针——别放进循环里做动画。
+   */
+  inputSimulateMouseMove: (payload: { x: number; y: number }) => Promise<PluginInputSimulateResult>
+  /**
+   * 在指定坐标点击；`x` / `y` 省略时在当前鼠标位置点。
+   *
+   * **安全约束**：点击会落在用户当前光标处，点错地方就是替用户点了别的窗口。宿主要求
+   * `x` 与 `y` 必须同时给出或同时省略，只给一个会回 `invalid`。
+   */
+  inputSimulateMouseClick: (payload: { action: PluginInputMouseAction; x?: number; y?: number }) => Promise<PluginInputSimulateResult>
+  /**
+   * 把文本粘贴进用户刚才在用的外部程序（切走我们自己的窗口 → 交还焦点 → Ctrl+V）。
+   *
+   * **会动用户剪贴板**：实现是「临时写剪贴板 → 粘贴 → 立刻恢复原内容」。恢复保不住的情况只有
+   * 目标程序异步读剪贴板（少数应用会拖到下一轮事件循环）。
+   *
+   * **失败时回 `no-focus` 表示宿主主动放弃了**：交还焦点后复核发现前台不是原来那个窗口
+   * （目标已关闭、被前台锁拒绝），宿主选择**不盲打**而不是把内容打进别的窗口。插件据 code
+   * 提示用户「先切到目标程序再唤起」即可，不要重试。
+   *
+   * `pluginCode` 由宿主渲染层（pluginApi）注入，插件不该也不传它——同 requestSchedule 的做法。
+   */
+  inputPasteText: (payload: { text: string; pluginCode: string }) => Promise<PluginInputSimulateResult>
+  /**
+   * 把文件 / 文件夹粘贴进用户刚才在用的外部程序（剪贴板里放的是文件列表，不是文本）。
+   *
+   * 与 `copyFiles` 的区别：那个只是把文件放进剪贴板、由用户自己粘；这个替你完成「交还焦点 + 粘贴」。
+   * 会临时改写并恢复用户剪贴板；不存在的路径会被宿主过滤掉，一个都不剩时回 `invalid`。
+   * `pluginCode` 由宿主渲染层注入。
+   */
+  inputPasteFiles: (payload: { paths: string[]; pluginCode: string }) => Promise<PluginInputSimulateResult>
+  /**
+   * 把图片粘贴进用户刚才在用的外部程序。
+   *
+   * `source` 三选一：图片文件绝对路径、`data:` URL、或字节数组。字节数组请传普通数组
+   * （`Array.from(uint8)`）——**Vue 的响应式数组是 Proxy，直接过 IPC 会报
+   * "An object could not be cloned."**；preload 会再兜底复制一次。
+   * 会临时改写并恢复用户剪贴板；图片识别不出来时回 `invalid`。
+   * `pluginCode` 由宿主渲染层注入。
+   */
+  inputPasteImage: (payload: { source: string | number[]; pluginCode: string }) => Promise<PluginInputSimulateResult>
+  /**
+   * 逐字模拟键盘输入（不走剪贴板）。
+   *
+   * **只支持 ASCII 可打印字符**（换行 / 制表符可用），中文、Emoji 一律回 `invalid`——
+   * 底层没有这些字符对应的物理键，而且输入法会截走字符键。Unicode 内容请改用 `inputPasteText`。
+   * 整段上限 500 字符：模拟按键是逐字符的，几千字会长时间占住用户的鼠标键盘。
+   * `pluginCode` 由宿主渲染层注入。
+   */
+  inputTypeText: (payload: { text: string; pluginCode: string }) => Promise<PluginInputSimulateResult>
+  /**
+   * 把文件从插件拖到别的程序（交给 Electron 的 `webContents.startDrag`）。
+   *
+   * **硬约束：必须在 `dragstart` 事件里 `preventDefault()` 之后再调用。** Electron 的 startDrag
+   * 只是把文件交给系统、然后立刻返回；真正的拖拽由系统在**鼠标按住**的状态下完成。
+   * 从别处凭空调用（没有真实 mouse down）不会有任何可见效果，也不报错——这是最难排查的失败方式。
+   *
+   * 图标取第一个文件自己的系统图标；路径全都不存在时回 `invalid`。
+   * `pluginCode` 由宿主渲染层注入。
+   */
+  inputStartDrag: (payload: { paths: string[]; pluginCode: string }) => Promise<PluginInputSimulateResult>
+  /**
+   * 当前环境是否支持输入模拟。**不需要权限**。
+   *
+   * 原生模块在部分环境加载不上（平台缺依赖、打包漏带二进制），插件据此提前把入口藏起来。
+   * 失败按「不支持」处理，不抛。
+   */
+  isInputSimulationAvailable: () => Promise<boolean>
+  /*
+   * 文档型数据库与附件。**一律不抛错**：读不到回 null、写失败回 `{ ok: false, code }`。
+   *
+   * `pluginCode` 由宿主渲染层注入（同 lan:scan / schedule / ports / input 那一批）。
+   * 附件字节以 `number[]` 往返——渲染层转 `Uint8Array` 再用。
+   */
+  dbGetDocument: (payload: { id: string; pluginCode: string }) => Promise<PluginDbDoc | null>
+  dbPutDocument: (payload: { doc: unknown; pluginCode: string }) => Promise<PluginDbResult>
+  dbRemoveDocument: (payload: { target: unknown; pluginCode: string }) => Promise<PluginDbResult>
+  dbBulkDocuments: (payload: { docs: unknown[]; pluginCode: string }) => Promise<PluginDbResult[]>
+  dbAllDocuments: (payload: { filter?: unknown; pluginCode: string }) => Promise<PluginDbDoc[]>
+  dbPostAttachment: (payload: { id: string; data: number[]; type: string; pluginCode: string }) => Promise<PluginDbResult>
+  dbGetAttachment: (payload: { id: string; pluginCode: string }) => Promise<number[] | null>
+  dbGetAttachmentType: (payload: { id: string; pluginCode: string }) => Promise<string | null>
+  dbRemoveAttachment: (payload: { id: string; pluginCode: string }) => Promise<boolean>
+  dbStorageUsage: (payload: { pluginCode: string }) => Promise<{ usedBytes: number; limitBytes: number }>
   /** 要求宿主在录制等长任务期间不要做会话重置，避免插件页被卸载导致任务中断。 */
   holdSessionReset: (held: boolean) => Promise<boolean>
   /** 打开桌面级区域选区覆盖层；返回屏幕坐标（DIP）矩形，取消时为 null。 */

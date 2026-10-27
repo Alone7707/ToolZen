@@ -31,6 +31,7 @@
     "@codemirror/state": "^6.7.6",
     "@codemirror/view": "^6.43.14",
     "@lezer/highlight": "^1.2.5",
+    "@nut-tree-fork/nut-js": "4.2.6",
     "dayjs": "^1.11.13",
     "dbus-next": "0.10.2",
     "electron-store": "^8.2.0",
@@ -68,6 +69,13 @@
       "build/icon.icns",
       "build/float-ball-icon.png",
       "!node_modules/**"
+    ],
+    "beforePack": "../scripts/stage-native-deps.mjs",
+    "extraResources": [
+      {
+        "from": "build/native-deps/node_modules",
+        "to": "node_modules"
+      }
     ],
     "win": {
       "icon": "build/icon.ico",

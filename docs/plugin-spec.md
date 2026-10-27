@@ -442,6 +442,10 @@ manifest 中声明、商店详情页向用户展示；未声明的能力后续�
 | `ai:tools` | 把插件能力注册成 AI 可调用的工具（`registerTool`） |
 | `ports:read` | 枚举本机监听端口（`ports.list`）：地址、端口、协议、PID、进程名与进程路径 |
 | `ports:kill` | 结束占用端口的进程（`ports.kill`）。**会杀掉用户机器上正在运行的进程**，可能中断他正在做的工作；宿主不弹确认框，插件必须先向用户确认，且只按 PID 定位 |
+| `input:simulate` | 模拟键盘鼠标（`input.tapKey` / `moveMouse` / `click` / `doubleClick` / `rightClick` / `typeText` / `startDrag`）。**会把按键与鼠标事件真的发到系统上**，落到用户当前焦点所在的窗口 |
+| `input:paste` | 把文本 / 文件 / 图片粘贴进用户刚才在用的外部程序（`input.paste.*`）。**会临时改写用户剪贴板**，并把焦点从宿主交还给别的程序 |
+| `db:documents` | 文档型数据库（`db.documents.*`）：按 `_id` 读写、`_rev` 冲突检测、批量操作。单条 1 MB，插件总量 100 MB |
+| `db:attachments` | 二进制附件（`db.attachments.*`）：单个上限 10 MB，计入同一份总量配额 |
 
 ### 5.1.8 AI 额度是分开的两档（`ai:chat`）
 
@@ -465,6 +469,80 @@ manifest 中声明、商店详情页向用户展示；未声明的能力后续�
 权限门在渲染层（`pluginApi.ts`）执行，与 `file:dialog` 同一套口径；`network:fetch` 已经是硬拦截——未声明时 `api.network.fetch` 直接抛 `TypeError`，请求不会发出。`file.rename` 与 `file.write` 另有一层宿主侧护栏——只肯动 / 只肯写本次会话里用户确实交出来过的路径（见 §3「文件能力」）。`screen:capture` 未声明时，枚举回空数组、取流直接抛错，区域选区回 `null`。
 
 `holdSessionReset` / `hideMainWindowKeepAlive` **不需要权限**：它们只表达「别把本插件页卸载掉」，不读也不改用户数据。
+
+### 5.1.9 输入模拟的三条硬约束（`input:simulate` / `input:paste`）
+
+这一组是唯一能操作操作系统输入设备的能力，所以它的行为与其它 API 有几处不同，**都是刻意的**：
+
+**① 逐字输入只支持 ASCII。** `input.typeText` 走的是「字符 → 物理键」映射，只覆盖 ASCII 可打印字符。
+中文与 Emoji 没有对应的物理键，底层打不出来；中文输入法还会截走字符键，把 `z` 变成 `z'`、`1` 变成「啊」。
+检测到非 ASCII 时**直接拒绝**（`code: 'invalid'`），而不是「尽力打出一部分」——半截内容比不打更糟。
+需要 Unicode 请用 `input.paste.text`，那条路走剪贴板，对中文、Emoji、多行完全可靠。
+
+**② 粘贴会做焦点交接，交还失败就中止。** `input.paste.*` 不是「往当前焦点发按键」，而是一整套流程：
+收起宿主窗口 → 把系统焦点交还给用户唤起宿主之前正在用的那个程序 → **复核交还成功** → 才模拟粘贴。
+
+隐藏窗口时 **Windows 不会自动把焦点还给上一个窗口**（实测：会落到桌面或终端上）。
+所以宿主在**主窗口显示之前**就记下了当时的系统前台窗口句柄；粘贴时用它还回去，并复核结果。
+`focusWindow` 对已关闭的窗口会返回 true 但毫无效果，所以复核是唯一的判据。
+
+交还失败时一律回 `code: 'no-focus'` 并**中止**——把内容打给一个用户没预期的窗口，比什么都没粘上糟糕得多。
+没有可用目标窗口时回 `code: 'no-target'`（典型原因：用户直接从启动器打开插件，之前没在任何外部程序里操作过）。
+
+**③ 会临时改写剪贴板，粘完立刻写回。** `input.paste.*` 需要借剪贴板才能把 Unicode 内容送出去。
+实现先存原值、粘完恢复。唯一保不住的情况是目标程序**异步**读取剪贴板（少数应用会延迟到下一次事件循环），
+那属于目标程序的行为，宿主无能为力。
+
+**平台现状**：三个平台都有实现，但**只有 Windows 做过端到端实测**。macOS 需要用户在
+「系统设置 → 隐私与安全性 → 辅助功能」里授权本应用；Linux 在 Wayland 下可能被拒绝。
+拿不准时先用 `input.isAvailable()` 问一句（**不需要权限**）。
+
+### 5.1.10 两套存储，不要混用
+
+`api.db` 下面并存着两套东西，它们**不共享数据、不共享接口形态**：
+
+| | `db.get` / `db.put` / `db.remove` | `db.documents.*` / `db.attachments.*` |
+|---|---|---|
+| 形态 | **同步**，键值 | **异步**，文档 + 二进制 |
+| 存哪 | 渲染层 localStorage | 主进程的数据目录 |
+| 版本控制 | 无 | `_rev`，冲突可见 |
+| 批量 | 无 | `bulkDocs` / `allDocs` |
+| 二进制 | 不支持 | 附件，单个 10 MB |
+| 权限 | 无（自 1 级起就有） | `db:documents` / `db:attachments` |
+| 容量 | 浏览器给的几 MB | 单条 1 MB / 单附件 10 MB / 总量 100 MB |
+
+**为什么老的三个方法不升级成新的。** 它们是同步的，而文档型必须走主进程（异步）。
+把 `db.get` 改成异步的话，老代码 `const v = api.db.get('k')` 会拿到一个 Promise——
+读不到数据却不报错，比崩溃更难查。所以老的保持原样、新的另开命名空间。
+
+**`_id` 只能用字母、数字、`.`、`_`、`-`，长度 1-200。** 它同时也是磁盘上的文件名，
+所以冒号、斜杠、`* ? | " < >` 一律拒。**冒号是实测踩到的坑**：它在 Windows 上是 NTFS 的
+备用数据流分隔符，`rename` 直接回 `EINVAL`——同一份插件代码在 macOS / Linux 上好好的，
+到 Windows 用户那里会全部写入失败。要表达层级用 `.` 或 `-`（`user.1` / `user-1`）。
+
+**`conflict` 是正常分支，不是错误。** 收到它说明「你读到的东西已经被别人改过了」——
+重新 `get` 一次、合并、再写即可。这正是加 `_rev` 的全部意义：让并发写从「静默覆盖」
+变成「看得见的冲突」。
+
+```js
+// 正确的冲突处理
+async function updateCounter() {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const doc = await api.db.documents.get('counter')
+    const next = { _id: 'counter', count: (doc?.count || 0) + 1 }
+    if (doc) next._rev = doc._rev
+    const result = await api.db.documents.put(next)
+    if (result.ok) return result.rev
+    if (result.code !== 'conflict') throw new Error(result.message)
+  }
+  throw new Error('重试三次仍然冲突')
+}
+```
+
+**附件只建不改**：同一个 id 已存在时 `post` 回 `conflict`。典型用法是一次性写入一张图 /
+一个导出文件；允许覆盖就意味着一份已经发给别人的引用可能在背后被换掉。要换内容就换个 id。
+
+**数据不跨设备同步**，卸载插件时随数据目录一起清理。
 
 ## 5.1 宿主能力与 apiLevel（插件的兼容性契约）
 
@@ -490,6 +568,8 @@ manifest 中声明、商店详情页向用户展示；未声明的能力后续�
 | 7 | `feature:dynamic` `feature:mainpush` `plugin:ready` | 运行期增删搜索入口、往搜索框推结果、插件就绪回调 |
 | 8 | `ai:chat` `ai:tools` | 调用平台 AI 模型、把插件能力注册为 AI 工具 |
 | 9 | `ports:read` `ports:kill` | 枚举本机监听端口、结束占用端口的进程（**破坏性**，只按 PID 定位） |
+| 10 | `input:simulate` `input:paste` | 模拟键盘鼠标（**唯一能操作系统输入设备的一档**）、把内容粘贴进其它程序 |
+| 11 | `db:documents` `db:attachments` | 文档型数据库（`_id`/`_rev`、批量操作）、二进制附件（单个 10 MB） |
 
 > **为什么 `clipboard:write-files` 不并进 `clipboard:write`。** 后者自 1 级起就发给插件了，
 > 用途是「写文本」。把文件路径写进剪贴板是另一件事——用户粘到别的应用里会真的产生副本。

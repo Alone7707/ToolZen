@@ -36,6 +36,64 @@ function invoke(channel: string, ...args: unknown[]): Promise<unknown> {
   return ipcRenderer.invoke(channel, ...args).catch((error: unknown) => { throw unwrapHandlerError(error) })
 }
 
+/**
+ * 输入模拟类通道的调用封装。
+ *
+ * 与其它 invoke 不同：失败一律收成结果对象，不抛错。原生模块在部分环境加载失败、
+ * 主进程还没注册处理器（老客户端）都算常态，插件作者不该为「这台机器能不能模拟输入」
+ * 写 try/catch——那属于宿主的判断，插件只看 code 走降级分支。
+ */
+/**
+ * 调一个「失败也不该抛」的通道，出错时回退到给定的默认值。
+ *
+ * 与 `invokeInputSimulate` 是同一路数（那边固定回 InputResult 形状），只是这里的返回值
+ * 形态因通道而异（文档 / 数组 / 布尔），所以把默认值做成参数。插件作者要的是「这次成没成」，
+ * 不该为一次磁盘写入去包 try/catch。
+ */
+async function invokeSafely<T>(channel: string, payload: unknown, fallback: T): Promise<T> {
+  try {
+    return (await invoke(channel, payload)) as T
+  } catch (error) {
+    // 老宿主没这条通道（No handler registered）也走这里，插件拿到的是默认值而不是异常。
+    console.warn(`[plugin-db] ${channel} 调用失败：` + (error instanceof Error ? error.message : String(error)))
+    return fallback
+  }
+}
+
+async function invokeInputSimulate(channel: string, payload: unknown): Promise<PluginInputSimulateResult> {
+  try {
+    return (await invoke(channel, payload)) as PluginInputSimulateResult
+  } catch (error) {
+    return { ok: false, code: 'unsupported', message: error instanceof Error ? error.message : String(error) }
+  }
+}
+
+/**
+ * 复制成普通数组再交给 IPC。
+ *
+ * 插件侧常常把 Vue 的响应式数组直接递过来，而**响应式数组是 Proxy，原样过 IPC 会抛
+ * "An object could not be cloned."**。Array.from 会产出一个普通数组，跨进程就序列化得动；
+ * 元素本身是字符串，不必担心还有嵌套的代理对象。
+ */
+function toPlainArray<T>(value: readonly T[] | undefined | null): T[] {
+  return Array.isArray(value) ? Array.from(value) : []
+}
+
+/**
+ * 把图片字节归一化成 number[]。
+ *
+ * Uint8Array / ArrayBuffer 在 Electron 的结构化克隆里能直传，但主进程那边要同时认 Buffer、
+ * 普通数组和带 byteOffset 的视图，统一转成 number[] 少一处「这个平台怎么表现」的猜测。
+ * 视图的 buffer 可能比视图本身大（subarray），所以按 byteOffset / byteLength 取，而不是整块复制。
+ */
+function toImageSource(value: unknown): string | number[] {
+  if (typeof value === 'string') return value
+  if (value instanceof ArrayBuffer) return Array.from(new Uint8Array(value))
+  if (ArrayBuffer.isView(value)) return Array.from(new Uint8Array(value.buffer, value.byteOffset, value.byteLength))
+  // 已经是数组但可能是 Vue 的响应式 Proxy：必须复制成普通数组，理由同 toPlainArray。
+  return Array.isArray(value) ? Array.from(value as number[]) : []
+}
+
 const api = {
   getData: () => invoke('app:data'),
   /** 读取平台 AI 服务配置（模型清单与今日剩余额度）；票据与签名密钥留在主进程，不下发。 */
@@ -551,6 +609,97 @@ const api = {
   killPortProcess: (payload: PortKillRequest & { pluginCode: string }) => invoke('ports:kill', payload),
   /** 把文本渲染成二维码 PNG Data URL，可直接喂给 copyClipboardImage 或 <img src>。 */
   renderQrCode: (payload: unknown) => invoke('qrcode:render', payload),
+  /*
+   * 输入模拟这一组：模拟按键 / 鼠标、把内容粘贴进用户正在用的外部程序、从插件拖出文件。
+   *
+   * 三条共同约定：
+   * 1. **一律不抛错**，结果统一是 `{ ok, code?, message? }`。失败原因（原生模块没加载上、
+   *    焦点交还不过、参数不合法）都属于插件该据以降级的正常分支，让插件作者去 catch 没有意义。
+   * 2. **pluginCode 由渲染层注入**：插件跑在主窗口渲染层，主进程从 sender 认不出是哪个插件
+   *    （主窗体没登记在 pluginWindowContexts 里），只能靠入参自报身份——同 lan:scan / schedule:*。
+   * 3. **数组参数在这里复制成普通数组**：插件常把 Vue 的响应式数组直接递过来，而响应式数组是
+   *    Proxy，原样过 IPC 会报 "An object could not be cloned."。
+   */
+  /** 模拟按下并松开一个键，可同时按住若干修饰键（键名沿用 uTools 的小写短名）。 */
+  inputSimulateKey: (payload: { key: string; modifiers?: string[] }) => invokeInputSimulate('input:simulate-key', {
+    key: payload.key,
+    modifiers: toPlainArray(payload.modifiers)
+  }),
+  /** 移动鼠标到屏幕坐标（物理像素，多显示器下负坐标合法）。 */
+  inputSimulateMouseMove: (payload: { x: number; y: number }) => invokeInputSimulate('input:simulate-mouse-move', {
+    x: payload.x,
+    y: payload.y
+  }),
+  /** 在指定坐标点击；坐标省略时在当前鼠标位置点。 */
+  inputSimulateMouseClick: (payload: { action: 'click' | 'double-click' | 'right-click'; x?: number; y?: number }) => invokeInputSimulate('input:simulate-mouse-click', {
+    action: payload.action,
+    x: payload.x,
+    y: payload.y
+  }),
+  /** 把文本粘贴进用户刚才在用的程序（临时改写剪贴板，粘完恢复）。 */
+  inputPasteText: (payload: { text: string; pluginCode: string }) => invokeInputSimulate('input:paste-text', {
+    text: payload.text,
+    pluginCode: payload.pluginCode
+  }),
+  /** 把文件（或文件夹）粘贴进外部程序；路径列表会先过滤掉不存在的项。 */
+  inputPasteFiles: (payload: { paths: string[]; pluginCode: string }) => invokeInputSimulate('input:paste-files', {
+    paths: toPlainArray(payload.paths),
+    pluginCode: payload.pluginCode
+  }),
+  /** 把图片粘贴进外部程序；source 可以是文件路径、data: URL 或字节数组。 */
+  inputPasteImage: (payload: { source: string | number[]; pluginCode: string }) => invokeInputSimulate('input:paste-image', {
+    source: toImageSource(payload.source),
+    pluginCode: payload.pluginCode
+  }),
+  /** 逐字模拟键盘输入；只支持 ASCII 可打印字符，中文请改用 inputPasteText。 */
+  inputTypeText: (payload: { text: string; pluginCode: string }) => invokeInputSimulate('input:type-text', {
+    text: payload.text,
+    pluginCode: payload.pluginCode
+  }),
+  /**
+   * 把文件从插件拖到别的程序。
+   *
+   * **必须在 dragstart 里 preventDefault() 之后再调**：Electron 的 startDrag 只负责把文件
+   * 交给系统、然后立刻返回，真正的拖拽由系统在鼠标按住的状态下完成；没有真实的 mouse down
+   * 时调用不会有任何可见效果，也不报错。
+   */
+  inputStartDrag: (payload: { paths: string[]; pluginCode: string }) => invokeInputSimulate('input:start-drag', {
+    paths: toPlainArray(payload.paths),
+    pluginCode: payload.pluginCode
+  }),
+  /**
+   * 当前环境是否支持输入模拟。**不需要权限**（只回答问题，不产生动作）。
+   *
+   * 原生模块在部分环境加载不上（平台缺依赖、打包漏带二进制），插件据此提前把入口藏起来，
+   * 而不是等用户点了才报一句看不懂的错误。失败按「不支持」处理，不抛。
+   */
+  isInputSimulationAvailable: async () => {
+    try {
+      return Boolean(await invoke('input:available'))
+    } catch {
+      return false
+    }
+  },
+  /*
+   * 文档型数据库与附件。
+   *
+   * 与其它通道的差别：**一律不抛错**。读不到回 null、写失败回 `{ ok: false, code }`，
+   * 与 `db.get/put` 的老口径一致——插件作者不该为一次磁盘写入包 try/catch，
+   * 他要知道的是「这次成没成、为什么没成」。
+   *
+   * 附件字节走 `getAttachmentBytes` 这个单独的名字（而不是塞进 db 对象里）：
+   * 它回来的是一串数字，渲染层要自己转 `Uint8Array`，混在普通查询里容易忘。
+   */
+  dbGetDocument: (payload: { id: string; pluginCode: string }) => invokeSafely('db:get-document', payload, null),
+  dbPutDocument: (payload: { doc: unknown; pluginCode: string }) => invokeSafely('db:put-document', payload, { ok: false, id: '', code: 'failed', message: '写入失败' }),
+  dbRemoveDocument: (payload: { target: unknown; pluginCode: string }) => invokeSafely('db:remove-document', payload, { ok: false, id: '', code: 'failed', message: '删除失败' }),
+  dbBulkDocuments: (payload: { docs: unknown[]; pluginCode: string }) => invokeSafely('db:bulk-documents', payload, []),
+  dbAllDocuments: (payload: { filter?: unknown; pluginCode: string }) => invokeSafely('db:all-documents', payload, []),
+  dbPostAttachment: (payload: { id: string; data: number[]; type: string; pluginCode: string }) => invokeSafely('db:post-attachment', payload, { ok: false, id: '', code: 'failed', message: '写入附件失败' }),
+  dbGetAttachment: (payload: { id: string; pluginCode: string }) => invokeSafely('db:get-attachment', payload, null),
+  dbGetAttachmentType: (payload: { id: string; pluginCode: string }) => invokeSafely('db:get-attachment-type', payload, null),
+  dbRemoveAttachment: (payload: { id: string; pluginCode: string }) => invokeSafely('db:remove-attachment', payload, false),
+  dbStorageUsage: (payload: { pluginCode: string }) => invokeSafely('db:storage-usage', payload, { usedBytes: 0, limitBytes: 0 }),
   /** 要求宿主在录制期间不要做会话重置（避免插件页被卸载导致录制中断）。 */
   holdSessionReset: (held: boolean) => invoke('window:hold-session-reset', held),
   /** 打开桌面级区域选区覆盖层；返回屏幕坐标矩形，取消时为 null。 */

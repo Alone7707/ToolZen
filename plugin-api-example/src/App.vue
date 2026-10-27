@@ -620,6 +620,189 @@ async function registerAiToolAndAsk() {
   return `工具已注册；对话用了 ${result.rounds} 轮：\n${result.content}`
 }
 
+/**
+ * 检查当前环境是否支持输入模拟。
+ *
+ * **不需要权限**，所以这是这一组里唯一可以在任何环境放心调的方法。
+ * 原生模块在部分环境加载不上，插件应当先用它问一句，再把相关入口显示出来。
+ */
+async function checkInputAvailable() {
+  const available = await props.api.input.isAvailable()
+  return available
+    ? '当前环境支持输入模拟（原生模块已加载）'
+    : '当前环境不支持输入模拟：原生模块没加载上，或浏览器预览模式'
+}
+
+/**
+ * 模拟按键的示例。
+ *
+ * **刻意只按一个无害的键**：示例按钮不该在用户的文档里敲进内容。这里用的是 `shift`
+ * ——按下再松开，不产生任何字符。真实的组合键写法看返回文本里的说明。
+ */
+async function tapSampleKey() {
+  const result = await props.api.input.tapKey('shift')
+  const usage = [
+    '真实用法（键名沿用 uTools 的小写短名）：',
+    "  await api.input.tapKey('v', ['ctrl'])      // Windows/Linux 粘贴",
+    "  await api.input.tapKey('v', ['command'])   // macOS 粘贴",
+    "  await api.input.tapKey('enter')            // 回车",
+    '修饰键认不出来会整次拒绝——半个组合键比不按更糟。'
+  ].join('\n')
+  return `示例只按了一下 shift（不产生字符）：${JSON.stringify(result)}\n\n${usage}`
+}
+
+/** 移动鼠标，演示坐标是物理像素。 */
+async function moveSampleMouse() {
+  const result = await props.api.input.moveMouse(120, 120)
+  return `moveMouse(120, 120)：${JSON.stringify(result)}\n\n坐标是物理像素，多显示器下负坐标合法；只接受真正的数字，"100" 这种字符串会被拒。`
+}
+
+/** 在当前位置点击（不动鼠标）。 */
+async function clickSampleMouse(kind) {
+  const call = kind === 'double' ? props.api.input.doubleClick : kind === 'right' ? props.api.input.rightClick : props.api.input.click
+  const result = await call()
+  const note = '坐标省略 = 在当前鼠标位置点。x / y 必须同时给或同时省略，只给一个会被拒。'
+  return `${kind || 'click'}（当前位置）：${JSON.stringify(result)}\n\n${note}`
+}
+
+/** 逐字输入 ASCII。示例只打几个无害字符。 */
+async function typeSampleText() {
+  const result = await props.api.input.typeText('toolzen')
+  return `typeText('toolzen')：${JSON.stringify(result)}\n\n只支持 ASCII 可打印字符；中文与 Emoji 会被拒，请改用 paste.text。`
+}
+
+/**
+ * 演示「中文被逐字输入拒绝」这条契约。
+ *
+ * 这是模板里最有价值的一条：它让插件作者亲眼看到 `code: 'invalid'` 与可读的 `message`，
+ * 而不是在真机上才第一次遇到。
+ */
+async function typeChineseRejected() {
+  const result = await props.api.input.typeText('你好')
+  if (result.ok) return `意外：中文竟然通过了 —— ${JSON.stringify(result)}`
+  return [
+    `逐字输入中文被拒绝（这是正确行为）：${JSON.stringify(result)}`,
+    '',
+    '原因：中文没有对应的物理键，底层打不出来；输入法还会截走字符键（z 变成 z\'）。',
+    '正确做法：用 api.input.paste.text()，那条路走剪贴板，对中文、Emoji、多行完全可靠。'
+  ].join('\n')
+}
+
+/**
+ * 把文件拖出去。
+ *
+ * **在按钮点击里调用不会有可见效果**——Electron 的 drag 需要真实鼠标按下，
+ * 所以这里只演示调用姿势与返回值，并说明正确用法。
+ */
+async function dragSampleFile() {
+  const result = await props.api.input.startDrag(['C:\\Windows\\win.ini'])
+  return [
+    `startDrag 返回：${JSON.stringify(result)}`,
+    '',
+    '注意：在按钮点击里调用不会有可见的拖拽效果——Electron 的 startDrag 只是把文件交给系统，',
+    '真正的拖动由系统在「鼠标按住」的状态下完成。正确用法是在真实的 dragstart 事件里调用：',
+    '',
+    '  function onDragStart(event) {',
+    '    event.preventDefault()',
+    "    api.input.startDrag(['C:\\\\path\\\\to\\\\file.txt'])",
+    '  }'
+  ].join('\n')
+}
+
+/** 把文本粘贴进用户刚才在用的外部程序。 */
+async function pasteSampleText() {
+  const result = await props.api.input.paste.text('来自 ToolZen 插件示例的文本')
+  if (!result.ok) {
+    const hints = {
+      'no-target': '没有可粘贴的目标窗口：先在别的程序里操作，再唤起插件',
+      'no-focus': '交还焦点失败，宿主已中止以免内容打进别的窗口（目标程序可能已关闭）',
+      unsupported: '当前环境不支持输入模拟'
+    }
+    return `粘贴失败（${result.code || '未知'}）：${result.message || ''}\n\n${hints[result.code] || ''}`
+  }
+  return '已粘贴。宿主会把焦点交还给刚才那个程序并复核，通过后才模拟粘贴；剪贴板粘完已恢复。'
+}
+
+/** 把剪贴板里的图片粘贴进外部程序。 */
+async function pasteSampleImage() {
+  const dataUrl = await props.api.readClipboardImage()
+  if (!dataUrl) return '剪贴板里没有图片，无法演示（先用截图工具复制一张图）'
+  const result = await props.api.input.paste.image(dataUrl)
+  return `paste.image(剪贴板图片)：${JSON.stringify(result)}\n\n入参也可以是文件路径，或字节数组。`
+}
+
+/**
+ * 文档型数据库的完整演示：新建 → 带 rev 更新 → 用旧 rev 制造冲突 → 批量。
+ *
+ * 冲突那一步是重点：它让插件作者亲眼看到 `conflict` 长什么样，
+ * 而不是等到真机上两个人同时改同一条时才发现没处理。
+ */
+async function dbDocumentRoundtrip() {
+  const created = await props.api.db.documents.put({ _id: 'example.note', text: '第一版', at: Date.now() })
+  if (!created.ok) return `新建失败：${JSON.stringify(created)}`
+
+  const updated = await props.api.db.documents.put({ _id: 'example.note', _rev: created.rev, text: '第二版', at: Date.now() })
+  // 拿第一次的 rev 再写一次：宿主会明确拒绝，这正是 _rev 的全部意义。
+  const stale = await props.api.db.documents.put({ _id: 'example.note', _rev: created.rev, text: '用旧版本硬覆盖' })
+
+  const read = await props.api.db.documents.get('example.note')
+  return [
+    `新建：${JSON.stringify(created)}`,
+    `带新 rev 更新：${JSON.stringify(updated)}`,
+    `用旧 rev 再写：${JSON.stringify(stale)}  ← 这就是 conflict，正常的并发保护`,
+    `当前内容：${JSON.stringify(read)}`,
+    '',
+    '处理冲突的正确姿势：重新 get 一次 → 合并 → 用新 rev 再写。'
+  ].join('\n')
+}
+
+/** 批量写入 + 按前缀查询。 */
+async function dbBulkAndQuery() {
+  const stamp = Date.now().toString(36)
+  const docs = [1, 2, 3].map((n) => ({ _id: `example.bulk.${stamp}.${String(n)}`, n }))
+  const results = await props.api.db.documents.bulkDocs(docs)
+  const okCount = results.filter((item) => item.ok).length
+  const listed = await props.api.db.documents.allDocs(`example.bulk.${stamp}.`)
+  return [
+    `批量写入 3 条，成功 ${String(okCount)} 条：${JSON.stringify(results)}`,
+    `按前缀查回 ${String(listed.length)} 条：${JSON.stringify(listed.map((doc) => doc._id))}`,
+    '',
+    'bulkDocs 逐条独立：一条失败不影响其它条，结果按入参顺序一一对应。',
+    '删除用 { _id, _deleted: true }。'
+  ].join('\n')
+}
+
+/** 附件往返：存字节 → 读回 → 查 MIME → 删除。 */
+async function dbAttachmentRoundtrip() {
+  // 一个最小的 PNG（1×1 透明像素），不依赖任何外部文件。
+  const png = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52])
+  const id = 'example.att.' + Date.now().toString(36)
+
+  const posted = await props.api.db.attachments.post(id, png, 'image/png')
+  const read = await props.api.db.attachments.get(id)
+  const type = await props.api.db.attachments.getType(id)
+  const again = await props.api.db.attachments.post(id, png, 'image/png')
+  const removed = await props.api.db.attachments.remove(id)
+
+  return [
+    `存入：${JSON.stringify(posted)}`,
+    `读回 ${String(read?.length ?? 0)} 字节（原始 ${String(png.length)}），MIME=${String(type)}`,
+    `重复存同 id：${JSON.stringify(again)}  ← 附件只建不改`,
+    `删除：${removed ? '成功' : '失败'}`
+  ].join('\n')
+}
+
+/** 读当前插件的存储占用。 */
+async function dbStorageUsage() {
+  const usage = await props.api.db.usage()
+  const mb = (bytes) => (bytes / 1024 / 1024).toFixed(2)
+  return [
+    `已用 ${mb(usage.usedBytes)} MB / 上限 ${mb(usage.limitBytes)} MB`,
+    '',
+    '**不需要权限**——只是读一个数字。写入前先看一眼还剩多少，比写到一半才发现满了要好。'
+  ].join('\n')
+}
+
 const groups = computed(() => [
   {
     title: '事件',
@@ -838,6 +1021,31 @@ const groups = computed(() => [
       createAction('ai', '一次性对话', askAi),
       createAction('ai(stream)', '流式对话（结果实时刷新）', askAiStream),
       createAction('registerTool + ai', '注册一个工具并带工具对话', registerAiToolAndAsk)
+    ]
+  },
+  {
+    title: '输入模拟（input:simulate / input:paste）',
+    actions: [
+      createAction('input.isAvailable', '检查当前环境是否支持（不需要权限）', checkInputAvailable),
+      createAction('input.tapKey', '模拟按键（示例只按 shift，不产生字符）', tapSampleKey),
+      createAction('input.moveMouse', '把鼠标移到 (120, 120)', moveSampleMouse),
+      createAction('input.click', '在当前位置单击', () => clickSampleMouse('click')),
+      createAction('input.doubleClick', '在当前位置双击', () => clickSampleMouse('double')),
+      createAction('input.rightClick', '在当前位置右键', () => clickSampleMouse('right')),
+      createAction('input.typeText', '逐字输入 ASCII', typeSampleText),
+      createAction('input.typeText(中文)', '演示中文被拒（改用 paste.text）', typeChineseRejected),
+      createAction('input.startDrag', '拖出文件（须在 dragstart 里调用）', dragSampleFile),
+      createAction('input.paste.text', '把文本粘贴进刚才的程序', pasteSampleText),
+      createAction('input.paste.image', '把剪贴板图片粘贴进刚才的程序', pasteSampleImage)
+    ]
+  },
+  {
+    title: '文档型数据库（db:documents / db:attachments）',
+    actions: [
+      createAction('db.documents.put', '新建 → 带 rev 更新 → 旧 rev 冲突', dbDocumentRoundtrip),
+      createAction('db.documents.bulkDocs', '批量写入并按前缀查回', dbBulkAndQuery),
+      createAction('db.attachments.post', '附件往返（存 → 读 → 查 MIME → 删）', dbAttachmentRoundtrip),
+      createAction('db.usage', '读当前插件的存储占用（不需要权限）', dbStorageUsage)
     ]
   }
 ])

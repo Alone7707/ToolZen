@@ -5,6 +5,91 @@ const donationFixtureKey = 'toolzen-browser-donation'
 const previewApplicationIcon = 'data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%2264%22 height=%2264%22 viewBox=%220 0 64 64%22%3E%3Crect width=%2264%22 height=%2264%22 rx=%2214%22 fill=%22%231fb6ff%22/%3E%3Cpath d=%22M18 20h28v24H18z%22 fill=%22white%22 opacity=%22.92%22/%3E%3Cpath d=%22M22 24h20v4H22zm0 8h20v4H22z%22 fill=%22%231fb6ff%22/%3E%3C/svg%3E'
 // Browser preview application icon.
 
+/*
+ * 浏览器预览里的文档型数据库实现。
+ *
+ * **真实现，而不是假桩**：文档存储是纯数据操作，浏览器完全能还原语义——包括 `_rev` 冲突。
+ * 若在预览里一律回成功，插件作者会以为「不用处理冲突」，到真机上才发现。这里与
+ * `pluginDb.ts` 用同一套判据（id 字符集、rev 规则、单条体积上限），只是把落盘换成内存 Map。
+ */
+const mockDocuments = new Map<string, Record<string, unknown>>()
+// 预览里的文档表。
+const mockAttachments = new Map<string, { data: number[]; type: string }>()
+// 预览里的附件表。
+const MOCK_DOC_ID_PATTERN = /^[A-Za-z0-9._-]{1,200}$/
+// 与主进程 pluginDb 同一套 id 规则（冒号等 Windows 非法字符不在其中）。
+
+/** 生成一个 rev（预览里只需要「每次都不一样」）。 */
+function mockNextRev(): string {
+  return 'preview-' + Math.random().toString(36).slice(2, 10)
+}
+
+/** 写一条文档。 */
+function mockDbPut(doc: unknown): PluginDbResult {
+  if (!doc || typeof doc !== 'object') return { ok: false, id: '', code: 'invalid', message: '文档必须是对象' }
+  const record = doc as { _id?: unknown; _rev?: unknown }
+  const id = typeof record._id === 'string' ? record._id : ''
+  if (!MOCK_DOC_ID_PATTERN.test(id) || id.includes('..')) {
+    return { ok: false, id, code: 'invalid', message: '文档 _id 只能包含字母、数字、点、下划线、连字符，长度 1-200' }
+  }
+  const existing = mockDocuments.get(id)
+  const givenRev = typeof record._rev === 'string' ? record._rev : ''
+  if (existing) {
+    if (!givenRev) return { ok: false, id, code: 'conflict', message: '更新已有文档必须带 _rev' }
+    if (existing._rev !== givenRev) return { ok: false, id, code: 'conflict', message: `_rev 已过期（当前是 ${String(existing._rev)}）` }
+  } else if (givenRev) {
+    return { ok: false, id, code: 'conflict', message: '_rev 指向的文档已不存在' }
+  }
+  const { _deleted: _ignored, ...rest } = record as Record<string, unknown>
+  const rev = mockNextRev()
+  mockDocuments.set(id, { ...rest, _id: id, _rev: rev })
+  return { ok: true, id, rev }
+}
+
+/** 删一条文档。 */
+function mockDbRemove(target: unknown): PluginDbResult {
+  const id = typeof target === 'string'
+    ? target
+    : (target && typeof target === 'object' ? String((target as { _id?: unknown })._id ?? '') : '')
+  if (!MOCK_DOC_ID_PATTERN.test(id)) return { ok: false, id, code: 'invalid', message: '文档 _id 不合法' }
+  const existing = mockDocuments.get(id)
+  if (!existing) return { ok: false, id, code: 'not-found', message: '文档不存在' }
+  const givenRev = typeof target === 'object' && target ? (target as { _rev?: unknown })._rev : undefined
+  if (typeof givenRev === 'string' && givenRev !== existing._rev) {
+    return { ok: false, id, code: 'conflict', message: `_rev 已过期（当前是 ${String(existing._rev)}）` }
+  }
+  mockDocuments.delete(id)
+  return { ok: true, id }
+}
+
+/** 读一条文档。 */
+function mockDbGet(id: string): PluginDbDoc | null {
+  const found = mockDocuments.get(String(id ?? ''))
+  return found ? (found as PluginDbDoc) : null
+}
+
+/** 批量列举，三种过滤与主进程一致。 */
+function mockDbList(filter?: unknown): PluginDbDoc[] {
+  let ids = [...mockDocuments.keys()]
+  if (Array.isArray(filter)) {
+    const wanted = new Set(filter.filter((item): item is string => typeof item === 'string'))
+    ids = ids.filter((id) => wanted.has(id))
+  } else if (typeof filter === 'string' && filter) {
+    ids = ids.filter((id) => id.startsWith(filter))
+  }
+  return ids.sort().map((id) => mockDocuments.get(id) as PluginDbDoc)
+}
+
+/** 存一个附件（只建不改）。 */
+function mockDbPostAttachment(id: string, data: number[], type: string): PluginDbResult {
+  if (!MOCK_DOC_ID_PATTERN.test(String(id ?? ''))) return { ok: false, id: String(id ?? ''), code: 'invalid', message: '附件 id 不合法' }
+  if (!Array.isArray(data)) return { ok: false, id, code: 'invalid', message: '附件必须是字节数组' }
+  if (mockAttachments.has(id)) return { ok: false, id, code: 'conflict', message: '附件已存在' }
+  if (data.length > 10 * 1024 * 1024) return { ok: false, id, code: 'quota', message: '单个附件最大 10 MB' }
+  mockAttachments.set(id, { data: [...data], type: String(type || 'application/octet-stream') })
+  return { ok: true, id }
+}
+
 const removedBrowserBuiltinPluginCodes = new Set(['json_formatter', 'base64_tool', 'url_codec', 'timestamp_converter', 'qrcode_generator', 'text_tool', 'calculator'])
 // Removed legacy builtin plugin codes.
 const browserBuiltinPluginCodes = new Set(['encoding_assistant', 'json_toolbox', 'color_picker', 'float_image', 'ai_chat', 'ai_translate'])
@@ -1210,6 +1295,50 @@ function createBrowserApi(): ToolZenApi {
       ]
     }),
     killPortProcess: async () => ({ ok: false as const, code: 'not-confirmed' as const, message: '预览环境不执行结束进程' }),
+    /*
+     * 输入模拟：浏览器里没有系统级输入，这一组全都**没有真实效果**。
+     *
+     * 按键 / 鼠标 / 逐字输入回 ok: true：插件靠它来「按下后按自己的流程继续」，回 false 会让
+     * 一段本来与界面无关的逻辑在预览里直接断掉；预览环境本来就没有真实输入效果，插件作者看
+     * 界面能不能跑通就够了。
+     *
+     * 粘贴与拖拽则**必须如实回 unsupported**：浏览器里根本没有「外部程序」这回事，假装成功
+     * 会让插件作者在预览里一路调通、到真机上才发现内容根本没粘出去——那是最难排查的一种假通过。
+     */
+    inputSimulateKey: async () => ({ ok: true }),
+    inputSimulateMouseMove: async () => ({ ok: true }),
+    inputSimulateMouseClick: async () => ({ ok: true }),
+    inputPasteText: async () => ({ ok: false as const, code: 'unsupported' as const, message: '浏览器预览不支持粘贴到外部程序' }),
+    inputPasteFiles: async () => ({ ok: false as const, code: 'unsupported' as const, message: '浏览器预览不支持粘贴到外部程序' }),
+    inputPasteImage: async () => ({ ok: false as const, code: 'unsupported' as const, message: '浏览器预览不支持粘贴到外部程序' }),
+    inputTypeText: async () => ({ ok: true }),
+    inputStartDrag: async () => ({ ok: false as const, code: 'unsupported' as const, message: '浏览器预览不支持把文件拖到外部程序' }),
+    /**
+     * 预览里明确回 false：浏览器**没有**操作操作系统输入设备的能力。
+     *
+     * 这里如果回 true，插件会在预览里把按钮显示成可用、点下去却什么都不发生——
+     * 把「预览通过」变成一句空话。回 false 能让插件作者在预览阶段就看到降级分支长什么样。
+     */
+    isInputSimulationAvailable: async () => false,
+    /**
+     * 文档型数据库：预览里**真实现**，跑在内存 Map 上。
+     *
+     * 与输入模拟不同——那边浏览器确实做不到，只能回 false；而文档存储是纯数据操作，
+     * 预览里完全能还原语义（包括 `_rev` 冲突）。假实现会让插件作者在预览里看到
+     * 「总是成功」而到真机上才发现冲突处理没写。
+     */
+    dbGetDocument: async (payload: { id: string }) => mockDbGet(payload.id),
+    dbPutDocument: async (payload: { doc: unknown }) => mockDbPut(payload.doc),
+    dbRemoveDocument: async (payload: { target: unknown }) => mockDbRemove(payload.target),
+    dbBulkDocuments: async (payload: { docs: unknown[] }) => (Array.isArray(payload.docs) ? payload.docs.map((doc) => (
+      doc && typeof doc === 'object' && (doc as { _deleted?: boolean })._deleted === true ? mockDbRemove(doc) : mockDbPut(doc)
+    )) : [{ ok: false, id: '', code: 'invalid', message: 'bulkDocs 需要数组' }]),
+    dbAllDocuments: async (payload: { filter?: unknown }) => mockDbList(payload.filter),
+    dbPostAttachment: async (payload: { id: string; data: number[]; type: string }) => mockDbPostAttachment(payload.id, payload.data, payload.type),
+    dbGetAttachment: async (payload: { id: string }) => mockAttachments.get(payload.id)?.data ?? null,
+    dbGetAttachmentType: async (payload: { id: string }) => mockAttachments.get(payload.id)?.type ?? null,
+    dbRemoveAttachment: async (payload: { id: string }) => mockAttachments.delete(payload.id),
+    dbStorageUsage: async () => ({ usedBytes: 0, limitBytes: 100 * 1024 * 1024 }),
     /**
      * 二维码是纯计算，浏览器预览里**真渲染**，与宿主返回同一种东西（PNG Data URL）。
      *

@@ -29,7 +29,11 @@
     "ai:chat",
     "ai:tools",
     "ports:read",
-    "ports:kill"
+    "ports:kill",
+    "input:simulate",
+    "input:paste",
+    "db:documents",
+    "db:attachments"
   ],
   "features": [
     {

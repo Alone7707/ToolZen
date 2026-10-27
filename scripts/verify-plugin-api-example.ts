@@ -70,6 +70,10 @@ async function readExampleGroups(
  * 返回值的形状按各 API 的契约给（`ok` / `entries` / `peers` / `data` …），
  * 这样示例里对返回值的解构也能走到。
  */
+
+/** 示例验证期间的文档表（够用：示例只写几条）。 */
+const mockDbDocs = new Map<string, Record<string, unknown>>()
+
 function createFullMockApi(): Record<string, unknown> {
   return {
     pluginCode: 'plugin_api_example',
@@ -204,9 +208,100 @@ function createFullMockApi(): Record<string, unknown> {
       kill: async (request: { confirmed?: boolean }) => (request?.confirmed === true
         ? { ok: true, pid: 1234 }
         : { ok: false, code: 'not-confirmed', message: '需要 confirmed: true' })
+    },
+    /*
+     * ---- 输入模拟 ----
+     *
+     * mock 必须**复刻真实宿主的收窄规则**，不能一律回 { ok: true }：
+     * 模板里有一个示例专门演示「逐字输入中文被拒」，若 mock 无脑放行，
+     * 那条示例就成了「看起来在验证、其实什么都没验」——正是要防的那种假绿。
+     */
+    input: {
+      isAvailable: async () => true,
+      tapKey: async () => ({ ok: true }),
+      moveMouse: async () => ({ ok: true }),
+      click: async () => ({ ok: true }),
+      doubleClick: async () => ({ ok: true }),
+      rightClick: async () => ({ ok: true }),
+      typeText: async (text: string) => {
+        // 与 inputSimulateCore.validateTypeText 同一套判据：非 ASCII 可打印字符（除换行制表）一律拒。
+        for (const char of String(text ?? '')) {
+          if (char === '\n' || char === '\r' || char === '\t') continue
+          const code = char.codePointAt(0)!
+          if (code < 0x20 || code > 0x7e) {
+            return { ok: false, code: 'invalid', message: '逐字输入只支持 ASCII 可打印字符（中文、Emoji 请改用 pasteText）' }
+          }
+        }
+        return { ok: true }
+      },
+      startDrag: async () => ({ ok: true }),
+      paste: {
+        text: async () => ({ ok: true }),
+        files: async () => ({ ok: true }),
+        image: async () => ({ ok: true })
+      }
+    },
+    /*
+     * ---- 文档型数据库 ----
+     *
+     * mock 必须**真实现 `_rev` 语义**，不能一律回成功：模板里有一个示例专门演示
+     * 「拿旧 rev 再写会被拒」，若 mock 无脑放行，那条示例就成了「看起来在验证、
+     * 其实什么都没验」。这里用内存 Map 复刻真实宿主的判据。
+     */
+    db: {
+      get: () => null,
+      put: () => true,
+      remove: () => true,
+      documents: {
+        get: async (id: string) => mockDbDocs.get(id) ?? null,
+        put: async (doc: { _id: string; _rev?: string }) => {
+          const existing = mockDbDocs.get(doc._id)
+          if (existing) {
+            if (!doc._rev) return { ok: false, id: doc._id, code: 'conflict', message: '更新已有文档必须带 _rev' }
+            if (doc._rev !== existing._rev) return { ok: false, id: doc._id, code: 'conflict', message: '_rev 已过期' }
+          } else if (doc._rev) {
+            return { ok: false, id: doc._id, code: 'conflict', message: '_rev 指向的文档已不存在' }
+          }
+          const rev = 'mock-' + String(mockDbDocs.size + Date.now())
+          mockDbDocs.set(doc._id, { ...doc, _rev: rev })
+          return { ok: true, id: doc._id, rev }
+        },
+        remove: async (target: string | { _id: string }) => {
+          const id = typeof target === 'string' ? target : target._id
+          const existed = mockDbDocs.delete(id)
+          return existed ? { ok: true, id } : { ok: false, id, code: 'not-found', message: '文档不存在' }
+        },
+        bulkDocs: async (docs: Array<{ _id: string; _deleted?: boolean }>) => docs.map((doc) => {
+          if (doc._deleted === true) {
+            mockDbDocs.delete(doc._id)
+            return { ok: true, id: doc._id }
+          }
+          const rev = 'mock-' + String(Date.now())
+          mockDbDocs.set(doc._id, { ...doc, _rev: rev })
+          return { ok: true, id: doc._id, rev }
+        }),
+        allDocs: async (filter?: string | string[]) => {
+          let ids = [...mockDbDocs.keys()]
+          if (Array.isArray(filter)) {
+            const wanted = new Set(filter)
+            ids = ids.filter((id) => wanted.has(id))
+          } else if (typeof filter === 'string' && filter) {
+            ids = ids.filter((id) => id.startsWith(filter))
+          }
+          return ids.sort().map((id) => mockDbDocs.get(id))
+        }
+      },
+      attachments: {
+        post: async () => ({ ok: true, id: '' }),
+        get: async () => new Uint8Array([1, 2, 3]),
+        getType: async () => 'image/png',
+        remove: async () => true
+      },
+      usage: async () => ({ usedBytes: 1024, limitBytes: 100 * 1024 * 1024 })
     }
   }
 }
+
 
 /** 临时验证脚本：确认 plugin-api-example 能被本地调试链路真实加载并渲染。 */
 
@@ -370,6 +465,9 @@ async function run(): Promise<void> {
     'setFeature', 'getFeatures', 'removeFeature', 'onMainPush', 'onPluginReady',
     'allAiModels', 'ai', 'registerTool',
     'ports.list', 'ports.kill',
+    'input.isAvailable', 'input.tapKey', 'input.moveMouse', 'input.click', 'input.doubleClick',
+    'input.rightClick', 'input.typeText', 'input.startDrag', 'input.paste.text', 'input.paste.image',
+    'db.documents.put', 'db.documents.bulkDocs', 'db.attachments.post', 'db.usage',
     'getApiLevel', 'hasCapability', 'getCapabilities'
   ]
   const missing = expectedApis.filter((name) => !renderedNames.includes(name))

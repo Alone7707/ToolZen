@@ -26,7 +26,17 @@ export default defineConfig({
          * 而 portal 注册整体在 try/catch 里，快捷键会**静默地修不好**。
          * 详见 src/main/x11Unavailable.ts。
          */
-        external: [],
+        /*
+         * nut-js 必须 external 化，不能打进 bundle。
+         *
+         * 它底层是原生模块（libnut.node），靠 `bindings("libnut")` 按 **相对 require 的模块目录**
+         * 一层层往上找 `.node` / `.dll`。打进 bundle 之后那些文件根本不在产物里，找的目录也全错——
+         * 结果是运行时 `MODULE_NOT_FOUND`，而且只有用户真正用到输入模拟时才会发现。
+         *
+         * external 之后它保持在 node_modules 里被 require，路径关系原样保留（开发态直接能跑）。
+         * 打包时由 electron-builder 的 extraResources 把原生二进制一起带上，见 package.json。
+         */
+        external: ['@nut-tree-fork/nut-js'],
         plugins: [
           {
             name: 'toolzen-replace-dbus-x11',

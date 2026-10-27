@@ -239,7 +239,7 @@ export async function seedStoreCategories(db: DbClient): Promise<void> {
 }
 
 /** 允许声明的权限。 */
-export const STORE_PERMISSIONS = ['clipboard:read', 'clipboard:write', 'network:fetch', 'file:dialog', 'file:read', 'file:write', 'screen:capture', 'file:read-content', 'lan:discover', 'lan:scan', 'system:shell', 'clipboard:write-files', 'schedule:request', 'feature:dynamic', 'feature:mainpush', 'ai:chat', 'ai:tools', 'ports:read', 'ports:kill'] as const
+export const STORE_PERMISSIONS = ['clipboard:read', 'clipboard:write', 'network:fetch', 'file:dialog', 'file:read', 'file:write', 'screen:capture', 'file:read-content', 'lan:discover', 'lan:scan', 'system:shell', 'clipboard:write-files', 'schedule:request', 'feature:dynamic', 'feature:mainpush', 'ai:chat', 'ai:tools', 'ports:read', 'ports:kill', 'input:simulate', 'input:paste', 'db:documents', 'db:attachments'] as const
 
 /**
  * 宿主能力清单（与客户端 `pluginApi.ts` 的 `HOST_CAPABILITY_LEVELS` 对齐）。
@@ -253,7 +253,7 @@ export const STORE_PERMISSIONS = ['clipboard:read', 'clipboard:write', 'network:
  *
  * **只增不删**：删掉一个能力名会让已发布插件瞬间变成非法 manifest。
  */
-export const STORE_CAPABILITIES = ['clipboard:read', 'clipboard:write', 'network:fetch', 'file:dialog', 'file:read', 'file:write', 'screen:capture', 'file:read-content', 'lan:discover', 'qrcode:render', 'lan:scan', 'system:shell', 'clipboard:write-files', 'schedule:request', 'feature:dynamic', 'feature:mainpush', 'plugin:ready', 'ai:chat', 'ai:tools', 'ports:read', 'ports:kill'] as const
+export const STORE_CAPABILITIES = ['clipboard:read', 'clipboard:write', 'network:fetch', 'file:dialog', 'file:read', 'file:write', 'screen:capture', 'file:read-content', 'lan:discover', 'qrcode:render', 'lan:scan', 'system:shell', 'clipboard:write-files', 'schedule:request', 'feature:dynamic', 'feature:mainpush', 'plugin:ready', 'ai:chat', 'ai:tools', 'ports:read', 'ports:kill', 'input:simulate', 'input:paste', 'db:documents', 'db:attachments'] as const
 
 /**
  * 宿主能力 → 首次出现的 apiLevel（与客户端 `HOST_CAPABILITY_LEVELS` 逐条对齐）。
@@ -282,7 +282,17 @@ export const STORE_CAPABILITY_LEVELS: Readonly<Record<string, number>> = {
   'ai:chat': 8,
   'ai:tools': 8,
   'ports:read': 9,
-  'ports:kill': 9
+  'ports:kill': 9,
+  // level 10：输入模拟。风险最高的一档——`input:simulate` 往当前焦点发按键/鼠标事件，
+  // `input:paste` 还会改写剪贴板并把焦点交还给别的程序。两项必须分开，
+  // 否则只想「帮我点一下按钮」的插件也会拿到「往任意程序里粘内容」的权力。
+  'input:simulate': 10,
+  'input:paste': 10,
+  // level 11：文档型数据库与附件。`db:documents` 存 JSON 文档（单条 1 MB），
+  // `db:attachments` 存二进制（单个 10 MB）。分开是因为后者重得多——
+  // 只想记几条配置的插件不该顺带拿到往用户磁盘塞几十兆的能力。
+  'db:documents': 11,
+  'db:attachments': 11
 }
 
 /**

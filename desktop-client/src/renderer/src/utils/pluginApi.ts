@@ -157,6 +157,51 @@ const PORTS_KILL_PERMISSION = 'ports:kill'
 const PORT_KILL_RESULT_CODES = ['not-confirmed', 'invalid', 'not-found', 'denied', 'failed'] as const
 
 /**
+ * 模拟键盘鼠标的权限。
+ *
+ * **这是整个插件 API 面里唯一能操作操作系统输入设备的能力**：它能让按键真的落到用户
+ * 当前正在用的那个窗口里。风险等级比 `ports:kill` 更高——杀进程只影响一个进程，
+ * 而这能往用户的文档、聊天窗口、终端里敲进内容。
+ */
+const INPUT_SIMULATE_PERMISSION = 'input:simulate'
+
+/**
+ * 把内容粘贴进其它程序的权限。
+ *
+ * 刻意与 `input:simulate` 分开：
+ * - 前者只是「往当前焦点发按键/鼠标事件」，用户能马上看见、能随时打断；
+ * - 这一项会**改写用户剪贴板**，并**把焦点从宿主交还给别的程序**——它能让一段内容凭空
+ *   出现在用户没预期的应用里；用户剪贴板里的东西被换掉之后，粘到别处就成了另一份内容。
+ *
+ * 合成一个名字的话，一个只想「帮我点一下按钮」的插件也得拿到「往任意程序里粘内容」的权力，
+ * 用户在商店里看到这项授权时会直接不敢装。
+ */
+const INPUT_PASTE_PERMISSION = 'input:paste'
+
+/** 输入模拟结果里允许出现的原因码；意外的字符串不透给插件。 */
+const INPUT_RESULT_CODES = ['invalid', 'unsupported', 'no-target', 'no-focus', 'failed'] as const
+
+/**
+ * 文档型数据库的权限。
+ *
+ * 与遗留的 `api.db.get/put/remove`（localStorage 键值）不是一件事：那三个自 1 级起就发出来了，
+ * 存的是插件自己的小配置；这一项把数据存进**宿主的数据目录**，会持续占用户的磁盘，
+ * 而且没有「用户交出来过」这个前提。所以要单开一个名字，用户在商店里才看得到这次授权升级。
+ */
+const DB_DOCUMENTS_PERMISSION = 'db:documents'
+
+/**
+ * 附件的权限。
+ *
+ * 与 `db:documents` 分开：附件是二进制，单个 10 MB，比一条 JSON 文档（1 MB）重一个数量级。
+ * 合成一个名字的话，一个只想记几条配置的插件也会顺带拿到「往用户磁盘写几十兆」的权力。
+ */
+const DB_ATTACHMENTS_PERMISSION = 'db:attachments'
+
+/** 数据库结果里允许出现的原因码；意外的字符串不透给插件。 */
+const DB_RESULT_CODES = ['invalid', 'conflict', 'not-found', 'quota', 'failed'] as const
+
+/**
  * 系统外壳权限：打开路径、移进回收站、取文件图标都归它管。
  *
  * 刻意与 `file:write` 分开，三条**都会动用户系统里真实的东西**：打开路径会拉起关联程序、
@@ -580,6 +625,132 @@ export type ToolZenPluginApi = {
     kill: (request: PortKillRequest) => Promise<PortKillResult>
   }
   /**
+   * 模拟键盘与鼠标。需要 `input:simulate`。
+   *
+   * **这是整个插件 API 面里唯一能操作操作系统输入设备的能力。** 调用的那一刻，按键与鼠标
+   * 事件是真的发到系统上的——用户正在用的那个窗口会收到它们，就像他自己按的一样。
+   * 所以这一组的每个方法都遵守同一份契约：
+   *
+   * - **影响的是「当前焦点所在的窗口」**，不是插件自己。插件窗口有焦点时，按键会落回插件里
+   *   （通常不是作者想要的）——需要往别的程序里输入时用 `input.paste.*` 那一组，它会把焦点交还出去。
+   * - **一律不抛错**，结果是 `{ ok, code?, message? }`。失败（原生模块不可用、参数不合法、
+   *   平台不支持）都属于插件该据以降级的正常分支，不必写 try/catch。
+   * - **平台差异**：三个平台都有实现，但**只有 Windows 做过端到端实测**。macOS 需要用户
+   *   在「系统设置 → 隐私与安全性 → 辅助功能」里授权本应用，Linux 在 Wayland 下可能被拒。
+   *   拿不准时先用 `input.isAvailable()` 问一句。
+   */
+  input: {
+    /**
+     * 当前环境是否支持输入模拟。
+     *
+     * **不需要权限**（只回答「这台机器能不能」，不产生任何动作）。原生模块加载失败时
+     * 回 false——插件据此把相关入口藏起来，而不是等用户点了才报一句看不懂的错误。
+     */
+    isAvailable: () => Promise<boolean>
+    /**
+     * 模拟按下并松开一个键，可同时按住若干修饰键。需要 `input:simulate`。
+     *
+     * 键名沿用 uTools 的小写短名：`'enter'` / `'esc'` / `'tab'` / `'space'` / `'up'` / `'f1'`；
+     * 单个字母数字直接写 `'v'` / `'5'`；符号写 `'-'` / `'/'` / `'['` 等。修饰键：
+     * `'ctrl'` / `'shift'` / `'alt'` / `'command'`（macOS 上等价 `'cmd'` / `'meta'`）。
+     *
+     * ```js
+     * await api.input.tapKey('v', ['ctrl'])   // Windows/Linux 粘贴
+     * await api.input.tapKey('v', ['command']) // macOS 粘贴
+     * ```
+     *
+     * **一项修饰键认不出来就整次拒绝**，不是「跳过坏的那个」——半个组合键比不按更糟：
+     * 用户以为按了 Ctrl+V，实际只按了 V，一个 `v` 就敲进他的文档。
+     *
+     * 不管成功失败，宿主都会保证按键被松开（底层卡住时 `finally` 里强制 release），
+     * 不会把某个键按死在用户机器上。
+     */
+    tapKey: (key: string, modifiers?: string[]) => Promise<PluginInputSimulateResult>
+    /**
+     * 把鼠标移到屏幕坐标。需要 `input:simulate`。
+     *
+     * 坐标是**物理像素**，与 `api.getCursorScreenPoint()` 同一套（多显示器下负坐标合法）。
+     * 只接受真正的数字：字符串 `'100'` 会被拒——坐标上的宽容转换等于把写错的调用变成
+     * 「鼠标飞到屏幕左上角点了一下」。
+     */
+    moveMouse: (x: number, y: number) => Promise<PluginInputSimulateResult>
+    /**
+     * 在指定坐标点击鼠标。需要 `input:simulate`。
+     *
+     * `x` / `y` **要么都给、要么都不给**（不给就在当前鼠标位置点）。只给一个会被拒——
+     * 「x 用给的、y 用当前的」这种半吊子行为更难排查。
+     *
+     * 把「移动 + 点击」合成一次调用比分开两次更稳：中间不会出现「鼠标已经移过去但还没点」
+     * 的可见中间态。
+     */
+    click: (x?: number, y?: number) => Promise<PluginInputSimulateResult>
+    /** 在指定坐标（或当前位置）双击。需要 `input:simulate`。 */
+    doubleClick: (x?: number, y?: number) => Promise<PluginInputSimulateResult>
+    /** 在指定坐标（或当前位置）右键单击。需要 `input:simulate`。 */
+    rightClick: (x?: number, y?: number) => Promise<PluginInputSimulateResult>
+    /**
+     * 逐字模拟键盘输入（**不走剪贴板**）。需要 `input:simulate`。
+     *
+     * **只支持 ASCII 可打印字符**（外加换行与制表符）。中文、Emoji 没有对应的物理键，
+     * 底层打不出来；中文输入法还会截走字符键，把 `z` 变成 `z'`。检测到非 ASCII 时**直接拒绝**，
+     * 而不是「尽力打出一部分」——半截内容比不打更糟。需要 Unicode 请用 `input.paste.text`。
+     *
+     * 长度上限 500 字符：模拟按键是逐字符的，几千字会占用用户机器好几秒，期间键盘都被占着。
+     *
+     * 保留这条接口的理由：有些程序（终端、密码框）不接受粘贴，只接受按键。
+     */
+    typeText: (text: string) => Promise<PluginInputSimulateResult>
+    /**
+     * 把文件拖出插件窗口，交给别的程序。需要 `input:simulate`。
+     *
+     * **必须在 `dragstart` 里调用，并且先 `preventDefault()`**：
+     *
+     * ```js
+     * function onDragStart(event) {
+     *   event.preventDefault()
+     *   api.input.startDrag(['C:\\path\\to\\file.txt'])
+     * }
+     * ```
+     *
+     * 原因：Electron 的拖拽只有「文件交给系统」这一半，真正的拖动由系统在**鼠标按住**的
+     * 状态下完成。不在真实鼠标事件里调用，就什么都不会发生，也不报错。
+     */
+    startDrag: (paths: string[]) => Promise<PluginInputSimulateResult>
+    /**
+     * 把内容粘贴进用户刚才在用的外部程序。需要 `input:paste`。
+     *
+     * 这一组不是「往当前焦点发按键」，而是**一整套交接**：收起宿主窗口 → 把系统焦点
+     * 交还给用户唤起宿主之前正在用的那个程序 → 复核交还成功 → 才模拟粘贴。
+     *
+     * **安全护栏（不是建议，是硬约束）**：交还焦点失败时（目标程序已关闭、被系统前台锁拒绝）
+     * 一律**中止**并回 `code: 'no-focus'`，**绝不盲打**。把内容打给一个用户没预期的窗口，
+     * 比「什么都没粘上」糟糕得多。
+     *
+     * **会临时改写用户剪贴板**，粘贴完成后立刻写回原内容。唯一保不住的情况是目标程序
+     * **异步**读取剪贴板（少数应用会延迟到下一次事件循环），那属于目标程序的行为。
+     *
+     * 没有可用目标窗口时回 `code: 'no-target'`——典型原因是用户直接从桌面启动器里打开插件、
+     * 之前没在任何外部程序里操作过。
+     */
+    paste: {
+      /** 把一段文本粘进外部程序。需要 `input:paste`。空文本直接回 `invalid`。 */
+      text: (text: string) => Promise<PluginInputSimulateResult>
+      /**
+       * 把一批文件（或文件夹）粘进外部程序。需要 `input:paste`。
+       *
+       * 不存在的路径会被剔除；一条有效的都不剩时回 `invalid`，**不会**用空列表覆盖剪贴板。
+       */
+      files: (paths: string[]) => Promise<PluginInputSimulateResult>
+      /**
+       * 把图片粘进外部程序。需要 `input:paste`。
+       *
+       * 三种入参都接受：文件路径、`data:` URL、或原始字节数组（`Uint8Array` / `number[]`）。
+       * 最常见的用法是配合 `api.readClipboardImage()` 或 `api.renderQrCode()` 的返回。
+       */
+      image: (source: string | Uint8Array | number[]) => Promise<PluginInputSimulateResult>
+    }
+  }
+  /**
    * 读取本机网卡地址。**不需要权限**（只读、不含用户数据）。
    *
    * 用途是排查「两台电脑不在同一网段」这类失败：界面上把本机地址显示出来，
@@ -876,11 +1047,35 @@ export type ToolZenPluginApi = {
    * 插件不必在 `onPluginOut` 里额外收尾。同名再注册就是覆盖旧实现（与 uTools 一致）。
    */
   registerTool: (definition: PluginToolDefinition, handler: (context: PluginToolContext) => unknown) => boolean
-  /** 键值文档存储（JSON 序列化，按插件隔离）。 */
+  /**
+   * 存储。两套并存：
+   * - `get` / `put` / `remove`：**同步**的键值接口（localStorage 语义，遗留）；
+   * - `documents` / `attachments` / `usage`：**异步**的文档型与二进制存储，带 `_rev` 冲突检测。
+   *
+   * 新代码请用后者。前者不会移除（自 1 级起就发给插件了），但不能升级成后者——
+   * 它是同步的，而文档型必须走 IPC，同名方法既同步又异步会让老代码拿到一个 Promise。
+   */
   db: {
     get: <T = unknown>(key: string) => T | null
     put: (key: string, value: unknown) => boolean
     remove: (key: string) => boolean
+    /** 文档型数据库。需要 `db:documents`。 */
+    documents: {
+      get: (id: string) => Promise<PluginDbDoc | null>
+      put: (doc: PluginDbDoc) => Promise<PluginDbResult>
+      remove: (target: string | PluginDbDoc) => Promise<PluginDbResult>
+      bulkDocs: (docs: PluginDbDoc[]) => Promise<PluginDbResult[]>
+      allDocs: (filter?: string | string[]) => Promise<PluginDbDoc[]>
+    }
+    /** 二进制附件。需要 `db:attachments`。 */
+    attachments: {
+      post: (id: string, data: Uint8Array | ArrayBuffer | number[], type?: string) => Promise<PluginDbResult>
+      get: (id: string) => Promise<Uint8Array | null>
+      getType: (id: string) => Promise<string | null>
+      remove: (id: string) => Promise<boolean>
+    }
+    /** 当前插件的存储占用与上限（字节）。**不需要权限**。 */
+    usage: () => Promise<{ usedBytes: number; limitBytes: number }>
   }
   /** 字符串存储（localStorage 语义，按插件隔离）。 */
   dbStorage: {
@@ -1168,6 +1363,131 @@ function sanitizePortKillResult(value: unknown, fallbackMessage: string): PortKi
   else if (source.ok !== true) result.message = fallbackMessage
   if (Number.isInteger(pid) && pid > 0) result.pid = pid
   return result
+}
+
+/**
+ * 收窄输入模拟的结果。
+ *
+ * 与 `sanitizePortKillResult` 同一个理由：主进程能回的东西比契约多，逐字段重建而不是原样透传，
+ * 插件拿到的形状必须与类型声明完全一致。
+ *
+ * 失败时**必须**给一句可读原因：插件多半会把 `message` 直接显示给用户，
+ * 一句空话（「操作失败」）比「交还焦点失败」难排查得多。
+ */
+function sanitizeInputResult(value: unknown, fallbackMessage: string): PluginInputSimulateResult {
+  if (!value || typeof value !== 'object') return { ok: false, code: 'failed', message: fallbackMessage }
+  const source = value as Record<string, unknown>
+  const rawCode = typeof source.code === 'string' ? source.code : ''
+  // 只放行契约里的五个原因码；意外的字符串按「没给原因」处理。
+  const code = (INPUT_RESULT_CODES as readonly string[]).includes(rawCode) ? (rawCode as PluginInputSimulateResult['code']) : undefined
+  const ok = source.ok === true
+  const result: PluginInputSimulateResult = { ok }
+  if (code) result.code = code
+  const message = source.message == null ? '' : String(source.message)
+  if (message) result.message = message
+  else if (!ok) result.message = fallbackMessage
+  return result
+}
+
+/** 没权限 / 老宿主不支持时统一的失败结果。 */
+function inputPermissionFailure(permission: string): PluginInputSimulateResult {
+  return { ok: false, code: 'unsupported', message: `需要声明 ${permission} 权限，或当前宿主版本不支持输入模拟` }
+}
+
+/**
+ * 一次输入模拟调用的通用包装：权限门 → 调桥 → 收窄。
+ *
+ * 权限门放在**最前面**：没权限时既不产生动作、也不走一趟 IPC。这一步不能省——
+ * 主进程那道门是兜底，插件作者该看到的错误要尽早在渲染层出现。
+ */
+async function runInputCall(
+  permission: string,
+  allowed: boolean,
+  bridge: (() => Promise<unknown>) | undefined,
+  fallbackMessage: string
+): Promise<PluginInputSimulateResult> {
+  // 权限判定由调用点算好传进来：`hasPermission` 是 createPluginApi 内部的闭包
+  // （它要读这个插件实例的 manifest），模块级函数够不着。
+  if (!allowed) return inputPermissionFailure(permission)
+  if (!bridge) return inputPermissionFailure(permission)
+  try {
+    return sanitizeInputResult(await bridge(), fallbackMessage)
+  } catch (error) {
+    // 桥接层已经收过一次错，这里兜住真正意外的抛错（比如通道不存在）。
+    return { ok: false, code: 'failed', message: error instanceof Error ? error.message : String(error) }
+  }
+}
+
+/** 把路径数组复制成普通数组：插件常把 Vue 的响应式数组直接递进来，而 Proxy 过不了 IPC。 */
+function toPlainPathList(paths: unknown): string[] {
+  if (!Array.isArray(paths)) return []
+  return Array.from(paths).map((item) => String(item ?? '')).filter((item) => item !== '')
+}
+
+/**
+ * 把各种「字节」入参归一成普通数字数组。
+ *
+ * 三种来源都要认：`Uint8Array` / 其它 TypedArray（`ArrayBuffer.isView`）、`ArrayBuffer`、
+ * 普通数组。**视图要按 byteOffset / byteLength 取**——`subarray` 出来的视图，它的 buffer
+ * 可能比视图本身大，整块复制会把不属于它的字节一起带过去。
+ *
+ * 统一转 `number[]` 而不是直传 `Uint8Array`：Electron 虽然支持，但主进程那边要同时认
+ * Buffer / 普通数组 / 各种视图，统一之后少一处平台差异；而且 Vue 的响应式数组是 Proxy，
+ * 原样过 IPC 会报 "An object could not be cloned."。
+ */
+function toByteArray(data: unknown): number[] | null {
+  if (data instanceof ArrayBuffer) return Array.from(new Uint8Array(data))
+  if (ArrayBuffer.isView(data)) return Array.from(new Uint8Array(data.buffer, data.byteOffset, data.byteLength))
+  if (Array.isArray(data) && data.every((item) => typeof item === 'number')) {
+    // Vue 的响应式数组是 Proxy：Array.from 复制一份普通数组再交出去。
+    return Array.from(data as number[])
+  }
+  return null
+}
+
+/**
+ * 收窄数据库写入结果。
+ *
+ * 与 `sanitizePortKillResult` / `sanitizeInputResult` 同一个理由：主进程能回的东西比契约多，
+ * 逐字段重建而不是原样透传，插件拿到的形状必须与类型声明完全一致。
+ */
+function sanitizeDbResult(value: unknown, fallbackMessage: string): PluginDbResult {
+  if (!value || typeof value !== 'object') return { ok: false, id: '', code: 'failed', message: fallbackMessage }
+  const source = value as Record<string, unknown>
+  const id = typeof source.id === 'string' ? source.id : ''
+  const ok = source.ok === true
+  const result: PluginDbResult = { ok, id }
+  const rawCode = typeof source.code === 'string' ? source.code : ''
+  // 只放行契约里的五个原因码；意外的字符串按「没给原因」处理。
+  if ((DB_RESULT_CODES as readonly string[]).includes(rawCode)) result.code = rawCode as PluginDbResult['code']
+  const rev = typeof source.rev === 'string' ? source.rev : ''
+  if (rev) result.rev = rev
+  const message = source.message == null ? '' : String(source.message)
+  if (message) result.message = message
+  else if (!ok) result.message = fallbackMessage
+  return result
+}
+
+/**
+ * 把图片入参归一成「字符串或普通数字数组」。
+ *
+ * 三种来源都要处理：
+ * - 字符串（路径 / data URL）原样交出去；
+ * - `Uint8Array` / `ArrayBuffer` / 其它 TypedArray：转成 `number[]`。视图的 buffer 可能比视图
+ *   本身大（subarray），所以按 `byteOffset` / `byteLength` 取，不能整块复制；
+ * - 普通数组：可能来自 Vue 的响应式数组（Proxy），`Array.from` 复制一份再交出去。
+ *
+ * 为什么不在渲染层直接传 `Uint8Array`：Electron 的结构化克隆确实支持它，但主进程那边要同时
+ * 认 Buffer、普通数组、以及各种视图——统一成 `number[]` 少一处「这个平台怎么表现」的猜测。
+ */
+function normalizeImageSource(source: unknown): string | number[] {
+  if (typeof source === 'string') return source
+  if (source instanceof ArrayBuffer) return Array.from(new Uint8Array(source))
+  if (ArrayBuffer.isView(source)) {
+    return Array.from(new Uint8Array(source.buffer, source.byteOffset, source.byteLength))
+  }
+  if (Array.isArray(source)) return Array.from(source as number[])
+  return []
 }
 
 /**
@@ -2045,6 +2365,111 @@ export function createPluginApiContext(options: {
         }
       }
     },
+    input: {
+      isAvailable: async () => {
+        // 不需要权限：只回答「这台机器能不能」，不产生任何动作。
+        if (!window.toolzen?.isInputSimulationAvailable) return false
+        try {
+          return Boolean(await window.toolzen.isInputSimulationAvailable())
+        } catch {
+          // 探测失败按「不支持」处理：插件会走降级分支，比抛错好收拾。
+          return false
+        }
+      },
+      tapKey: async (key, modifiers) => runInputCall(
+        INPUT_SIMULATE_PERMISSION,
+        hasPermission(INPUT_SIMULATE_PERMISSION),
+        window.toolzen?.inputSimulateKey
+          ? () => window.toolzen.inputSimulateKey({ key: String(key ?? ''), modifiers: Array.isArray(modifiers) ? Array.from(modifiers).map((item) => String(item ?? '')) : [] })
+          : undefined,
+        '模拟按键失败'
+      ),
+      moveMouse: async (x, y) => runInputCall(
+        INPUT_SIMULATE_PERMISSION,
+        hasPermission(INPUT_SIMULATE_PERMISSION),
+        window.toolzen?.inputSimulateMouseMove
+          // 坐标不做本地转换：收窄在主进程统一做，渲染层提前转成数字反而会掩盖
+          // 「插件传了字符串」这种契约违规（Number('') === 0，鼠标会飞到左上角）。
+          ? () => window.toolzen.inputSimulateMouseMove({ x, y } as { x: number; y: number })
+          : undefined,
+        '移动鼠标失败'
+      ),
+      click: async (x, y) => runInputCall(
+        INPUT_SIMULATE_PERMISSION,
+        hasPermission(INPUT_SIMULATE_PERMISSION),
+        window.toolzen?.inputSimulateMouseClick
+          ? () => window.toolzen.inputSimulateMouseClick({ action: 'click', x, y })
+          : undefined,
+        '点击鼠标失败'
+      ),
+      doubleClick: async (x, y) => runInputCall(
+        INPUT_SIMULATE_PERMISSION,
+        hasPermission(INPUT_SIMULATE_PERMISSION),
+        window.toolzen?.inputSimulateMouseClick
+          ? () => window.toolzen.inputSimulateMouseClick({ action: 'double-click', x, y })
+          : undefined,
+        '双击鼠标失败'
+      ),
+      rightClick: async (x, y) => runInputCall(
+        INPUT_SIMULATE_PERMISSION,
+        hasPermission(INPUT_SIMULATE_PERMISSION),
+        window.toolzen?.inputSimulateMouseClick
+          ? () => window.toolzen.inputSimulateMouseClick({ action: 'right-click', x, y })
+          : undefined,
+        '右键点击失败'
+      ),
+      typeText: async (text) => runInputCall(
+        INPUT_SIMULATE_PERMISSION,
+        hasPermission(INPUT_SIMULATE_PERMISSION),
+        window.toolzen?.inputTypeText
+          ? () => window.toolzen.inputTypeText({ text: String(text ?? ''), pluginCode })
+          : undefined,
+        '模拟输入失败'
+      ),
+      startDrag: async (paths) => {
+        // 空列表本地就拒：没有文件可拖，走一趟 IPC 也只会得到同样的结论。
+        const plain = toPlainPathList(paths)
+        if (!plain.length) return { ok: false, code: 'invalid', message: '没有可拖拽的文件路径' }
+        return runInputCall(
+          INPUT_SIMULATE_PERMISSION,
+          hasPermission(INPUT_SIMULATE_PERMISSION),
+          window.toolzen?.inputStartDrag
+            ? () => window.toolzen.inputStartDrag({ paths: plain, pluginCode })
+            : undefined,
+          '开始拖拽失败'
+        )
+      },
+      paste: {
+        text: async (text) => runInputCall(
+          INPUT_PASTE_PERMISSION,
+          hasPermission(INPUT_PASTE_PERMISSION),
+          window.toolzen?.inputPasteText
+            ? () => window.toolzen.inputPasteText({ text: String(text ?? ''), pluginCode })
+            : undefined,
+          '粘贴文本失败'
+        ),
+        files: async (paths) => {
+          const plain = toPlainPathList(paths)
+          if (!plain.length) return { ok: false, code: 'invalid', message: '没有可粘贴的文件路径' }
+          return runInputCall(
+            INPUT_PASTE_PERMISSION,
+            hasPermission(INPUT_PASTE_PERMISSION),
+            window.toolzen?.inputPasteFiles
+              ? () => window.toolzen.inputPasteFiles({ paths: plain, pluginCode })
+              : undefined,
+            '粘贴文件失败'
+          )
+        },
+        image: async (source) => runInputCall(
+          INPUT_PASTE_PERMISSION,
+          hasPermission(INPUT_PASTE_PERMISSION),
+          window.toolzen?.inputPasteImage
+            ? () => window.toolzen.inputPasteImage({ source: normalizeImageSource(source), pluginCode })
+            : undefined,
+          '粘贴图片失败'
+        )
+      }
+    },
     getLocalAddresses: async () => {
       // 不需要权限；老宿主没有这条接口时回空数组，插件据此走「读不到」的降级分支。
       if (!window.toolzen?.getLocalAddresses) return []
@@ -2712,6 +3137,17 @@ export function createPluginApiContext(options: {
       return true
     },
     db: {
+      /**
+       * 键值读取（**同步、遗留接口**）。
+       *
+       * 数据存在 localStorage 里，与文档型数据库是两套。新的代码请用 `db.documents`——
+       * 那个才有 `_rev` 冲突检测、批量操作与体积上限。
+       *
+       * 为什么这个不移除：它自 1 级起就发给插件了，删掉会让已发布插件直接崩。
+       * 为什么不让它「升级」成文档型：它是**同步**的，而文档型必须走 IPC（异步）。
+       * 同一个方法名既同步又异步，老代码 `const v = api.db.get('k')` 会拿到一个 Promise——
+       * 读不到数据却不报错，是比崩溃更难查的那种坏。
+       */
       get: <T = unknown>(key: string): T | null => {
         try {
           const raw = readScopedStorage(pluginCode, key)
@@ -2721,6 +3157,7 @@ export function createPluginApiContext(options: {
           return null
         }
       },
+      /** 键值写入（**同步、遗留接口**）。新代码请用 `db.documents.put`。 */
       put: (key, value) => {
         try {
           localStorage.setItem(scopedStorageKey(pluginCode, key), JSON.stringify(value ?? null))
@@ -2729,9 +3166,187 @@ export function createPluginApiContext(options: {
           return false
         }
       },
+      /** 键值删除（**同步、遗留接口**）。 */
       remove: (key) => {
         removeScopedStorage(pluginCode, key)
         return true
+      },
+      /**
+       * 文档型数据库。需要 `db:documents`。
+       *
+       * 与上面三个键值方法的区别（也是为什么要分成两套）：
+       * - 按 `_id` 存**整条文档**，宿主维护 `_rev` 版本号；更新时必须回传上次的 `_rev`，
+       *   对不上就回 `conflict`——**这是唯一能防住「两个窗口同时写、后写的静默覆盖先写的」的机制**；
+       * - 有批量操作（`bulkDocs` / `allDocs`），几百条记录一次往返；
+       * - 存在主进程的数据目录里，有明确的体积上限（单条 1 MB、单插件总量 100 MB）。
+       *
+       * 数据**不跨设备同步**，也不随插件卸载保留（卸载时随数据目录一起清理）。
+       */
+      documents: {
+        /**
+         * 按 `_id` 取一条文档；不存在回 `null`。
+         *
+         * `_id` 只能包含字母、数字、`.`、`_`、`-`，长度 1-200。**冒号不行**——
+         * 它在 Windows 上是文件名里的非法字符（NTFS 的备用数据流分隔符），插件在
+         * macOS / Linux 上测得好好的，到 Windows 用户那里会全部写入失败。
+         */
+        get: async (id: string): Promise<PluginDbDoc | null> => {
+          if (!hasPermission(DB_DOCUMENTS_PERMISSION) || !window.toolzen?.dbGetDocument) return null
+          try {
+            const result = await window.toolzen.dbGetDocument({ id: String(id ?? ''), pluginCode })
+            return result && typeof result === 'object' ? (result as PluginDbDoc) : null
+          } catch {
+            return null
+          }
+        },
+        /**
+         * 新建或更新一条文档。需要 `db:documents`。
+         *
+         * **新建**：只给 `_id`，成功时返回的 `rev` 就是这一版。若同 id 已存在，回 `conflict`
+         * （两个实例同时「新建」同一条时，不会有一方静默获胜）。
+         *
+         * **更新**：必须带上上次拿到的 `_rev`，成功后会换一个新的。不带或带错一律 `conflict`。
+         *
+         * 拿到 `conflict` 不是错误，是**正常分支**——重新 `get` 一次、合并、再写即可。
+         */
+        put: async (doc: PluginDbDoc): Promise<PluginDbResult> => {
+          if (!hasPermission(DB_DOCUMENTS_PERMISSION)) return { ok: false, id: '', code: 'invalid', message: '需要声明 db:documents 权限' }
+          if (!window.toolzen?.dbPutDocument) return { ok: false, id: '', code: 'invalid', message: '当前宿主版本不支持文档型数据库' }
+          try {
+            return sanitizeDbResult(await window.toolzen.dbPutDocument({ doc, pluginCode }), '写入文档失败')
+          } catch (error) {
+            return { ok: false, id: '', code: 'failed', message: error instanceof Error ? error.message : String(error) }
+          }
+        },
+        /**
+         * 删除一条文档。需要 `db:documents`。
+         *
+         * 传 id 字符串：无条件删。传 `{ _id, _rev }`：`_rev` 对不上就 `conflict`
+         * （「确认删的是我读到的那个」）。
+         */
+        remove: async (target: string | PluginDbDoc): Promise<PluginDbResult> => {
+          if (!hasPermission(DB_DOCUMENTS_PERMISSION)) return { ok: false, id: '', code: 'invalid', message: '需要声明 db:documents 权限' }
+          if (!window.toolzen?.dbRemoveDocument) return { ok: false, id: '', code: 'invalid', message: '当前宿主版本不支持文档型数据库' }
+          try {
+            return sanitizeDbResult(await window.toolzen.dbRemoveDocument({ target, pluginCode }), '删除文档失败')
+          } catch (error) {
+            return { ok: false, id: '', code: 'failed', message: error instanceof Error ? error.message : String(error) }
+          }
+        },
+        /**
+         * 批量增改删。需要 `db:documents`。
+         *
+         * **逐条独立**：一条失败不影响其它条，结果按入参顺序一一对应。
+         * 删除用 `{ _id, _deleted: true }`。
+         */
+        bulkDocs: async (docs: PluginDbDoc[]): Promise<PluginDbResult[]> => {
+          if (!hasPermission(DB_DOCUMENTS_PERMISSION)) return [{ ok: false, id: '', code: 'invalid', message: '需要声明 db:documents 权限' }]
+          if (!window.toolzen?.dbBulkDocuments) return [{ ok: false, id: '', code: 'invalid', message: '当前宿主版本不支持文档型数据库' }]
+          try {
+            const results = await window.toolzen.dbBulkDocuments({ docs: Array.isArray(docs) ? Array.from(docs) : [], pluginCode })
+            return Array.isArray(results) ? results.map((item) => sanitizeDbResult(item, '批量写入失败')) : []
+          } catch (error) {
+            return [{ ok: false, id: '', code: 'failed', message: error instanceof Error ? error.message : String(error) }]
+          }
+        },
+        /**
+         * 批量读取。需要 `db:documents`。
+         *
+         * `filter` 三种形态：省略 = 全部；字符串 = 按 `_id` 前缀；数组 = 按 id 逐个取。
+         * 结果按 `_id` 升序，保证同一份数据每次读到的顺序一致。
+         */
+        allDocs: async (filter?: string | string[]): Promise<PluginDbDoc[]> => {
+          if (!hasPermission(DB_DOCUMENTS_PERMISSION) || !window.toolzen?.dbAllDocuments) return []
+          try {
+            const results = await window.toolzen.dbAllDocuments({ filter, pluginCode })
+            return Array.isArray(results) ? (results as PluginDbDoc[]) : []
+          } catch {
+            return []
+          }
+        }
+      },
+      /**
+       * 附件（二进制）。需要 `db:attachments`。
+       *
+       * 与文档分开的权限：附件单个上限 10 MB，比一条 JSON 文档（1 MB）重得多。
+       * 只想记几条配置的插件不该顺带拿到往用户磁盘塞几十兆的能力。
+       *
+       * **只建不改**：同一个 id 已存在时 `post` 回 `conflict`。理由是这个接口的典型用法是
+       * 一次性写入一张图 / 一个导出文件，允许覆盖就意味着一份已经发给别人的引用可能在背后被换掉。
+       * 要换内容就换个 id（`remove` 之后重建也可以）。
+       */
+      attachments: {
+        /**
+         * 存一个附件。需要 `db:attachments`。
+         *
+         * `data` 接受 `Uint8Array` / `ArrayBuffer` / `number[]`；`type` 是 MIME 字符串
+         * （如 `image/png`），省略时按 `application/octet-stream`。
+         */
+        post: async (id: string, data: Uint8Array | ArrayBuffer | number[], type?: string): Promise<PluginDbResult> => {
+          if (!hasPermission(DB_ATTACHMENTS_PERMISSION)) return { ok: false, id: String(id ?? ''), code: 'invalid', message: '需要声明 db:attachments 权限' }
+          if (!window.toolzen?.dbPostAttachment) return { ok: false, id: String(id ?? ''), code: 'invalid', message: '当前宿主版本不支持附件' }
+          try {
+            // 统一转成普通数字数组：Vue 的响应式数组是 Proxy，原样过 IPC 会报
+            // "An object could not be cloned."；Uint8Array 转过去也少一处平台差异。
+            const bytes = toByteArray(data)
+            if (!bytes) return { ok: false, id: String(id ?? ''), code: 'invalid', message: 'data 必须是 Uint8Array / ArrayBuffer / 数字数组' }
+            return sanitizeDbResult(await window.toolzen.dbPostAttachment({ id: String(id ?? ''), data: bytes, type: String(type || 'application/octet-stream'), pluginCode }), '写入附件失败')
+          } catch (error) {
+            return { ok: false, id: String(id ?? ''), code: 'failed', message: error instanceof Error ? error.message : String(error) }
+          }
+        },
+        /** 读附件本体；不存在回 `null`。返回 `Uint8Array`，可直接喂给 Blob / canvas。需要 `db:attachments`。 */
+        get: async (id: string): Promise<Uint8Array | null> => {
+          if (!hasPermission(DB_ATTACHMENTS_PERMISSION) || !window.toolzen?.dbGetAttachment) return null
+          try {
+            const bytes = await window.toolzen.dbGetAttachment({ id: String(id ?? ''), pluginCode })
+            return Array.isArray(bytes) ? new Uint8Array(bytes) : null
+          } catch {
+            return null
+          }
+        },
+        /** 读附件的 MIME；不存在回 `null`。需要 `db:attachments`。 */
+        getType: async (id: string): Promise<string | null> => {
+          if (!hasPermission(DB_ATTACHMENTS_PERMISSION) || !window.toolzen?.dbGetAttachmentType) return null
+          try {
+            const type = await window.toolzen.dbGetAttachmentType({ id: String(id ?? ''), pluginCode })
+            return typeof type === 'string' && type ? type : null
+          } catch {
+            return null
+          }
+        },
+        /**
+         * 删除一个附件，成功回 `true`。需要 `db:attachments`。
+         *
+         * 宿主侧删掉之后就能重建同 id 的附件；配额也会随之回收。
+         */
+        remove: async (id: string): Promise<boolean> => {
+          if (!hasPermission(DB_ATTACHMENTS_PERMISSION) || !window.toolzen?.dbRemoveAttachment) return false
+          try {
+            return Boolean(await window.toolzen.dbRemoveAttachment({ id: String(id ?? ''), pluginCode }))
+          } catch {
+            return false
+          }
+        }
+      },
+      /**
+       * 当前插件的存储占用（字节）与上限。**不需要权限**——只是读一个数字，看不到任何内容。
+       *
+       * 用途：写入前先看一眼还剩多少，而不是写到一半才发现满了。
+       */
+      usage: async (): Promise<{ usedBytes: number; limitBytes: number }> => {
+        if (!window.toolzen?.dbStorageUsage) return { usedBytes: 0, limitBytes: 0 }
+        try {
+          const result = await window.toolzen.dbStorageUsage({ pluginCode })
+          const usedBytes = Number(result?.usedBytes)
+          const limitBytes = Number(result?.limitBytes)
+          return {
+            usedBytes: Number.isFinite(usedBytes) ? usedBytes : 0,
+            limitBytes: Number.isFinite(limitBytes) ? limitBytes : 0
+          }
+        } catch {
+          return { usedBytes: 0, limitBytes: 0 }
+        }
       }
     },
     dbStorage: {

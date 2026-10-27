@@ -58,6 +58,43 @@ import { applyRunResult, computeNextRun, normalizeScheduleRecord, validateSchedu
  */
 import { killPortProcess, listListeningPorts, normalizeKillRequest } from './portScan'
 /*
+ * 输入模拟。原生模块（nut-js）在模块内部**按需加载**，不在顶层 import——它万一在某个平台上
+ * 加载失败，不该把搜索、剪贴板这些毫无关系的主线功能一起带崩。
+ *
+ * 这里只拿它的公开函数与一个注入点（写文件到剪贴板），焦点捕获与交还的细节都留在模块里。
+ */
+/*
+ * 插件文档型数据库。与 portScan / pluginSchedule 同一路数：纯逻辑、不碰 Electron，
+ * 烟测能直接 import 跑真文件系统——这一层最容易写错的就是路径拼接与 _rev 冲突。
+ */
+import {
+  bulkWriteDocuments as bulkWritePluginDocuments,
+  listDocuments as listPluginDocuments,
+  MAX_PLUGIN_STORAGE_BYTES,
+  measureStorage as measurePluginStorage,
+  postAttachment as postPluginAttachment,
+  putDocument as putPluginDocument,
+  readAttachment as readPluginAttachment,
+  readAttachmentType as readPluginAttachmentType,
+  readDocument as readPluginDocument,
+  removeAttachment as removePluginAttachment,
+  removeDocument as removePluginDocument
+} from './pluginDb'
+import {
+  captureForegroundWindowForPaste,
+  clickMouse,
+  isInputSimulationAvailable,
+  moveMouse,
+  pasteFiles,
+  pasteImage,
+  pasteText,
+  setClipboardFileWriter,
+  startFileDrag,
+  tapKey,
+  typeText,
+  type MouseAction
+} from './inputSimulateHost'
+/*
  * 二维码只取 qrcode 的两条深路径，不走它的主入口。
  *
  * 主入口（qrcode/lib/index.js → server.js）会连带 require 浏览器 canvas 渲染器与文件写盘分支，
@@ -3654,6 +3691,20 @@ function hideMainWindow(): void {
 }
 
 /**
+ * 粘贴到外部程序时收起主窗口。
+ *
+ * 直接复用 `hideMainWindow` 而不是 `mainWindow.hide()`：只有前者会通知渲染层、启动会话重置
+ * 计时、清掉各种待处理的显隐状态。裸 hide 会让插件页在后台一直活着，用户下次唤出时看到的
+ * 还是上次那个界面——这不是「收起」，是「假装收起」。
+ *
+ * 单独包一层是为了给调用点一个自解释的名字：`hideMainWindowForPaste` 出现在
+ * `inputSimulate` 的入参里时，读代码的人一眼就知道这次隐藏是为了把焦点让出去。
+ */
+function hideMainWindowForPaste(): void {
+  hideMainWindow()
+}
+
+/**
  * 计算主窗口在指定工作区内的固定顶部坐标。
  */
 function getMainWindowFixedTop(workArea: Rectangle): number {
@@ -3779,6 +3830,15 @@ function flushPendingShow(): void {
  */
 function applyMainWindowShow(options: MainWindowShowOptions): void {
   if (!mainWindow) return
+  /*
+   * 抢焦点**之前**把当前系统前台窗口记下来。
+   *
+   * 这是 hideMainWindowPaste* 三兄弟唯一靠谱的句柄来源：用户按下热键那一刻，前台还是他正在用的
+   * 那个程序；等我们把窗口推上去、再想回头找「刚才那个」，就已经找不到了（Windows 实测：隐藏
+   * 自己的窗口并不会把焦点自动还回去）。捕获本身是异步的、失败也不抛，所以不 await——
+   * 这一步不该延迟唤出。
+   */
+  if (!isMainWindowPresented()) void captureForegroundWindowForPaste()
   if (options.followCursorDisplay) positionMainWindowOnCursorDisplay()
   const wasPresented = isMainWindowPresented()
   // 显示前窗口是否已经向用户呈现。
@@ -6258,6 +6318,77 @@ function resolvePluginStoragePath(senderId: number, payload: unknown, kind: 'dat
   } catch (error) {
     console.warn('[plugin] 创建插件目录失败：' + (error instanceof Error ? error.message : String(error)))
     return ''
+  }
+}
+
+/** 把 unknown 收窄成普通对象；不是对象就给空对象（省得每处都写一遍三目）。 */
+function asRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' ? (value as Record<string, unknown>) : {}
+}
+
+/**
+ * 解析发起 db 调用的插件编码。
+ *
+ * 与 `resolvePluginStoragePath` 同一套判定：独立窗口 / 悬浮窗在 `pluginWindowContexts` 里
+ * 登记着身份；主窗口里的插件认不出来，只能靠入参自报（`pluginCode` 由渲染层注入）。
+ * 两条路都走不通就回空串，调用方据此拒绝——**绝不能用「猜一个」的方式兜底**，
+ * 那会让一个插件的写入落进另一个插件的库里。
+ */
+function resolvePluginDbCode(senderId: number, payload: Record<string, unknown>): string {
+  const context = pluginWindowContexts.get(senderId)
+  const fromPayload = String(payload.pluginCode ?? '').trim()
+  return context?.pluginCode || fromPayload
+}
+
+/**
+ * 某个插件的数据库根目录。
+ *
+ * 放在 `plugin-data/<code>/db` 下，与插件自己的数据目录（`system:plugin-data-path`）并列——
+ * 插件可能已经在那个目录里放了自己的文件，把 db 直接铺在它下面会让两者混在一起。
+ */
+function resolvePluginDbRoot(senderId: number, payload: Record<string, unknown>): string {
+  const pluginCode = resolvePluginDbCode(senderId, payload)
+  if (!pluginCode) return ''
+  const safeCode = pluginCode.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 64)
+  if (!safeCode) return ''
+  const root = join(toolZenUserDataPath, 'plugin-data', safeCode, 'db')
+  try {
+    mkdirSync(root, { recursive: true })
+    return root
+  } catch (error) {
+    console.warn('[plugin-db] 创建数据库目录失败：' + (error instanceof Error ? error.message : String(error)))
+    return ''
+  }
+}
+
+/**
+ * 每个插件一条串行队列。
+ *
+ * `putDocument` 的流程是「读现有 rev → 比较 → 写」。同一个插件的两次写入并发时，
+ * 两边可能都读到同一个旧 rev，于是都认为自己是合法更新——`_rev` 保护就形同虚设。
+ * 串行化之后，同一个插件的写永远先来后到，不同插件之间仍然并行。
+ *
+ * 队列用完即删（`finally` 里清），不会随插件数量无限增长。
+ */
+const pluginDbQueues = new Map<string, Promise<unknown>>()
+
+/** 把一个操作排到该插件的队尾，返回它自己的结果。 */
+async function runSerializedForPlugin<T>(root: string, action: () => T): Promise<T> {
+  const previous = pluginDbQueues.get(root) ?? Promise.resolve()
+  // 前一个失败时不能把整条链带断，所以两个分支都接着跑 action。
+  const current = previous.then(() => action(), () => action())
+  /*
+   * 队列里存的是**吞掉异常的那一份**：否则一个失败的操作会让后面 allSettled 不掉，
+   * 更糟的是未处理的 rejection 会触发 Node 的告警。
+   * 只创建**一次**——每次 `catch()` 都返回新的 Promise 对象，用两次比较永远不相等（踩过）。
+   */
+  const tail = current.then(() => undefined, () => undefined)
+  pluginDbQueues.set(root, tail)
+  try {
+    return await current
+  } finally {
+    // 只有当队列尾部还是自己时才删，避免把后来者的链丢掉。
+    if (pluginDbQueues.get(root) === tail) pluginDbQueues.delete(root)
   }
 }
 
@@ -11568,6 +11699,14 @@ async function emitSmokeStatus(): Promise<void> {
   // 插件全局快捷键烟测结果。
   const pluginFileApiSmoke = await runPluginFileApiSmoke()
   // 插件文件能力烟测结果。
+  /*
+   * 输入模拟的原生模块是否真的加载上了。
+   *
+   * 单独报一位，是因为它最容易「在主进程里看着好好的、到用户机器上就是不可用」：
+   * 原生二进制没随包带上、平台不匹配、Node ABI 不对，都只在这一刻暴露。
+   * 探一下就够了——`isInputSimulationAvailable` 只加载模块、不产生任何输入动作。
+   */
+  const inputSimulateAvailable = await isInputSimulationAvailable()
   const pluginNetworkFetchSmoke = await runPluginNetworkFetchSmoke()
   // 插件网络代发烟测结果。
   const hostScreenCaptureSmoke = await runHostScreenCaptureSmoke()
@@ -11637,7 +11776,7 @@ async function emitSmokeStatus(): Promise<void> {
   const applicationIconSize = nativeImage.createFromPath(applicationIconPath).getSize()
   // 打包运行时实际解出的应用图标尺寸。图标资源没进 files 白名单、或者导出成了 Electron 解不了的
   // 格式时，这里会是 0×0——那时任务栏和托盘都会退回宿主 exe 的图标，界面上看不出报错。
-  const status = { appUserModelId: process.platform === 'win32' ? applicationUserModelId : '', applicationIconSize, windowVisible: isMainWindowPresented(), windowBounds, windowVerticalCenterOffset, windowTopOffset, expectedWindowTopOffset, taskbarHidden: mainWindowSkipsTaskbar, configuredShortcut, windowToggleSmoke, shortcutClipboardSearchSmoke, shortcutClipboardImageHintSmoke, pluginActiveWindowSmoke, pluginShortcutSmoke, pluginFileApiSmoke, pluginNetworkFetchSmoke, hostScreenCaptureSmoke, pluginFloatWindowSmoke, regionOverlaySmoke, colorPickerShortcutSmoke, pluginFixedHeightSmoke, applicationLaunchHideSmoke, windowRecallAfterBlurSmoke, trayClickToggleSmoke, floatBallSmoke, nativeDialogVisibilitySmoke, restoreVisibilitySmoke, updateDialogVisibilitySmoke, updateVisibilityHandoffSmoke, trayReady: Boolean(tray), trayMenuLabels, shortcutRegistered, applicationCount: applications.length, applicationIconCount, qqApplicationCount, qqApplicationIconCount, qqApplicationPngIconCount, uninstallApplicationCount, rendererSmoke, localDataSmoke, lanFileApiVerify, pluginFrameMeasure, autoLaunchPathSmoke, taskbarWindowTypeSmoke, ozoneRelaunchSmoke, screenCaptureWarmupSmoke, dragCursorSmoke, portalShortcutSmoke }
+  const status = { appUserModelId: process.platform === 'win32' ? applicationUserModelId : '', applicationIconSize, windowVisible: isMainWindowPresented(), windowBounds, windowVerticalCenterOffset, windowTopOffset, expectedWindowTopOffset, taskbarHidden: mainWindowSkipsTaskbar, configuredShortcut, windowToggleSmoke, shortcutClipboardSearchSmoke, shortcutClipboardImageHintSmoke, pluginActiveWindowSmoke, pluginShortcutSmoke, pluginFileApiSmoke, inputSimulateAvailable, pluginNetworkFetchSmoke, hostScreenCaptureSmoke, pluginFloatWindowSmoke, regionOverlaySmoke, colorPickerShortcutSmoke, pluginFixedHeightSmoke, applicationLaunchHideSmoke, windowRecallAfterBlurSmoke, trayClickToggleSmoke, floatBallSmoke, nativeDialogVisibilitySmoke, restoreVisibilitySmoke, updateDialogVisibilitySmoke, updateVisibilityHandoffSmoke, trayReady: Boolean(tray), trayMenuLabels, shortcutRegistered, applicationCount: applications.length, applicationIconCount, qqApplicationCount, qqApplicationIconCount, qqApplicationPngIconCount, uninstallApplicationCount, rendererSmoke, localDataSmoke, lanFileApiVerify, pluginFrameMeasure, autoLaunchPathSmoke, taskbarWindowTypeSmoke, ozoneRelaunchSmoke, screenCaptureWarmupSmoke, dragCursorSmoke, portalShortcutSmoke }
   // 桌面烟测状态。
   const serializedStatus = JSON.stringify(status)
   // 序列化后的烟测状态。
@@ -15710,6 +15849,13 @@ function registerIpc(): void {
   ipcMain.handle('clipboard:read-files', () => readClipboardFilePaths())
   /** 把一组文件路径放进剪贴板，供用户粘到别的应用（插件侧由 clipboard:write-files 权限拦截）。 */
   ipcMain.handle('clipboard:copy-files', (_event, payload: unknown) => copyFilePathsToClipboard(payload))
+  /*
+   * 输入模拟的「写文件到剪贴板」实现注入给 inputSimulate 模块。
+   *
+   * 那边粘贴文件时也要写剪贴板，但三种平台的格式处理（CF_HDROP / NSFilenamesPboardType /
+   * gnome-copied-files）已经在这份代码里了，再写一份只会多出一处会不一致的地方。
+   */
+  setClipboardFileWriter((paths) => { void copyFilePathsToClipboard(paths) })
   /** 读取一批路径的元数据（插件侧由 file:read 权限拦截）。 */
   ipcMain.handle('file:scan', (_event, payload: unknown) => scanPluginFiles(payload))
   /** 批量判断路径是否存在；返回 { ok, exists }，exists 与入参一一对应。 */
@@ -16011,6 +16157,141 @@ function registerIpc(): void {
     appendLog(data, 'ports', pluginCode, `Kill process ${normalized.pid}${normalized.port != null ? ` (port ${normalized.port})` : ''}`)
     writeData(data)
     return killPortProcess(normalized)
+  })
+  /*
+   * 输入模拟（插件侧由 input:simulate / input:paste 权限拦截）。
+   *
+   * 这一组是整个插件 API 面里**唯一能操作操作系统输入设备**的能力，所以每个 handler 都只做
+   * 「收窄入参 → 交给模块」。收窄与安全护栏（复核焦点、绝不盲打）都在 inputSimulate 里，
+   * 并且都写明了理由——那些注释比这里的转发更有价值。
+   *
+   * 所有 handler 都回 `{ ok, code?, message? }` 而不是抛：插件作者拿到的是可用的信息，
+   * 不必去 catch 一个没有文档的异常。
+   */
+  /** 模拟按下并松开一个键（可带修饰键）。 */
+  ipcMain.handle('input:simulate-key', (_event, payload: unknown) => {
+    const input = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>
+    return tapKey({ key: input.key, modifiers: input.modifiers })
+  })
+  /** 把鼠标移到屏幕坐标。 */
+  ipcMain.handle('input:simulate-mouse-move', (_event, payload: unknown) => {
+    const input = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>
+    return moveMouse(input.x, input.y)
+  })
+  /** 在指定坐标（或当前位置）点击鼠标。 */
+  ipcMain.handle('input:simulate-mouse-click', (_event, payload: unknown) => {
+    const input = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>
+    const action = String(input.action || 'click')
+    // 只认这三种动作：多一个拼写错误就变成「点了但不知道点了什么」。
+    const normalized: MouseAction = action === 'double-click' || action === 'right-click' ? action : 'click'
+    return clickMouse({ action: normalized, x: input.x, y: input.y })
+  })
+  /**
+   * 把文本粘进用户刚才在用的外部程序。
+   *
+   * `hideMainWindowForPaste` 走的是与快捷键收起同一条路（`hideMainWindow`），
+   * 因为只有它会给渲染层发 `window:hidden`、启动会话重置计时；裸 `mainWindow.hide()` 会
+   * 让插件页在后台一直活着，用户下次唤出时看到的是上次的状态。
+   */
+  ipcMain.handle('input:paste-text', async (_event, payload: unknown) => {
+    const input = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>
+    return pasteText(String(input.text ?? ''), hideMainWindowForPaste)
+  })
+  /** 把文件粘进外部程序。 */
+  ipcMain.handle('input:paste-files', async (_event, payload: unknown) => {
+    const input = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>
+    return pasteFiles(input.paths, hideMainWindowForPaste)
+  })
+  /** 把图片粘进外部程序（路径 / data URL / 字节数组三选一）。 */
+  ipcMain.handle('input:paste-image', async (_event, payload: unknown) => {
+    const input = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>
+    return pasteImage(input.source, hideMainWindowForPaste)
+  })
+  /** 逐字模拟键盘输入（仅 ASCII）。 */
+  ipcMain.handle('input:type-text', async (_event, payload: unknown) => {
+    const input = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>
+    return typeText(String(input.text ?? ''), hideMainWindowForPaste)
+  })
+  /** 把文件拖出插件窗口（须由渲染层的 dragstart 驱动）。 */
+  ipcMain.handle('input:start-drag', (event, payload: unknown) => {
+    const input = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>
+    return startFileDrag(input.paths, event.sender)
+  })
+  /** 当前环境是否支持输入模拟：插件可以据此在界面上先给出提示，而不是等调用失败。 */
+  ipcMain.handle('input:available', () => isInputSimulationAvailable())
+  /*
+   * 文档型数据库与附件（插件侧由 db:documents / db:attachments 权限拦截）。
+   *
+   * 每个 handler 只做三件事：解析发起调用的插件 → 算出它的存储根目录 → 交给 pluginDb。
+   * 冲突检测、原子写、配额、越界收窄全在 pluginDb 里（那边有单独的注释解释为什么那么做）。
+   *
+   * **所有 db 通道都串行化到「每个插件一条队列」**：插件的 bulkDocs 可能与另一条写入并发，
+   * 而 `put` 的流程是「读现有 rev → 比较 → 写」。两个并发写都读到同一个旧 rev 时，后写的
+   * 会以为是合法更新——`_rev` 保护就失效了。串行化之后，同一个插件的写永远是先来后到。
+   */
+  ipcMain.handle('db:get-document', (_event, payload: unknown) => {
+    const input = asRecord(payload)
+    const root = resolvePluginDbRoot(_event.sender.id, input)
+    if (!root) return null
+    // 收窄成字符串：readDocument 内部还会再校验一次 id 合法性，这里只是别把 any 递进去。
+    return readPluginDocument(root, typeof input.id === 'string' ? input.id : '')
+  })
+  ipcMain.handle('db:put-document', (event, payload: unknown) => {
+    const input = asRecord(payload)
+    const root = resolvePluginDbRoot(event.sender.id, input)
+    if (!root) return { ok: false, id: '', code: 'invalid', message: '认不出是哪个插件发起的调用' }
+    return runSerializedForPlugin(root, () => putPluginDocument(root, input.doc))
+  })
+  ipcMain.handle('db:remove-document', (event, payload: unknown) => {
+    const input = asRecord(payload)
+    const root = resolvePluginDbRoot(event.sender.id, input)
+    if (!root) return { ok: false, id: '', code: 'invalid', message: '认不出是哪个插件发起的调用' }
+    return runSerializedForPlugin(root, () => removePluginDocument(root, input.target))
+  })
+  ipcMain.handle('db:bulk-documents', (event, payload: unknown) => {
+    const input = asRecord(payload)
+    const root = resolvePluginDbRoot(event.sender.id, input)
+    if (!root) return [{ ok: false, id: '', code: 'invalid', message: '认不出是哪个插件发起的调用' }]
+    return runSerializedForPlugin(root, () => bulkWritePluginDocuments(root, input.docs))
+  })
+  ipcMain.handle('db:all-documents', (_event, payload: unknown) => {
+    const input = asRecord(payload)
+    const root = resolvePluginDbRoot(_event.sender.id, input)
+    if (!root) return []
+    return listPluginDocuments(root, input.filter)
+  })
+  ipcMain.handle('db:post-attachment', (event, payload: unknown) => {
+    const input = asRecord(payload)
+    const root = resolvePluginDbRoot(event.sender.id, input)
+    if (!root) return { ok: false, id: '', code: 'invalid', message: '认不出是哪个插件发起的调用' }
+    return runSerializedForPlugin(root, () => postPluginAttachment(root, input.id, input.data, input.type))
+  })
+  ipcMain.handle('db:get-attachment', (_event, payload: unknown) => {
+    const input = asRecord(payload)
+    const root = resolvePluginDbRoot(_event.sender.id, input)
+    if (!root) return null
+    // 二进制经 IPC 回来是 Uint8Array；这里转成普通数组，避免渲染层拿到 Buffer 的内部形状。
+    const bytes = readPluginAttachment(root, input.id)
+    return bytes ? Array.from(bytes) : null
+  })
+  ipcMain.handle('db:get-attachment-type', (_event, payload: unknown) => {
+    const input = asRecord(payload)
+    const root = resolvePluginDbRoot(_event.sender.id, input)
+    if (!root) return null
+    return readPluginAttachmentType(root, input.id)
+  })
+  ipcMain.handle('db:remove-attachment', (event, payload: unknown) => {
+    const input = asRecord(payload)
+    const root = resolvePluginDbRoot(event.sender.id, input)
+    if (!root) return false
+    return runSerializedForPlugin(root, () => removePluginAttachment(root, input.id))
+  })
+  /** 当前插件的存储占用与配额：插件可以据此提示用户清理，而不是写到一半才发现满了。 */
+  ipcMain.handle('db:storage-usage', (_event, payload: unknown) => {
+    const input = asRecord(payload)
+    const root = resolvePluginDbRoot(_event.sender.id, input)
+    if (!root) return { usedBytes: 0, limitBytes: MAX_PLUGIN_STORAGE_BYTES }
+    return { usedBytes: measurePluginStorage(root), limitBytes: MAX_PLUGIN_STORAGE_BYTES }
   })
   /**
    * 插件页挂载时报到：本插件可以接收定时任务触发了。

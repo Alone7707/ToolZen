@@ -8,6 +8,9 @@ out/
 desktop-client/out/
 desktop-client/release*/
 desktop-client/dist-win-x64/
+# 打包前由 scripts/stage-native-deps.mjs 从 node_modules 复制出来的原生依赖树（约 33MB）。
+# 它是构建中间产物，每次 beforePack 都会重建，绝不进版本库。
+desktop-client/build/native-deps/
 desktop-client/electron.vite.config.*.mjs
 # 前端构建产物由统一前端站点部署，API 项目不提交。
 server/admin-frontend/dist/
