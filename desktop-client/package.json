@@ -70,7 +70,7 @@
       "build/float-ball-icon.png",
       "!node_modules/**"
     ],
-    "beforePack": "../scripts/stage-native-deps.mjs",
+    "beforePack": "./build/stage-native-deps.mjs",
     "extraResources": [
       {
         "from": "build/native-deps/node_modules",

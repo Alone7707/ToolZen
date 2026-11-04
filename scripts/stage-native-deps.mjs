@@ -22,7 +22,7 @@
  * 漏了的表现是「某些功能在开发态好、打包后炸」。这里用 Node 自己的解析规则走一遍，
  * 拿到的一定是运行期真正会 require 到的那批。
  *
- * 跑法：node scripts/stage-native-deps.mjs（已挂在 electron-builder 的 beforePack 上）
+ * 跑法：node scripts/stage-native-deps.mjs；electron-builder 通过客户端目录内的入口调用。
  */
 
 import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs'
@@ -112,7 +112,7 @@ function main() {
 /*
  * 两种用法都要支持：
  * - `node scripts/stage-native-deps.mjs`：直接跑，手动确认依赖带全了没有；
- * - 挂在 electron-builder 的 `beforePack` 上：那边要求导出**一个函数**。
+ * - 经 desktop-client/build/stage-native-deps.mjs 挂到 `beforePack`：那边要求导出**一个函数**。
  *
  * 直接 `main()` 会让 beforePack 拿到 undefined，报一句完全无关的
  * `handler is not a function`——排查起来得绕一圈才找到这里。
