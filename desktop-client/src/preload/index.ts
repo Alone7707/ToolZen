@@ -245,6 +245,8 @@ const api = {
    * （约 0.5s，外面有 1 秒缓存），所以别在循环里调。
    */
   readClipboardFiles: () => invoke('clipboard:read-files'),
+  /** 读取快捷识别候选本身的元数据，供宿主按扩展名过滤并排除目录。 */
+  inspectFileCandidates: (paths: string[]) => invoke('file:inspect-candidates', paths),
   /** 读取一批路径的元数据（名称 / 大小 / 修改时间 / 是否目录）。 */
   fileScan: (payload: { paths: string[]; options?: PluginFileScanOptions }) => invoke('file:scan', payload),
   /** 批量判断路径是否存在，返回与入参一一对应的布尔数组。 */

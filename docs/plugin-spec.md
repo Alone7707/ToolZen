@@ -115,7 +115,7 @@ packageUrl = /store-packages/<code>/<version>/package.zip   （完整版本包�
 | regex | `{ "type": "regex", "match": "^#[0-9a-f]{6}$", "flags": "i" }` | 输入整体命中正则（match ≤ 300 字符、须可编译） | `regex` |
 | over | `{ "type": "over", "minLength": 10, "maxLength": 500 }` | 任意文本长度落在区间内 | `over` |
 | img | `{ "type": "img" }` | 剪贴板/粘贴图片候选栏 | `img` |
-| file | `{ "type": "file" }` | 剪贴板里是文件时（复制文件后呼出主窗体）出现在快捷识别结果里 | `file` |
+| file | `{ "type": "file", "extensions": [".md"] }` | 剪贴板里有匹配文件时出现在快捷识别结果里；`extensions` 可选，未配置时接收全部路径 | `file` |
 
 ```json
 {
@@ -254,6 +254,25 @@ const text = ref(props.initialText)
 ```
 
 点这张卡片进入插件时 `enterAction` 是 `{ code, type: 'file', payload, files }`：`files` 是文件绝对路径数组，`payload` 是同样的路径按 `\n` 拼成的字符串（给只认字符串的插件留的兼容写法）。**复制文件后按插件名打开插件**（不点卡片）时也会带上这个进入动作，前提是插件声明了 `clipboard:read`。独立窗口里的进入动作会被标准化，跨窗口要文件列表请直接调 `api.readClipboardFiles()`。
+
+文件指令和剪贴板文件规则均支持可选的 `extensions` 字符串数组。每项带前导点（如 `.md`），按文件最后一段扩展名匹配，忽略大小写；配置后排除文件夹，空数组不匹配任何文件。未配置时保持原行为。混合复制时，卡片数量说明、`enterAction.files` 和按 `\n` 拼接的 `payload` 均只包含命中的文件；没有匹配文件时不显示该插件入口。
+
+```json
+{
+  "features": [
+    {
+      "name": "打开 Markdown 文件",
+      "code": "open_file",
+      "cmds": [{ "type": "file", "extensions": [".md"] }]
+    }
+  ],
+  "clipboardRules": [
+    { "name": "Markdown 文件", "matchType": "file", "extensions": [".md"] }
+  ]
+}
+```
+
+同一功能的多条文件指令合并匹配，优先进入首个命中的功能；未命中功能时合并文件剪贴板规则并进入 `clipboard`。限制文件类型时，已有的 `{ "type": "file" }` 指令和 `matchType: "file"` 规则也应配置 `extensions`，否则未限制的声明仍会匹配全部文件。按插件名称打开同样遵守这些过滤条件。
 
 权限分工：`clipboard:read` 管 `readClipboardFiles`，`file:read` 管 `scan` / `exists` / `reveal`，`file:write` 管 `grant` / `rename`。写入另有一层运行期护栏——见下。
 
@@ -417,10 +436,11 @@ const text = ref(props.initialText)
 | `example` | ≤ 200 字符 | 示例 |
 | `action` | ≤ 200 字符 | 命中后的动作说明 |
 | `matchType` | `json` \| `regex` \| `url` \| `timestamp` \| `color` \| `image` \| `file` | 匹配类型；`file` 表示剪贴板里是文件，见 §3「文件能力」 |
+| `extensions` | 可选 string[]，每项含前导点且无路径或通配符 | 仅用于 `file` 规则；忽略大小写，配置后排除文件夹，空数组不匹配文件 |
 | `regex` | ≤ 300 字符、须可编译 | 仅 `matchType=regex` 必填 |
 | `regexFlags` | 默认 `i` | 正则标志 |
 
-客户端匹配逻辑见 `desktop-client` 的 `matchClipboardRule`。
+客户端文本匹配逻辑见 `desktop-client` 的 `matchClipboardRule`；文件匹配见 `pluginFileMatches.ts` 与 `shared/pluginFileRules.ts`。
 
 ## 5. permissions（声明制）
 

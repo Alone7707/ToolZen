@@ -552,7 +552,7 @@ export default {
 | `{ type: 'regex', match, flags? }` | 输入整体命中正则，显示"快捷指令" | `{ code, type: 'regex', payload: 输入词 }` |
 | `{ type: 'over', minLength?, maxLength? }` | 任意文本长度落在区间内 | `{ code, type: 'over', payload: 输入词 }` |
 | `{ type: 'img' }` | 剪贴板图片 / 粘贴图片候选栏 | `{ code, type: 'img', payload: dataUrl }` |
-| `{ type: 'file' }` | 剪贴板里是文件（复制文件后按快捷键唤出） | `{ code, type: 'file', payload: 路径按 \n 拼接, files: [绝对路径] }` |
+| `{ type: 'file', extensions: ['.md'] }` | 剪贴板里有匹配文件（`extensions` 可选，未配置时保持原行为） | `{ code, type: 'file', payload: 匹配路径按 \n 拼接, files: [匹配的绝对路径] }` |
 
 - `code` 是回传给插件的功能编码（省略时为 `main`），一个功能最多 12 条指令；
 - 关键字指令是"输入命令打开功能"，regex/over 是"输入内容被识别"，img 走图片候选栏，file 走剪贴板文件候选栏；
@@ -625,6 +625,9 @@ async function renameWithPrefix(prefix) {
 要点：
 
 - 声明了 `matchType: "file"` 或 `cmds: [{ type: 'file' }]` 的插件，才会在剪贴板里有文件时出现在快捷识别卡片里；两者选一个就行，同时声明只是多一种触发方式；
+- 文件指令和剪贴板文件规则都可配置 `extensions: [".md"]`，按最后一段扩展名匹配并忽略大小写；配置后排除文件夹，空数组不匹配文件，未配置时保持原行为；
+- 混合复制时，只有包含匹配文件的入口会显示；卡片说明、`enterAction.files` 和 `payload` 都只包含匹配路径，按插件名称打开时同样过滤；
+- 仅处理 Markdown 文件时，已有的 `{ type: 'file' }` 指令和所有文件规则都应增加 `extensions: [".md"]`，否则未限制的声明仍会匹配全部文件；清单校验、上传、商店存储与本地安装均保留该字段；
 - 进入插件时 `enterAction` 是 `{ code, type: 'file', payload, files }`，`files` 是文件绝对路径数组，`payload` 是同样内容按 `\n` 拼接的兼容写法；
 - 独立窗口的进入动作会被标准化，跨窗口拿文件列表请直接调 `api.readClipboardFiles()`（Windows 上它有约 0.5s 的系统读取成本，别放进循环或定时器）；
 - `api.file.scan(paths, { recursive: true, match: '*.jpg' })` 读到的是一封信封，不是条目数组：条目在 `entries` 里（`path` / `name` / `stem` / `extension` / `size` / `modifiedAt` / `isDirectory` / `hidden`…），读不动的路径在 `errors` 里以 `ENOENT` / `EACCES` 出现，一批里少一个不会让整批失败。传目录一定展开它的下一级子项（`includeDirectories` 决定这些子目录要不要也进 `entries`），`recursive: true` 才继续往下钻；`limit` 撞上限时 `truncated` 为 true，别把它当成完整结果；

@@ -191,6 +191,8 @@ type PluginClipboardRule = {
    * - file：剪贴板里是文件（复制文件后呼出主窗体，宿主列出本插件）
    */
   matchType?: 'json' | 'regex' | 'url' | 'timestamp' | 'color' | 'image' | 'file'
+  /** 文件规则的可选扩展名列表（含点，忽略大小写）；配置后排除目录，空数组不匹配文件。 */
+  extensions?: string[]
   /** matchType=regex 时的正则（可不含首尾 /）。 */
   regex?: string
   /** 正则标志，默认 i。 */
@@ -203,7 +205,7 @@ type PluginFeatureCmd =
   | { type: 'regex'; match: string; flags?: string }
   | { type: 'over'; minLength?: number; maxLength?: number }
   | { type: 'img' }
-  | { type: 'file' }
+  | { type: 'file'; /** 可选扩展名列表，含点且忽略大小写；配置后排除目录。 */ extensions?: string[] }
 
 /** 插件功能点（cmds 声明该功能如何被主搜索触发）。 */
 type PluginFeatureItem = {
@@ -211,7 +213,7 @@ type PluginFeatureItem = {
   description: string
   /** 功能编码（进入插件时通过 enterAction.code 回传）。 */
   code?: string
-  /** 触发指令：字符串关键字 / regex / over / img。 */
+  /** 触发指令：字符串关键字 / regex / over / img / file。 */
   cmds?: PluginFeatureCmd[]
   /**
    * 该功能是否参与「向搜索框推送结果」（uTools 的 feature.mainPush）。
@@ -1767,6 +1769,8 @@ type ToolZenApi = {
   readClipboardFiles: () => Promise<string[]>
   /** 读取一批路径的元数据（名称 / 大小 / 修改时间 / 是否目录）。 */
   fileScan: (payload: { paths: string[]; options?: PluginFileScanOptions }) => Promise<PluginFileScanResult>
+  /** 读取快捷识别候选本身的元数据，不展开目录。 */
+  inspectFileCandidates: (paths: string[]) => Promise<PluginFileEntry[]>
   /** 批量判断路径是否存在，exists 与入参一一对应。 */
   fileExists: (paths: string[]) => Promise<PluginFileExistsResult>
   /** 批量重命名；dryRun 只预检，applied 是真正落地的映射。 */

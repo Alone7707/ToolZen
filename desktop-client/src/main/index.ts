@@ -2,6 +2,7 @@ import { app, BrowserWindow, Menu, Notification, Tray, clipboard, desktopCapture
 // 宿主能力级别：商店请求要带上去，服务端据此标注「需升级客户端」的插件。
 // 与渲染层共用同一份定义（shared/），避免两处不一致。
 import { HOST_API_LEVEL } from '../shared/pluginCapabilities'
+import { normalizePluginFileExtensions } from '../shared/pluginFileRules'
 import { createHash, createHmac, randomUUID } from 'node:crypto'
 import { screen } from 'electron'
 import { nativeTheme } from 'electron'
@@ -329,8 +330,8 @@ type UserRecord = { id: number; username: string; nickname: string; email?: stri
 type UserRole = 'user' | 'developer' | 'admin' | 'founder'
 type ServerUserProfile = { id: number; username: string; nickname: string; email?: string | null; avatar?: string | null; role?: string | null; isDeveloper?: boolean; lastLoginTime?: string | null }
 type UserProfile = { id: number; username: string; nickname: string; email?: string; avatar?: string; /** 稳定的头像来源地址；显示地址可能是本地缓存的 data URL，比对换没换头像要看这个。 */ avatarSource?: string; role: UserRole; /** 实际生效的开发者权限；管理员与创始人天然包含。 */ isDeveloper: boolean }
-type PluginClipboardRule = { name: string; pattern: string; example: string; action: string; matchType?: 'json' | 'regex' | 'url' | 'timestamp' | 'color' | 'image' | 'file'; regex?: string; regexFlags?: string }
-type PluginFeatureCmd = string | { type: 'regex'; match: string; flags?: string } | { type: 'over'; minLength?: number; maxLength?: number } | { type: 'img' } | { type: 'file' }
+type PluginClipboardRule = { name: string; pattern: string; example: string; action: string; matchType?: 'json' | 'regex' | 'url' | 'timestamp' | 'color' | 'image' | 'file'; /** 文件规则可选的扩展名列表，含点且忽略大小写。 */ extensions?: string[]; regex?: string; regexFlags?: string }
+type PluginFeatureCmd = string | { type: 'regex'; match: string; flags?: string } | { type: 'over'; minLength?: number; maxLength?: number } | { type: 'img' } | { type: 'file'; /** 仅接收指定扩展名的文件，配置后排除目录。 */ extensions?: string[] }
 type PluginFeatureItem = { name: string; description: string; code?: string; cmds?: PluginFeatureCmd[] }
 type PluginRecord = { id: number; name: string; code: string; description: string; keywords: string[]; enabled: boolean; pluginType?: 'builtin' | 'local' | 'remote'; entry?: string; /** 商店原始入口，仅下载、更新和修复时使用。 */ remoteEntry?: string; icon?: string; version?: string; author?: string; permissions?: string[]; /** 宿主 API 级别下限；0 / 缺省表示不挑宿主。 */ minApiLevel?: number; /** 硬依赖的宿主能力：老客户端据此拒绝打开。 */ requires?: string[]; /** 可选能力：缺了只降级，不拦截加载。 */ optional?: string[]; config?: Record<string, string | number | boolean>; tone?: string; clipboardRules?: PluginClipboardRule[]; features?: PluginFeatureItem[]; /**
    * 插件在运行期通过 `setFeature` 增删的搜索入口。
@@ -2231,6 +2232,7 @@ function normalizePluginClipboardRules(value: unknown): PluginClipboardRule[] {
       example: String(rule.example || ''),
       action: String(rule.action || ''),
       matchType: matchType as PluginClipboardRule['matchType'],
+      extensions: matchType === 'file' ? normalizePluginFileExtensions(rule.extensions) : undefined,
       regex,
       regexFlags: rule.regexFlags != null ? String(rule.regexFlags) : undefined
     })
@@ -2252,8 +2254,11 @@ function normalizePluginFeatures(value: unknown): PluginFeatureItem[] {
     if (!feature.name) continue
     // 字符串指令原样保留，对象指令只认白名单里的 type。
     const cmds = Array.isArray(feature.cmds)
-      ? feature.cmds.filter((cmd) => typeof cmd === 'string' || (Boolean(cmd) && typeof cmd === 'object' && (pluginFeatureCmdTypes as readonly string[]).includes(String((cmd as Record<string, unknown>).type)))) as PluginFeatureCmd[]
+      ? feature.cmds.filter((cmd) => typeof cmd === 'string' || (Boolean(cmd) && typeof cmd === 'object' && (pluginFeatureCmdTypes as readonly string[]).includes(String((cmd as Record<string, unknown>).type))))
+        .map((cmd) => typeof cmd === 'object' && cmd.type === 'file'
+          ? { ...cmd, extensions: normalizePluginFileExtensions(cmd.extensions) } : cmd) as PluginFeatureCmd[]
       : undefined
+    // 白名单指令与规范化后的文件扩展名配置。
     features.push({ name: String(feature.name), description: String(feature.description || ''), code: feature.code != null ? String(feature.code) : undefined, cmds })
   }
   return features
@@ -15929,6 +15934,12 @@ function registerIpc(): void {
   setClipboardFileWriter((paths) => { void copyFilePathsToClipboard(paths) })
   /** 读取一批路径的元数据（插件侧由 file:read 权限拦截）。 */
   ipcMain.handle('file:scan', (_event, payload: unknown) => scanPluginFiles(payload))
+  /** 读取快捷识别候选本身的文件类型与扩展名，不展开目录。 */
+  ipcMain.handle('file:inspect-candidates', (_event, payload: unknown): PluginFileEntry[] => {
+    const paths = Array.isArray(payload) ? payload.map((item) => String(item || '').trim()).filter((path) => isAbsolute(path)) : []
+    // 剪贴板或粘贴提供的绝对路径。
+    return paths.map((path) => readPluginFileEntry(path))
+  })
   /** 批量判断路径是否存在；返回 { ok, exists }，exists 与入参一一对应。 */
   ipcMain.handle('file:exists', (_event, payload: unknown) => {
     const requested = Array.isArray(payload) ? payload : []

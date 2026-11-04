@@ -23,7 +23,7 @@ export type StoreFeatureCmd =
   | { type: 'regex'; match: string; flags?: string }
   | { type: 'over'; minLength?: number; maxLength?: number }
   | { type: 'img' }
-  | { type: 'file' }
+  | { type: 'file'; /** 可选扩展名列表，含点且忽略大小写；配置后排除目录。 */ extensions?: string[] }
 
 /** 商店插件功能点（cmds 声明该功能如何被主搜索触发）。 */
 export type StoreFeatureItem = { name: string; description: string; code?: string; cmds?: StoreFeatureCmd[] }
@@ -38,6 +38,8 @@ export type StoreClipboardRule = {
   example: string
   action: string
   matchType?: 'json' | 'regex' | 'url' | 'timestamp' | 'color' | 'image' | 'file'
+  /** 文件规则的可选扩展名列表，空数组不匹配文件。 */
+  extensions?: string[]
   regex?: string
   regexFlags?: string
 }
@@ -945,6 +947,25 @@ export function validateStoreManifest(raw: unknown): {
 
   const featuresRaw = manifest.features
   const features: StoreFeatureItem[] = []
+  /** 校验可选文件扩展名列表，规范为小写并去重，保留未配置与空数组的区别。 */
+  const readFileExtensions = (value: unknown, field: string): string[] | undefined => {
+    if (value === undefined) return undefined
+    if (!Array.isArray(value)) {
+      issues.push(`${field} 须为字符串数组，如 [".md"]`)
+      return []
+    }
+    const extensions: string[] = []
+    // 校验通过的扩展名列表。
+    for (const item of value) { // 逐项校验真实扩展名，禁止路径与通配符。
+      if (typeof item !== 'string' || !/^\.[^.\s/\\:*?"<>|\u0000-\u001f]+$/.test(item.trim())) {
+        issues.push(`${field} 每项须为带前导点的扩展名，如 ".md"，不能包含路径或通配符`)
+        continue
+      }
+      extensions.push(item.trim().toLowerCase())
+    }
+    return [...new Set(extensions)]
+  }
+  // 文件指令与剪贴板文件规则共用的字段校验器。
   /** 校验并规范化单个功能的 cmds 列表。 */
   const readFeatureCmds = (value: unknown, featureLabel: string): StoreFeatureCmd[] | undefined => {
     if (value == null) return undefined
@@ -1001,7 +1022,9 @@ export function validateStoreManifest(raw: unknown): {
       }
       if (cmdType === 'file') {
         // file 指令：剪贴板里是文件时把路径交给这个功能（进入动作 type 为 file）。
-        cmds.push({ type: 'file' })
+        const extensions = readFileExtensions(shape.extensions, `${featureLabel}.cmds file.extensions`)
+        // 上传和再次规范化时均保留的扩展名配置。
+        cmds.push({ type: 'file', ...(extensions !== undefined ? { extensions } : {}) })
         continue
       }
       issues.push(`${featureLabel}.cmds 指令 type 须为 regex / over / img / file，或直接使用字符串关键字`)
@@ -1062,6 +1085,8 @@ export function validateStoreManifest(raw: unknown): {
           example: readString(rule.example).slice(0, 200),
           action: readString(rule.action).slice(0, 200),
           matchType: matchType as StoreClipboardRule['matchType'],
+          ...(matchType === 'file' && rule.extensions !== undefined
+            ? { extensions: readFileExtensions(rule.extensions, 'clipboardRules[].extensions') } : {}),
           regex,
           regexFlags
         })

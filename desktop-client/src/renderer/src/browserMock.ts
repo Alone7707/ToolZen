@@ -597,6 +597,8 @@ function createBrowserApi(): ToolZenApi {
     // 浏览器预览拿不到「剪贴板里的文件」也动不了本地文件：这几个能力一律回空态，
     // 界面能照常打开，但不会假装真的读到了文件列表。
     readClipboardFiles: async () => [],
+    /** 浏览器预览无法检查本地文件类型，返回空候选元数据。 */
+    inspectFileCandidates: async () => [],
     fileScan: async () => ({ ok: true, entries: [], errors: [], truncated: false }),
     fileExists: async () => ({ ok: true, exists: [] }),
     fileRename: async (payload) => ({ ok: true, dryRun: payload?.dryRun === true, results: [], succeeded: 0, failed: 0, items: [], applied: [] }),

@@ -76,7 +76,7 @@ export type StoreFeature = {
 }
 
 /** 功能点的触发指令。 */
-export type StoreFeatureCommand = string | { type: 'regex'; match: string; flags?: string } | { type: 'over'; minLength?: number; maxLength?: number } | { type: 'img' } | { type: 'file' }
+export type StoreFeatureCommand = string | { type: 'regex'; match: string; flags?: string } | { type: 'over'; minLength?: number; maxLength?: number } | { type: 'img' } | { type: 'file'; /** 可选文件扩展名列表，含点且忽略大小写。 */ extensions?: string[] }
 
 /** 剪贴板自动识别规则。 */
 export type StoreClipboardRule = {
@@ -85,6 +85,8 @@ export type StoreClipboardRule = {
   example: string
   action: string
   matchType?: 'json' | 'regex' | 'url' | 'timestamp' | 'color' | 'image' | 'file'
+  /** 文件规则的可选扩展名列表；配置后排除目录。 */
+  extensions?: string[]
   regex?: string
   regexFlags?: string
 }

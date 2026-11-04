@@ -63,6 +63,7 @@ import { formatReleaseNotesForPlainText } from './utils/releaseNotes'
 import { detectEncodingOperation, encodingOperations, executeEncodingOperation } from './utils/encoding'
 import { clearRemotePluginCache } from './utils/remotePlugins'
 import { resolvePluginUpdate } from './utils/pluginUpdate'
+import { getPluginFileEnterAction, hasPluginFileRules } from './utils/pluginFileMatches'
 
 const windowQuery = new URLSearchParams(window.location.search)
 // 本窗口的启动参数。
@@ -131,6 +132,10 @@ const clipboardImageLoadingTimeoutMs = 8000
 // 加载态兜底时长：主进程正常都会补一条状态事件，这里只是防止意外时一直转圈。
 const clipboardFiles = ref<string[]>([])
 // 剪贴板文件候选（绝对路径），供声明 matchType:'file' 或 file 指令的插件使用。
+const clipboardFileMetadata = ref<Map<string, PluginFileEntry>>(new Map())
+// 文件候选的真实类型与扩展名，防止把同名文件夹识别成文件。
+let clipboardFileReadVersion = 0
+// 当前候选读取版本，忽略已取消或被新候选替代的异步元数据。
 const currentUser = ref<UserProfile | null>(null)
 // 当前登录用户。
 const activeView = ref<ViewKey>('search')
@@ -1802,20 +1807,24 @@ function buildImageCandidateResults(): SearchResult[] {
  */
 function buildFileCandidateResults(): SearchResult[] {
   if (!hasFileCandidate.value) return []
-  // 候选卡片上的说明：单个文件报文件名，多个文件报个数。
-  const summary = clipboardFiles.value.length === 1
-    ? (clipboardFiles.value[0].split(/[\\/]/).pop() || '1 个文件')
-    : '共 ' + clipboardFiles.value.length + ' 个文件'
-  return clipboardFilePlugins.value.map((plugin) => ({
-    id: 'plugin-file-' + plugin.code,
-    itemKey: 'plugin:' + plugin.code,
-    itemType: 'plugin' as const,
-    type: '快捷识别',
-    title: plugin.name,
-    description: '处理剪贴板文件（' + summary + '）',
-    icon: pluginTileIcon(plugin),
-    action: () => openFileCandidatePlugin(plugin)
-  }))
+  return clipboardFileMatches.value.map(({ plugin, enterAction }) => {
+    const files = enterAction.files || []
+    // 此插件实际接收的匹配文件。
+    const summary = files.length === 1
+      ? (files[0].split(/[\\/]/).pop() || '1 个文件')
+      : '共 ' + files.length + ' 个文件'
+    // 卡片只统计过滤后的文件数量。
+    return {
+      id: 'plugin-file-' + plugin.code,
+      itemKey: 'plugin:' + plugin.code,
+      itemType: 'plugin' as const,
+      type: '快捷识别',
+      title: plugin.name,
+      description: '处理剪贴板文件（' + summary + '）',
+      icon: pluginTileIcon(plugin),
+      action: () => openFileCandidatePlugin(plugin)
+    }
+  })
 }
 
 /**
@@ -2054,14 +2063,17 @@ const hasImageCandidate = computed(() => Boolean(imageCandidate.value) && imageC
  * 复制文件后呼出主窗体时，宿主把剪贴板里的路径交给它们——插件自己不碰剪贴板也能拿到文件列表，
  * 这正是「没有它时入口根本不出现」的那类能力。
  */
-const clipboardFilePlugins = computed<PluginRecord[]>(() =>
-  enabledPlugins.value.filter((plugin) =>
-    (plugin.clipboardRules || []).some((rule) => rule.matchType === 'file')
-    || (plugin.features || []).some((feature) => (feature.cmds || []).some((cmd) => typeof cmd === 'object' && cmd.type === 'file'))
-  )
-)
+const clipboardFilePlugins = computed<PluginRecord[]>(() => enabledPlugins.value.filter(hasPluginFileRules))
+// 声明文件能力的插件，用于接收新一批候选前的能力判断。
 
-const hasFileCandidate = computed(() => clipboardFiles.value.length > 0 && clipboardFilePlugins.value.length > 0)
+const clipboardFileMatches = computed(() => clipboardFilePlugins.value.flatMap((plugin) => {
+  const enterAction = getPluginFileEnterAction(plugin, clipboardFiles.value, clipboardFileMetadata.value)
+  // 与点击入口时共用的匹配文件和进入动作。
+  return enterAction ? [{ plugin, enterAction }] : []
+}))
+// 当前文件确实命中的插件入口；没有匹配文件时不生成卡片。
+
+const hasFileCandidate = computed(() => clipboardFileMatches.value.length > 0)
 // 文件候选是否真正可用（剪贴板里有文件且有可处理它的插件）。
 
 const searchPlaceholder = computed(() => isImageCandidateLoading.value
@@ -2122,35 +2134,54 @@ function handleShortcutClipboardImageCandidate(dataUrl: string): void {
  * 读文件要起一次 PowerShell，所以主进程这条事件来得比窗口晚；空数组既表示「剪贴板里没有文件」，
  * 也是这次读取的收尾信号，收到就把上一次的候选收掉。
  */
-function handleShortcutClipboardFileCandidate(paths: string[]): void {
+async function handleShortcutClipboardFileCandidate(paths: string[]): Promise<void> {
+  const list = (Array.isArray(paths) ? paths : []).map((item) => String(item || '').trim()).filter(Boolean)
   // 主进程送过来的绝对路径。
-  const list = (Array.isArray(paths) ? paths : []).map((item) => String(item || '')).filter(Boolean)
   if (!list.length || !clipboardFilePlugins.value.length) {
-    clipboardFiles.value = []
+    await setClipboardFileCandidatePaths([])
     return
   }
-  clipboardFiles.value = list
+  if (!await setClipboardFileCandidatePaths(list) || !hasFileCandidate.value) return
   switchView('search')
   focusSearchInput()
+}
+
+/** 保存候选路径并读取真实元数据；读取结果只应用于仍然有效的当前候选。 */
+async function setClipboardFileCandidatePaths(paths: string[], grant = false): Promise<boolean> {
+  const readVersion = ++clipboardFileReadVersion
+  // 本次候选更新的版本号。
+  clipboardFiles.value = paths
+  clipboardFileMetadata.value = new Map()
+  if (!paths.length) return true
+  try {
+    if (grant) await window.toolzen.fileGrant(paths)
+    const entries = await window.toolzen.inspectFileCandidates(paths)
+    // 不展开目录的原始路径元数据。
+    if (readVersion !== clipboardFileReadVersion) return false
+    clipboardFileMetadata.value = new Map(entries.map((entry) => [entry.path, entry]))
+  } catch {
+    // 元数据不可用时只保留未配置过滤的旧行为，带扩展名的规则不会接收未知类型路径。
+  }
+  return readVersion === clipboardFileReadVersion
 }
 
 /**
  * 用文件候选打开目标插件：把路径作为本次进入动作交给它。
  */
 function openFileCandidatePlugin(plugin: PluginRecord): void {
-  // 本次交给插件的文件路径。
-  const files = [...clipboardFiles.value]
-  if (!files.length) return
-  // 声明了 file 指令的功能点；没有就用 clipboard 这个通用入口码。
-  const fileFeature = (plugin.features || []).find((feature) => (feature.cmds || []).some((cmd) => typeof cmd === 'object' && cmd.type === 'file'))
-  void openPlugin(plugin.code, files.join('\n'), { code: fileFeature?.code || 'clipboard', type: 'file', payload: files.join('\n'), files })
+  const enterAction = getPluginFileEnterAction(plugin, clipboardFiles.value, clipboardFileMetadata.value)
+  // 重新匹配当前候选，确保只传入该入口接收的文件。
+  if (!enterAction) return
+  void openPlugin(plugin.code, enterAction.payload, enterAction)
 }
 
 /**
  * Esc / 退格移除搜索框内的文件候选，并把焦点交回输入框继续输入。
  */
 function dismissFileCandidate(): void {
+  clipboardFileReadVersion += 1
   clipboardFiles.value = []
+  clipboardFileMetadata.value = new Map()
   focusSearchInput()
 }
 
@@ -2165,9 +2196,8 @@ function handlePastedFiles(event: ClipboardEvent, droppedFiles: File[]): boolean
   const paths = droppedFiles.map((file) => String(window.toolzen.getDroppedPath(file) || '')).filter(Boolean)
   if (!paths.length) return false
   event.preventDefault()
-  // 粘贴进来的路径同样是用户交出来的，登记进会话授权范围，插件要改名不必再问一遍。
-  void window.toolzen.fileGrant(paths)
-  clipboardFiles.value = paths
+  // 粘贴路径先登记授权，再读取类型与扩展名用于候选过滤。
+  void setClipboardFileCandidatePaths(paths, true)
   switchView('search')
   focusSearchInput()
   return true
@@ -3057,6 +3087,7 @@ function buildStoreInstallPayload(item: StoreCatalogItem): StoreInstallPayload {
           example: String(rule.example || ''),
           action: String(rule.action || ''),
           matchType: rule.matchType,
+          extensions: Array.isArray(rule.extensions) ? [...rule.extensions].map(String) : undefined,
           regex: rule.regex != null ? String(rule.regex) : undefined,
           regexFlags: rule.regexFlags != null ? String(rule.regexFlags) : undefined
         }))
@@ -3569,12 +3600,13 @@ function getPluginIconUrl(plugin: PluginRecord): string | undefined {
  * 搜插件名 → 回车」这条路也就拿得到文件列表，不必非得点那张快捷识别卡片。
  */
 function buildDefaultEnterAction(plugin: PluginRecord, seed: string): PluginEnterAction {
-  // 当前剪贴板里的文件候选。
   const files = clipboardFiles.value
+  // 当前剪贴板里的文件候选。
   if (!seed && files.length && (plugin.permissions || []).includes('clipboard:read')) {
-    // 声明了 file 指令的功能点；没有就用 clipboard 这个通用入口码。
-    const fileFeature = (plugin.features || []).find((feature) => (feature.cmds || []).some((cmd) => typeof cmd === 'object' && cmd.type === 'file'))
-    return { code: fileFeature?.code || 'clipboard', type: 'file', payload: files.join('\n'), files: [...files] }
+    const enterAction = getPluginFileEnterAction(plugin, files, clipboardFileMetadata.value)
+    // 按插件名称打开时同样应用文件规则，避免绕过扩展名限制。
+    if (enterAction) return enterAction
+    if (!hasPluginFileRules(plugin)) return { code: 'clipboard', type: 'file', payload: files.join('\n'), files: [...files] }
   }
   return { code: 'main', type: seed ? 'text' : 'open', payload: seed }
 }
