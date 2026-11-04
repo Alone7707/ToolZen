@@ -4333,6 +4333,15 @@ button.search-profile-button {
   text-overflow: ellipsis;
 }
 
+.plugin-frame-version {
+  flex: 0 0 auto;
+  color: var(--plugin-muted);
+  font-size: 11px;
+  font-weight: 400;
+  white-space: nowrap;
+  opacity: 0.75;
+}
+
 .plugin-frame-dot,
 .plugin-frame-subtitle {
   color: var(--plugin-muted);

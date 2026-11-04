@@ -5215,6 +5215,7 @@ onUnmounted(() => {
         v-if='!isAccountWindow && isPluginsView()'
         :icon='pluginFrameIcon'
         :title='pluginFrameTitle'
+        :version='selectedPlugin?.version'
         :subtitle='pluginFrameSubtitle'
         :can-detach='pluginFrameCanDetach'
         @back='closePluginFrame'

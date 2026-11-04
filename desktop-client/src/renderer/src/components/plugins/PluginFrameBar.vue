@@ -22,15 +22,19 @@ const props = withDefaults(defineProps<{
   icon?: string
   /** 插件名。 */
   title: string
+  /** 当前安装的插件版本；未提供时不显示。 */
+  version?: string
   /** 当前功能名，跟在插件名后面用「·」隔开；空串就不显示。 */
   subtitle?: string
   /** 当前插件支不支持分离；不支持时双击不做事，提示语也不提分离。 */
   canDetach?: boolean
 }>(), {
   icon: '',
+  version: '',
   subtitle: '',
   canDetach: false
 })
+// 标题栏显示信息与分离能力参数。
 
 const emit = defineEmits<{
   (event: 'back'): void
@@ -58,6 +62,7 @@ function handleDoubleClick(): void {
     <div class="plugin-frame-identity">
       <img v-if="icon" class="plugin-frame-icon" :src="icon" alt="" draggable="false" decoding="async" />
       <strong class="plugin-frame-title">{{ title }}</strong>
+      <span v-if="version" class="plugin-frame-version" :title="'插件版本 ' + version">v{{ version }}</span>
       <template v-if="subtitle">
         <span class="plugin-frame-dot" aria-hidden="true">·</span>
         <span class="plugin-frame-subtitle">{{ subtitle }}</span>
