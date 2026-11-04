@@ -488,8 +488,14 @@ const isAuthPage = computed(() => personalCenterOpen.value && personalCenterView
 const mainWindowBlurHold = computed(() => isAuthPage.value || applicationUpdatePending.value)
 // 主窗体上有没有「用户正在办的事」：登录注册页，或查到新版本后还没装也没忽略的那段时间。
 // 按住的是失焦不隐藏，不负责把窗口唤出来——这两件事都不该让隐藏着的启动器自己弹上屏幕。
-const searchResultsTitle = computed(() => hasSearchKeyword.value ? '搜索结果' : '剪贴板图片')
-// 结果网格标题栏文案：无关键词时结果只来自剪贴板图片候选。
+const searchResultsTitle = computed(() => {
+  if (hasSearchKeyword.value) return '搜索结果'
+  if (hasImageCandidate.value && hasFileCandidate.value) return '剪贴板内容'
+  if (hasFileCandidate.value) return '剪贴板文件'
+  if (hasImageCandidate.value) return '剪贴板图片'
+  return '搜索结果'
+})
+// 结果网格标题根据关键词与候选类型区分文件、图片及混合内容。
 
 /**
  * 获取当前系统主题。
