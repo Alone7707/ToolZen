@@ -351,6 +351,8 @@ const api = {
   togglePlugin: (code: string) => invoke('plugin:toggle', code),
   importPlugin: () => invoke('plugin:import'),
   installRemotePlugin: (payload: unknown) => invoke('plugin:install-remote', payload),
+  /** 将历史商店安装保存到本地，返回更新后的插件列表。 */
+  ensureLocalPlugin: (code: string) => invoke('plugin:ensure-local', code),
   listStorePlugins: (query?: unknown) => invoke('store:list-plugins', query),
   /** 拉取待审核插件（仅管理员 / 创始人；商店「审核专区」用）。 */
   listStoreReviewPlugins: () => invoke('store:list-review-plugins'),

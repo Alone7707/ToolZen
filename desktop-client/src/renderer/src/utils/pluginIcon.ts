@@ -75,7 +75,7 @@ const DESIGNED_GLYPHS: Record<string, string> = {
  * 是否为图片型图标（自带底色/透明，不再烘焙渐变）。
  */
 export function isImageIconSource(icon?: string): boolean {
-  return /^(data:image\/|https?:\/\/|file:\/\/)/i.test(String(icon || '').trim())
+  return /^(data:image\/|https?:\/\/|file:\/\/|toolzen-plugin:\/\/)/i.test(String(icon || '').trim())
 }
 
 /**
@@ -125,9 +125,10 @@ export function resolvePluginIconSource(icon?: string, tone?: string, fallbackTi
   const key = String(code || '').trim()
   const refreshed = key ? refreshedPluginIcons.value[key] : ''
   // 从商店重新取到的真 logo 优先于本地那条失效地址。
-  if (refreshed) return refreshed
+  if (refreshed && (/^toolzen-plugin:\/\//i.test(refreshed) || !/^toolzen-plugin:\/\//i.test(String(icon || '').trim()))) return refreshed
   const trimmed = String(icon || '').trim()
   // 插件声明的图标。
+  if (/^toolzen-plugin:\/\//i.test(trimmed)) return trimmed
   if (isImageIconSource(trimmed)) return trimmed
   if (trimmed) return buildBakedIconDataUrl(trimmed, tone)
   const letter = String(fallbackTitle || '').trim().slice(0, 1).toUpperCase() || 'A'
@@ -186,15 +187,20 @@ export async function handlePluginIconError(event: Event, code: string, title: s
     const icon = String(item?.icon || '').trim()
     // 只认真能当图片用的地址：字符图标在本地已经烘焙过了，不必再让图片绕一圈。
     if (!/^(https?:\/\/|data:image\/)/i.test(icon)) return
-    refreshedPluginIcons.value = { ...refreshedPluginIcons.value, [pluginCode]: icon }
     // 落盘，免得每次启动都重来一遍（用户会看见占位图闪一下再变回 logo）。
     // 只是优化，失败不影响本次显示——内存里那份已经生效了。
     try {
       if (typeof window.toolzen.updatePluginIcon === 'function') {
-        await window.toolzen.updatePluginIcon({ code: pluginCode, icon })
+        const plugins = await window.toolzen.updatePluginIcon({ code: pluginCode, icon })
+        // 主进程已落盘后的插件图标，优先使用本地资源地址。
+        const installedIcon = plugins.find((plugin) => plugin.code === pluginCode)?.icon
+        // 当前插件保存的最终图标来源。
+        refreshedPluginIcons.value = { ...refreshedPluginIcons.value, [pluginCode]: installedIcon || icon }
+      } else {
+        refreshedPluginIcons.value = { ...refreshedPluginIcons.value, [pluginCode]: icon }
       }
     } catch {
-      // 写盘失败（权限、磁盘满）：本次照常显示真 logo，下次启动再刷新一次而已。
+      // 本地已有图标不被外链覆盖，离线继续显示已有副本。
     }
   } catch {
     // 离线、插件已下架、服务端异常：字符图标就是最终结果，不打扰用户。

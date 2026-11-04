@@ -55,8 +55,8 @@ async function importRemoteComponent(resolvedUrl: string): Promise<Component> {
 export function loadRemotePluginComponent(entryUrl: string, version?: string): Promise<Component> {
   const trimmed = String(entryUrl || '').trim()
   // 规范化入口。
-  if (!/^https?:\/\//i.test(trimmed)) {
-    return Promise.reject(new Error('远程插件入口须为 http(s) 地址'))
+  if (!/^(?:https?|toolzen-plugin):\/\//i.test(trimmed)) {
+    return Promise.reject(new Error('插件入口须为本地安装地址或 http(s) 地址'))
   }
   const cacheKey = `${trimmed}@${version || ''}`
   // 缓存键。

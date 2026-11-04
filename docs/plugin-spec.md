@@ -22,7 +22,9 @@ publish-plugin 上传 dist ─→  校验 manifest/文件 → draft
 ```
 
 - 商店目录 = **官方种子 ∪ 已发布（published）第三方插件**，同 `code` 时第三方覆盖种子。
-- 用户安装只保存元数据 + `entryUrl`；组件在首次打开时按 `entryUrl?v=<version>` 异步加载并缓存。
+- 用户安装时下载完整插件包与图标，保存到本地数据目录的 `installed-plugins/`；全部资源落盘后才登记安装成功。
+- 已安装插件通过 `toolzen-plugin://` 本地协议异步加载，入口、动态模块、样式和包内图片在断网或客户端重启后仍可用。原始 `entryUrl` 仅用于更新或修复，下载失败时保留原版本。
+- 历史远程安装在启动或网络恢复后自动保存到本地。旧记录首次留存仍需联网，插件业务自身的联网能力仍依赖网络。
 
 ## 1. 开发工程与包结构
 
@@ -56,6 +58,7 @@ my_plugin/
 ```text
 server: data/store-packages/<code>/<version>/**
 entryUrl = /store-packages/<code>/<version>/<entry>   （目录输出时补全为绝对地址）
+packageUrl = /store-packages/<code>/<version>/package.zip   （完整版本包下载，包含全部资源）
 ```
 
 ## 2. manifest.json
@@ -834,7 +837,7 @@ curl -X POST "$API/api/dev/plugins/my_tool/package" \
 
 ### 外链模式（备选）
 
-不上传包也可 `POST /api/dev/plugins` 登记自托管 `entryUrl`（http(s) 或以 `/` 开头的站内路径）。审核发布流程一致；自托管地址需保证 CORS 允许桌面端加载（这是加载**插件入口自身**，与插件发起的接口请求无关——后者走 `network:fetch` 由主进程代发，不需要目标服务支持 CORS），且生产环境要求 https。
+不上传包也可 `POST /api/dev/plugins` 登记自托管 `entryUrl`（http(s) 或以 `/` 开头的站内路径）。审核发布流程一致，生产环境要求 https。自托管插件应在包根提供 `package.zip`（包内直接包含 `manifest.json` 与全部资源），以确保离线安装完整；兼容散文件下载时，`manifest.json` 的 `files` 数组应列出动态拼接地址等无法静态发现的资源，客户端同时保存脚本和样式中的静态相对依赖。插件自身的接口请求仍走 `network:fetch`，联网业务不由本地安装替代。
 
 ## 7. 本地开发
 

@@ -1,6 +1,6 @@
 import express, { Express, NextFunction, Request, RequestHandler, Response } from 'express'
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
-import { dirname, extname, join, normalize, sep } from 'node:path'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { dirname, extname, join, normalize, resolve, sep } from 'node:path'
 import JSZip from 'jszip'
 import type { AdminPermission } from './admin-permissions'
 import type { DbClient } from './db'
@@ -1888,6 +1888,61 @@ async function findOwnedRecord(
 export function registerStoreRoutes(app: Express, options: StoreModuleOptions): void {
   const { ok, requireAuthenticatedRequest, hasAdminPermission, port } = options
   // 宿主依赖。数据库连接统一走 getDb()，不再由宿主注入。
+
+  /** 下载指定版本的完整插件包，兼容已经解包保存的历史发布版本。 */
+  app.get('/store-packages/:code/:version/package.zip', async (request, response) => {
+    try {
+      const code = String(request.params.code || '')
+      // 目标插件编码。
+      const version = String(request.params.version || '')
+      // 需要下载的明确版本。
+      if (!/^[a-zA-Z0-9_-]+$/.test(code) || !/^\d+\.\d+\.\d+$/.test(version)) {
+        response.status(404).end()
+        return
+      }
+      const packagesRoot = resolve(getStorePackagesDir())
+      // 商店插件的固定保存根目录。
+      const directory = resolve(packagesRoot, code, version)
+      // 当前版本的包目录。
+      if (!directory.startsWith(packagesRoot + sep) || !existsSync(join(directory, 'manifest.json'))
+        || !realpathSync(directory).startsWith(realpathSync(packagesRoot) + sep)) {
+        response.status(404).end()
+        return
+      }
+      const zip = new JSZip()
+      // 本次下载的完整版本压缩包。
+      let fileCount = 0
+      // 纳入压缩包的文件数量。
+      let totalBytes = 0
+      // 纳入压缩包的全部文件体积。
+      /** 递归收集版本目录内的普通文件，拒绝链接越界和超出包大小的资源。 */
+      function collectFiles(current: string, prefix = ''): void {
+        for (const item of readdirSync(current, { withFileTypes: true })) { // 保留包内完整目录结构。
+          const target = join(current, item.name)
+          // 当前资源的磁盘路径。
+          const path = prefix + item.name
+          // 当前资源在压缩包中的相对路径。
+          if (item.isSymbolicLink() || !realpathSync(target).startsWith(realpathSync(directory) + sep)) throw new Error('插件包包含非法链接')
+          if (item.isDirectory()) {
+            collectFiles(target, path + '/')
+          } else if (item.isFile()) {
+            fileCount += 1
+            totalBytes += statSync(target).size
+            if (fileCount > PACKAGE_MAX_FILES || totalBytes > PACKAGE_TOTAL_MAX_BYTES) throw new Error('插件包超过下载大小限制')
+            zip.file(path, readFileSync(target))
+          }
+        }
+      }
+      collectFiles(directory)
+      const archive = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' })
+      // 保留入口、动态模块、样式及图片的完整插件包。
+      response.setHeader('Content-Type', 'application/zip')
+      response.setHeader('Cache-Control', 'public, max-age=31536000, immutable')
+      response.send(archive)
+    } catch (error) {
+      sendStoreError(response, error, '下载插件包失败')
+    }
+  })
 
   /** 上传插件包静态托管（.js/.mjs 显式按 ES 模块 MIME 下发）。 */
   app.use('/store-packages', express.static(getStorePackagesDir(), {

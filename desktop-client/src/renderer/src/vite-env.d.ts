@@ -964,6 +964,8 @@ type PluginRecord = {
   pluginType?: 'builtin' | 'local' | 'remote'
   /** 本地路径或远程 ESM 入口 URL。 */
   entry?: string
+  /** 商店的原始入口，仅在下载、更新或修复时使用。 */
+  remoteEntry?: string
   icon?: string
   version?: string
   author?: string
@@ -1441,7 +1443,7 @@ type ToolZenApi = {
   onPluginOpenRequest: (callback: (payload: { pluginCode: string }) => void) => () => void
   togglePlugin: (code: string) => Promise<PluginRecord[]>
   importPlugin: () => Promise<PluginRecord[]>
-  /** 安装官方远程 Vue 插件（元数据 + entryUrl）。 */
+  /** 下载并保存完整商店插件与图标，成功后返回本地安装记录。 */
   installRemotePlugin: (payload: {
     code: string
     name: string
@@ -1462,6 +1464,8 @@ type ToolZenApi = {
     clipboardRules?: PluginClipboardRule[]
     features?: PluginFeatureItem[]
   }) => Promise<PluginRecord[]>
+  /** 将旧的远程安装迁移为可离线加载的本地副本。 */
+  ensureLocalPlugin: (code: string) => Promise<PluginRecord[]>
   /** 拉取官方商店目录。 */
   listStorePlugins: (query?: { keyword?: string; category?: string; sort?: string }) => Promise<StoreCatalogItem[]>
   /**

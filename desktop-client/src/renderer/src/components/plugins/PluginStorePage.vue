@@ -97,6 +97,11 @@ function categoryLabel(category: string): string {
  * 插件图标地址（图标与底色一体；图片图标透明底原样使用；内置插件用它自带的整图）。
  */
 function iconSource(item: StoreCatalogItem): string {
+  const installed = props.installedPlugins.find((plugin) => plugin.code === item.code)
+  // 已安装插件的本地图标优先，商店图片地址不可达时仍显示原图。
+  if (installed?.icon && /^(?:toolzen-plugin:\/\/|data:image\/)/i.test(installed.icon)) {
+    return resolvePluginIconSource(installed.icon, installed.tone || item.tone, installed.name, installed.code)
+  }
   return resolvePluginIconSource(item.icon, item.tone, item.name, item.code)
 }
 
@@ -146,7 +151,7 @@ async function loadCatalog(): Promise<void> {
     const message = error instanceof Error ? error.message : '商店目录加载失败'
     // 商店目录加载失败提示。
     loadError.value = message
-    emit('status', message)
+    if (navMode.value !== 'installed') emit('status', message)
     catalog.value = []
   } finally {
     loading.value = false
@@ -189,8 +194,34 @@ const storeItems = computed<StorePluginItem[]>(() => {
   })
 })
 
-/** 已安装数量（侧栏角标）。 */
-const installedCount = computed(() => storeItems.value.filter((item) => item.installed).length)
+const installedStoreItems = computed<StorePluginItem[]>(() => props.installedPlugins
+  .filter((plugin) => props.authenticated || plugin.pluginType === 'builtin')
+  .map((plugin) => {
+    const catalogItem = catalog.value.find((item) => item.code === plugin.code)
+    // 可选的商店展示信息；安装列表由本地记录决定。
+    const builtin = plugin.pluginType === 'builtin'
+    // 当前插件是否随客户端交付。
+    return {
+      ...catalogItem,
+      id: catalogItem?.id || `installed-${plugin.code}`,
+      name: plugin.name, code: plugin.code, description: plugin.description,
+      author: plugin.author || catalogItem?.author || '', version: plugin.version || '1.0.0',
+      category: catalogItem?.category || '本地插件', downloads: catalogItem?.downloads || '',
+      icon: plugin.icon || catalogItem?.icon || '', tone: plugin.tone || catalogItem?.tone || 'slate',
+      tags: plugin.keywords || [], builtin, official: Boolean(plugin.official || builtin),
+      runtime: builtin ? 'builtin' as const : 'vue' as const,
+      features: plugin.features || [], clipboardRules: plugin.clipboardRules || [],
+      packageHint: builtin ? '客户端内置插件' : '已安装到本地',
+      entryUrl: plugin.remoteEntry || plugin.entry,
+      permissions: plugin.permissions || [], config: plugin.config || {},
+      minApiLevel: plugin.minApiLevel, requires: plugin.requires, optional: plugin.optional,
+      installed: true, isOfficial: Boolean(plugin.official || builtin)
+    }
+  }))
+// 已安装页完整使用本地记录，断网和商店下架均不会移除已安装插件。
+
+const installedCount = computed(() => installedStoreItems.value.length)
+// 已安装数量不依赖商店目录是否加载成功。
 
 /** 审核模式下的条目：待审记录本身（不进公开目录，故单独映射）。 */
 const reviewItems = computed<StorePluginItem[]>(() =>
@@ -198,7 +229,9 @@ const reviewItems = computed<StorePluginItem[]>(() =>
 )
 
 /** 当前模式下的数据源：审核专区看待审列表，其余看公开目录。 */
-const sourceItems = computed<StorePluginItem[]>(() => (navMode.value === 'review' ? reviewItems.value : storeItems.value))
+const sourceItems = computed<StorePluginItem[]>(() => navMode.value === 'review' ? reviewItems.value
+  : navMode.value === 'installed' ? installedStoreItems.value : storeItems.value)
+// 已安装模式从本地读取，其余模式使用对应商店接口。
 
 const filteredPlugins = computed(() => {
   const word = keyword.value.trim().toLowerCase()
@@ -210,7 +243,7 @@ const filteredPlugins = computed(() => {
       if (!word) return true
       return [item.name, item.description, item.author, item.code, ...(item.tags || [])].join(' ').toLowerCase().includes(word)
     }
-    if (activeCategory.value !== '全部' && item.category !== activeCategory.value) return false
+    if (navMode.value !== 'installed' && activeCategory.value !== '全部' && item.category !== activeCategory.value) return false
     if (!word) return true
     return [item.name, item.description, item.author, item.code, item.packageHint, ...item.tags].join(' ').toLowerCase().includes(word)
   })
@@ -252,7 +285,7 @@ const featuredPlugins = computed(() => {
 
 const selectedPlugin = computed(() => {
   if (!selectedCode.value) return null
-  return storeItems.value.find((item) => item.code === selectedCode.value) || null
+  return sourceItems.value.find((item) => item.code === selectedCode.value) || null
 })
 
 const showFeatured = computed(() => featuredPlugins.value.length > 0 && !loading.value && !loadError.value)
@@ -677,7 +710,7 @@ function featureCmdLabels(feature: PluginFeatureItem): string[] {
                     </h2>
                     <p>{{ listSubtitle }}</p>
                   </div>
-                  <span v-if="!(navMode === 'review' ? reviewLoading : loading) && !(navMode === 'review' ? reviewError : loadError)" class="plugin-store-section-count">{{ sortedPlugins.length }} 个</span>
+                  <span v-if="navMode === 'installed' || (!(navMode === 'review' ? reviewLoading : loading) && !(navMode === 'review' ? reviewError : loadError))" class="plugin-store-section-count">{{ sortedPlugins.length }} 个</span>
                 </div>
 
                 <!-- 审核专区的加载/错误/空态与公开目录分开：两个接口各自会失败，不能互相顶替。 -->
@@ -689,8 +722,8 @@ function featureCmdLabels(feature: PluginFeatureItem): string[] {
                   <div v-else-if="sortedPlugins.length === 0" class="plugin-store-empty">当前没有待审核的插件</div>
                 </template>
                 <template v-else>
-                  <div v-if="loading" class="plugin-store-empty">正在加载商店目录…</div>
-                  <div v-else-if="loadError" class="plugin-store-empty">
+                  <div v-if="navMode !== 'installed' && loading" class="plugin-store-empty">正在加载商店目录…</div>
+                  <div v-else-if="navMode !== 'installed' && loadError" class="plugin-store-empty">
                     <button type="button" class="plugin-store-secondary" @click="loadCatalog">重新加载商店目录</button>
                   </div>
                   <div v-else-if="sortedPlugins.length === 0" class="plugin-store-empty">没有匹配的插件</div>

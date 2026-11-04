@@ -24,6 +24,10 @@ import {
   setDevPluginRoots
 } from './devPluginServer'
 import { setDevPluginChangeHandler, stopDevPluginWatcher, syncDevPluginWatchers } from './devPluginWatcher'
+import { cacheInstalledPluginIcon, downloadInstalledPluginAssets, findInstalledPluginAssets, hasInstalledPluginAssets, initializeInstalledPluginAssets, registerInstalledPluginScheme, removeInstalledPluginAssets, resolveInstalledPluginFile } from './installedPluginAssets'
+
+registerInstalledPluginScheme()
+// 本地插件协议必须在 app ready 前声明，磁盘入口才能加载 ESM 与相对资源。
 import { createWebDavBackupArchive, downloadWebDavBackup, listWebDavBackups, readWebDavBackupArchive, testWebDavConnection, uploadWebDavBackup, type WebDavConnectionSettings } from './webdavBackup'
 import {
   chunkIconSources,
@@ -328,7 +332,7 @@ type UserProfile = { id: number; username: string; nickname: string; email?: str
 type PluginClipboardRule = { name: string; pattern: string; example: string; action: string; matchType?: 'json' | 'regex' | 'url' | 'timestamp' | 'color' | 'image' | 'file'; regex?: string; regexFlags?: string }
 type PluginFeatureCmd = string | { type: 'regex'; match: string; flags?: string } | { type: 'over'; minLength?: number; maxLength?: number } | { type: 'img' } | { type: 'file' }
 type PluginFeatureItem = { name: string; description: string; code?: string; cmds?: PluginFeatureCmd[] }
-type PluginRecord = { id: number; name: string; code: string; description: string; keywords: string[]; enabled: boolean; pluginType?: 'builtin' | 'local' | 'remote'; entry?: string; icon?: string; version?: string; author?: string; permissions?: string[]; /** 宿主 API 级别下限；0 / 缺省表示不挑宿主。 */ minApiLevel?: number; /** 硬依赖的宿主能力：老客户端据此拒绝打开。 */ requires?: string[]; /** 可选能力：缺了只降级，不拦截加载。 */ optional?: string[]; config?: Record<string, string | number | boolean>; tone?: string; clipboardRules?: PluginClipboardRule[]; features?: PluginFeatureItem[]; /**
+type PluginRecord = { id: number; name: string; code: string; description: string; keywords: string[]; enabled: boolean; pluginType?: 'builtin' | 'local' | 'remote'; entry?: string; /** 商店原始入口，仅下载、更新和修复时使用。 */ remoteEntry?: string; icon?: string; version?: string; author?: string; permissions?: string[]; /** 宿主 API 级别下限；0 / 缺省表示不挑宿主。 */ minApiLevel?: number; /** 硬依赖的宿主能力：老客户端据此拒绝打开。 */ requires?: string[]; /** 可选能力：缺了只降级，不拦截加载。 */ optional?: string[]; config?: Record<string, string | number | boolean>; tone?: string; clipboardRules?: PluginClipboardRule[]; features?: PluginFeatureItem[]; /**
    * 插件在运行期通过 `setFeature` 增删的搜索入口。
    *
    * **与 `features` 分开存**，不合并：`features` 来自 manifest / 商店，是插件的「出厂声明」，
@@ -378,7 +382,7 @@ type FeedbackTicketDetail = FeedbackTicketRecord & { replies: FeedbackReplyRecor
 /** 反馈接口统一返回「这一条 / 这一批」加上当前账号的未读总数。 */
 type FeedbackDetailPayload = { item: FeedbackTicketDetail; unread: number }
 type ServerResponse<T> = { code: number; message: string; data: T }
-type PluginManifest = { name: string; code: string; description?: string; keywords?: string[]; entry?: string; icon?: string; version?: string; author?: string; permissions?: string[]; config?: Record<string, string | number | boolean>; clipboardRules?: unknown[]; features?: unknown[] }
+type PluginManifest = { name: string; code: string; description?: string; keywords?: string[]; entry?: string; /** 商店原始入口，仅下载、更新和修复时使用。 */ remoteEntry?: string; icon?: string; version?: string; author?: string; permissions?: string[]; config?: Record<string, string | number | boolean>; clipboardRules?: unknown[]; features?: unknown[] }
 type RendererSmokeStatus = { prefersReducedMotion: boolean; applicationImageCount: number; applicationLetterIconCount: number; qqImageCount: number; qqLetterIconCount: number; iconTitleWhiteSpace: string; launcherTitleWhiteSpace: string; navigationControlCount: number; profileButtonCount: number; profileButtonIsCircular: boolean; profileOpensSettings: boolean; launcherSearchFocusRestored: boolean; shortcutRerecordCtrlSpace: boolean; shortcutRecordingResetAfterViewChange: boolean; webDavUrlInputPresent: boolean; webDavRemotePathDefault: boolean; webDavTestButtonPresent: boolean; webDavBackupButtonPresent: boolean; webDavBackupSelectPresent: boolean; webDavRefreshButtonPresent: boolean; webDavRestoreButtonPresent: boolean; legacySyncButtonsAbsent: boolean; bodyFontSize: number; searchInputFontSize: number; searchBoxHeight: number; recentTileCount: number; recentTitles: string[]; recentToggleVisible: boolean; recentToggleText: string; recentInitiallyExpanded: boolean; recentCollapsedHeight: number; recentScrollHeight: number; recentFirstRowHeight: number; recentTileWidth: number; recentIconWidth: number; recentColumnGap: number; recentHeightTransitionSmooth: boolean; recentExpanded: boolean; recentExpandedHeight: number; recentExpandedScrollHeight: number; recentCollapseText: string; recentCollapsedAfterToggle: boolean; launcherLayoutSelectPresent: boolean; launcherLayoutDefaultsToGrid: boolean; listLayoutApplied: boolean; listLayoutColumnCount: number; listLayoutRowHeight: number; listLayoutRowWidth: number; listLayoutGridWidth: number; listLayoutIconLeftOfLabel: boolean; listLayoutDetailText: string; listLayoutDetailRightOfLabel: boolean; listLayoutDetailRightInset: number; gridLayoutDetailAbsent: boolean; listLayoutCollapsedHeight: number; listLayoutRowGap: number; listLayoutCollapsedRows: number; listLayoutToggleVisible: boolean; listLayoutExpandedHeight: number; listLayoutExpandedRows: number; listLayoutExpandedScrollHeight: number; listLayoutScrollableWhenExpanded: boolean; listLayoutScrollbarGutter: number; layoutRestoredToGrid: boolean; gridLayoutRowHeight: number; gridLayoutColumnCount: number } & PersonalCenterSmokeStatus
 
 type PersonalCenterSmokeStatus = { personalCenterFillsWorkspace: boolean; personalCenterHasNoModalOverlay: boolean; personalCenterScrollable: boolean; personalCenterHeightTransitionSmooth: boolean; personalCenterOffsetLeft: number; personalCenterOffsetTop: number; personalCenterWidthDelta: number; personalCenterHeightDelta: number; settingsAccountDefaultVisible: boolean; accountPanelSingleColumn: boolean; accountSectionCount: number; accountSectionsDoNotOverlap: boolean; settingsSidebarNavigationWorks: boolean; settingsControlTypesGrouped: boolean; settingsToggleHeightsUniform: boolean; settingsSystemThemeFollowsOs: boolean; settingsUpdateEntryDotVisible: boolean; settingsUpdateCheckDotVisible: boolean; manualUpdateConfirmVisible: boolean; manualUpdateConfirmHasDetails: boolean; updateConfirmOpenBeforeLeaving: boolean; updateConfirmClosedAfterLeaving: boolean; updateConfirmAbsentOnReopen: boolean; availableWindowHeight: number; settingsWindowHeight: number; adaptiveWindowHeight: number; launcherSearchFocusRestored: boolean }
@@ -1621,6 +1625,67 @@ function normalizeUnauthenticatedPluginState(data: AppData): boolean {
 function assertAuthenticatedSession(data: AppData): void {
   if (data.currentUserId == null || !data.settings.serverToken) throw new Error('请先登录账号')
 }
+
+const pluginInstallQueues = new Map<string, Promise<unknown>>()
+// 同编码的安装与旧记录迁移串行处理，避免相互覆盖完整安装记录。
+
+/** 按插件编码串行执行安装任务，前一次失败不阻塞后续重试。 */
+async function runSerializedPluginInstall<T>(code: string, action: () => Promise<T>): Promise<T> {
+  const previous = pluginInstallQueues.get(code) || Promise.resolve()
+  // 同编码的前一次安装任务。
+  const pending = previous.catch(() => undefined).then(action)
+  // 等待前次结束后执行的当前任务。
+  pluginInstallQueues.set(code, pending)
+  try {
+    return await pending
+  } finally {
+    if (pluginInstallQueues.get(code) === pending) pluginInstallQueues.delete(code)
+  }
+}
+
+/** 读取数据时恢复已经落盘的同版本插件，服务端同步不会把本地入口改回远端。 */
+function applyInstalledPluginAssets(data: AppData): void {
+  for (const plugin of data.plugins) { // 恢复每个商店插件的完整安装索引。
+    if (plugin.pluginType !== 'remote' || hasInstalledPluginAssets(plugin.code, plugin.entry)) continue
+    const remoteEntry = plugin.remoteEntry || plugin.entry || ''
+    // 用于查找本地安装的原始下载入口。
+    if (!/^https?:\/\//i.test(remoteEntry)) continue
+    const assets = findInstalledPluginAssets({ code: plugin.code, entryUrl: remoteEntry, version: plugin.version || '1.0.0' })
+    // 已保存的同编码、同入口、同版本资源。
+    if (assets) Object.assign(plugin, assets)
+  }
+}
+
+/** 为历史安装记录保存完整本地副本；下载期间卸载或切换账号时放弃写回。 */
+async function ensureLocalInstalledPlugin(code: string): Promise<PluginRecord[]> {
+  const snapshot = readData()
+  // 有效本地副本直接返回，不等待同编码正在进行的后台网络下载。
+  const installed = snapshot.plugins.find((item) => item.code === code)
+  // 当前已经完成安装的插件。
+  if (!installed || installed.pluginType !== 'remote' || hasInstalledPluginAssets(code, installed.entry)) return snapshot.plugins
+  return runSerializedPluginInstall(code, async () => {
+    const data = readData()
+    // 下载前的安装记录与账号。
+    const plugin = data.plugins.find((item) => item.code === code)
+    // 需要迁移或修复的商店插件。
+    if (!plugin || plugin.pluginType !== 'remote' || hasInstalledPluginAssets(code, plugin.entry)) return data.plugins
+    assertAuthenticatedSession(data)
+    const remoteEntry = plugin.remoteEntry || plugin.entry || ''
+    // 原始下载入口；本地文件损坏时仍可据此重新安装。
+    const assets = await downloadInstalledPluginAssets({ code, entryUrl: remoteEntry, version: plugin.version || '1.0.0', icon: plugin.icon, fallbackIcon: plugin.icon })
+    // 全部下载完成后的稳定本地资源。
+    const current = readData()
+    // 下载期间可能发生过其他本地数据变更。
+    const target = current.plugins.find((item) => item.code === code)
+    // 仍在当前账号下安装的同一条插件。
+    if (current.currentUserId !== data.currentUserId || !current.settings.serverToken || !target
+      || (target.entry !== plugin.entry && target.entry !== assets.entry) || target.version !== plugin.version) return current.plugins
+    Object.assign(target, assets)
+    writeData(current)
+    broadcastAppDataChanged('import')
+    return current.plugins
+  })
+}
 /**
  * 从最近/固定记录解析基础插件 code（去掉 seed 后缀；编码助手功能项返回 encoding_assistant）。
  */
@@ -1820,6 +1885,7 @@ function readData(): AppData {
   }
   // 登记的调试插件是它们在 plugins 里的唯一事实来源，读出来就立刻对齐一次。
   applyDevPlugins(data)
+  applyInstalledPluginAssets(data)
   const unauthenticatedPluginStateChanged = !data.currentUserId || !data.settings.serverToken
     ? normalizeUnauthenticatedPluginState(data)
     : false
@@ -7833,7 +7899,7 @@ function resolvePluginWindowRequest(senderId: number, payload: PluginWindowOpenP
   // local 一并放行：调试插件由本机静态服务托管，入口同样是 http，加载链路与远程插件一致。
   // 判据仍是入口协议本身，旧版直接存磁盘路径的 local 记录照样进不来。
   const isRemoteSupported = (plugin.pluginType === 'remote' || plugin.pluginType === 'local')
-    && Boolean(plugin.entry && /^https?:\/\//i.test(plugin.entry))
+    && Boolean(plugin.entry && (/^https?:\/\//i.test(plugin.entry) || hasInstalledPluginAssets(plugin.code, plugin.entry)))
   // 当前插件是否为可加载的第三方远程插件或本地调试插件。
   if (!isBuiltinSupported && !isRemoteSupported) throw new Error('该插件暂不支持独立窗口')
   const defaultFeatureCode = pluginCode === 'encoding_assistant' ? 'base64_decode' : 'main'
@@ -8078,6 +8144,11 @@ async function applyPluginWindowIcon(senderId: number, source: unknown): Promise
     } catch {
       return false
     }
+  }
+  if (/^toolzen-plugin:\/\//i.test(value)) {
+    const filePath = resolveInstalledPluginFile(value)
+    // 本地插件图标的受限磁盘路径。
+    return filePath ? setPluginWindowIconImage(pluginWindow, nativeImage.createFromPath(filePath)) : false
   }
   if (/^https?:\/\//i.test(value)) {
     // 远程图标（商店插件的 logo 就是这一种）：主进程取没有 CORS 这回事，渲染层 canvas 取会被拦。
@@ -16340,6 +16411,7 @@ function registerIpc(): void {
     appendLog(data, 'plugin', code, 'Delete local plugin')
     writeData(data)
     closePluginWindowsByCode(code)
+    removeInstalledPluginAssets(code)
     return data.plugins
   })
   ipcMain.handle('plugin:save-config', (_event, payload: { code: string; config: Record<string, string | number | boolean> }) => { const data = readData(); data.plugins = data.plugins.map((item) => item.code === payload.code ? { ...item, config: payload.config } : item); appendLog(data, 'plugin', payload.code, 'Save plugin config'); writeData(data); return data.plugins })
@@ -16359,16 +16431,26 @@ function registerIpc(): void {
    * 不走 plugin:install-remote：那条要求已登录，而图标是纯本地展示数据；
    * 而且为了一张图把整条插件记录重写一遍，风险没必要。
    */
-  ipcMain.handle('plugin:update-icon', (_event, payload: { code: string; icon: string }) => {
+  ipcMain.handle('plugin:update-icon', async (_event, payload: { code: string; icon: string }) => {
     const code = String(payload?.code || '').trim()
+    // 需要刷新图标的插件编码。
     const icon = String(payload?.icon || '').trim()
-    const data = readData()
+    // 新图标的来源地址。
+    let data = readData()
+    // 当前应用数据。
     // 只接受真能当图片用的地址。拒绝空值与字符图标：图标本身是好的就不该被改，
     // 更不能因为一次网络抖动把用户好好的 logo 抹成空。
-    if (!code || !/^(https?:\/\/|data:image\/|file:\/\/)/i.test(icon)) return data.plugins
+    if (!code || !/^(https?:\/\/|data:image\/|file:\/\/|toolzen-plugin:\/\/)/i.test(icon)) return data.plugins
     const target = data.plugins.find((item) => item.code === code)
+    // 当前安装的目标插件。
     if (!target || target.icon === icon) return data.plugins
-    data.plugins = data.plugins.map((item) => item.code === code ? { ...item, icon } : item)
+    const localIcon = await cacheInstalledPluginIcon(code, icon)
+    // 刷新后的图标先落盘，避免把外链重新写入安装记录。
+    const userId = data.currentUserId
+    // 该记录所属的账号。
+    data = readData()
+    if (data.currentUserId !== userId) return data.plugins
+    data.plugins = data.plugins.map((item) => item.code === code ? { ...item, icon: localIcon } : item)
     appendLog(data, 'plugin', code, 'Refresh plugin icon')
     writeData(data)
     return data.plugins
@@ -16666,11 +16748,11 @@ function registerIpc(): void {
   /** 唤出主窗体并在其中打开这个调试插件；仅开发者专区窗口可用。 */
   ipcMain.handle('dev-plugin:open-in-main', (event, code: unknown) => openDevPluginInMainWindow(event.sender.id, code))
   /**
-   * 从商店安装远程 Vue 插件（仅写入元数据 + entryUrl，运行时异步组件加载）。
+   * 从商店下载完整插件与图标，全部落盘后再切换安装记录。
    */
-  ipcMain.handle('plugin:install-remote', (_event, payload: { code: string; name: string; description?: string; entryUrl: string; official?: boolean; version?: string; author?: string; icon?: string; keywords?: string[]; permissions?: string[]; minApiLevel?: number; requires?: string[]; optional?: string[]; config?: Record<string, string | number | boolean>; tone?: string; clipboardRules?: PluginClipboardRule[]; features?: PluginFeatureItem[] }) => {
+  ipcMain.handle('plugin:install-remote', (_event, payload: { code: string; name: string; description?: string; entryUrl: string; official?: boolean; version?: string; author?: string; icon?: string; keywords?: string[]; permissions?: string[]; minApiLevel?: number; requires?: string[]; optional?: string[]; config?: Record<string, string | number | boolean>; tone?: string; clipboardRules?: PluginClipboardRule[]; features?: PluginFeatureItem[] }) => runSerializedPluginInstall(String(payload?.code || '').trim(), async () => {
     try {
-      const data = readData()
+      let data = readData()
       // 当前应用数据。
       assertAuthenticatedSession(data)
       // 安装远程插件前确认当前登录态有效。
@@ -16685,6 +16767,16 @@ function registerIpc(): void {
       if (!entryUrl || !/^https?:\/\//i.test(entryUrl)) throw new Error('无效的远程插件入口地址：' + (entryUrl || '(空)'))
       if (builtinPluginCodes.has(code)) throw new Error('内置插件无需安装')
       if (isOfficialPluginCode(code)) throw new Error('官方插件已默认安装，无需安装')
+      const previous = data.plugins.find((item) => item.code === code)
+      // 下载前的同编码安装，用于保留原版本和图标。
+      const userId = data.currentUserId
+      // 发起安装的账号，下载结束时重新核对。
+      const assets = await downloadInstalledPluginAssets({ code, entryUrl, version: String(plain.version || previous?.version || '1.0.0'),
+        icon: plain.icon != null ? String(plain.icon) : previous?.icon, fallbackIcon: previous?.icon })
+      // 完整下载成功的本地插件与图标；失败时原安装记录保持有效。
+      data = readData()
+      assertAuthenticatedSession(data)
+      if (data.currentUserId !== userId || (previous && !data.plugins.some((item) => item.code === code))) throw new Error('安装期间账号或插件状态已改变，请重试')
       const existing = data.plugins.find((item) => item.code === code)
       // 已存在的同编码插件。
       // 剪贴板自动识别规则；归一化口径与开发者专区那条路径共用（normalizePluginClipboardRules）。
@@ -16699,9 +16791,10 @@ function registerIpc(): void {
         keywords: Array.isArray(plain.keywords) && plain.keywords.length ? plain.keywords.map(String) : (existing?.keywords || [code]),
         enabled: true,
         pluginType: 'remote',
-        entry: entryUrl,
+        entry: assets.entry,
+        remoteEntry: entryUrl,
         official: plain.official === undefined ? Boolean(existing?.official) : Boolean(plain.official),
-        icon: plain.icon != null ? String(plain.icon) : existing?.icon,
+        icon: assets.icon,
         tone: plain.tone != null ? String(plain.tone) : existing?.tone,
         version: String(plain.version || existing?.version || '1.0.0'),
         author: String(plain.author || existing?.author || 'ToolZen Official'),
@@ -16713,7 +16806,7 @@ function registerIpc(): void {
           : existing?.minApiLevel,
         requires: Array.isArray(plain.requires) ? plain.requires.map(String) : existing?.requires,
         optional: Array.isArray(plain.optional) ? plain.optional.map(String) : existing?.optional,
-        config: plain.config && typeof plain.config === 'object' ? plain.config : (existing?.config || {}),
+        config: { ...(plain.config && typeof plain.config === 'object' ? plain.config : {}), ...(existing?.config || {}) },
         clipboardRules,
         features
       }
@@ -16726,7 +16819,9 @@ function registerIpc(): void {
     } catch (error) {
       throw new Error(error instanceof Error ? error.message : '安装商店插件失败')
     }
-  })
+  }))
+  /** 将历史远程安装迁移为本地安装，已保存的插件直接返回。 */
+  ipcMain.handle('plugin:ensure-local', (_event, code: string) => ensureLocalInstalledPlugin(String(code || '').trim()))
   /**
    * 拉取官方商店目录（服务端种子 / 后续开发者后台）。
    */
@@ -16797,7 +16892,7 @@ function registerIpc(): void {
     const detailHeaders = new Headers()
     // 详情请求头。
     applyClientCapabilityHeaders(detailHeaders)
-    const response = await fetch(`${baseUrl}/api/store/plugins/${encodeURIComponent(pluginCode)}`, { headers: detailHeaders })
+    const response = await fetch(`${baseUrl}/api/store/plugins/${encodeURIComponent(pluginCode)}`, { headers: detailHeaders, signal: AbortSignal.timeout(5000) })
     // HTTP 响应。
     if (response.status === 404) throw new Error('商店中未找到该插件')
     if (!response.ok) throw new Error(`商店详情请求失败（${response.status}）`)
@@ -16990,7 +17085,24 @@ function registerIpc(): void {
   })
   ipcMain.handle('sync:test', async () => requestServer<{ connected: boolean; storageMode: string; database: string }>(readData().settings, '/api/health/db'))
   ipcMain.handle('sync:login', async (_event, payload: { username: string; password: string }) => { const data = readData(); const user = await loginAgainstServer(data, payload); appendLog(data, 'auth', user.username, 'Login from sync settings'); writeData(data); return data.settings })
-  ipcMain.handle('sync:pull', async () => { const data = readData(); const plugins = await requestServer<PluginRecord[]>(data.settings, '/api/plugins'); const nextData = { ...data, plugins: mergeDefaultPlugins(plugins) }; writeData(nextData); return { ...nextData, users: [], currentUser: toUserProfile(nextData.users.find((user) => user.id === nextData.currentUserId)) } })
+  /** 同步服务端插件列表时保留本机完整安装与用户配置，避免恢复成远程加载。 */
+  ipcMain.handle('sync:pull', async () => {
+    const data = readData()
+    // 发起同步时的账号与服务端设置。
+    const plugins = await requestServer<PluginRecord[]>(data.settings, '/api/plugins')
+    // 服务端返回的插件列表。
+    const current = readData()
+    // 同步期间可能已经发生过安装、卸载或配置修改。
+    if (current.currentUserId !== data.currentUserId) throw new Error('同步期间账号已改变，请重试')
+    const installed = current.plugins.filter((plugin) => plugin.pluginType === 'remote' || plugin.pluginType === 'local')
+    // 本机安装记录优先，完整文件与用户设置继续留存。
+    const nextData = { ...current, plugins: mergeDefaultPlugins([...plugins, ...installed]) }
+    // 合并后的本地数据。
+    applyDevPlugins(nextData)
+    applyInstalledPluginAssets(nextData)
+    writeData(nextData)
+    return { ...nextData, users: [], currentUser: toUserProfile(nextData.users.find((user) => user.id === nextData.currentUserId)) }
+  })
   // forceRescan 由渲染层在窗口唤出时传入：目录监听可能因权限或平台限制建不起来，
   // 这一路兜底保证「装完软件不重启客户端也能搜到」。
   ipcMain.handle('application:list', (_event, forceRescan?: boolean) => listLocalApplicationsDeduped(Boolean(forceRescan)))
@@ -17161,6 +17273,8 @@ function runQuitRaceSmoke(): void {
 }
 
 app.whenReady().then(async () => {
+  initializeInstalledPluginAssets(getDataPath())
+  // 在任何窗口读取插件列表前启用本地资源协议。
   // 任务栏分组身份只在安装版认领：开发态报同一个 ID 会被开始菜单里指向 electron.exe 的
   // 同 ID 快捷方式抢走图标，理由见 applicationUserModelId 的注释。
   if (process.platform === 'win32' && app.isPackaged) app.setAppUserModelId(applicationUserModelId)

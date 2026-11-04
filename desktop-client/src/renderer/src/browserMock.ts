@@ -673,6 +673,8 @@ function createBrowserApi(): ToolZenApi {
       writeBrowserData(data)
       return data.plugins
     },
+    /** 浏览器预览沿用当前记录，实际文件留存由 Electron 主进程负责。 */
+    ensureLocalPlugin: async () => readBrowserData().plugins,
     installRemotePlugin: async (payload) => {
       const data = readBrowserData()
       // Current preview data.

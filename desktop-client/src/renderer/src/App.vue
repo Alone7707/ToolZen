@@ -3076,7 +3076,7 @@ function buildStoreInstallPayload(item: StoreCatalogItem): StoreInstallPayload {
 
 /**
  * 从商店安装官方远程 Vue 插件。
- * 仅写入元数据 + entryUrl；打开时 defineAsyncComponent 加载。
+ * 完整插件包与图标保存到本地后才登记，打开时从磁盘加载。
  */
 async function downloadOfficialPluginFromStore(item: StoreCatalogItem): Promise<void> {
   // 只有客户端内置插件直接打开；官方托管远程插件仍需安装。
@@ -3592,11 +3592,18 @@ async function openPlugin(code: string, seedText = '', enterAction?: PluginEnter
     await openEncodingAssistant(encodingOperation.value, seedText)
     return
   }
-  const plugin = plugins.value.find((item) => item.code === code)
+  let plugin = plugins.value.find((item) => item.code === code)
   // 当前打开的插件。
   if (!plugin) {
     setStatus('插件不存在或已卸载')
     return
+  }
+  if (plugin.pluginType === 'remote' && /^toolzen-plugin:\/\//i.test(plugin.entry || '') && typeof window.toolzen.ensureLocalPlugin === 'function') {
+    const installed = await window.toolzen.ensureLocalPlugin(code)
+    // 从本地记录取回后台已完成的更新，不发起商店请求。
+    plugins.value = installed
+    plugin = installed.find((item) => item.code === code)
+    if (!plugin) return
   }
   selectedPluginCode.value = code
   const enteringPluginView = activeView.value !== 'plugins'
@@ -3634,42 +3641,56 @@ async function openPlugin(code: string, seedText = '', enterAction?: PluginEnter
 }
 
 /**
- * 打开插件前的自动更新检查。
- *
- * 为什么放在打开这一侧、而不是后台定时轮询：插件是远程 ESM，用户点开时本来就有一小段
- * 「加载中」的等待。把版本检查并进这段等待，用户感知不到额外成本；而后台轮询要一直发请求，
- * 对一个「打开才用」的插件没有意义。
- *
- * 拿不到商店数据（没网、没登录、服务端 500）一律**放行**，按本地版本继续打开：
- * 更新是锦上添花，不能因为它失败就让插件打不开。这条是硬约束——用户此刻的诉求是「用插件」，
- * 不是「装新版」。
- *
- * @returns 更新成功时返回新的插件记录，未更新返回 null。
+ * 本地副本直接打开；旧记录先落盘，版本更新由启动或网络恢复后的后台任务处理。
+ * 下载失败继续保留当前版本，后台更新避开正在使用的插件。
  */
-async function ensurePluginUpToDate(plugin: PluginRecord): Promise<PluginRecord | null> {
+async function ensurePluginUpToDate(plugin: PluginRecord, background = false): Promise<PluginRecord | null> {
   // 只有商店托管的三方远程插件才谈得上更新：内置插件随客户端走，本地调试插件归开发者专区管。
-  if (plugin.pluginType !== 'remote' || plugin.official === true) return null
+  if (plugin.pluginType !== 'remote') return null
+  if (/^toolzen-plugin:\/\//i.test(plugin.entry || '') && !background) return null
+  if (background && activeView.value === 'plugins' && selectedPluginCode.value === plugin.code) return null
   if (typeof window.toolzen.getStorePlugin !== 'function') return null
   // 无网络时直接跳过，别让插件在离线状态下多等一次超时。
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return null
   try {
+    if (!/^toolzen-plugin:\/\//i.test(plugin.entry || '') && typeof window.toolzen.ensureLocalPlugin === 'function') {
+      const nextPlugins = await window.toolzen.ensureLocalPlugin(plugin.code)
+      // 已完整保存到本地的历史安装记录。
+      const local = nextPlugins.find((item) => item.code === plugin.code)
+      // 当前插件的本地副本。
+      plugins.value = nextPlugins
+      if (local && /^toolzen-plugin:\/\//i.test(local.entry || '')) {
+        if (!background) return local
+        plugin = local
+      }
+    }
     const catalogItem = await window.toolzen.getStorePlugin(plugin.code) as StoreCatalogItem | null
+    // 用于更新判定的公开商店版本。
     const decision = resolvePluginUpdate(
-      { code: plugin.code, version: plugin.version, entry: plugin.entry },
+      { code: plugin.code, version: plugin.version, entry: plugin.remoteEntry || plugin.entry },
       catalogItem || undefined
     )
+    // 商店是否发布了比当前本地安装更新的版本。
     if (!decision.needed || !decision.entryUrl) return null
     // 命中更新：把遮罩文案换成「正在更新」，让用户知道这次多等的是什么。
-    pluginFrameLoadingMessage.value = `正在更新「${plugin.name}」…`
+    if (!background) pluginFrameLoadingMessage.value = `正在更新「${plugin.name}」…`
     const item = catalogItem as StoreCatalogItem
+    // 需要安装的完整商店版本。
     const payload = buildStoreInstallPayload(item)
+    // 交给主进程下载并保存的安装参数。
     const nextPlugins = await window.toolzen.installRemotePlugin(payload)
-    plugins.value = nextPlugins
+    // 已经落盘的新版本列表。
+    const activePlugin = plugins.value.find((entry) => entry.code === selectedPluginCode.value)
+    // 后台下载期间可能已经打开的插件，当前使用保持原版本。
+    plugins.value = background && activeView.value === 'plugins' && activePlugin
+      ? nextPlugins.map((entry) => entry.code === activePlugin.code ? activePlugin : entry)
+      : nextPlugins
     // 旧版本的模块缓存要清掉：不清的话下面按新 entry/version 加载时，
     // 万一 entry 没变（只改了内容）会命中旧模块。
     clearRemotePluginCache(String(plugin.entry || '').trim() || undefined)
     const refreshed = nextPlugins.find((entry) => entry.code === plugin.code) || null
-    if (refreshed) setStatus(`已更新「${refreshed.name}」到 v${refreshed.version}`)
+    // 已安装的新版本记录。
+    if (refreshed && !background) setStatus(`已更新「${refreshed.name}」到 v${refreshed.version}`)
     return refreshed
   } catch (error) {
     // 更新失败一律静默放行：用户要的是打开插件，不是看一条更新失败的红字。
@@ -3678,6 +3699,49 @@ async function ensurePluginUpToDate(plugin: PluginRecord): Promise<PluginRecord 
     return null
   }
 }
+
+let refreshingInstalledPluginFiles = false
+// 启动、账号变化与网络恢复共用一次后台下载，避免重复迁移。
+
+/** 在后台迁移旧安装并更新空闲插件，离线与下载失败均保留原记录。 */
+async function refreshInstalledPluginFiles(): Promise<void> {
+  if (refreshingInstalledPluginFiles || !currentUser.value || navigator.onLine === false
+    || typeof window.toolzen.ensureLocalPlugin !== 'function') return
+  refreshingInstalledPluginFiles = true
+  const userId = currentUser.value.id
+  // 发起后台任务的账号，账号切换后停止后续处理。
+  try {
+    for (const plugin of [...plugins.value]) { // 逐个完成本地留存，避免同时下载大量包。
+      if (currentUser.value?.id !== userId) break
+      if (plugin.pluginType !== 'remote') continue
+      try {
+        const nextPlugins = await window.toolzen.ensureLocalPlugin(plugin.code)
+        // 已保存或已修复的安装记录。
+        if (currentUser.value?.id !== userId) break
+        const current = nextPlugins.find((item) => item.code === plugin.code)
+        // 本次后台下载使用的当前插件版本。
+        const activePlugin = plugins.value.find((item) => item.code === selectedPluginCode.value)
+        // 当前正在使用的本地插件，后台处理其他插件时保留它的版本。
+        plugins.value = activeView.value === 'plugins' && activePlugin && /^toolzen-plugin:\/\//i.test(activePlugin.entry || '')
+          ? nextPlugins.map((item) => item.code === activePlugin.code ? activePlugin : item)
+          : nextPlugins
+        if (current) await ensurePluginUpToDate(current, true)
+      } catch (error) {
+        // 网络不可达时不改变已安装插件，也不向用户显示安装错误。
+        console.warn('[plugin-local] 本地留存未完成：' + (error instanceof Error ? error.message : String(error)))
+      }
+    }
+  } finally {
+    refreshingInstalledPluginFiles = false
+  }
+}
+
+/** 网络恢复时继续保存历史安装的插件文件和图标。 */
+function handleInstalledPluginOnline(): void {
+  void refreshInstalledPluginFiles()
+}
+
+watch(() => currentUser.value?.id, () => { if (!isAccountWindow) void refreshInstalledPluginFiles() })
 
 /**
  * 插件 api.redirect 跨插件跳转（pluginApi 派发的自定义事件）。
@@ -4927,6 +4991,10 @@ onMounted(async () => {
   applicationUpdateState.value = await window.toolzen.getUpdateState()
   await loadData()
   if (!isAccountWindow) void loadAuxiliaryData()
+  if (!isAccountWindow) {
+    window.addEventListener('online', handleInstalledPluginOnline)
+    void refreshInstalledPluginFiles()
+  }
   // 已登录时静默对齐一次开发者身份：侧栏那一项的文案取决于它，不能等用户点进去才知道。
   // 不 await——服务端不可达时不该拖慢启动，失败只影响那一项的文案。
   void loadDeveloperState(true)
@@ -4949,6 +5017,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  window.removeEventListener('online', handleInstalledPluginOnline)
   if (isRecordingShortcut.value) void stopShortcutRecording()
   closeAvatarCrop()
   clearWindowSessionResetTimer()
