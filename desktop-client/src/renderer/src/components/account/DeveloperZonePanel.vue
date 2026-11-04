@@ -90,7 +90,7 @@ const missingCount = computed(() => props.devPlugins.filter((item) => !item.avai
         </button>
       </h2>
       <p class="settings-card-desc">
-        选择插件构建后的 dist 目录（含 manifest.json）即可打开调试，改完 src 源码并完成构建后点「重新加载」就能拿到新代码。
+        选择插件构建后的 dist 目录（含 manifest.json）即可打开调试。改完源码并重新构建后会自动生效，不需要手动重载。
       </p>
 
       <div class="developer-admin-row developer-drop-row" :class="{ 'is-drop-active': dropActive }">
@@ -106,6 +106,10 @@ const missingCount = computed(() => props.devPlugins.filter((item) => !item.avai
         <span v-if="serverPort" class="developer-port">
           <Server :size="13" />
           <span>本地托管 127.0.0.1:{{ serverPort }}</span>
+        </span>
+        <span v-if="devPlugins.length" class="developer-port" title="dist 目录有改动时会自动重新登记并刷新已打开的插件窗口">
+          <RefreshCw :size="13" />
+          <span>自动重载已开启</span>
         </span>
       </div>
 
@@ -150,6 +154,7 @@ const missingCount = computed(() => props.devPlugins.filter((item) => !item.avai
             <button
               type="button"
               class="secondary-action"
+              title="dist 变化会自动重载；这里的按钮用于立刻重新读一次 manifest.json"
               :disabled="!item.available || busyCode === item.code"
               @click="emit('reload-plugin', item.code)"
             >
