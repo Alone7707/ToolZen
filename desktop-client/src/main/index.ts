@@ -297,7 +297,7 @@ function resolveOzoneRelaunch(options: {
  *
  * 只认 linux：Windows 的主窗体靠 `skipTaskbar` 就够了，而给它加 `type`
  * 会顺手打上 WS_EX_TOOLWINDOW、把它从 Alt+Tab 里也摘掉——那是另一处行为变更，
- * 不该在这轮里顺手改掉。macOS 的 `type` 是另一套取值（desktop/textured/panel），更不碰。
+ * 不该在这轮里顺手改掉。macOS 主窗体使用自己的面板类型，在 createWindow 中设置。
  */
 function resolveTaskbarHiddenWindowType(platform: string): string | undefined {
   return platform === 'linux' ? 'utility' : undefined
@@ -3737,14 +3737,14 @@ function armMainWindowFocusGuard(): void {
     mainWindowFocusGuardTimer = null
     windowVisibilityGuardUntil = 0
     if (!isMainWindowPresented() || mainWindow?.isFocused() || windowVisibilityLockCount > 0) return
-    hideMainWindow()
+    hideMainWindow('blur')
   }, focusGuardDelay)
 }
 
 /**
- * 隐藏主窗口，并通知渲染层进入隐藏态。
+ * 隐藏主窗口并通知渲染层。macOS 失焦时先让窗口透明，减少前台调度切换时可见的移动动画。
  */
-function hideMainWindow(): void {
+function hideMainWindow(reason?: 'blur'): void {
   const wasPresented = isMainWindowPresented()
   // 隐藏前主窗口是否处于用户可见状态。
   mainWindowPresented = false
@@ -3757,6 +3757,7 @@ function hideMainWindow(): void {
   if (!mainWindow || !wasPresented) return
   mainWindowHiddenAt = Date.now()
   mainWindowSessionClean = false
+  if (reason === 'blur' && process.platform === 'darwin') mainWindow.setOpacity(0)
   mainWindow.hide()
   mainWindow.webContents.send('window:hidden')
 }
@@ -5905,7 +5906,7 @@ async function resizeMainWindowHeight(payload: WindowHeightPayload): Promise<num
  */
 function handleMainWindowBlur(): void {
   if (windowVisibilityLockCount > 0 || Date.now() < windowVisibilityGuardUntil) return
-  hideMainWindow()
+  hideMainWindow('blur')
 }
 
 /**
@@ -7796,9 +7797,11 @@ function disableWindowReloadShortcuts(window: BrowserWindow): void {
  * 创建主窗口。
  */
 function createWindow(): void {
+  const windowType = process.platform === 'darwin' ? 'panel' : resolveTaskbarHiddenWindowType(process.platform)
+  // macOS 面板可接收键盘焦点且不激活 ToolZen，避免前台调度在唤出时收起正在使用的应用。
   // backgroundThrottling 必须关闭：主窗口原生隐藏时，重置计时仍需准时执行。
-  mainWindow = new BrowserWindow({ width: mainWindowWidth, height: mainWindowInitialHeight, minWidth: mainWindowMinimumWidth, minHeight: mainWindowMinimumHeight, resizable: false, maximizable: false, show: false, skipTaskbar: mainWindowSkipsTaskbar, type: resolveTaskbarHiddenWindowType(process.platform), frame: false, transparent: true, roundedCorners: false, title: 'ToolZen', icon: applicationIconPath, backgroundColor: '#00000000', webPreferences: { preload: join(__dirname, '../preload/index.js'), contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } })
-  // type 只在 Linux 上有值（见 resolveTaskbarHiddenWindowType）：X11 下 skipTaskbar 是空操作，
+  mainWindow = new BrowserWindow({ width: mainWindowWidth, height: mainWindowInitialHeight, minWidth: mainWindowMinimumWidth, minHeight: mainWindowMinimumHeight, resizable: false, maximizable: false, show: false, skipTaskbar: mainWindowSkipsTaskbar, type: windowType, frame: false, transparent: true, roundedCorners: false, title: 'ToolZen', icon: applicationIconPath, backgroundColor: '#00000000', webPreferences: { preload: join(__dirname, '../preload/index.js'), contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } })
+  // Linux 的窗口类型由 resolveTaskbarHiddenWindowType 决定：X11 下 skipTaskbar 是空操作，
   // 主窗体又必须可聚焦，只能靠 _NET_WM_WINDOW_TYPE_UTILITY 让 mutter 把它排除出任务栏
   // （为什么不是 toolbar：那个类型会被 mutter 收走 _NET_WM_ACTION_MOVE，标题栏就拖不动了）。
   // Windows 上主窗体有 skipTaskbar 就够，不传 type 以保持 Alt+Tab 行为不变。
