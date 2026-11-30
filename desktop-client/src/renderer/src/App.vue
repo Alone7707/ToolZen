@@ -3159,11 +3159,11 @@ async function downloadOfficialPluginFromStore(item: StoreCatalogItem): Promise<
 }
 
 /**
- * 当前选中插件是否为可异步加载的远程 Vue 插件。
+ * 判断当前选中插件是否通过异步 Vue 组件宿主加载。
  *
- * local 一并放行：本地调试插件由主进程的 127.0.0.1 静态服务托管，拿到的同样是
- * http 入口，加载链路与远程插件没有区别，只是来源在本机。判据仍然是入口协议本身，
- * 没有 http(s) 入口的历史 local 记录（旧版直接存磁盘路径）照样不会进这条分支。
+ * 已安装插件使用 toolzen-plugin:// 本地资源入口，远程与本地调试插件使用 http(s) 入口，
+ * 三者均交给 RemotePluginHost 加载，避免已安装插件误入旧插件管理页。
+ * 历史 local 记录中的普通磁盘路径仍不进入此分支。
  */
 function isSelectedRemoteVuePlugin(): boolean {
   const plugin = selectedPlugin.value
@@ -3172,7 +3172,7 @@ function isSelectedRemoteVuePlugin(): boolean {
     plugin
     && (plugin.pluginType === 'remote' || plugin.pluginType === 'local')
     && plugin.entry
-    && /^https?:\/\//i.test(plugin.entry)
+    && /^(?:https?|toolzen-plugin):\/\//i.test(plugin.entry)
   )
 }
 

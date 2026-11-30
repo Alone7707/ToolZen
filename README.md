@@ -15,6 +15,8 @@ scripts/              构建、发布与维护脚本
 
 ## 本地开发
 
+使用与桌面端打包 CI 一致的 Node.js 22（至少 22.13）与 pnpm 11.13.1。使用 nvm 时可在仓库根目录执行 `nvm use`。
+
 ```bash
 pnpm install
 pnpm dev

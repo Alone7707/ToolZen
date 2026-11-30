@@ -41,3 +41,5 @@ release-notes.md
 .dsh-work/
 # DSH 修 Windows 文件权限时留下的报告与回滚脚本（工具自己的产物，不是本项目的东西）。
 .dsh-acl-reports/
+.agents
+.claude
