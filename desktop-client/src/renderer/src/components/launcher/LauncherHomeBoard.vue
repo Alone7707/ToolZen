@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ChevronDown, Clock3, Pin } from 'lucide-vue-next'
+import { ChevronDown } from 'lucide-vue-next'
 import { computed, nextTick, ref } from 'vue'
 import type { ComponentPublicInstance } from 'vue'
 import type { LauncherLayout, LauncherTile } from '../../types/ui'
@@ -12,11 +12,11 @@ const props = defineProps<{
   showPinned: boolean
   hasRecentOverflow: boolean
   isRecentExpanded: boolean
-  recentCount: number
   hasPinnedOverflow: boolean
   isPinnedExpanded: boolean
-  pinnedCount: number
-  selectedIndex: number
+  recentNavigableCount: number
+  pinnedNavigableCount: number
+  selectedId: string
 }>()
 
 const emit = defineEmits<{
@@ -239,26 +239,27 @@ async function playPinnedReorderMotion(captured: { element: HTMLElement; rect: D
 
 <template>
   <div class="launcher-board">
-    <div class="launcher-toolbar">
-      <div class="launcher-section-heading">
-        <span class="launcher-section-icon"><Clock3 :size="15" /></span>
-        <strong>最近使用</strong>
-        <span class="launcher-section-count">{{ recentCount }}</span>
+    <section class="launcher-section recent-section" aria-label="最近使用">
+      <div v-if="recentTiles.length" class="launcher-toolbar">
+        <div class="launcher-section-heading">
+          <strong>最近使用</strong>
+        </div>
+        <button
+          v-if="hasRecentOverflow"
+          type="button"
+          class="launcher-expand-button"
+          :class="{ expanded: isRecentExpanded }"
+          :title="isRecentExpanded ? '收起最近使用' : '展开最近使用'"
+          :aria-expanded="isRecentExpanded"
+          :aria-label="isRecentExpanded ? '收起最近使用' : '展开最近使用'"
+          @click="emit('toggle-recent')"
+        >
+          <span>{{ isRecentExpanded ? '收起' : '展开' }}</span>
+          <ChevronDown :size="16" aria-hidden="true" />
+        </button>
       </div>
-      <button
-        v-if="hasRecentOverflow"
-        type="button"
-        class="launcher-expand-button"
-        :class="{ expanded: isRecentExpanded }"
-        :title="isRecentExpanded ? '收起最近使用' : '展开最近使用'"
-        :aria-label="isRecentExpanded ? '收起最近使用' : '展开最近使用'"
-        @click="emit('toggle-recent')"
-      >
-        <ChevronDown :size="15" />
-      </button>
-    </div>
-    <section class="launcher-section recent-section">
       <div
+        v-if="recentTiles.length"
         class="tile-grid recent-grid"
         :class="[layout === 'list' ? 'tile-grid-list' : null, { expanded: isRecentExpanded }]"
         :ref="setRecentGridElement"
@@ -267,21 +268,20 @@ async function playPinnedReorderMotion(captured: { element: HTMLElement; rect: D
           v-for="(tile, index) in recentTiles"
           :key="tile.id"
           :tile="tile"
-          :selected="index === selectedIndex"
+          :selected="tile.id === selectedId"
+          :inert="index >= recentNavigableCount"
           variant="launcher"
           :layout="layout"
           @click="emit('run-tile', tile)"
           @contextmenu="emit('context-menu', $event, tile)"
         />
       </div>
-      <div v-if="recentTiles.length === 0" class="empty-state recent-empty">暂无最近使用</div>
+      <div v-else class="empty-state recent-empty">输入名称搜索，或直接粘贴要处理的内容</div>
     </section>
     <section v-if="showPinned" class="launcher-section pinned-section">
       <div class="section-title">
         <div class="launcher-section-heading">
-          <span class="launcher-section-icon"><Pin :size="15" /></span>
-          <strong>已固定</strong>
-          <span class="launcher-section-count">{{ pinnedCount }}</span>
+          <strong>固定</strong>
         </div>
         <button
           v-if="hasPinnedOverflow"
@@ -289,10 +289,12 @@ async function playPinnedReorderMotion(captured: { element: HTMLElement; rect: D
           class="launcher-expand-button"
           :class="{ expanded: isPinnedExpanded }"
           :title="isPinnedExpanded ? '收起固定项' : '展开固定项'"
+          :aria-expanded="isPinnedExpanded"
           :aria-label="isPinnedExpanded ? '收起固定项' : '展开固定项'"
           @click="emit('toggle-pinned')"
         >
-          <ChevronDown :size="15" />
+          <span>{{ isPinnedExpanded ? '收起' : '展开' }}</span>
+          <ChevronDown :size="16" aria-hidden="true" />
         </button>
       </div>
       <div
@@ -307,7 +309,8 @@ async function playPinnedReorderMotion(captured: { element: HTMLElement; rect: D
           v-for="(tile, index) in pinnedTiles"
           :key="tile.id"
           :tile="tile"
-          :selected="(recentTiles.length + index) === selectedIndex"
+          :selected="tile.id === selectedId"
+          :inert="index >= pinnedNavigableCount"
           variant="launcher"
           :layout="layout"
           :sortable="isPinnedSortable"

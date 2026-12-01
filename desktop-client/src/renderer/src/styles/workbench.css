@@ -1,0 +1,1040 @@
+/* ToolZen 桌面工作台。令牌仅在客户端宿主内生效。 */
+.app-shell.toolzen-client {
+  --tz-paper: #fcfcfd;
+  --tz-rail: #f5f5f6;
+  --tz-surface: #f7f7f8;
+  --tz-hover: #efeff1;
+  --tz-line: #e7e7e9;
+  --tz-edge: #cdcdcf;
+  --tz-ink: #1d1d1f;
+  --tz-text: #3d3d3d;
+  --tz-muted: #666666;
+  --tz-accent: #222222;
+  --tz-accent-hover: #101010;
+  --tz-on-accent: #ffffff;
+  --tz-selection: #ececee;
+  --tz-danger: #a83531;
+  --tz-radius: 10px;
+  --tz-fast: 120ms ease-out;
+  --tz-font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --tz-mono: ui-monospace, "SFMono-Regular", Consolas, monospace;
+  --app-window-radius: 16px;
+  --scrollbar-thumb: var(--tz-edge);
+  --scrollbar-thumb-hover: var(--tz-muted);
+  color: var(--tz-ink);
+  font: 14px/1.45 var(--tz-font);
+}
+
+.app-shell.toolzen-client.dark {
+  --tz-paper: #202022;
+  --tz-rail: #252527;
+  --tz-surface: #28282b;
+  --tz-hover: #2e2e31;
+  --tz-line: #343437;
+  --tz-edge: #5b5b5f;
+  --tz-ink: #f2f2f2;
+  --tz-text: #d5d5d5;
+  --tz-muted: #adadad;
+  --tz-accent: #ededed;
+  --tz-accent-hover: #ffffff;
+  --tz-on-accent: #191919;
+  --tz-selection: #353538;
+  --tz-danger: #ff9d98;
+}
+
+/* 启动器：整行是搜索入口，只有两侧空白和搜索图标承担窗口拖动。 */
+.toolzen-client.app-shell .workspace.launcher-workspace {
+  --launcher-window: var(--tz-paper);
+  --launcher-surface: var(--tz-paper);
+  --launcher-control: transparent;
+  --launcher-control-hover: transparent;
+  --launcher-hover: var(--tz-hover);
+  --launcher-selected: var(--tz-selection);
+  --launcher-line: var(--tz-line);
+  --launcher-primary: var(--tz-accent);
+  --launcher-primary-strong: var(--tz-ink);
+  --launcher-text: var(--tz-ink);
+  --launcher-secondary: var(--tz-text);
+  --launcher-muted: var(--tz-muted);
+  grid-template-rows: auto minmax(0, 1fr);
+  font-family: var(--tz-font);
+  background: var(--tz-paper);
+  border-color: var(--tz-line);
+  box-shadow: none;
+  backdrop-filter: none;
+}
+
+.toolzen-client.app-shell .workspace.launcher-workspace > .launcher-titlebar {
+  padding: 0;
+  background: var(--tz-paper);
+  box-shadow: inset 0 -1px var(--tz-line);
+  -webkit-app-region: drag;
+}
+
+.toolzen-client.app-shell .workspace.launcher-workspace .search-box {
+  gap: 8px;
+  height: auto;
+  min-height: 64px;
+  padding: 4px 12px;
+  -webkit-app-region: drag;
+}
+
+.launcher-window-grip {
+  display: grid;
+  flex: 0 0 36px;
+  place-items: center;
+  height: 40px;
+  color: var(--tz-muted);
+}
+
+.launcher-nav {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+  padding-left: 8px;
+  border-left: 1px solid var(--tz-line);
+  -webkit-app-region: no-drag;
+}
+
+.toolzen-client .launcher-workspace :is(.launcher-icon-button, .launcher-candidate-dismiss) {
+  display: inline-grid;
+  flex: 0 0 auto;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  color: var(--tz-muted);
+  background: transparent;
+  border: 0;
+  border-radius: var(--tz-radius);
+  box-shadow: none;
+  transform: none;
+  cursor: pointer;
+  transition: color var(--tz-fast), background-color var(--tz-fast);
+  -webkit-app-region: no-drag;
+}
+
+.toolzen-client .launcher-workspace :is(.launcher-icon-button, .launcher-candidate-dismiss):hover {
+  color: var(--tz-ink);
+  background: var(--tz-hover);
+}
+
+.toolzen-client .launcher-workspace :is(.launcher-icon-button, .launcher-candidate-dismiss):focus-visible {
+  color: var(--tz-ink);
+  outline: 2px solid var(--tz-accent);
+  outline-offset: -2px;
+}
+
+.toolzen-client.app-shell .workspace.launcher-workspace .search-field {
+  gap: 8px;
+  height: 52px;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  -webkit-app-region: no-drag;
+}
+
+.toolzen-client.app-shell .workspace.launcher-workspace .search-field:focus-within {
+  box-shadow: none;
+}
+
+.toolzen-client.app-shell .workspace.launcher-workspace .search-field input {
+  color: var(--tz-ink);
+  font: 450 20px/28px var(--tz-font);
+  letter-spacing: -0.02em;
+}
+
+.toolzen-client.app-shell .workspace.launcher-workspace .search-field input::placeholder {
+  color: var(--tz-muted);
+}
+
+.launcher-keyboard-help {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.toolzen-client.app-shell .workspace.launcher-workspace .search-image-chip,
+.toolzen-client .launcher-file-chip {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+  height: 36px;
+  padding: 0 4px;
+  color: var(--tz-text);
+  font-size: 12px;
+  white-space: nowrap;
+  background: var(--tz-surface);
+  border: 1px solid var(--tz-line);
+  border-radius: 8px;
+}
+
+.toolzen-client.app-shell .workspace.launcher-workspace .search-image-chip-thumb {
+  width: 44px;
+  height: 28px;
+  object-fit: contain;
+  background: var(--tz-rail);
+  border: 0;
+  border-radius: 4px;
+  box-shadow: none;
+}
+
+.toolzen-client .launcher-workspace .launcher-candidate-dismiss {
+  width: 24px;
+  height: 24px;
+  border-radius: 4px;
+}
+
+.toolzen-client.app-shell .workspace.launcher-workspace > :is(.panel, .grid-page) {
+  padding: 8px 12px 12px;
+  border-top: 0;
+}
+
+.toolzen-client .launcher-workspace :is(.launcher-board, .search-results-panel) {
+  gap: 8px;
+}
+
+.toolzen-client .launcher-workspace .launcher-section {
+  gap: 4px;
+}
+
+.toolzen-client .launcher-workspace .pinned-section {
+  padding-top: 8px;
+  border-top: 0;
+}
+
+.toolzen-client .launcher-workspace :is(.launcher-toolbar, .section-title) {
+  min-height: 28px;
+  padding: 0 8px;
+}
+
+.toolzen-client .launcher-workspace .launcher-section-heading strong {
+  color: var(--tz-muted);
+  font: 550 12px/20px var(--tz-font);
+}
+
+.toolzen-client .launcher-workspace .launcher-section-count {
+  min-width: 0;
+  padding: 0;
+  color: var(--tz-muted);
+  font: 11px/20px var(--tz-font);
+  background: transparent;
+}
+
+.toolzen-client .launcher-workspace .launcher-expand-button {
+  width: auto;
+  padding: 0 4px;
+  gap: 4px;
+  font: 12px/20px var(--tz-font);
+  border-radius: 6px;
+  box-shadow: none;
+  transition: color var(--tz-fast), background-color var(--tz-fast);
+}
+
+.toolzen-client .launcher-workspace :is(.tile-grid, .icon-result-grid) {
+  gap: 4px;
+}
+
+.toolzen-client .launcher-workspace :is(.launcher-tile, .icon-result-tile) {
+  position: relative;
+  min-height: 80px;
+  gap: 4px;
+  padding: 8px;
+  color: var(--tz-ink);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  box-shadow: none;
+  transform: none;
+  transition: background-color var(--tz-fast);
+}
+
+.toolzen-client .launcher-workspace :is(.launcher-tile, .icon-result-tile):hover {
+  background: var(--tz-hover);
+  transform: none;
+}
+
+.toolzen-client.app-shell .launcher-workspace :is(.launcher-tile, .icon-result-tile).selected,
+.toolzen-client.app-shell .launcher-workspace :is(.launcher-tile, .icon-result-tile).selected:hover:not(:focus-visible) {
+  background: var(--tz-selection);
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.toolzen-client .launcher-workspace :is(.launcher-tile, .icon-result-tile):focus-visible {
+  outline: 1px solid var(--tz-accent);
+  outline-offset: -2px;
+  box-shadow: none;
+}
+
+.toolzen-client .launcher-workspace :is(.launcher-tile, .icon-result-tile) :is(.tile-image, .tile-icon) {
+  width: 36px;
+  height: 36px;
+  color: var(--tz-text);
+  border-radius: 9px;
+  box-shadow: none;
+  filter: none;
+  transform: none;
+  animation: none;
+  transition: none;
+}
+
+.toolzen-client .launcher-workspace :is(.launcher-tile, .icon-result-tile) .tile-icon {
+  background: var(--tz-rail);
+  border: 0;
+}
+
+.toolzen-client .launcher-workspace :is(.launcher-tile, .icon-result-tile) strong {
+  color: var(--tz-ink);
+  font-size: 12px;
+  font-weight: 520;
+  line-height: 16px;
+}
+
+.toolzen-client .launcher-workspace .tile-list-item {
+  min-height: 48px;
+  gap: 12px;
+  padding: 4px 36px 4px 8px;
+}
+
+.toolzen-client .launcher-workspace .tile-list-item :is(.tile-image, .tile-icon) {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+}
+
+.toolzen-client .launcher-workspace .tile-list-item .tile-list-detail {
+  color: var(--tz-muted);
+}
+
+.toolzen-client .launcher-enter-hint {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  color: var(--tz-muted);
+  background: var(--tz-surface);
+  border: 1px solid var(--tz-line);
+  border-radius: 5px;
+  pointer-events: none;
+}
+
+.toolzen-client .tile-list-item .launcher-enter-hint {
+  top: calc(50% - 10px);
+  right: 8px;
+  width: 20px;
+  height: 20px;
+}
+
+.toolzen-client.app-shell .workspace.launcher-workspace > .panel .empty-state,
+.toolzen-client.app-shell .workspace.launcher-workspace > .grid-page .empty-state {
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  height: auto;
+  min-height: 48px;
+  padding: 4px 8px;
+  color: var(--tz-muted);
+  font: 13px/20px var(--tz-font);
+  background: transparent;
+  border: 0;
+}
+
+.toolzen-client.app-shell .workspace.launcher-workspace .launcher-board .recent-empty {
+  justify-content: flex-start;
+  padding-inline: 44px 8px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .toolzen-client .launcher-workspace :is(.launcher-icon-button, .launcher-candidate-dismiss, .launcher-tile, .icon-result-tile, .launcher-expand-button) {
+    transition: none;
+  }
+}
+
+/* 商店和设置的侧栏、表单与按钮使用同一组黑白灰底色。 */
+.toolzen-client :is(.plugin-store-page, .personal-center-page) {
+  --ps-primary: var(--tz-accent);
+  --ps-primary-hover: var(--tz-accent-hover);
+  --ps-on-primary: var(--tz-on-accent);
+  --ps-primary-container: var(--tz-selection);
+  --ps-on-primary-container: var(--tz-ink);
+  --ps-secondary: var(--tz-text);
+  --ps-tertiary: var(--tz-muted);
+  --ps-surface: var(--tz-paper);
+  --ps-surface-lowest: var(--tz-surface);
+  --ps-surface-low: var(--tz-surface);
+  --ps-surface-container: var(--tz-rail);
+  --ps-surface-high: var(--tz-hover);
+  --ps-on-surface: var(--tz-ink);
+  --ps-on-surface-variant: var(--tz-muted);
+  --ps-outline: var(--tz-edge);
+  --ps-outline-variant: var(--tz-line);
+  --ps-error: var(--tz-danger);
+  --ps-code-bg: var(--tz-rail);
+  --ps-page-bg: var(--tz-paper);
+  --ps-sidebar-bg: var(--tz-rail);
+  --ps-header-bg: var(--tz-paper);
+  --ps-card-bg: var(--tz-paper);
+  --ps-card-bg-hover: var(--tz-hover);
+  --ps-control-bg: var(--tz-surface);
+  --ps-control-hover: var(--tz-hover);
+  --ps-detail-bg: var(--tz-paper);
+  --ps-border: var(--tz-line);
+  --ps-inner-border: var(--tz-line);
+  --ps-shadow-sm: none;
+  --ps-shadow-md: none;
+  --ps-shadow-xl: none;
+  --pc-page-bg: var(--tz-paper);
+  --pc-sidebar-bg: var(--tz-rail);
+  --pc-header-bg: var(--tz-paper);
+  --pc-content-bg: none;
+  --pc-card-bg: var(--tz-paper);
+  --pc-card-bg-strong: var(--tz-paper);
+  --pc-control-bg: var(--tz-surface);
+  --pc-control-hover: var(--tz-hover);
+  --pc-field-bg: var(--tz-surface);
+  --pc-border: var(--tz-line);
+  --pc-inner-border: var(--tz-line);
+  --settings-accent: var(--tz-accent);
+  --settings-accent-hover: var(--tz-accent-hover);
+  --settings-accent-text: var(--tz-on-accent);
+  --settings-text: var(--tz-ink);
+  --settings-muted: var(--tz-muted);
+  --settings-border: var(--tz-line);
+  --settings-secondary: var(--tz-surface);
+  --settings-secondary-hover: var(--tz-hover);
+  --settings-secondary-text: var(--tz-text);
+  font-family: var(--tz-font);
+  background: var(--tz-paper);
+  box-shadow: none;
+}
+
+.toolzen-client .plugin-store-page {
+  --ps-topbar-height: 60px;
+  --ps-detail-top: var(--ps-topbar-height);
+  grid-template-columns: 148px minmax(0, 1fr);
+  border-color: var(--tz-edge);
+}
+
+.toolzen-client .personal-center-page .settings-center-layout {
+  grid-template-columns: 148px minmax(0, 1fr);
+}
+
+.toolzen-client :is(.plugin-store-sidebar, .personal-center-page .settings-sidebar) {
+  gap: 8px;
+  padding: 8px;
+  backdrop-filter: none;
+}
+
+.toolzen-client :is(.plugin-store-brand, .settings-sidebar-brand) {
+  min-height: 44px;
+  padding: 0 8px;
+}
+
+.toolzen-client .plugin-store-brand-name,
+.toolzen-client .settings-sidebar-brand-copy strong {
+  color: var(--tz-ink);
+  font-size: 14px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+}
+
+.toolzen-client :is(.plugin-store-nav, .settings-sidebar-nav) {
+  gap: 4px;
+}
+
+.toolzen-client .plugin-store-sidebar :is(.plugin-store-nav-item, .plugin-store-back-home),
+.toolzen-client .personal-center-page.settings-modal :is(.settings-sidebar-button, .settings-sidebar-back) {
+  min-height: 36px;
+  gap: 8px;
+  padding: 0 8px;
+  font-size: 12px;
+  border-radius: var(--tz-radius);
+  box-shadow: none;
+  transform: none;
+  transition: color var(--tz-fast), background-color var(--tz-fast);
+}
+
+.toolzen-client .plugin-store-nav-item.active,
+.toolzen-client .personal-center-page.settings-modal .settings-sidebar-button.active {
+  color: var(--tz-ink);
+  background: var(--tz-selection);
+  border-color: transparent;
+}
+
+.toolzen-client .plugin-store-header {
+  min-height: var(--ps-topbar-height);
+  gap: 12px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--tz-line);
+  backdrop-filter: none;
+}
+
+.plugin-store-header h1 {
+  flex: 0 0 auto;
+  margin: 0;
+  color: var(--tz-ink);
+  font-size: 17px;
+  font-weight: 650;
+}
+
+.toolzen-client .plugin-store-search {
+  max-width: 336px;
+  margin-left: auto;
+}
+
+.toolzen-client .plugin-store-header-actions {
+  margin-left: 0;
+}
+
+.toolzen-client .plugin-store-search input {
+  height: 36px;
+  padding-left: 36px;
+  border-radius: var(--tz-radius);
+  box-shadow: none;
+}
+
+.toolzen-client .plugin-store-search-icon {
+  left: 12px;
+}
+
+.toolzen-client .plugin-store-search input:focus {
+  border-color: var(--tz-accent);
+  box-shadow: none;
+}
+
+.toolzen-client :is(.plugin-store-close, .plugin-store-detail-back, .plugin-store-carousel-controls button) {
+  border-radius: var(--tz-radius);
+  box-shadow: none;
+  transform: none;
+}
+
+.toolzen-client .plugin-store-toolbar {
+  gap: 12px;
+  min-height: 48px;
+  padding: 4px 16px;
+}
+
+.plugin-store-filters {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 4px 0;
+  overflow: auto hidden;
+  scrollbar-width: thin;
+}
+
+.plugin-store-sort {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  color: var(--tz-muted);
+  font-size: 12px;
+}
+
+.plugin-store-sort select {
+  height: 28px;
+  padding: 0 4px;
+  color: var(--tz-ink);
+  font: inherit;
+  background: var(--tz-surface);
+  border: 1px solid var(--tz-line);
+  border-radius: 4px;
+}
+
+.app-shell.toolzen-client.dark :is(.plugin-store-sort select, .settings-inline-select) {
+  color-scheme: dark;
+}
+
+.toolzen-client .plugin-store-chip {
+  min-height: 28px;
+  padding: 0 8px;
+  font-size: 12px;
+  border-radius: 4px;
+  transform: none;
+  transition: color var(--tz-fast), background-color var(--tz-fast);
+}
+
+.toolzen-client .plugin-store-chip.active,
+.toolzen-client .plugin-store-chip.active:hover {
+  color: var(--tz-ink);
+  background: var(--tz-selection);
+  border-color: transparent;
+}
+
+.toolzen-client .plugin-store-scroll {
+  padding: 16px;
+}
+
+.toolzen-client .plugin-store-canvas {
+  gap: 24px;
+  max-width: 1080px;
+}
+
+.toolzen-client .plugin-store-section {
+  gap: 8px;
+}
+
+.toolzen-client .plugin-store-section-head {
+  padding: 0;
+}
+
+.toolzen-client .plugin-store-section-heading h2 {
+  font-size: 15px;
+  line-height: 20px;
+}
+
+.toolzen-client .plugin-store-section-count {
+  padding: 0;
+  background: transparent;
+}
+
+.toolzen-client .plugin-store-grid.wide {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0;
+  border-top: 1px solid var(--tz-line);
+}
+
+.toolzen-client .plugin-store-card:is(.horizontal, .plugin-store-featured-card) {
+  min-height: 0;
+  padding: 12px;
+  background: var(--tz-paper);
+  border-color: var(--tz-line);
+  border-radius: var(--tz-radius);
+  box-shadow: none;
+  transform: none;
+  backdrop-filter: none;
+  transition: background-color var(--tz-fast);
+}
+
+.toolzen-client .plugin-store-card.horizontal {
+  padding: 12px 4px;
+  border-width: 0 0 1px;
+  border-radius: 0;
+}
+
+.toolzen-client .plugin-store-card:hover {
+  background: var(--tz-surface);
+  border-color: var(--tz-line);
+  box-shadow: none;
+  transform: none;
+}
+
+.plugin-store-entry-open {
+  min-width: 0;
+  padding: 0;
+  overflow: hidden;
+  color: var(--tz-ink);
+  font: inherit;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+
+.plugin-store-entry-open:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+/* 标题按钮的点击区域覆盖卡片；安装与卸载按钮各自可操作。 */
+.plugin-store-entry-open::after {
+  position: absolute;
+  inset: 0;
+  content: "";
+}
+
+.toolzen-client .plugin-store-card-inner,
+.toolzen-client .plugin-store-card-foot {
+  position: static;
+}
+
+.toolzen-client .plugin-store-card-actions button {
+  position: relative;
+  z-index: 1;
+}
+
+.toolzen-client .plugin-store-card:has(.plugin-store-entry-open:focus-visible) {
+  outline: 2px solid var(--tz-accent);
+  outline-offset: -2px;
+}
+
+.toolzen-client .plugin-store-card-icon {
+  width: 36px;
+  height: 36px;
+  border-radius: var(--tz-radius);
+  box-shadow: none;
+}
+
+.toolzen-client .plugin-store-card-desc {
+  min-height: 0;
+  margin: 0;
+}
+
+.toolzen-client .plugin-store-card.horizontal .plugin-store-card-inner {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr) auto;
+  grid-template-areas: "icon identity actions" "icon description actions" ". tags actions";
+  gap: 4px 12px;
+  align-items: center;
+}
+
+.toolzen-client .plugin-store-card.horizontal .plugin-store-card-head {
+  display: contents;
+}
+
+.toolzen-client .plugin-store-card.horizontal .plugin-store-card-icon {
+  grid-area: icon;
+  align-self: start;
+}
+
+.toolzen-client .plugin-store-card.horizontal .plugin-store-card-heading {
+  grid-area: identity;
+}
+
+.toolzen-client .plugin-store-card.horizontal .plugin-store-card-desc {
+  grid-area: description;
+}
+
+.toolzen-client .plugin-store-card.horizontal .plugin-store-card-tags {
+  grid-area: tags;
+}
+
+.toolzen-client .plugin-store-card.horizontal .plugin-store-card-foot {
+  grid-area: actions;
+  flex-direction: column-reverse;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 4px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+}
+
+.toolzen-client .plugin-store-card.horizontal .plugin-store-card-meta {
+  flex: 0 0 auto;
+}
+
+.toolzen-client .plugin-store-card-tags {
+  margin: 0;
+}
+
+.toolzen-client :is(.plugin-store-card-tags em, .plugin-store-badge, .plugin-store-official-hint) {
+  color: var(--tz-muted);
+  background: var(--tz-rail);
+  border-color: var(--tz-line);
+  border-radius: 4px;
+  box-shadow: none;
+}
+
+.toolzen-client .plugin-store-featured-carousel {
+  gap: 8px;
+  padding: 0;
+  scroll-padding-inline: 0;
+}
+
+.toolzen-client .plugin-store-card.plugin-store-featured-card {
+  flex-basis: min(288px, 80%);
+  background: var(--tz-surface);
+  border-color: transparent;
+}
+
+.toolzen-client .plugin-store-card.plugin-store-featured-card:hover {
+  background: var(--tz-hover);
+}
+
+.toolzen-client .plugin-store-featured-card .plugin-store-card-inner {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: "identity identity" "description actions";
+  gap: 8px;
+  align-items: center;
+}
+
+.toolzen-client .plugin-store-featured-card .plugin-store-card-head {
+  grid-area: identity;
+  margin: 0;
+}
+
+.toolzen-client .plugin-store-featured-card .plugin-store-card-desc {
+  grid-area: description;
+  min-height: 0;
+  margin: 0;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.toolzen-client .plugin-store-featured-card .plugin-store-card-foot {
+  grid-area: actions;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.toolzen-client :is(.plugin-store-primary, .plugin-store-secondary, .plugin-store-ghost) {
+  min-height: 28px;
+  border-radius: 8px;
+  box-shadow: none;
+  transform: none;
+}
+
+.toolzen-client .plugin-store-primary {
+  color: var(--tz-on-accent);
+  border-color: var(--tz-accent);
+}
+
+.toolzen-client .plugin-store-page .plugin-store-badge.installed {
+  color: var(--tz-text);
+  background: var(--tz-selection);
+}
+
+.toolzen-client .plugin-store-card .plugin-store-official-hint {
+  padding: 0;
+  background: transparent;
+  border: 0;
+}
+
+.toolzen-client .plugin-store-detail-shell {
+  backdrop-filter: none;
+}
+
+.toolzen-client :is(.plugin-store-empty, .plugin-store-detail-summary, .plugin-store-detail-panel, .plugin-store-stat) {
+  border-radius: var(--tz-radius);
+  box-shadow: none;
+  backdrop-filter: none;
+}
+
+.toolzen-client .plugin-store-drawer-enter-active,
+.toolzen-client .plugin-store-drawer-leave-active {
+  transition: opacity var(--tz-fast);
+}
+
+.toolzen-client .plugin-store-drawer-enter-from,
+.toolzen-client .plugin-store-drawer-leave-to {
+  transform: none;
+}
+
+.toolzen-client .personal-center-page.settings-modal {
+  border-color: var(--tz-edge);
+  box-shadow: none;
+}
+
+.toolzen-client .personal-center-page .settings-center-main {
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+.toolzen-client .personal-center-page .personal-center-header {
+  min-height: 60px;
+  padding: 8px 16px;
+  backdrop-filter: none;
+}
+
+.toolzen-client .personal-center-page .personal-center-header strong {
+  font-size: 16px;
+  line-height: 24px;
+}
+
+.toolzen-client .personal-center-page .personal-center-header strong::before {
+  content: none;
+}
+
+.toolzen-client .personal-center-page.settings-modal .personal-center-close {
+  border-radius: var(--tz-radius);
+  transform: none;
+}
+
+.toolzen-client .personal-center-page :is(.settings-content-scroll, .settings-account-view > .account-panel, .settings-account-view > .settings-auth) {
+  width: 100%;
+  max-width: 840px;
+  margin-inline: auto;
+  padding: 16px;
+}
+
+.toolzen-client .personal-center-page :is(.settings-card, .settings-auth-card, .account-fields, .account-hero) {
+  border-radius: var(--tz-radius);
+  box-shadow: none;
+  backdrop-filter: none;
+}
+
+.toolzen-client .personal-center-page .settings-preferences-view .settings-card {
+  padding: 12px 0;
+  border-width: 0 0 1px;
+  border-radius: 0;
+}
+
+.toolzen-client .personal-center-page .settings-preferences-view .settings-card-title {
+  margin: 0 0 4px;
+  color: var(--tz-ink);
+  font-size: 14px;
+}
+
+.toolzen-client .personal-center-page :is(.settings-card-title, .account-section-header h3) svg {
+  color: var(--tz-muted);
+}
+
+.toolzen-client .personal-center-page .settings-preferences-view .settings-row {
+  min-height: 40px;
+  padding-block: 4px;
+}
+
+.toolzen-client .personal-center-page .settings-row-label {
+  font-size: 13px;
+}
+
+.toolzen-client .personal-center-page .settings-danger-card {
+  background: transparent;
+}
+
+.toolzen-client .personal-center-page .settings-content-footer {
+  min-height: 52px;
+  padding: 8px 16px;
+  backdrop-filter: none;
+}
+
+.toolzen-client .personal-center-page.settings-modal .settings-save-primary {
+  color: var(--tz-on-accent);
+  font-size: 12px;
+  border-radius: var(--tz-radius);
+  box-shadow: none;
+}
+
+.toolzen-client .personal-center-page.settings-modal :is(.settings-reset-button, .settings-shortcut-chip, .settings-inline-actions button, .auth-code-button, .account-logout-button, .account-field-input) {
+  border-radius: var(--tz-radius);
+  box-shadow: none;
+}
+
+.toolzen-client .personal-center-page.settings-modal :is(.account-save-button, .account-section-actions button),
+.toolzen-client .personal-center-page.settings-modal :is(.account-save-button, .account-section-actions button):hover:not(:disabled) {
+  color: var(--tz-on-accent);
+  border-radius: var(--tz-radius);
+  box-shadow: none;
+}
+
+.toolzen-client .personal-center-page.settings-modal :is(.settings-auth-card input, .settings-inline-select, .settings-inline-number),
+.toolzen-client .personal-center-page.settings-modal .auth-switch button,
+.toolzen-client .personal-center-page .auth-switch {
+  border-radius: var(--tz-radius);
+  box-shadow: none;
+}
+
+.toolzen-client .personal-center-page .settings-shortcut-chip kbd {
+  color: var(--tz-ink);
+  font: 12px/20px var(--tz-mono);
+}
+
+.toolzen-client .personal-center-page.settings-modal :is(.account-hero-avatar, .avatar-circle-button) {
+  color: var(--tz-ink);
+  background: var(--tz-rail) !important;
+  border-color: var(--tz-line) !important;
+  box-shadow: none !important;
+  transform: none;
+}
+
+.toolzen-client .personal-center-page .avatar-monogram-glyph {
+  color: var(--tz-text);
+}
+
+/* 插件窗口的外框与标题栏共用配色；三方插件仍控制自己的内容。 */
+.app-shell.toolzen-client {
+  --plugin-glass: var(--tz-paper);
+  --plugin-glass-strong: var(--tz-surface);
+  --plugin-editor: var(--tz-surface);
+  --plugin-control: var(--tz-rail);
+  --plugin-control-hover: var(--tz-hover);
+  --plugin-text: var(--tz-ink);
+  --plugin-muted: var(--tz-muted);
+  --plugin-faint: var(--tz-muted);
+  --plugin-line: var(--tz-line);
+  --plugin-line-strong: var(--tz-edge);
+  --plugin-primary: var(--tz-accent);
+  --plugin-primary-hover: var(--tz-accent-hover);
+  --plugin-primary-text: var(--tz-on-accent);
+  --plugin-shadow: none;
+  --plugin-inner-shadow: none;
+}
+
+.app-shell.toolzen-client.plugin-window-shell {
+  --plugin-window-titlebar-height: 44px;
+  --plugin-window-titlebar-bg: var(--tz-paper);
+  --plugin-window-titlebar-edge: var(--tz-line);
+  --plugin-window-title: var(--tz-ink);
+  color: var(--tz-ink);
+  background: var(--tz-paper);
+}
+
+.toolzen-client.plugin-window-shell .plugin-window-titlebar {
+  box-shadow: none;
+  backdrop-filter: none;
+}
+
+.toolzen-client .workspace.plugin-active,
+.toolzen-client .workspace.plugin-active > .plugin-frame-loading,
+.toolzen-client .workspace.plugin-active > .plugin-page,
+.toolzen-client.plugin-window-shell > .plugin-window-content {
+  background: var(--tz-paper);
+}
+
+.toolzen-client .workspace.plugin-active > .plugin-frame-bar {
+  height: 44px;
+  padding-inline: 16px;
+  background: var(--tz-paper);
+  border-bottom: 1px solid var(--tz-line);
+}
+
+.toolzen-client .plugin-frame-bar .plugin-tool-return {
+  border-radius: var(--tz-radius);
+  box-shadow: none;
+}
+
+.toolzen-client .workspace.plugin-active .plugin-frame-loading-body {
+  box-shadow: none;
+  backdrop-filter: none;
+}
+
+@media (max-width: 600px) {
+  .toolzen-client .plugin-store-page,
+  .toolzen-client .personal-center-page .settings-center-layout {
+    grid-template-columns: 124px minmax(0, 1fr);
+  }
+
+  .toolzen-client .plugin-store-header {
+    gap: 8px;
+    padding-inline: 12px;
+  }
+
+  .plugin-store-header h1 {
+    font-size: 14px;
+  }
+
+  .toolzen-client .plugin-store-toolbar,
+  .toolzen-client .plugin-store-scroll {
+    padding-inline: 12px;
+  }
+}
+
+.toolzen-client .plugin-store-sidebar .plugin-store-back-home {
+  justify-content: flex-start;
+  width: 100%;
+  margin: auto 0 0;
+}
+
+.toolzen-client .plugin-store-back-home span {
+  display: inline;
+}

@@ -2,6 +2,7 @@
 import { ref } from 'vue'
 import {
   Keyboard,
+  Power,
   Link2,
   Cloud,
   Save,
@@ -117,7 +118,7 @@ function cancelOpacity(): void {
 
       <section class="settings-card settings-section">
         <h2 class="settings-card-title">
-          <Settings2 :size="18" /><span>偏好设置</span>
+          <Keyboard :size="16" :stroke-width="1.75" /><span>启动器</span>
           <button
             type="button"
             class="settings-reset-button"
@@ -137,28 +138,33 @@ function cancelOpacity(): void {
             @click="emit('start-shortcut-recording')"
           >
             <Keyboard :size="15" />
-            <span>{{ isRecordingShortcut ? '请按下组合键...' : shortcutLabel }}</span>
+            <kbd v-if="!isRecordingShortcut">{{ shortcutLabel }}</kbd>
+            <span v-else>请按下组合键…</span>
           </button>
         </div>
 
         <div class="settings-row-divider" aria-hidden="true"></div>
 
         <label class="settings-row">
+          <span class="settings-row-label">启动项排列</span>
+          <select v-model="settings.launcherLayout" class="settings-inline-select" data-testid="launcher-layout-select">
+            <option value="grid">图标网格</option>
+            <option value="list">列表</option>
+          </select>
+        </label>
+
+      </section>
+
+      <section class="settings-card settings-section">
+        <h2 class="settings-card-title">
+          <Settings2 :size="16" :stroke-width="1.75" /><span>外观与窗口</span>
+        </h2>
+        <label class="settings-row">
           <span class="settings-row-label">主题模式</span>
           <select v-model="settings.theme" class="settings-inline-select">
             <option value="light">浅色</option>
             <option value="dark">深色</option>
             <option value="system">跟随系统</option>
-          </select>
-        </label>
-
-        <div class="settings-row-divider" aria-hidden="true"></div>
-
-        <label class="settings-row">
-          <span class="settings-row-label">应用列表样式</span>
-          <select v-model="settings.launcherLayout" class="settings-inline-select" data-testid="launcher-layout-select">
-            <option value="grid">图标网格</option>
-            <option value="list">列表</option>
           </select>
         </label>
 
@@ -207,7 +213,7 @@ function cancelOpacity(): void {
         <div class="settings-row-divider" aria-hidden="true"></div>
 
         <label class="settings-row" title="窗口隐藏超过该秒数后，下次唤出时恢复初始搜索状态；0 表示隐藏后立即重置">
-          <span class="settings-row-label">隐藏重置(秒)</span>
+          <span class="settings-row-label">隐藏后重置（秒）</span>
           <input
             v-model.number="settings.sessionResetSeconds"
             class="settings-inline-number"
@@ -218,8 +224,12 @@ function cancelOpacity(): void {
           />
         </label>
 
-        <div class="settings-row-divider" aria-hidden="true"></div>
+      </section>
 
+      <section class="settings-card settings-section">
+        <h2 class="settings-card-title">
+          <Power :size="16" :stroke-width="1.75" /><span>系统与桌面</span>
+        </h2>
         <label class="settings-row settings-toggle-row" title="开启后写入系统启动项，下次开机自动运行 ToolZen（打包版最可靠）">
           <span class="settings-row-label">开机自启</span>
           <input v-model="settings.autoLaunch" type="checkbox" />

@@ -148,7 +148,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <main class="app-shell plugin-window-shell" :class="[themeClass, titleBarClass, { 'is-maximized': isMaximized }]">
+  <main class="app-shell toolzen-client plugin-window-shell" :class="[themeClass, titleBarClass, { 'is-maximized': isMaximized }]">
     <StatusToast :message="statusMessage" />
     <header
       class="plugin-window-titlebar"

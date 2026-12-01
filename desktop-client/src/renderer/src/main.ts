@@ -6,6 +6,7 @@ import PluginWindowApp from './PluginWindowApp.vue'
 import { ensureBrowserMock } from './browserMock'
 import { installScreenEyeDropper } from './utils/screenEyeDropper'
 import './style.css'
+import './styles/workbench.css'
 
 ensureBrowserMock()
 installScreenEyeDropper()

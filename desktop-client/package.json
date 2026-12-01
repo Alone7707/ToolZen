@@ -69,6 +69,7 @@
       "build/icon.ico",
       "build/icon.icns",
       "build/float-ball-icon.png",
+      "build/tray-icon.png",
       "!node_modules/**"
     ],
     "beforePack": "./build/stage-native-deps.mjs",
@@ -86,6 +87,9 @@
     },
     "mac": {
       "icon": "build/icon.icns",
+      "extendInfo": {
+        "LSUIElement": true
+      },
       "target": [
         "dmg"
       ],

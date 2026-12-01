@@ -331,7 +331,7 @@ onUnmounted(() => {
 
 <template>
   <main
-    class="app-shell plugin-window-shell developer-window-shell"
+    class="app-shell toolzen-client plugin-window-shell developer-window-shell"
     :class="[themeClass, titleBarClass, { 'is-maximized': isMaximized, 'is-drop-active': isDropActive }]"
     @dragenter="handleDragEnter"
     @dragover="handleDragOver"

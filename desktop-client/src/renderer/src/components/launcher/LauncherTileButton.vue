@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { AppWindow, CornerDownLeft, Globe, History, Puzzle } from 'lucide-vue-next'
 import type { LauncherLayout, LauncherTile, SearchResult } from '../../types/ui'
-import { getLauncherIcon, getLauncherTone } from '../../utils/launcher'
+import { getLauncherTone } from '../../utils/launcher'
 import { handlePluginIconError } from '../../utils/pluginIcon'
 
 const props = defineProps<{
@@ -9,6 +10,8 @@ const props = defineProps<{
   result?: SearchResult
   index?: number
   selected?: boolean
+  /** 折叠后被裁掉的卡片仍参与布局，但不接受焦点或点击。 */
+  inert?: boolean
   variant?: 'launcher' | 'result'
   layout?: LauncherLayout
   /** 是否参与拖拽排序；只有已固定网格会传，最近使用与搜索结果不传。 */
@@ -30,8 +33,8 @@ const title = computed(() => props.tile?.title || props.result?.title || '')
 const iconUrl = computed(() => props.tile?.iconUrl || props.result?.icon)
 const itemKey = computed(() => props.tile?.itemKey || props.result?.itemKey || '')
 const tone = computed(() => props.tile?.tone || getLauncherTone(props.index || 0))
-const letterIcon = computed(() => props.tile?.icon || getLauncherIcon(title.value))
-// 磁贴字符图标：优先用启动项解析出的插件图标（{} / 🎨 等），回退标题首字符。
+const itemType = computed(() => props.tile?.itemType || props.result?.itemType)
+// 启动项来源，决定未提供原图时展示哪种图标。
 // 图标加载失败时要拿它去商店补真 logo，所以这里得知道归属哪个插件。
 // 先读显式字段，再退回 itemKey（'plugin:<code>' / 'plugin:<code>#<feature>'）——
 // 搜索结果那条路构造时只写了 itemKey，没有 pluginCode。
@@ -75,6 +78,9 @@ const tooltip = computed(() => {
         'tile-drop-after': dropEdge === 'after'
       }
     ]"
+    type="button"
+    :inert="inert"
+    :aria-current="selected ? 'true' : undefined"
     :draggable="sortable ? 'true' : undefined"
     :title="tooltip"
     @click="emit('click')"
@@ -87,8 +93,16 @@ const tooltip = computed(() => {
          只退到字符图标是不够的——用户想看的是插件 logo，而它在商店里一直好好的。 -->
     <img v-if="iconUrl" class="tile-image" :src="iconUrl" alt="" draggable="false" decoding="async"
       @error="handlePluginIconError($event, pluginCode, title, tone)" />
-    <span v-else class="tile-icon" :class="tone">{{ letterIcon }}</span>
+    <span v-else class="tile-icon" aria-hidden="true">
+      <AppWindow v-if="itemType === 'app'" :size="18" :stroke-width="1.75" />
+      <Puzzle v-else-if="itemType === 'plugin'" :size="18" :stroke-width="1.75" />
+      <Globe v-else-if="itemType === 'web'" :size="18" :stroke-width="1.75" />
+      <History v-else :size="18" :stroke-width="1.75" />
+    </span>
     <strong>{{ title }}</strong>
     <span v-if="listDetail" class="tile-list-detail">{{ listDetail }}</span>
+    <kbd v-if="selected" class="launcher-enter-hint" aria-label="回车打开">
+      <CornerDownLeft :size="12" :stroke-width="1.75" aria-hidden="true" />
+    </kbd>
   </button>
 </template>

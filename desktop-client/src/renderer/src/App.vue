@@ -1,9 +1,8 @@
 <script setup lang='ts'>
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import type { Ref } from 'vue'
-import { ArrowLeft, Code2, ExternalLink, HeartHandshake, LoaderCircle, MessageSquare, Search, Settings as SettingsIcon, Store, UserRound, X } from 'lucide-vue-next'
+import { ArrowLeft, Code2, ExternalLink, HeartHandshake, FileText, LoaderCircle, MessageSquare, Search, Settings as SettingsIcon, Store, UserRound, X } from 'lucide-vue-next'
 import StatusToast from './components/common/StatusToast.vue'
-import AvatarCircleButton from './components/common/AvatarCircleButton.vue'
 import AvatarCropDialog from './components/common/AvatarCropDialog.vue'
 import AppUpdateProgressDialog from './components/common/AppUpdateProgressDialog.vue'
 import ContextMenuPanel from './components/common/ContextMenuPanel.vue'
@@ -140,8 +139,8 @@ const currentUser = ref<UserProfile | null>(null)
 // 当前登录用户。
 const activeView = ref<ViewKey>('search')
 // 当前工作区视图。
-const selectedLauncherIndex = ref(-1)
-// 键盘预选中的启动项索引（主页或搜索结果）。
+const manualLauncherSelectionId = ref('')
+// 方向键选中的启动项；为空时跟随当前列表的第一项。
 const personalCenterOpen = ref(isAccountWindow)
 // 个人中心全屏页面是否打开（独立窗口形态下它就是这个窗口的全部内容，恒为打开）。
 const personalCenterView = ref<PersonalCenterView>(isAccountWindow ? readInitialPersonalCenterView() : 'account')
@@ -420,8 +419,22 @@ const { handlers: personalCenterHeaderDrag, dragging: isPersonalCenterHeaderDrag
 // 换成 -webkit-app-region: drag 的话按下就被系统当成拖原生标题栏，DOM 侧收不到 dblclick。
 const { handlers: accountWindowTitlebarDrag, dragging: isAccountWindowTitlebarDragging } = useWindowDragSurface(() => isAccountWindow)
 // 个人中心独立窗口标题栏拖动事件与状态。
+const localApplicationsByKey = computed(() => new Map(applications.value.map((item) => [getApplicationItemKey(item), item] as const)))
+// 本机应用按启动项键建立的索引。
+const visibleSearchHistory = computed(() => {
+  const applicationPaths = new Set(applications.value.map((item) => item.path.trim().toLowerCase()))
+  // 搜索历史的应用描述存的是启动入口路径。
+  return searchHistory.value.filter((item) => item.resultType !== '应用' || applicationPaths.has(item.description.trim().toLowerCase()))
+})
+// 搜索中可展示的历史记录。
 const recentLauncherTiles = computed<LauncherTile[]>(() => buildRecentLauncherTiles())
 // 最近使用启动项。
+const visiblePinnedLaunchers = computed(() => pinnedLaunchers.value.flatMap((item, sourceIndex) => {
+  const launcher = resolveLocalLauncher(item)
+  // 使用本机入口补全后的固定项。
+  return launcher ? [{ launcher, sourceIndex }] : []
+}).slice(0, 18))
+// 可展示的固定项及它们在完整列表里的位置。
 const pinnedLauncherTiles = computed<LauncherTile[]>(() => buildPinnedLauncherTiles())
 // 固定启动项。
 const showPinnedSection = computed(() => Boolean(currentUser.value && pinnedLauncherTiles.value.length > 0))
@@ -629,17 +642,39 @@ function resolveLauncherTileVisual(item: { itemType: string; itemKey: string; ti
 }
 
 /**
+ * 将应用记录匹配到当前设备的启动入口，保留其他类型的启动项。
+ */
+function resolveLocalLauncher<T extends RecentLauncher | PinnedLauncher>(item: T): T | undefined {
+  if (item.itemType !== 'app') return item
+  const application = localApplicationsByKey.value.get(item.itemKey)
+  // 与记录对应的本机应用。
+  if (!application) return undefined
+  return {
+    ...item,
+    title: application.name,
+    description: application.path,
+    icon: application.icon || item.icon,
+    applicationPath: application.path,
+    targetPath: application.targetPath,
+    applicationLaunchCommand: application.launchCommand,
+    applicationLaunchArgs: application.launchArgs
+  }
+}
+
+/**
  * 构建最近使用启动项磁贴。
  */
 function buildRecentLauncherTiles(): LauncherTile[] {
-  return recentLaunchers.value.map((item, index) => ({ id: 'recent-tile-' + item.id, itemKey: item.itemKey, itemType: item.itemType, title: item.title, detail: item.description, description: item.description, ...resolveLauncherTileVisual(item, index), applicationPath: item.applicationPath, targetPath: item.targetPath, applicationLaunchCommand: item.applicationLaunchCommand, applicationLaunchArgs: item.applicationLaunchArgs, action: () => runRecentLauncher(item) }))
+  const launchers = recentLaunchers.value.map(resolveLocalLauncher).filter((item) => item !== undefined)
+  // 能在本机使用的最近启动项。
+  return launchers.map((item, index) => ({ id: 'recent-tile-' + item.id, itemKey: item.itemKey, itemType: item.itemType, title: item.title, detail: item.description, description: item.description, ...resolveLauncherTileVisual(item, index), applicationPath: item.applicationPath, targetPath: item.targetPath, applicationLaunchCommand: item.applicationLaunchCommand, applicationLaunchArgs: item.applicationLaunchArgs, action: () => runRecentLauncher(item) }))
 }
 
 /**
  * 构建固定启动项。
  */
 function buildPinnedLauncherTiles(): LauncherTile[] {
-  return pinnedLaunchers.value.slice(0, 18).map((item, index) => ({ id: 'pin-tile-' + item.id, itemKey: item.itemKey, itemType: item.itemType, title: item.title, detail: item.description, description: item.description, ...resolveLauncherTileVisual(item, index), keyword: item.keyword, applicationPath: item.applicationPath, targetPath: item.targetPath, applicationLaunchCommand: item.applicationLaunchCommand, applicationLaunchArgs: item.applicationLaunchArgs, action: () => runPinnedLauncher(item) }))
+  return visiblePinnedLaunchers.value.map(({ launcher: item }, index) => ({ id: 'pin-tile-' + item.id, itemKey: item.itemKey, itemType: item.itemType, title: item.title, detail: item.description, description: item.description, ...resolveLauncherTileVisual(item, index), keyword: item.keyword, applicationPath: item.applicationPath, targetPath: item.targetPath, applicationLaunchCommand: item.applicationLaunchCommand, applicationLaunchArgs: item.applicationLaunchArgs, action: () => runPinnedLauncher(item) }))
 }
 
 /**
@@ -655,10 +690,15 @@ function reorderPinnedLaunchers(payload: { fromIndex: number; toIndex: number })
   // 拖拽卡片的原下标。
   const toIndex = payload.toIndex
   // 目标下标（按卡片离场后的位置算）。
-  if (fromIndex === toIndex || fromIndex < 0 || toIndex < 0 || fromIndex >= previous.length || toIndex >= previous.length) return
+  const visibleSlots = visiblePinnedLaunchers.value.map(({ sourceIndex }) => sourceIndex)
+  // 可拖动卡片在完整记录列表里的位置。
+  if (fromIndex === toIndex || fromIndex < 0 || toIndex < 0 || fromIndex >= visibleSlots.length || toIndex >= visibleSlots.length) return
+  const reorderedSlots = [...visibleSlots]
+  // 拖拽后的可见记录次序。
+  reorderedSlots.splice(toIndex, 0, reorderedSlots.splice(fromIndex, 1)[0])
   const next = [...previous]
-  // 重排后的记录。
-  next.splice(toIndex, 0, next.splice(fromIndex, 1)[0])
+  // 将可见记录放回原有槽位，隐藏记录留在原位。
+  visibleSlots.forEach((slot, index) => { next[slot] = previous[reorderedSlots[index]] })
   pinnedLaunchers.value = next
   void persistPinnedLauncherOrder(previous, next)
 }
@@ -764,27 +804,34 @@ function resolveExpandedRowLimit(gridElement: HTMLElement, rowHeight: number, ro
 }
 
 /**
+ * 读取 CSS 排布实际使用的列数，供网格裁剪和键盘导航共用。
+ */
+function getLauncherGridColumnCount(styles: CSSStyleDeclaration): number {
+  return Math.max(1, styles.gridTemplateColumns.trim().split(/\s+/).filter(Boolean).length)
+}
+
+/**
  * 读取网格收起/展开高度（不改写当前 max-height，避免打断过渡）。
  * 收起高度与展开高度都按整行算，行数由 resolveLauncherRowCounts 按当前排布给出
  * （图标网格 1 行 / 3 行，列表 5 行 / 10 行）。
  * 展开高度还要再受主窗口高度上限允许的行数约束，避免最后一行被窗口裁剪从标签中间切断；
  * 超出部分交给网格自身滚动。
  */
-function measureLauncherGridHeights(gridElement: HTMLElement): { collapsed: number; expanded: number; scrollable: boolean } {
+function measureLauncherGridHeights(gridElement: HTMLElement): { collapsed: number; expanded: number; collapsedCount: number; scrollable: boolean } {
   const firstTile = gridElement.querySelector<HTMLElement>('.launcher-tile')
   // 第一项图标。
   const styles = window.getComputedStyle(gridElement)
   // 网格样式。
   const collapsedFallback = Number.parseFloat(styles.maxHeight) || collapsedLauncherRowFallback
   // 收起高度回退值。
-  if (!firstTile) return { collapsed: collapsedFallback, expanded: collapsedFallback, scrollable: false }
+  if (!firstTile) return { collapsed: collapsedFallback, expanded: collapsedFallback, collapsedCount: 0, scrollable: false }
   const rowHeight = Math.ceil(firstTile.getBoundingClientRect().height)
   // 单行高度。
   const rowGap = Number.parseFloat(styles.rowGap) || 0
   // 行间距。
   // 完整高度按「行数 × 行高」算：网格是等宽等高的固定列，行数可由列数与项目数推出，
   // 不必再离屏克隆整个网格（克隆会重建所有 <img>，每次测量都要走一遍布局）。
-  const columnCount = Math.max(1, styles.gridTemplateColumns.split(' ').filter((column) => column.trim().length > 0).length)
+  const columnCount = getLauncherGridColumnCount(styles)
   // 网格列数（computed 值已解析为具体像素列表）。
   const rowCount = Math.max(1, Math.ceil(gridElement.children.length / columnCount))
   // 内容实际占用行数。
@@ -798,6 +845,8 @@ function measureLauncherGridHeights(gridElement: HTMLElement): { collapsed: numb
   // 会在下面空出 3 行的白，收起态反而比内容还高。
   const collapsed = wholeRowsHeight(Math.min(rowCounts.collapsedRows, rowCount))
   // 收起高度。
+  const collapsedCount = Math.min(gridElement.children.length, rowCounts.collapsedRows * columnCount)
+  // 与收起高度对应的可交互图标数。
   const rowLimit = resolveExpandedRowLimit(gridElement, rowHeight, rowGap)
   // 受窗口高度上限约束后的行数上限。
   const maxExpanded = wholeRowsHeight(rowLimit)
@@ -805,7 +854,7 @@ function measureLauncherGridHeights(gridElement: HTMLElement): { collapsed: numb
   const expanded = Math.min(Math.max(collapsed, fullHeight), Math.max(collapsed, maxExpanded))
   // 实际展开高度。收起行数可能比窗口能放下的行数还多（矮屏 + 列表排布），
   // 那时展开高度取收起高度，展开按钮由 hasOverflow 自己判掉。
-  return { collapsed: Math.max(1, collapsed), expanded, scrollable: fullHeight > Math.max(collapsed, maxExpanded) + 1 }
+  return { collapsed: Math.max(1, collapsed), expanded, collapsedCount, scrollable: fullHeight > Math.max(collapsed, maxExpanded) + 1 }
 }
 
 /**
@@ -879,7 +928,7 @@ function startLauncherGridMotion(gridElement: HTMLElement, fromHeight: number, t
  * 返回 null 表示网格当前不可见（如个人中心/商店页把主页 display:none），
  * 此时测量到的高度全是 0，写入会把网格压成 1px。
  */
-function resolveLauncherGridState(gridElement: HTMLElement, expanded: boolean): { height: number; hasOverflow: boolean; scrollable: boolean } | null {
+function resolveLauncherGridState(gridElement: HTMLElement, expanded: boolean): { height: number; hasOverflow: boolean; collapsedCount: number; scrollable: boolean } | null {
   if (gridElement.getBoundingClientRect().width < 1) return null
   const heights = measureLauncherGridHeights(gridElement)
   // 收起/展开高度。
@@ -887,7 +936,7 @@ function resolveLauncherGridState(gridElement: HTMLElement, expanded: boolean): 
   // 是否超过一行。
   const shouldExpand = expanded && hasOverflow
   // 是否真的需要展开。
-  return { height: shouldExpand ? heights.expanded : heights.collapsed, hasOverflow, scrollable: shouldExpand && heights.scrollable }
+  return { height: shouldExpand ? heights.expanded : heights.collapsed, hasOverflow, collapsedCount: heights.collapsedCount, scrollable: shouldExpand && heights.scrollable }
 }
 
 /**
@@ -896,11 +945,14 @@ function resolveLauncherGridState(gridElement: HTMLElement, expanded: boolean): 
  * 否则会连带播一段没人等待的动画；animate=true 播放一次过渡，
  * 窗口高度由调用方在同一帧按终点一次调到位。
  */
-function syncLauncherGridHeight(gridElement: HTMLElement | null, expanded: boolean, animate = false): boolean | null {
+function syncLauncherGridHeight(section: LauncherGridSection, animate = false): boolean | null {
+  const gridElement = section.element.value
+  // 需要同步窗口高度的网格。
   if (!gridElement) return null
-  const state = resolveLauncherGridState(gridElement, expanded)
+  const state = resolveLauncherGridState(gridElement, section.expanded.value)
   // 目标高度与滚动状态。
   if (!state) return null
+  section.collapsedCount.value = state.collapsedCount
   if (!animate && isLauncherGridAnimating(gridElement)) return state.hasOverflow
   // 过渡中的被动同步只汇报溢出状态，不打断正在播放的动画。
   const fromHeight = Math.max(1, Math.round(gridElement.getBoundingClientRect().height) || state.height)
@@ -931,14 +983,16 @@ interface LauncherGridSection {
   expanded: Ref<boolean>
   /** 是否超过一行（决定展开按钮是否可用）。 */
   hasOverflow: Ref<boolean>
+  /** 收起时可交互的图标数。 */
+  collapsedCount: Ref<number>
   /** 下一次展开状态变化是否跳过动画，由会话重置等非交互场景置位。 */
   skipNextAnimation: boolean
 }
 
 /** 最近使用网格。 */
-const recentGridSection: LauncherGridSection = { element: recentGridElement, expanded: isRecentExpanded, hasOverflow: hasRecentOverflow, skipNextAnimation: false }
+const recentGridSection: LauncherGridSection = { element: recentGridElement, expanded: isRecentExpanded, hasOverflow: hasRecentOverflow, collapsedCount: ref(0), skipNextAnimation: false }
 /** 已固定网格。 */
-const pinnedGridSection: LauncherGridSection = { element: pinnedGridElement, expanded: isPinnedExpanded, hasOverflow: hasPinnedOverflow, skipNextAnimation: false }
+const pinnedGridSection: LauncherGridSection = { element: pinnedGridElement, expanded: isPinnedExpanded, hasOverflow: hasPinnedOverflow, collapsedCount: ref(0), skipNextAnimation: false }
 /** 全部需要跟随内容/窗口变化同步高度的网格。 */
 const launcherGridSections: LauncherGridSection[] = [recentGridSection, pinnedGridSection]
 
@@ -949,7 +1003,7 @@ function updateLauncherOverflow(section: LauncherGridSection): void {
   const grid = section.element.value
   // 目标网格。
   if (isLauncherGridAnimating(grid)) return
-  const hasOverflow = syncLauncherGridHeight(grid, section.expanded.value, false)
+  const hasOverflow = syncLauncherGridHeight(section)
   // 是否超过一行（null 表示网格不可见，保持现状）。
   if (hasOverflow === null) return
   section.hasOverflow.value = hasOverflow
@@ -1390,122 +1444,77 @@ type LauncherNavItem = {
   id: string
   activate: () => Promise<void> | void
 }
-// 键盘可导航的启动项。
+// 键盘可以执行的启动项。
+
+type LauncherNavGroup = {
+  items: LauncherNavItem[]
+  getGrid: () => HTMLElement | null
+}
+// 同一个网格中的启动项，换区时从新的一行开始计算。
+
+const recentNavigableCount = computed(() => isRecentExpanded.value ? recentLauncherTiles.value.length : recentGridSection.collapsedCount.value)
+// 最近使用区允许操作的图标数。
+const pinnedNavigableCount = computed(() => isPinnedExpanded.value ? pinnedLauncherTiles.value.length : pinnedGridSection.collapsedCount.value)
+// 固定区允许操作的图标数。
 
 /**
  * 当前是否处于可键盘导航的主搜索页。
  */
 function canNavigateLaunchers(): boolean {
-  return !personalCenterOpen.value && !pluginStoreOpen.value && isSearchView()
+  return !isAccountWindow && !personalCenterOpen.value && !pluginStoreOpen.value && isSearchView()
 }
 
-/**
- * 获取当前页面可导航启动项（主页最近/固定，或搜索结果）。
- */
-function getNavigableLauncherItems(): LauncherNavItem[] {
+const navigableLauncherGroups = computed<LauncherNavGroup[]>(() => {
   if (!canNavigateLaunchers()) return []
   if (shouldShowSearchResults.value) {
-    return searchResults.value.map((result) => ({
-      id: result.id,
-      activate: () => runSearchResult(result)
-    }))
+    return [{
+      items: searchResults.value.map((result) => ({ id: result.id, activate: () => runSearchResult(result) })),
+      getGrid: () => document.querySelector<HTMLElement>('.search-results-panel .icon-result-grid')
+    }]
   }
   return [
-    ...recentLauncherTiles.value.map((tile) => ({
-      id: tile.id,
-      activate: () => runLauncherTile(tile)
-    })),
-    ...pinnedLauncherTiles.value.map((tile) => ({
-      id: tile.id,
-      activate: () => runLauncherTile(tile)
-    }))
+    {
+      items: recentLauncherTiles.value.slice(0, recentNavigableCount.value).map((tile) => ({ id: tile.id, activate: () => runLauncherTile(tile) })),
+      getGrid: () => recentGridElement.value
+    },
+    {
+      items: showPinnedSection.value
+        ? pinnedLauncherTiles.value.slice(0, pinnedNavigableCount.value).map((tile) => ({ id: tile.id, activate: () => runLauncherTile(tile) }))
+        : [],
+      getGrid: () => pinnedGridElement.value
+    }
   ]
-}
+})
+// 各区的实际导航范围；展开时允许滚动到后续行。
+
+const navigableLauncherItems = computed(() => navigableLauncherGroups.value.flatMap((group) => group.items))
+// 当前可执行的启动项，供回车和预选状态同步使用。
+const selectedLauncher = computed(() => {
+  const items = navigableLauncherItems.value
+  // 按当前显示顺序排列的可导航项。
+  return items.find((item) => item.id === manualLauncherSelectionId.value) ?? items[0]
+})
+// 优先使用有效的手动选择，否则实时跟随首项。
+const selectedLauncherId = computed(() => selectedLauncher.value?.id ?? '')
+// 与回车动作对应的框选标识。
 
 /**
- * 获取当前导航列表对应的 DOM 卡片节点。
+ * 按各区实际列数分行，避免固定区被拼进最近使用的最后一行。
  */
-function getNavigableLauncherTileElements(): HTMLElement[] {
-  if (shouldShowSearchResults.value) {
-    return Array.from(document.querySelectorAll<HTMLElement>('.search-results-panel .icon-result-tile'))
+function getLauncherNavigationRows(): LauncherNavItem[][] {
+  const rows: LauncherNavItem[][] = []
+  // 从上到下排列的可导航行。
+  for (const group of navigableLauncherGroups.value) {
+    if (group.items.length === 0) continue
+    const grid = group.getGrid()
+    // 当前区对应的网格。
+    const columns = grid ? getLauncherGridColumnCount(window.getComputedStyle(grid)) : 1
+    // 当前排布下每行容纳的启动项数。
+    for (let index = 0; index < group.items.length; index += columns) {
+      rows.push(group.items.slice(index, index + columns))
+    }
   }
-  return Array.from(document.querySelectorAll<HTMLElement>('.launcher-board .launcher-tile'))
-}
-
-/**
- * 计算指定网格内的列数。
- */
-function getGridColumnCount(tiles: HTMLElement[]): number {
-  if (tiles.length < 2) return 1
-  const firstTop = tiles[0].getBoundingClientRect().top
-  // 第一行卡片顶部坐标。
-  let columns = 0
-  for (const tile of tiles) {
-    if (Math.abs(tile.getBoundingClientRect().top - firstTop) > 2) break
-    columns += 1
-  }
-  return Math.max(1, columns)
-}
-
-/**
- * 获取当前预选项所在网格的列数；无法识别时回退到整表列数。
- */
-function getActiveLauncherColumnCount(index: number): number {
-  const tiles = getNavigableLauncherTileElements()
-  // 当前全部可导航卡片。
-  if (tiles.length === 0) return 1
-  const currentTile = tiles[Math.max(0, Math.min(index, tiles.length - 1))]
-  // 当前预选卡片。
-  const grid = currentTile?.closest('.tile-grid, .icon-result-grid, .search-results-panel')
-  // 当前卡片所属网格。
-  if (grid) {
-    const gridTiles = Array.from(grid.querySelectorAll<HTMLElement>('.launcher-tile, .icon-result-tile'))
-    // 当前网格内的卡片。
-    if (gridTiles.length > 0) return getGridColumnCount(gridTiles)
-  }
-  return getGridColumnCount(tiles)
-}
-
-/**
- * 在网格中按方向键环绕移动选中索引。
- */
-function moveIndexInGrid(index: number, key: 'ArrowUp' | 'ArrowDown' | 'ArrowLeft' | 'ArrowRight', count: number, columns: number): number {
-  if (count <= 0) return -1
-  const safeIndex = index >= 0 && index < count ? index : 0
-  // 合法的当前索引。
-  const row = Math.floor(safeIndex / columns)
-  // 当前行。
-  const col = safeIndex % columns
-  // 当前列。
-  const totalRows = Math.ceil(count / columns)
-  // 总行数。
-
-  if (key === 'ArrowLeft' || key === 'ArrowRight') {
-    const rowStart = row * columns
-    // 当前行起始索引。
-    const rowCount = Math.min(columns, count - rowStart)
-    // 当前行实际元素数（最后一行可能不足）。
-    const offset = safeIndex - rowStart
-    // 当前行内偏移。
-    const delta = key === 'ArrowLeft' ? -1 : 1
-    // 行内移动方向。
-    return rowStart + ((offset + delta + rowCount) % rowCount)
-  }
-
-  const columnItems: number[] = []
-  // 同一列上的全部索引。
-  for (let nextRow = 0; nextRow < totalRows; nextRow += 1) {
-    const candidate = nextRow * columns + col
-    // 当前列候选索引。
-    if (candidate < count) columnItems.push(candidate)
-  }
-  if (columnItems.length === 0) return safeIndex
-  const position = columnItems.indexOf(safeIndex)
-  // 当前项在列中的位置。
-  const safePosition = position >= 0 ? position : 0
-  const delta = key === 'ArrowUp' ? -1 : 1
-  // 列内移动方向。
-  return columnItems[(safePosition + delta + columnItems.length) % columnItems.length]
+  return rows
 }
 
 /**
@@ -1518,48 +1527,43 @@ function ensureSelectedLauncherVisible(): void {
 }
 
 /**
- * 使用方向键移动启动项预选中（支持边界环绕）。
+ * 左右在行内环绕，上下沿当前列移动，只经过当前可操作的启动项。
  */
 function moveLauncherSelectionByArrow(key: 'ArrowUp' | 'ArrowDown' | 'ArrowLeft' | 'ArrowRight'): void {
-  const items = getNavigableLauncherItems()
-  // 当前可导航启动项。
-  if (items.length === 0) {
-    selectedLauncherIndex.value = -1
-    return
-  }
-  const columns = getActiveLauncherColumnCount(selectedLauncherIndex.value)
-  // 当前网格列数。
-  selectedLauncherIndex.value = moveIndexInGrid(selectedLauncherIndex.value, key, items.length, columns)
+  const rows = getLauncherNavigationRows()
+  // 界面上可以导航的行。
+  if (!rows.length) return
+  const row = rows.find((items) => items.some((item) => item.id === selectedLauncherId.value)) || rows[0]
+  // 当前行；原选中项不在范围内时回到第一行。
+  const column = Math.max(0, row.findIndex((item) => item.id === selectedLauncherId.value))
+  // 当前选中项的列号。
+  const horizontal = key === 'ArrowLeft' || key === 'ArrowRight'
+  // 是否在行内移动。
+  const candidates = horizontal ? row : rows.flatMap((items) => items[column] ? [items[column]] : [])
+  // 按本次移动轴排列的候选项。
+  const position = Math.max(0, candidates.indexOf(row[column]))
+  // 当前项在该轴上的位置。
+  const delta = key === 'ArrowLeft' || key === 'ArrowUp' ? -1 : 1
+  // 移动方向。
+  manualLauncherSelectionId.value = candidates[(position + delta + candidates.length) % candidates.length].id
   ensureSelectedLauncherVisible()
 }
 
 /**
- * 打开当前预选中的启动项；无预选时打开第一项。
+ * 回车打开当前框选的启动项。
  */
 async function activateSelectedLauncher(): Promise<void> {
-  const items = getNavigableLauncherItems()
-  // 当前可导航启动项。
-  if (items.length === 0) return
-  const targetIndex = selectedLauncherIndex.value >= 0 && selectedLauncherIndex.value < items.length
-    ? selectedLauncherIndex.value
-    : 0
-  // 最终执行的启动项索引。
-  selectedLauncherIndex.value = targetIndex
-  await items[targetIndex].activate()
+  await selectedLauncher.value?.activate()
 }
 
 /**
- * 同步启动项预选中索引，保证始终落在合法范围。
+ * 收起、换视图或候选变化后清除已不可操作的手动选择。
  */
-function syncSelectedLauncherIndex(): void {
-  const count = getNavigableLauncherItems().length
-  // 当前可导航数量。
-  if (count === 0) {
-    selectedLauncherIndex.value = -1
-    return
-  }
-  if (selectedLauncherIndex.value < 0 || selectedLauncherIndex.value >= count) {
-    selectedLauncherIndex.value = 0
+function syncSelectedLauncher(): void {
+  const selectedId = manualLauncherSelectionId.value
+  // 本次要检查的手动选中项标识。
+  if (selectedId && !navigableLauncherItems.value.some((item) => item.id === selectedId)) {
+    manualLauncherSelectionId.value = ''
   }
 }
 
@@ -1576,14 +1580,14 @@ function handleGlobalKeydown(event: KeyboardEvent): void {
     event.preventDefault()
     return
   }
-  if (canNavigateLaunchers() && getNavigableLauncherItems().length > 0) {
+  if (navigableLauncherItems.value.length > 0) {
     if (event.key === 'ArrowUp' || event.key === 'ArrowDown' || event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
       event.preventDefault()
       event.stopPropagation()
       moveLauncherSelectionByArrow(event.key)
       return
     }
-    if (event.key === 'Enter' && !event.isComposing) {
+    if (event.key === 'Enter' && !event.isComposing && !(event.target instanceof HTMLElement && event.target.closest('button'))) {
       event.preventDefault()
       event.stopPropagation()
       void activateSelectedLauncher()
@@ -1656,7 +1660,7 @@ function handleGlobalKeydown(event: KeyboardEvent): void {
   }
   if (keyword.value.trim()) {
     keyword.value = ''
-    selectedLauncherIndex.value = 0
+    manualLauncherSelectionId.value = ''
     return
   }
   if (isRecentExpanded.value) {
@@ -1933,7 +1937,7 @@ function buildSearchResults(word: string): SearchResult[] {
   // 插件匹配结果。
   const encodingOperationMatches = rankSearchItems(encodingOperations, word, (operation) => [operation.label, operation.code, operation.keywords.join(',')]).map((operation) => ({ id: 'encoding-operation-' + operation.code, itemKey: 'encoding:' + operation.code, itemType: 'plugin' as const, type: '编码助手', title: operation.label, description: '编码助手独立功能', icon: encodingTileIcon(), action: () => openEncodingAssistant(operation.code, '') }))
   // 编码助手独立功能匹配结果。
-  const historyMatches = rankSearchItems(searchHistory.value, word, (item) => [item.keyword, item.title, item.description, item.resultType], () => 0, (item) => item.createdAt).slice(0, 8).map((item) => ({ id: 'history-' + item.id, itemKey: 'history:' + item.id, itemType: 'history' as const, type: '历史', title: item.title, description: item.description, keyword: item.keyword, historyId: item.id, action: () => { keyword.value = item.keyword } }))
+  const historyMatches = rankSearchItems(visibleSearchHistory.value, word, (item) => [item.keyword, item.title, item.description, item.resultType], () => 0, (item) => item.createdAt).slice(0, 8).map((item) => ({ id: 'history-' + item.id, itemKey: 'history:' + item.id, itemType: 'history' as const, type: '历史', title: item.title, description: item.description, keyword: item.keyword, historyId: item.id, action: () => { keyword.value = item.keyword } }))
   // 历史匹配结果。
   const appMatches = rankSearchItems(applications.value, word, (item) => [item.name, item.path, item.keywords, item.targetPath]).slice(0, 12).map((item) => ({ ...buildApplicationContextItem(item), id: 'app-' + item.id, type: '应用', icon: item.icon }))
   // 应用匹配结果。
@@ -2083,9 +2087,8 @@ const hasFileCandidate = computed(() => clipboardFileMatches.value.length > 0)
 // 文件候选是否真正可用（剪贴板里有文件且有可处理它的插件）。
 
 const searchPlaceholder = computed(() => isImageCandidateLoading.value
-  ? '正在读取图片...'
-  : hasImageCandidate.value ? '已取到剪贴板图片，选择下方插件处理'
-  : hasFileCandidate.value ? '已取到剪贴板文件，选择下方插件处理' : '搜索功能 / 粘贴文件、图片')
+  ? '正在读取图片…'
+  : hasImageCandidate.value || hasFileCandidate.value ? '选择工具处理剪贴板内容' : '搜索应用、插件和指令')
 // 搜索框占位提示：候选期间说明操作，可处理图片 / 文件的插件以普通结果形式排在下方网格。
 
 /**
@@ -2304,7 +2307,7 @@ function dismissImageCandidate(): void {
 function clearKeyword(): void {
   if (!keyword.value) return
   keyword.value = ''
-  selectedLauncherIndex.value = 0
+  manualLauncherSelectionId.value = ''
   focusSearchInput()
 }
 
@@ -2362,7 +2365,6 @@ function resetWindowSessionState(): void {
   imageCandidateReader = null
   isImageCandidateLoading.value = false
   imageCandidate.value = ''
-  selectedLauncherIndex.value = -1
   statusMessage.value = ''
   applicationUpdateConfirmOpen.value = false
   isWebDavBusy.value = false
@@ -2385,6 +2387,8 @@ function resetWindowSessionState(): void {
  * 持有释放后不会补跑一次重置——那时窗口可能已经重新显示，补跑只会把用户正在看的界面清掉。
  */
 function handleWindowHidden(): void {
+  // 隐藏时先清掉上次的方向键选择，避免再次显示时闪现旧框选。
+  manualLauncherSelectionId.value = ''
   clearWindowSessionResetTimer()
   if (isSessionHoldActive()) return
   const resetDelayMs = getSessionResetDelayMs()
@@ -2505,15 +2509,11 @@ function handleWindowSessionReset(): void {
 }
 
 /**
- * 主窗口重新显示时：取消待执行重置并聚焦搜索框。
- * 超时重置已由主进程在显示前驱动（window:session-reset），此处不再补跑，避免界面闪一下再跳变。
+ * 主窗口重新显示时取消待执行的会话重置，并应用呼出时的默认框选和焦点。
  */
 function handleWindowShown(): void {
   clearWindowSessionResetTimer()
-  // 呼出这一刻起，短时间内出现的「无修饰键裸主键」是触发键泄漏，不是用户在打字。
-  shortcutLeakGuardUntil = Date.now() + shortcutLeakGuardMs
-  focusSearchInput()
-  void refreshApplicationsOnDemand()
+  handleWindowFocusSearch()
 }
 
 /**
@@ -2569,13 +2569,14 @@ async function refreshApplicationsOnDemand(): Promise<void> {
 }
 
 /**
- * 快捷键/托盘唤出时聚焦搜索框。
+ * 窗口呼出或重新聚焦时，默认框选第一项并让搜索框接收输入。
  */
 function handleWindowFocusSearch(): void {
-  // 窗口已经可见时被快捷键呼出的那条路：同样要挡住触发键的自动重复。
+  // 呼出后短时间内挡住触发键泄漏，避免把它当成搜索输入。
   shortcutLeakGuardUntil = Date.now() + shortcutLeakGuardMs
+  manualLauncherSelectionId.value = ''
+  ensureSelectedLauncherVisible()
   focusSearchInput()
-  // 窗口已经可见时主进程只发这个事件，不发 window:shown，兜底刷新也得挂一份。
   void refreshApplicationsOnDemand()
 }
 
@@ -2721,16 +2722,16 @@ function flushAdaptiveWindowHeight(durationMs?: number): void {
 }
 
 /**
- * 打开应用内个人中心页面。
+ * 打开个人中心的指定页面，已分离时优先显示独立窗口。
  */
-function openPersonalCenter(): void {
-  // 个人中心已经分离到独立窗口了：点头像只把那个窗口叫到前面，全程只存在一份个人中心。
+function openPersonalCenter(view: PersonalCenterView = 'account'): void {
+  // 个人中心已经分离到独立窗口了：导航入口只把那个窗口叫到前面，全程只存在一份个人中心。
   if (accountWindowOpen.value) {
-    void focusAccountWindow('account')
+    void focusAccountWindow(view)
     return
   }
   pluginStoreOpen.value = false
-  personalCenterView.value = 'account'
+  personalCenterView.value = view
   personalCenterOpen.value = true
   hideContextMenu()
   scheduleAdaptiveWindowHeight()
@@ -2744,7 +2745,7 @@ function openPersonalCenter(): void {
  * 把已经分离出去的个人中心窗口叫到前面，并让它切到指定子页。
  *
  * 唤起失败（窗口刚好被关掉、主进程报错）时清掉标记并退回内嵌打开：
- * 点了头像什么都不发生是最糟的结果。
+ * 保留调用方指定的页面。
  */
 async function focusAccountWindow(view: PersonalCenterView): Promise<void> {
   try {
@@ -2753,7 +2754,7 @@ async function focusAccountWindow(view: PersonalCenterView): Promise<void> {
     setStatus(error instanceof Error ? error.message : '个人中心窗口唤起失败')
   }
   accountWindowOpen.value = false
-  openPersonalCenter()
+  openPersonalCenter(view)
 }
 
 /**
@@ -4271,14 +4272,6 @@ const personalCenterSubtitle = computed(() => {
   return '调整启动、主题和同步选项'
 })
 
-/** 侧栏品牌区的副标题。 */
-const personalCenterBrandHint = computed(() => {
-  if (personalCenterView.value === 'developer') return '插件开发'
-  if (personalCenterView.value === 'feedback') return '反馈与意见'
-  if (personalCenterView.value === 'donation') return '打赏支持'
-  return personalCenterView.value === 'account' ? '账号信息' : '偏好设置'
-})
-
 /** 把 IPC 错误收敛成一句可读文案。 */
 function toErrorMessage(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback
@@ -4922,19 +4915,12 @@ launcherGridSections.forEach((section) => {
     const animate = !section.skipNextAnimation && !triggeredByKeyboard && !window.matchMedia('(prefers-reduced-motion: reduce)').matches
     // 本次是否播放过渡（会话重置等非交互场景直接落地）。
     section.skipNextAnimation = false
-    syncLauncherGridHeight(section.element.value, section.expanded.value, animate)
+    syncLauncherGridHeight(section, animate)
     // 窗口高度与网格用同一时长，边框和内容一起伸缩，不再出现边框瞬跳、内容后到。
     flushAdaptiveWindowHeight(animate ? launcherGridTransitionMs : 0)
   })
 })
-watch([keyword, hasImageCandidate, () => searchResults.value.length, () => recentLauncherTiles.value.length, () => pinnedLauncherTiles.value.length, activeView, personalCenterOpen], () => {
-  if (!canNavigateLaunchers()) {
-    selectedLauncherIndex.value = -1
-    return
-  }
-  if (selectedLauncherIndex.value < 0) selectedLauncherIndex.value = getNavigableLauncherItems().length > 0 ? 0 : -1
-  else syncSelectedLauncherIndex()
-})
+watch(navigableLauncherItems, syncSelectedLauncher)
 watch(activeView, handleShortcutRecordingViewChange)
 // 个人中心一关，更新确认框跟着作废：它整段模板都在个人中心那层 v-if 里，关掉时组件被卸载而 ref
 // 还是 true，下次打开会莫名弹出来（版本信息可能都过期了）。
@@ -5117,7 +5103,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <main class='app-shell' :class='appShellClass'>
+  <main class='app-shell toolzen-client' :class='appShellClass'>
     <StatusToast :message='statusMessage' />
     <!-- 独立窗口形态的自绘标题栏：DOM 顺序固定为 关闭 / 最小化 / 最大化，win 风格靠 CSS order 换位 -->
     <header
@@ -5143,16 +5129,13 @@ onUnmounted(() => {
       <span class='plugin-window-titlebar-balance' aria-hidden='true'></span>
     </header>
     <section class='workspace'
-      :class='{ "personal-center-active": personalCenterOpen, "plugin-store-active": pluginStoreOpen, "plugin-active": isPluginsView() }'>
-      <header v-if='!isAccountWindow && !isPluginsView() && !pluginStoreOpen' class='titlebar'>
+      :class='{ "personal-center-active": personalCenterOpen, "plugin-store-active": pluginStoreOpen, "plugin-active": isPluginsView(), "launcher-workspace": !isAccountWindow && !personalCenterOpen && !pluginStoreOpen && !isPluginsView() }'>
+      <header v-if='!isAccountWindow && !isPluginsView() && !pluginStoreOpen' class='titlebar launcher-titlebar'>
         <div class='search-box' :class='{ "has-image-candidate": (hasImageCandidate || isImageCandidateLoading) && isSearchView() }'>
-          <div class='launcher-brand' role='img' aria-label='ToolZen'>
-            <span class='launcher-brand-mark' aria-hidden='true'>
-              <img src='./assets/app-icon.png' alt='' draggable='false' />
-            </span>
-          </div>
+          <span class='launcher-window-grip' aria-hidden='true'>
+            <Search :size='22' :stroke-width='1.75' />
+          </span>
           <div class='search-field' :aria-busy='isImageCandidateLoading'>
-            <Search :size='20' class='search-mark' />
             <!-- 剪贴板图片以缩略图挂件的形式停在输入框内，不再单独占一条提示栏 -->
             <span v-if='(hasImageCandidate || isImageCandidateLoading) && isSearchView()' class='search-image-chip' :class='{ "is-loading": isImageCandidateLoading }'>
               <img
@@ -5160,7 +5143,7 @@ onUnmounted(() => {
                 class='search-image-chip-thumb'
                 :class='{ "is-loading": isImageCandidateLoading }'
                 :src='imageCandidate'
-                alt=''
+                alt='剪贴板图片预览'
                 draggable='false'
                 @load='handleImageCandidateThumbnailLoad'
                 @error='handleImageCandidateThumbnailError'
@@ -5168,44 +5151,38 @@ onUnmounted(() => {
               <span v-if='isImageCandidateLoading' class='search-image-loading-indicator' role='status' aria-label='正在读取图片'>
                 <LoaderCircle :size='16' :stroke-width='2.2' class='search-image-loading-spinner' aria-hidden='true' />
               </span>
-              <button v-if='hasImageCandidate && !isImageCandidateLoading' type='button' class='search-image-chip-dismiss' title='移除图片（Esc / 退格）' aria-label='移除图片' @click='dismissImageCandidate'>✕</button>
+              <button v-if='hasImageCandidate && !isImageCandidateLoading' type='button' class='launcher-candidate-dismiss' title='移除图片（Esc / 退格）' aria-label='移除图片' @mousedown.prevent @click='dismissImageCandidate'><X :size='14' aria-hidden='true' /></button>
             </span>
-            <input v-model='keyword' :placeholder='searchPlaceholder' @focus='openSearchView' @paste='handleSearchPaste' />
-            <!-- 清空按钮只在有文字时占位；mousedown 拦掉默认行为让输入框不失焦。
-                 全局 Enter 被启动器导航接管了，这里退出 Tab 流免得聚焦后按 Enter 跑去启动别的项，键盘侧走 Esc。 -->
+            <span v-else-if='hasFileCandidate && isSearchView()' class='launcher-file-chip'>
+              <FileText :size='16' :stroke-width='1.75' aria-hidden='true' />
+              <span>{{ clipboardFiles.length }} 个文件</span>
+              <button type='button' class='launcher-candidate-dismiss' title='移除文件（Esc / 退格）' aria-label='移除文件' @mousedown.prevent @click='dismissFileCandidate'>
+                <X :size='14' aria-hidden='true' />
+              </button>
+            </span>
+            <input v-model='keyword' :placeholder='searchPlaceholder' aria-label='搜索应用、插件或指令' aria-describedby='launcher-keyboard-help' @focus='openSearchView' @paste='handleSearchPaste' />
             <button
               v-if='keyword'
               type='button'
-              class='search-clear-button'
-              tabindex='-1'
-              title='清空搜索框'
+              class='search-clear-button launcher-icon-button'
+              title='清空搜索框（Esc）'
               aria-label='清空搜索框'
               @mousedown.prevent
               @click='clearKeyword'
             >
-              <X :size='16' :stroke-width='2.4' />
+              <X :size='16' :stroke-width='1.75' aria-hidden='true' />
             </button>
           </div>
-          <div class='search-actions'>
-            <button
-              type='button'
-              class='titlebar-store-button'
-              title='插件商店'
-              aria-label='插件商店'
-              @click='openPluginStore'
-            >
-              <Store :size='19' :stroke-width='2' />
+          <nav class='launcher-nav' aria-label='客户端导航'>
+            <button type='button' class='launcher-icon-button' title='插件商店' aria-label='插件商店' @click='openPluginStore'>
+              <Store :size='20' :stroke-width='1.75' aria-hidden='true' />
             </button>
-            <AvatarCircleButton
-              size='sm'
-              :avatar-url='currentUser?.avatar'
-              :fallback-label='currentUser ? (currentUser.nickname || currentUser.username) : "A"'
-              :title='currentUser ? (currentUser.nickname || currentUser.username) : "账号与设置"'
-              :show-hover-mask='false'
-              @click='switchView("settings")'
-            />
-          </div>
+            <button type='button' class='launcher-icon-button' title='设置' aria-label='设置' @click='openPersonalCenter("settings")'>
+              <SettingsIcon :size='20' :stroke-width='1.75' aria-hidden='true' />
+            </button>
+          </nav>
         </div>
+        <span id='launcher-keyboard-help' class='launcher-keyboard-help'>可粘贴内容，用方向键选择，按回车打开。</span>
       </header>
 
       <!-- 插件页没有搜索框那条 .titlebar，改由宿主给所有插件铺一条统一的标题栏
@@ -5272,11 +5249,11 @@ onUnmounted(() => {
           :show-pinned='showPinnedSection'
           :has-recent-overflow='hasRecentOverflow'
           :is-recent-expanded='isRecentExpanded'
-          :recent-count='recentLauncherTiles.length'
           :has-pinned-overflow='hasPinnedOverflow'
           :is-pinned-expanded='isPinnedExpanded'
-          :pinned-count='pinnedLauncherTiles.length'
-          :selected-index='selectedLauncherIndex'
+          :recent-navigable-count='recentNavigableCount'
+          :pinned-navigable-count='pinnedNavigableCount'
+          :selected-id='selectedLauncherId'
           @toggle-recent='toggleLauncherExpanded(recentGridSection)'
           @toggle-pinned='toggleLauncherExpanded(pinnedGridSection)'
           @run-tile='runLauncherTile'
@@ -5289,7 +5266,7 @@ onUnmounted(() => {
           v-else
           :layout='settings.launcherLayout'
           :results='searchResults'
-          :selected-index='selectedLauncherIndex'
+          :selected-id='selectedLauncherId'
           :title='searchResultsTitle'
           @run='runSearchResult'
           @contextmenu='(event, result) => showLauncherContextMenu(event, result)'
@@ -5418,13 +5395,7 @@ onUnmounted(() => {
         <div class='settings-center-layout'>
           <aside class='settings-sidebar'>
             <div class='settings-sidebar-brand'>
-              <span class='settings-sidebar-brand-icon' aria-hidden='true'>
-                <UserRound :size='20' :stroke-width='2.1' absolute-stroke-width />
-              </span>
-              <span class='settings-sidebar-brand-copy'>
-                <strong>个人中心</strong>
-                <small>{{ personalCenterBrandHint }}</small>
-              </span>
+              <span class='settings-sidebar-brand-copy'><strong>ToolZen</strong></span>
             </div>
             <nav class='settings-sidebar-nav' aria-label='个人中心导航'>
               <button type='button' class='settings-sidebar-button' :class='{ active: personalCenterView === "account" }'

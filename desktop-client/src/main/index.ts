@@ -12578,16 +12578,21 @@ function refreshTrayMenu(): void {
 }
 
 /**
- * 生成符合当前平台状态栏尺寸约定的托盘图标。
+ * 为 macOS 菜单栏提供透明底的 Z 字模板，其他平台使用应用图标。
  *
  * macOS 菜单栏图标必须主动收敛到 18pt；直接传入应用的 1024px PNG 时，
  * 部分外接屏缩放组合会把位图按原始逻辑尺寸绘制，形成遮挡菜单栏的巨大图标。
  * 显式提供 18px 的 1x 与 36px 的 2x 表示，由 Electron 始终按 18pt 显示。
  */
 function createTrayIcon(): Electron.NativeImage {
-  const sourceIcon = nativeImage.createFromPath(applicationIconPath)
-  // 正式应用图标原图。
-  if (sourceIcon.isEmpty() || process.platform !== 'darwin') return sourceIcon
+  if (process.platform !== 'darwin') return nativeImage.createFromPath(applicationIconPath)
+  const templateIcon = nativeImage.createFromPath(join(__dirname, '../../build/tray-icon.png'))
+  // 只含 Z 字笔画的菜单栏图标原图。
+  const useTemplate = !templateIcon.isEmpty()
+  // 模板资源缺失时，回退到保留颜色的应用图标。
+  const sourceIcon = useTemplate ? templateIcon : nativeImage.createFromPath(applicationIconPath)
+  // 用于生成不同缩放倍率的原图。
+  if (sourceIcon.isEmpty()) return sourceIcon
   const trayIcon = nativeImage.createEmpty()
   // 使用显式缩放表示的 macOS 菜单栏图标。
   const standardIcon = sourceIcon.resize({ width: 18, height: 18, quality: 'best' })
@@ -12596,7 +12601,7 @@ function createTrayIcon(): Electron.NativeImage {
   // 2x Retina 菜单栏图标。
   trayIcon.addRepresentation({ scaleFactor: 1, dataURL: standardIcon.toDataURL() })
   trayIcon.addRepresentation({ scaleFactor: 2, dataURL: retinaIcon.toDataURL() })
-  trayIcon.setTemplateImage(true)
+  trayIcon.setTemplateImage(useTemplate)
   return trayIcon
 }
 
@@ -17285,6 +17290,9 @@ function runQuitRaceSmoke(): void {
     app.quit()
   }, 800)
 }
+
+// macOS 上以菜单栏应用身份运行：开发版也不占程序坞，仍可由快捷键或菜单栏唤出窗口。
+if (process.platform === 'darwin') app.setActivationPolicy('accessory')
 
 app.whenReady().then(async () => {
   initializeInstalledPluginAssets(getDataPath())
